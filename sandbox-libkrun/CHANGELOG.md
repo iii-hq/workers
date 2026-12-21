@@ -317,6 +317,13 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Fixed
 
+- **A sandbox shows its whole RAM.** A `vm` sandbox got the worker VM's
+  memory cap: `/proc/meminfo` showed `MemTotal` as 3/4 of `memory_mb` (768
+  MiB for 1024), but `sandbox::exec` commands run outside the worker cgroup,
+  so that cap held nothing. The sandbox's `__vm-boot` now gets
+  `--no-worker-mem-cap`: the guest keeps the kernel's `/proc/meminfo`
+  (`memory_mb` less the kernel's own use). Worker VMs keep the cap, and a
+  worker or sandbox env can no longer set `III_WORKER_MEM_BYTES`.
 - **Sealed starts through Compose.** The engine adds `_caller_worker_id` to
   the input of every call a worker makes, and the strict sealed requests
   refused it, so every `worker::start-sealed` and `worker::seal-events` call
@@ -625,6 +632,25 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   lost a record, or its manager is gone) becomes exit 1, with no final
   page. The control stream is private to the adapter's own binary: no
   contract or root step change.
+- **A sealed worker's connect on a reused source port is not refused.** The
+  guest kernel reuses a source port as soon as its own side of a connection
+  is closed, while the network stack can still hold that connection's socket
+  in TIME-WAIT (10 s). In TIME-WAIT smoltcp dropped the new SYN with no
+  reply (no challenge ACK: a SYN without ACK is dropped in a synchronized
+  state), so the guest waited for its SYN retry; once the socket was closed,
+  until the next cleanup (at most 1 s), the stack answered the SYN with a
+  RST, so connect failed with `ECONNREFUSED` on an allowed address, with no
+  refusal in the seal journal (soak smoke case 92; a focused test on a jail
+  saw 7 of 3 668 connects fail, at 7 connects per second). A guest that
+  resets a connection whose server has not answered can reuse the port at
+  once, and got the same RST. A SYN now first removes the socket of its own
+  address pair when that socket is closed (its proxy stops, a pending dial
+  too), or in TIME-WAIT with its proxy ended (so an upload still on its way
+  to the server keeps it). TIME-WAIT sockets also counted
+  against the limit of 256 connections, so a worker that opened more than
+  256 short connections in 10 s got `ECONNREFUSED` for each new one; at the
+  limit, such a finished connection now makes room. The seal policy and the
+  routes are unchanged.
 
 ## 0.5.3
 

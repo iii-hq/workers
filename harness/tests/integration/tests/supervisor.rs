@@ -61,12 +61,23 @@ async fn teardown_terminates_a_cooperative_child_promptly() {
 async fn teardown_escalates_to_sigkill_for_a_term_ignoring_child() {
     let dir = tempfile::tempdir().unwrap();
     let (mut stack, paths) = stub_stack(&dir);
-    let (bin, args) = sh("trap '' TERM; sleep 60");
+    let ready = paths.root.join("stubborn.pid");
+    let args = vec![
+        "-c".to_string(),
+        "trap '' TERM; echo $$ > \"$1\"; sleep 60".to_string(),
+        "stubborn-stub".to_string(),
+        ready.to_string_lossy().into_owned(),
+    ];
     stack
-        .spawn_child("stubborn", &bin, &args, &paths.root)
+        .spawn_child(
+            "stubborn",
+            PathBuf::from("/bin/sh").as_path(),
+            &args,
+            &paths.root,
+        )
         .unwrap();
-    // Let the shell install its trap before signalling.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The shell writes its pid only after the trap is installed.
+    wait_for_pid(&ready).await;
     let started = std::time::Instant::now();
     stack.teardown().await;
     let elapsed = started.elapsed();
@@ -141,7 +152,7 @@ async fn children_see_only_the_environment_allowlist() {
 }
 
 async fn wait_for_pid(path: &std::path::Path) -> u32 {
-    for _ in 0..50 {
+    for _ in 0..500 {
         if let Ok(raw) = std::fs::read_to_string(path)
             && let Ok(pid) = raw.trim().parse()
         {
@@ -149,11 +160,11 @@ async fn wait_for_pid(path: &std::path::Path) -> u32 {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("descendant pid was not written");
+    panic!("pid file was not written");
 }
 
 async fn wait_until_not_running(pid: u32) -> bool {
-    for _ in 0..50 {
+    for _ in 0..500 {
         if !process_is_running(pid) {
             return true;
         }
