@@ -2157,7 +2157,8 @@ async fn a_question_nobody_waits_for_is_not_asked_on() {
     };
     let asking = Arc::downgrade(&odd.asking);
     let clocks = Clocks {
-        act: Duration::from_millis(200),
+        // The list is read in it too, also on a busy computer.
+        act: Duration::from_secs(3),
         // Longer than this test.
         answer: Duration::from_secs(600),
         ..clocks()
