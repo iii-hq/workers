@@ -48,8 +48,8 @@
 
 ### Fixed
 
-- The sign-in window of an ACP agent says that the agent's own command closes by itself once the
-  agent is signed in, and to quit the command if it stays open. With acp-client's change that stops
+- The sign-in window of an ACP agent says that the agent's own command can close by itself once the
+  agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
   `/login`; an older acp-client, or a command whose screen does not change, still needs it.
 - A message with only a picture or a file is sent without an empty text block, which made

@@ -664,7 +664,7 @@ describe('signing in to an ACP agent', () => {
     view.offset = 5
     await render(term)
     expect(text()).toContain(
-      "Finish the sign-in in Codex's own command below. It closes by itself once Codex is signed in. If it stays open, quit the command.",
+      "Finish the sign-in in Codex's own command below. It can close by itself once Codex is signed in. If it stays open after that, quit the command.",
     )
     expect(text()).toContain('You can close this window: the sign-in goes on.')
     // Asked before the view loaded, then again at once with its position.

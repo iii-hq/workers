@@ -896,7 +896,12 @@ async fn by_command(
     // was ready before, which the first probe would end.
     let cache = manager.cache(&entry.key).await;
     let watched = cache.is_none_or(|c| c.status != crate::cache::ProbeStatus::Ready);
-    let every = manager.options.sign_in.ready_every;
+    // `interval_at` takes no zero period.
+    let every = manager
+        .options
+        .sign_in
+        .ready_every
+        .max(Duration::from_millis(1));
     let mut checks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut probe: Option<tokio::task::JoinHandle<bool>> = None;
