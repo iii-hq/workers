@@ -98,7 +98,9 @@ fn register<Req, Resp, F, Fut>(
     } else {
         json!({ "trace_hidden": true })
     };
-    register_with_metadata(iii, state, id, description, metadata, handler);
+    // The registration is here, not in `register_with_metadata`: `fx::check` reads the id of a
+    // registration one step up, from the call that gives the handler.
+    iii.register_function(id, registration(state, description, metadata, handler));
 }
 
 /// [`register`] with explicit registration metadata (the mention provider's
@@ -116,8 +118,24 @@ fn register_with_metadata<Req, Resp, F, Fut>(
     F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<Resp, SessionError>> + Send + 'static,
 {
+    iii.register_function(id, registration(state, description, metadata, handler));
+}
+
+/// The registration of one handler: the runtime is read per call.
+fn registration<Req, Resp, F, Fut>(
+    state: &AppState,
+    description: &str,
+    metadata: serde_json::Value,
+    handler: F,
+) -> RegisterFunction
+where
+    Req: DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
+    Fut: Future<Output = Result<Resp, SessionError>> + Send + 'static,
+{
     let state = state.clone();
-    let reg = RegisterFunction::new_async(move |req: Req| {
+    RegisterFunction::new_async(move |req: Req| {
         let state = state.clone();
         let handler = handler.clone();
         async move {
@@ -134,8 +152,7 @@ fn register_with_metadata<Req, Resp, F, Fut>(
         }
     })
     .description(description)
-    .metadata(metadata);
-    iii.register_function(id, reg);
+    .metadata(metadata)
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
