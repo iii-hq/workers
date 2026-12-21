@@ -171,6 +171,35 @@ impl Table {
     }
 }
 
+/// Where process `pid` works (`/proc/<pid>/cwd`); `None` when the link cannot
+/// be read (another user's process, one that ended) or off Linux.
+pub fn cwd_of(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let dir = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+        Some(dir.to_string_lossy().into_owned())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The container process `pid` runs in, by its cgroup; `None` outside one.
+pub fn container_of(pid: u32) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+        crate::linux::cgroups::container_of(&text)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// A process tree the workers stream reports: a root and what it started.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tree {
