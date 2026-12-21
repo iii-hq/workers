@@ -6,7 +6,7 @@
 //! for the name of the bucket. The check cannot read a key with `*` and no
 //! default. A default is only the place that the code uses without the value:
 //! the fixed host of the provider. A value that is the whole place (a custom
-//! `endpoint_url`, the path of a `credentials_file`) has no default of its own.
+//! `endpoint_url`) has no default of its own.
 //!
 //! The HTTP methods: `Get` for GET and HEAD, `Post` for each request that
 //! changes the provider (PUT, POST, DELETE).
@@ -75,16 +75,17 @@ impl Host for Gcs {
     };
 }
 
-/// The JSON key file of a `gcs` bucket (`credentials_file`), on the engine
-/// host. No default.
+/// The JSON key file of a `gcs` bucket (`buckets.*.credentials_file`): any
+/// path of the engine host, with no default. A key with `*` and no default
+/// is not readable, so the place is the whole file system. This is broad:
+/// each read is declared, so an undeclared read of another file cannot be
+/// flagged. Follow-up: when the check lets a `*` key take a test value from
+/// `cases.json`, type the configured path.
 pub struct GcsKeyFile;
 
 impl Resource for GcsKeyFile {
-    const PLACE: Place = Place::File {
-        path: Location::Config {
-            key: "buckets.*.credentials_file",
-            default: None,
-        },
+    const PLACE: Place = Place::Folder {
+        path: Location::Fixed { path: "/" },
     };
 }
 

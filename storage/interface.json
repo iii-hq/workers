@@ -33,7 +33,7 @@
     "src/events/pollers/pubsub.rs": "sha256:4d5bd9961b07438dd9b28a8719b1d263641bdb5901aa2b3b8216fe04759c5af4",
     "src/events/pollers/sqs.rs": "sha256:8ed427b2b9c47fb8d02e5f080d060e889ae52436410084345efb899984b16ceb",
     "src/events/source.rs": "sha256:05c088799d3978233752423b6cdaeef5d21fc22aeda8fac87fbbe93c2354eed8",
-    "src/fx.rs": "sha256:9f6ddee99ea329cfabc119d2c2108e0bb5a13c065fdf802b24f0c88269dfc319",
+    "src/fx.rs": "sha256:71e2a408908c3e2d2cd0220f56673cbd4b4c4fbea1da10142a14159d22557cbe",
     "src/handlers/bucket_probe.rs": "sha256:d5a85cea66b2e005022d3ba09e7a5d5cedd6e7799d6228e837abe91f384ac3ee",
     "src/handlers/buckets.rs": "sha256:f9da3e820ac37287ebdd9eead40573daae87837784009e2fd8e68712f906ecb6",
     "src/handlers/copy_object.rs": "sha256:777b0f43d47193460e8732c9ed873eba8dce07401ddad33fce041af3072e7e7f",
@@ -98,12 +98,7 @@
         "title": "AbortResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -200,12 +195,7 @@
         "title": "CompleteResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -291,12 +281,7 @@
         "title": "CopyResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -500,12 +485,7 @@
         "title": "CreateResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -558,12 +538,7 @@
         "title": "DeleteBucketResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -611,6 +586,14 @@
             "file": "~/.config/gcloud/application_default_credentials.json",
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:GcsKeyFile",
+          "place": {
+            "folder": "/"
           },
           "grade": "in code"
         },
@@ -737,12 +720,7 @@
         "title": "DeleteResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -895,12 +873,7 @@
         "title": "GetBucketResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -988,12 +961,7 @@
         "title": "GetResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -1109,12 +1077,7 @@
         "title": "HeadResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -1323,9 +1286,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
+        "storage::listBuckets: src/config.rs:315 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": ["commutative", "idempotent"],
       "effects": []
@@ -1389,12 +1350,7 @@
         "title": "ListResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -1505,12 +1461,7 @@
         "title": "ListObjectsResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -1592,12 +1543,7 @@
         "title": "CapabilitiesResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -1649,12 +1595,7 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -1702,6 +1643,14 @@
             "file": "~/.config/gcloud/application_default_credentials.json",
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:GcsKeyFile",
+          "place": {
+            "folder": "/"
           },
           "grade": "in code"
         },
@@ -1860,12 +1809,7 @@
         "title": "ObjectCreatedEvent",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -1915,12 +1859,7 @@
         "title": "ObjectDeletedEvent",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -2100,12 +2039,7 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -2153,6 +2087,14 @@
             "file": "~/.config/gcloud/application_default_credentials.json",
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:GcsKeyFile",
+          "place": {
+            "folder": "/"
           },
           "grade": "in code"
         },
@@ -2298,9 +2240,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
+        "storage::presignPost: src/backend/mod.rs:74 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": [],
       "effects": []
@@ -2367,9 +2307,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
+        "storage::presignUploadPart: src/backend/s3.rs:512 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": [],
       "effects": []
@@ -2432,12 +2370,7 @@
         "title": "PresignResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -2509,12 +2442,7 @@
         "title": "PutResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -2749,13 +2677,7 @@
         "title": "SaveBucketResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/binding.rs:102: Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -2803,6 +2725,14 @@
             "file": "~/.config/gcloud/application_default_credentials.json",
             "env": "GOOGLE_APPLICATION_CREDENTIALS",
             "default": "~/.config/gcloud/application_default_credentials.json"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:GcsKeyFile",
+          "place": {
+            "folder": "/"
           },
           "grade": "in code"
         },
@@ -3055,13 +2985,7 @@
         "title": "TestBucketResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/binding.rs:102: Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -3120,6 +3044,14 @@
             "default": "https://storage.googleapis.com",
             "host": "storage.googleapis.com",
             "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:GcsKeyFile",
+          "place": {
+            "folder": "/"
           },
           "grade": "in code"
         },
@@ -3223,12 +3155,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "src/backend/gcs.rs:479: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:494: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default",
-        "src/backend/gcs.rs:502: iii_sdk::fx::Read<GcsKeyFile>: the test cannot read it: the configuration at `buckets.*.credentials_file` has no path in the compose file or in the test, and the type has no default"
-      ],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     }
