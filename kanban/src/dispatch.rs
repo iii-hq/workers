@@ -67,7 +67,8 @@ pub struct DispatchRule {
     /// Agent profile of the session; the assignee when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// Model of the session (`<provider>/<model>`); the deepwork profile pins none.
+    /// Model of the session as the harness names it, `<provider>::<model>`
+    /// (e.g. `anthropic::claude-sonnet-5-5`); the deepwork profile pins none.
     pub model: String,
     /// Extra `args:` for the session's first message, e.g. `finish=pr`.
     #[serde(default)]
@@ -143,7 +144,7 @@ pub fn schema() -> Value {
             "properties": {
                 "assignee": { "type": "string", "minLength": 1, "description": "Card assignee that starts a session, e.g. deepwork." },
                 "agent": { "type": "string", "description": "Agent profile of the session; the assignee when omitted." },
-                "model": { "type": "string", "minLength": 1, "description": "Model of the session, e.g. claude-code/claude-sonnet-5-5." },
+                "model": { "type": "string", "minLength": 1, "description": "Model of the session as the harness names it, <provider>::<model>, e.g. anthropic::claude-sonnet-5-5." },
                 "args": { "type": "string", "description": "Extra args: for the first message, e.g. finish=pr." },
                 "actors": { "type": "array", "items": { "type": "string" }, "description": "Activity actors whose move, assignment or create starts a card. Default: [\"user\"]." },
                 "max_total_tokens": { "type": "integer", "minimum": 1, "description": "Hard input+output token budget of the whole session tree." },
