@@ -127,6 +127,22 @@ async fn a_read_follows_one_sign_in_across_restart_but_never_another_sign_in() {
         Some(Code::BindingMismatch)
     );
     assert!(mock.requests("tools/call").await.is_empty());
+    // Once the peer has received the request, reconciliation is independent
+    // of its response. Hold the reply past the call timeout for this check.
+    mock.delay("tools/call", std::time::Duration::from_secs(10))
+        .await;
+    {
+        let slow = m.managed_invoke(READER, request("echo"));
+        tokio::pin!(slow);
+        tokio::select! {
+            _ = &mut slow => panic!("the delayed call finished before reconciliation"),
+            () = async {
+                support::eventually("tool request", || async { !mock.requests("tools/call").await.is_empty() }).await;
+                m.reload().await.unwrap();
+            } => {}
+        }
+    }
+    mock.delay("tools/call", std::time::Duration::ZERO).await;
     let ok = m.managed_invoke(READER, request("echo")).await.unwrap();
     assert_eq!(ok.result["content"][0]["text"], "hi");
     mock.wait_for_get_stream().await;

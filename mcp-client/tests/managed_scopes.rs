@@ -155,7 +155,10 @@ async fn exact_registration_consent_exchange_and_refresh_across_restart() {
     assert_eq!(issuer.registered().await[0]["scope"], "read");
     assert_eq!(query(&start.authorize_url)["scope"], "read");
     issuer.return_scope("read write");
-    assert!(finish(&m, &issuer, &start.authorize_url).await.is_err());
+    assert_eq!(
+        finish(&m, &issuer, &start.authorize_url).await.unwrap_err(),
+        "sign-in refused: the provider granted more scopes than the entry permits"
+    );
     assert!(host.vault(SLOT).is_none());
     issuer.return_scope("read");
     let second = m.login_start(NAME).await.unwrap();

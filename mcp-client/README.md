@@ -184,7 +184,9 @@ the vault's compare-and-set. Managed sessions use a separate
 `MCP_CLIENT__<SERVER>_OAUTH` slot (two underscores before the server)
 and a separate approval key. Sign-out clears the stored credentials and
 retains the empty record. A build without this feature ignores the registry.
-Remove accounts before retiring a manager if its sessions should be cleared.
+Remove accounts before retiring a manager. Otherwise its records remain
+dormant. The console can use those names with separate credentials. To clear
+the old records, restore the original manager and prefix first.
 
 ### Read a tool on one sign-in
 
@@ -211,8 +213,7 @@ The existing direct tools do not consult this broker.
    model-visible tool marked `readOnlyHint: true` can run. View metadata stays
    out of the result. The worker
    compares the exact session at dispatch, calls that peer once and returns
-   `{result}`. No retry on another connection. The arbitration lock delays
-   account changes during this request.
+   `{result}`. No retry on another connection. A slow tool does not hold the account registry lock.
 3. A refusal is `{error: {code}}`. Stop on `BINDING_MISMATCH` (sign-in or
    entry changed), `TOOL_REFUSED` (tool unavailable, unmarked or reported
    an error), `NOT_OWNER`, `INVALID_ENTRY` or `UNAVAILABLE`. Recheck the

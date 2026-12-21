@@ -1939,6 +1939,18 @@ impl Server {
         .await;
         restored.map_err(|e| {
             let (stage, message) = match e {
+                AuthError::CredentialStoreError(reason)
+                    if matches!(
+                        reason.as_str(),
+                        crate::credential_store::SCOPE_REFUSED
+                            | crate::credential_store::SESSION_CHANGED
+                    ) =>
+                {
+                    (
+                        Stage::Authorize,
+                        "the saved sign-in no longer matches this account",
+                    )
+                }
                 AuthError::CredentialStoreError(_) => (
                     Stage::Secret,
                     "the sign-in session could not be read: the secrets worker did not answer",
@@ -2758,6 +2770,26 @@ impl Manager {
                 name.to_owned()
             }
         };
+        // Only one configuration writer runs at a time. Wait for sessions
+        // on changed names before taking the map lock, so a queued edit of
+        // one server cannot stall a callback on an unrelated server.
+        let changed = {
+            let servers = self.servers.lock().await;
+            let mut names = BTreeSet::new();
+            for (name, server) in servers.iter() {
+                if server.storage_key != key(name) || raw.0.get(name) != Some(&server.spec().raw) {
+                    names.insert(name.clone());
+                }
+            }
+            names.extend(
+                raw.0
+                    .keys()
+                    .filter(|name| !servers.contains_key(*name))
+                    .cloned(),
+            );
+            names
+        };
+        let _sessions = join_all(changed.iter().map(|name| self.control.session(name))).await;
         let mut servers = self.servers.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return;
@@ -3087,12 +3119,16 @@ impl Manager {
         wait_until: Option<Instant>,
         refuse_code: bool,
     ) -> Result<(String, State), LoginFailure> {
-        let _lock = self.control.lock().await;
         let state = auth::state_of(callback_url).ok_or_else(|| {
             LoginFailure::new(
                 "this address holds no sign-in state; paste the whole address the browser ended on",
             )
         })?;
+        let name = self
+            .logins
+            .server_for(&state)
+            .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
+        let _guard = self.control.selected(&name).await;
         let now = std::time::Instant::now();
         // A managed sign-in is completed by the HTTP route only. A pasted
         // address or a direct call must leave its pending state untouched.
@@ -3148,6 +3184,7 @@ impl Manager {
             s.restart(None).await;
             s
         };
+        drop(_guard);
         let mut status = s.status.subscribe();
         let mut limit = self.opts.timings.http_handshake + self.opts.timings.list;
         if let Some(deadline) = wait_until {
@@ -3209,6 +3246,7 @@ impl Manager {
 
     pub async fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.control.stop();
         self.load.abort();
         let mut servers = self.servers.lock().await;
         join_all(std::mem::take(&mut *servers).values().map(|s| s.stop())).await;

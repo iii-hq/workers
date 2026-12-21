@@ -60,6 +60,9 @@ fn add_tokens(secrets: &ServerSecrets, value: &Value) {
     }
 }
 
+pub(crate) const SCOPE_REFUSED: &str = "the session exceeds the configured OAuth scopes";
+pub(crate) const SESSION_CHANGED: &str = "the sign-in changed";
+
 /// Never carries the stored text, a token or a `SecretError`'s own text.
 fn store_error(text: &str) -> AuthError {
     AuthError::CredentialStoreError(text.into())
@@ -196,7 +199,7 @@ impl VaultCredentialStore {
         if let Some(pin) = &self.generation
             && pin.id != text.and_then(generation)
         {
-            return Err(store_error("the sign-in changed"));
+            return Err(store_error(SESSION_CHANGED));
         }
         Ok(())
     }
@@ -238,9 +241,7 @@ impl VaultCredentialStore {
             .as_ref()
             .is_some_and(|c| !c.permits(credentials))
         {
-            return Err(store_error(
-                "the session exceeds the configured OAuth scopes",
-            ));
+            return Err(store_error(SCOPE_REFUSED));
         }
         Ok(())
     }

@@ -32,7 +32,7 @@ impl Manager {
         actor: Option<&str>,
         server: &str,
     ) -> Result<Binding, Code> {
-        let _lock = self.control.lock().await;
+        let _lock = self.control.session(server).await;
         let fingerprint = self.reviewed_entry(actor, server, false).await?;
         let generation = self.bound_generation(server, &fingerprint).await?;
         Ok(Binding {
@@ -45,11 +45,11 @@ impl Manager {
     }
 
     pub async fn managed_invoke(&self, actor: Option<&str>, req: Invoke) -> Result<Invoked, Code> {
-        let _lock = self.control.lock().await;
+        let guard = self.control.session(&req.server).await;
         let fingerprint = self.reviewed_entry(actor, &req.server, true).await?;
         if req.expect.fingerprint != fingerprint {
             return Err(Code::BindingMismatch);
         }
-        self.bound_read(req).await
+        self.bound_read(req, guard).await
     }
 }

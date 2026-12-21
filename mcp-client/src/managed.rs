@@ -1,10 +1,13 @@
 //! A single writer reconciles the console entry and a separately persisted
 //! registry. The console's configuration is never written by a manager.
 mod api;
+mod control;
 mod dispatch;
 mod policy;
 pub(crate) mod scopes;
 pub use api::*;
+pub(crate) use control::Control;
+pub use control::SessionGuard;
 pub use policy::Policy;
 use policy::Record;
 
@@ -13,7 +16,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use tokio::sync::{Mutex, MutexGuard};
 
 use crate::{
     config::RawConfig,
@@ -115,6 +117,11 @@ impl Snapshot {
         let mut raw = self.manual.clone();
         let mut managed = BTreeSet::new();
         for (name, record) in &self.registry.servers {
+            // Retired owners have no claim on the console namespace. Keep
+            // the record dormant, with its credentials in the separate slot.
+            if manager.control.policy.target(&record.owner, name).is_err() {
+                continue;
+            }
             // A collision disables the name until the operator resolves it.
             // Neither source may silently inherit the other's approval.
             if raw.0.remove(name).is_some() {
@@ -126,29 +133,6 @@ impl Snapshot {
             }
         }
         manager.apply_entries(raw, &managed).await;
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Control {
-    pub policy: Policy,
-    serial: Mutex<()>,
-    pub callback: std::sync::OnceLock<String>,
-}
-
-impl Control {
-    pub(crate) fn new(policy: Policy) -> Self {
-        Self {
-            policy,
-            ..Self::default()
-        }
-    }
-    pub(crate) async fn lock(&self) -> Option<MutexGuard<'_, ()>> {
-        if self.policy.enabled() {
-            Some(self.serial.lock().await)
-        } else {
-            None
-        }
     }
 }
 
@@ -169,24 +153,8 @@ impl Manager {
             .expect("callback already registered");
     }
 
-    /// A vault starting after configuration won't produce a configuration
-    /// event. Retry a failed read without holding the arbitration lock.
-    pub async fn reload_after_change(self: &Arc<Self>) -> Result<(), String> {
-        let mut result = self.reload().await;
-        if self.control.policy.enabled() {
-            for seconds in [1, 2, 4] {
-                if result.is_ok() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
-                result = self.reload().await;
-            }
-        }
-        result
-    }
-
     pub async fn reload(self: &Arc<Self>) -> Result<(), String> {
-        let _lock = self.control.serial.lock().await;
+        let _lock = self.control.writer.lock().await;
         if !self.control.policy.enabled() {
             self.apply_config(self.host().manual_config().await?).await;
         } else {
@@ -206,7 +174,6 @@ impl Manager {
     }
 
     pub async fn managed_list(&self, caller: Option<&str>) -> Result<List, Code> {
-        let _lock = self.control.lock().await;
         let snap = self.snapshot(caller).await?;
         let mut servers = vec![];
         for (name, r) in &snap.registry.servers {
@@ -231,13 +198,14 @@ impl Manager {
         caller: Option<&str>,
         req: Put,
     ) -> Result<Saved, Code> {
-        let _lock = self.control.lock().await;
+        let _lock = self.control.writer.lock().await;
         let owner = caller.ok_or(Code::NotOwner)?;
         let record =
             self.control
                 .policy
                 .validate(owner, &req.server, &req.entry, &req.fingerprint)?;
         let mut snap = self.snapshot(caller).await?;
+        let selected = self.control.session(&req.server).await;
         let existing = snap.registry.servers.get(&req.server);
         let created = existing.is_none();
         snap.no_manual(&req.server)?;
@@ -263,6 +231,7 @@ impl Manager {
             snap.save(&*self.host()).await?;
             snap = self.snapshot(caller).await?;
         }
+        drop(selected);
         snap.reconcile(self).await;
         if !snap.owned(owner, &req.server, &req.fingerprint)?
             || !self.loaded_managed(&req.server, &req.fingerprint).await
@@ -281,7 +250,7 @@ impl Manager {
         caller: Option<&str>,
         req: Remove,
     ) -> Result<Removed, Code> {
-        let _lock = self.control.lock().await;
+        let _lock = self.control.writer.lock().await;
         let owner = caller.ok_or(Code::NotOwner)?;
         let mut snap = self.snapshot(caller).await?;
         let removed = snap.owned(owner, &req.server, &req.fingerprint)?;
@@ -290,6 +259,7 @@ impl Manager {
         }
         if removed {
             snap.reconcile(self).await;
+            let _selected = self.control.session(&req.server).await;
             self.retire_managed(&req.server, &snap.registry.servers[&req.server].url)
                 .await
                 .map_err(|_| Code::Unavailable)?;
@@ -300,20 +270,25 @@ impl Manager {
         Ok(Removed { removed })
     }
 
-    /// Hold reconciliation until the operation ends, even on a manual-only
+    /// Hold this name until the operation ends, even on a manual-only
     /// installation. Check the source too in case an update is still queued.
     pub(crate) async fn manual_access(
         &self,
         name: &str,
         fp: &str,
-    ) -> Result<MutexGuard<'_, ()>, iii_sdk::errors::Error> {
+    ) -> Result<SessionGuard, iii_sdk::errors::Error> {
         let refused = || {
             iii_sdk::errors::Error::Handler("the manual MCP entry is unavailable or changed".into())
         };
-        let guard = self.control.serial.lock().await;
+        let guard = self.control.session(name).await;
         let config = if self.control.policy.enabled() {
             let snap = Snapshot::read(&*self.host()).await.map_err(|_| refused())?;
-            if snap.registry.servers.contains_key(name) {
+            if snap
+                .registry
+                .servers
+                .get(name)
+                .is_some_and(|r| self.control.policy.target(&r.owner, name).is_ok())
+            {
                 return Err(refused());
             }
             snap.manual
@@ -327,16 +302,16 @@ impl Manager {
         Ok(guard)
     }
 
-    // Keep the arbitration lock through the actual operation. In particular
+    // Hold the selected name through the operation. In particular
     // an old request must never fall through to a later console entry.
     pub(crate) async fn access(
         &self,
         name: &str,
         action: Action<'_>,
-    ) -> Result<Option<MutexGuard<'_, ()>>, iii_sdk::errors::Error> {
+    ) -> Result<Option<SessionGuard>, iii_sdk::errors::Error> {
         use iii_sdk::errors::Error;
         let refused = || Error::Handler("managed MCP entry unavailable to this caller".into());
-        let lock = self.control.lock().await;
+        let lock = self.control.selected(name).await;
         if lock.is_none() {
             return Ok(lock);
         }
@@ -347,7 +322,12 @@ impl Manager {
             return Ok(lock);
         }
         let snap = Snapshot::read(&*self.host()).await.map_err(|_| refused())?;
-        if let Some(r) = snap.registry.servers.get(name) {
+        if let Some(r) = snap
+            .registry
+            .servers
+            .get(name)
+            .filter(|r| self.control.policy.target(&r.owner, name).is_ok())
+        {
             if Some(&r.owner) != actor.as_ref()
                 || snap.manual.0.contains_key(name)
                 || matches!(action,Action::Approve(fp) if fp!=Some(r.fingerprint.as_str()))

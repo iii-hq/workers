@@ -28,7 +28,11 @@ impl Manager {
             .and_then(|p| p.generation.clone()))
     }
 
-    pub(crate) async fn bound_read(&self, req: Invoke) -> Result<Invoked, Code> {
+    pub(crate) async fn bound_read(
+        &self,
+        req: Invoke,
+        guard: crate::managed::SessionGuard,
+    ) -> Result<Invoked, Code> {
         let server = self
             .managed_server(&req.server, &req.expect.fingerprint)
             .await?;
@@ -36,6 +40,9 @@ impl Manager {
         if peer.generation.as_deref() != Some(req.expect.generation.as_str()) {
             return Err(Code::BindingMismatch);
         }
+        // Dispatch rechecks this exact peer. A slow tool must not keep
+        // unrelated accounts from reloading or finishing sign-in.
+        drop(guard);
         server.read_on(peer, req).await
     }
 }

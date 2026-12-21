@@ -285,17 +285,76 @@ async fn the_vault_can_start_after_the_configuration_observer() {
     m.shutdown().await;
     let fresh = manager(&host);
     host.set_unreachable(true);
-    let reboot = fresh.reload_after_change();
-    let restore = async {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        host.set_unreachable(false);
-    };
-    let (result, ()) = tokio::join!(reboot, restore);
-    result.unwrap();
-    assert!(
-        fresh
-            .wait_for(BOOK, mcp_client::server::State::Unapproved, support::WAIT)
-            .await
-    );
+    assert!(fresh.reload_after_change().await.is_err());
+    // Let the first three retries fail. Recovery must not need another edit.
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert!(fresh.list().await.servers.is_empty());
+    host.set_unreachable(false);
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(server(&fresh, BOOK).await["state"], "unapproved");
     fresh.shutdown().await;
+}
+
+#[tokio::test]
+async fn retired_owner_does_not_reserve_a_console_name() {
+    use mcp_client::functions::SessionRequest;
+    let host = FakeHost::new();
+    let original = manager(&host);
+    original.managed_put(OWNER, put(BOOK)).await.unwrap();
+    original.shutdown().await;
+    let saved = host.vault(REGISTRY);
+    let manual = put(BOOK);
+    host.set_manual(json!({"mcpServers":{(BOOK):manual.entry}}));
+    let policy = Policy::parse(&json!({"other":{"books-":URL}}).to_string()).unwrap();
+    let m = Manager::new_with_policy(
+        policy,
+        host.clone(),
+        ManagerOptions {
+            public_url: None,
+            stdio_enabled: false,
+            timings: fast_timings(),
+            worker_cwd: std::env::current_dir().unwrap(),
+        },
+    );
+    m.reload().await.unwrap();
+    assert_eq!(server(&m, BOOK).await["manual"], true);
+    assert_eq!(server(&m, BOOK).await["approved"], false);
+    m.approve(BOOK, Some(&manual.fingerprint)).await.unwrap();
+    let selected: SessionRequest = serde_json::from_value(
+        json!({"manual_server":BOOK,"manual_fingerprint":manual.fingerprint}),
+    )
+    .unwrap();
+    assert!(selected.select(&m).await.is_ok());
+    assert_eq!(host.vault(REGISTRY), saved);
+    m.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_session_does_not_serialize_other_accounts() {
+    use mcp_client::functions::SessionRequest;
+    let host = FakeHost::new();
+    let m = manager(&host);
+    let select =
+        |name: &str| serde_json::from_value::<SessionRequest>(json!({"server":name})).unwrap();
+    let first = select("one");
+    let (_, held) = first.select(&m).await.unwrap();
+    assert!(held.is_some());
+    // Poll a writer until it waits for the first name. A global read
+    // lease would now put all later readers behind that writer.
+    host.set_manual(json!({"mcpServers":{"one":{"disabled":true,"url":URL}}}));
+    let edit = m.reload();
+    tokio::pin!(edit);
+    assert!(futures::poll!(&mut edit).is_pending());
+    let second = select("two");
+    assert!(
+        tokio::time::timeout(support::WAIT, second.select(&m))
+            .await
+            .unwrap()
+            .is_ok()
+    );
+    assert!(futures::FutureExt::now_or_never(first.select(&m)).is_none());
+    drop(held);
+    edit.await.unwrap();
+    assert_eq!(server(&m, "one").await["state"], "disabled");
+    m.shutdown().await;
 }

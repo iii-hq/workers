@@ -170,10 +170,10 @@ pub struct SessionRequest {
 }
 
 impl SessionRequest {
-    pub async fn select<'a>(
+    pub async fn select(
         &self,
-        m: &'a Manager,
-    ) -> Result<(&str, Option<tokio::sync::MutexGuard<'a, ()>>), Error> {
+        m: &Manager,
+    ) -> Result<(&str, Option<managed::SessionGuard>), Error> {
         match (
             self.server.as_deref(),
             self.manual_server.as_deref(),
