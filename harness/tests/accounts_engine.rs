@@ -2092,10 +2092,11 @@ async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
             .tmux
             .looked_at(1 + quick().removal_retries.len())
             .await;
-        let mut world = stack.tmux.world();
-        world.failing.clear();
-        world.account("personal")["usage"]["error"] = Value::Null;
-        drop(world);
+        {
+            let mut world = stack.tmux.world();
+            world.failing.clear();
+            world.account("personal")["usage"]["error"] = Value::Null;
+        }
         stack.outlast_a_removal().await;
         assert!(stack.tmux.has(&account));
         assert_eq!(stack.tmux.removals_of(&account), removals);
@@ -2275,12 +2276,14 @@ async fn a_finished_sign_in_is_read_again_until_tmux_answers() {
     assert_eq!(done["result"]["default"], false);
     // Nor whether it is the default: as tmux said last.
     failing(0);
-    let again = json!({ "harness": "claude-code", "account": "default" });
+    let again = json!({ "harness": "claude-code", "account": "default", "make_default": true });
     let login = stack.ok(facade::SIGN_IN_START_ID, again).await;
     failing(1_000);
     let done = stack.input(&login, "demo-ok#x").await.unwrap();
     assert_eq!(done["result"]["account"], "default");
     assert_eq!(done["result"]["default"], true);
+    // It was, so there is nothing to ask tmux for.
+    assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
     failing(0);
     stack.finish();
 }
@@ -2616,19 +2619,19 @@ async fn a_harness_that_leaves_asks_tmux_no_more() {
     let remove = "tmux::accounts::remove";
     let held = || facade::conversations::giving(&stack.harness.iii).removal("client");
     stack.tmux.hold(remove);
-    let payload = json!({ "harness": "claude-code", "account": "client", "delete_files": true });
-    let asked = async {
-        let asked = |tmux: &Tmux| !tmux.calls(remove).is_empty();
-        stack.tmux.wait("asked", asked).await;
-        assert!(held().is_some());
-        stack.harness.iii.shutdown_async().await;
-        stack.tmux.wait("let go", |_| held().is_none()).await;
+    let request = CallRequest {
+        function_id: facade::REMOVE_ID.into(),
+        payload: json!({ "harness": "claude-code", "account": "client", "delete_files": true }),
+        // Whatever comes of it: the harness will be gone.
+        action: Some(CallAction::Void),
+        timeout_ms: None,
     };
-    // Whatever its caller gets: the harness is gone.
-    tokio::select! {
-        _ = async { stack.call(facade::REMOVE_ID, payload).await.ok(); std::future::pending::<()>().await } => {}
-        () = asked => {}
-    }
+    stack.client.call(request).await.unwrap();
+    let asked = |tmux: &Tmux| !tmux.calls(remove).is_empty();
+    stack.tmux.wait("asked", asked).await;
+    assert!(held().is_some());
+    stack.harness.iii.shutdown_async().await;
+    stack.tmux.wait("let go", |_| held().is_none()).await;
     stack.tmux.release(remove);
 }
 

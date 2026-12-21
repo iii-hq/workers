@@ -1027,22 +1027,22 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
     if id != account {
         ended_without_account(deps, &account);
     }
-    // What tmux says, or said last.
+    // What tmux says, or said last: the default account's sign-in leaves it,
+    // or the one it landed on, the default.
     let mut default = match &snapshot {
         Some(snapshot) => snapshot.global == id,
-        None => was_default && id == account,
+        None => was_default,
     };
     let mut why = None;
-    if make_default && !(default && snapshot.is_some()) {
-        // The default account's sign-in leaves it, or the one it landed on,
-        // the default: another one now is a newer choice.
-        if was_default && snapshot.is_some() {
+    if make_default && !default {
+        // Another one now is a newer choice.
+        if was_default {
             why = Some("another one was made the default meanwhile.".to_string());
         } else {
             match switch_by(deps, &id, deadline).await {
                 Switched::Made => default = true,
                 Switched::Open => {}
-                Switched::Refused(words) => (default, why) = (false, Some(words)),
+                Switched::Refused(words) => why = Some(words),
             }
         }
     }
