@@ -1540,7 +1540,7 @@ async fn what_the_adapter_does_is_never_cut_short() {
 }
 
 #[tokio::test]
-async fn the_adapter_hears_of_a_sign_in_before_it_says_whose_it_is() {
+async fn the_adapter_hears_only_of_a_sign_in_that_is_done() {
     let root = tempfile::tempdir().unwrap();
     let odd = Odd {
         notes: true,
@@ -1549,7 +1549,7 @@ async fn the_adapter_hears_of_a_sign_in_before_it_says_whose_it_is() {
     let accounts = Accounts::with_clocks(odd, clocks());
     let noted = || std::fs::read_to_string(root.path().join("own/noted")).unwrap_or_default();
     std::fs::create_dir(root.path().join("own")).unwrap();
-    // It has nobody until the adapter writes down that somebody signed in.
+    // It runs as nobody until the adapter writes down that somebody signed in.
     let status = |sign_in: &SignIn| {
         accounts.status(SignInStatusRequest {
             harness: "acme".into(),
@@ -1562,6 +1562,13 @@ async fn the_adapter_hears_of_a_sign_in_before_it_says_whose_it_is() {
     let input = accounts.input(value(&sign_in, "used-code")).await;
     assert_eq!(refused(input).code, "rejected");
     assert_eq!(noted(), "", "one that failed is none");
+    // Nor is one of which only the CLI says that it is done.
+    let sign_in = ok(accounts.start(on(DEFAULT, Shape::PasteCode)).await);
+    let input = accounts.input(value(&sign_in, "demo-code"));
+    accounts.harness().loses.store(true, Ordering::SeqCst);
+    assert_eq!(refused(input.await).code, "failed");
+    assert_eq!(noted(), "");
+    accounts.harness().loses.store(false, Ordering::SeqCst);
     let sign_in = ok(accounts.start(on(DEFAULT, Shape::DeviceCode)).await);
     std::fs::write(root.path().join("own/approved"), "").unwrap();
     let done = ok(status(&sign_in).await);
@@ -1644,11 +1651,13 @@ async fn a_cli_without_a_terminal_is_spoken_to_in_lines() {
          cat >/dev/null; echo bye",
     );
     let mut cli = command.env("GREETS", "ana").pipe().unwrap();
-    assert!(cli.say("hello").await);
-    assert_eq!(cli.hear().await.as_deref(), Some("hello ana"));
+    let two = cli.say("hello\nhello").await.unwrap_err();
+    assert_eq!(two.code, "failed");
+    cli.say("hello").await.unwrap();
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some("hello ana"));
     // As a sign-in's: what opens a page opens none, and the worker's own
     // environment stays here.
-    let browser = cli.hear().await.unwrap();
+    let browser = cli.hear().await.unwrap().unwrap();
     assert!(browser.ends_with("/open "), "{browser}");
     // It goes once its input ends.
     let began = Instant::now();
@@ -1662,7 +1671,7 @@ async fn a_cli_without_a_terminal_goes_with_its_whole_group() {
     let stubborn = || {
         let mut cli = script("trap '' TERM HUP INT; sleep 600 & echo $$ $!; wait; wait").pipe();
         async move {
-            let pids = cli.as_mut().unwrap().hear().await.unwrap();
+            let pids = cli.as_mut().unwrap().hear().await.unwrap().unwrap();
             let pids: Vec<i32> = pids.split(' ').map(|pid| pid.parse().unwrap()).collect();
             assert!(pids.iter().all(|pid| alive(*pid)));
             (cli.unwrap(), pids)
@@ -1674,6 +1683,44 @@ async fn a_cli_without_a_terminal_goes_with_its_whole_group() {
     let (cli, pids) = stubborn().await;
     drop(cli);
     all_gone(&pids).await;
+}
+
+#[tokio::test]
+async fn a_line_without_an_end_ends_who_says_it() {
+    let long = |bytes: usize| format!("head -c {bytes} /dev/zero | tr '\\0' x");
+    // What a CLI may well say comes whole, and its last line needs no end.
+    let ends = script(&format!(
+        "{}; printf '\\r\\n\\n'; printf bye",
+        long(1_000_000)
+    ));
+    let mut cli = ends.pipe().unwrap();
+    assert_eq!(cli.hear().await.unwrap().unwrap().len(), 1_000_000);
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some(""));
+    assert_eq!(cli.hear().await.unwrap().as_deref(), Some("bye"));
+    assert_eq!(cli.hear().await.unwrap(), None);
+    assert_eq!(cli.say("more").await.unwrap_err().code, "failed");
+
+    let endless = script(&format!(
+        "echo $$; {}; echo; exec sleep 600",
+        long(5_000_000)
+    ));
+    let mut cli = endless.pipe().unwrap();
+    let pid = cli.hear().await.unwrap().unwrap().parse().unwrap();
+    assert_eq!(cli.hear().await.unwrap_err().code, "failed");
+    assert_eq!(cli.hear().await.unwrap(), None);
+    all_gone(&[pid]).await;
+}
+
+#[tokio::test]
+async fn who_takes_no_line_is_not_waited_for_without_end() {
+    let mut cli = script("echo $$; exec sleep 600").pipe().unwrap();
+    let pid = cli.hear().await.unwrap().unwrap().parse().unwrap();
+    tokio::time::pause();
+    // More than a pipe holds.
+    let refusal = cli.say(&"x".repeat(1_000_000)).await.unwrap_err();
+    assert_eq!(refusal.code, "failed");
+    tokio::time::resume();
+    all_gone(&[pid]).await;
 }
 
 #[tokio::test]
@@ -2260,6 +2307,8 @@ struct Odd {
     read: AtomicUsize,
     /// It writes down each sign-in it hears of, and knows nobody without.
     notes: bool,
+    /// Its CLI keeps no sign-in, whatever it says.
+    loses: AtomicBool,
     /// Its first command says that it is asked for, then waits to go on.
     held_up: Mutex<Option<HeldUp>>,
     usage_every: Option<Duration>,
@@ -2287,6 +2336,7 @@ impl From<Acme> for Odd {
             page: None,
             read: AtomicUsize::new(0),
             notes: false,
+            loses: AtomicBool::new(false),
             held_up: Mutex::default(),
             usage_every: None,
             stuck: AtomicBool::new(false),
@@ -2346,6 +2396,16 @@ impl Harness for Odd {
             return Identity::signed_out();
         }
         self.acme.identity(&place).await
+    }
+
+    async fn cli_identity(&self, place: &Place) -> Identity {
+        if self.loses.load(Ordering::SeqCst) {
+            return Identity::signed_out();
+        }
+        if self.notes {
+            return self.acme.identity(place).await;
+        }
+        self.identity(place).await
     }
 
     async fn usage(&self, place: &Place) -> Option<AccountUsage> {

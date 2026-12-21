@@ -159,9 +159,12 @@ came after the person's last value.
 
 ### What else an adapter can use
 
-- `Harness::signed_in` tells it that a sign-in was done, before `identity` says
-  whose it is. Codex writes down there who signed in last. It does nothing
-  unless the adapter has it.
+- `Harness::cli_identity` is what a sign-in is measured by: what the CLI itself
+  keeps. It is `identity` unless the adapter has it, for an account that can
+  also run as somebody who didn't sign in to the CLI (Codex's `default`).
+- `Harness::signed_in` tells it that a sign-in is done, before anybody else
+  hears of it; never one that failed or was cancelled. Codex writes down there
+  who signed in last. It does nothing unless the adapter has it.
 - `Harness::credential` gives another worker the account's token
   (`Spec::credential`). It is told whether it may renew one: not while a sign-in
   may write the same files, on any engine. Then it answers the token that is
@@ -171,7 +174,8 @@ came after the person's last value.
   on to its end like a sign-out: whoever asked is told `busy` after 20 s.
 - `Command::pipe` runs a CLI without a terminal, spoken to in lines, for one
   with a protocol for programs (`codex app-server`). It has a sign-in's
-  environment and a process group that goes with it. It isn't written down: when
+  environment and a process group that goes with it. One that says a line of
+  more than 4 MB, or takes none for 10 s, is ended. It isn't written down: when
   the worker is killed, its input ends, and that must be what makes it go.
 
 ## What it guarantees

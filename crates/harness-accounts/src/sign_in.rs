@@ -494,13 +494,13 @@ impl<H: Harness> Inner<H> {
             let id = id.clone();
             self.registry(move |registry| registry.token(&id)).await?
         };
-        let before = self.identity(&place).await;
+        let before = self.cli_identity(&place).await;
         if has_one(&before) && !place.builtin {
             // Whose it is: another's when its folder is empty, and when it was
             // made for a sign-in and is the same person as the built-in one.
             let anothers = untouched(&place)
                 || (tried || made.is_some()) && {
-                    let first = self.identity(&self.place_of(DEFAULT)).await;
+                    let first = self.cli_identity(&self.place_of(DEFAULT)).await;
                     if first.held == Held::Unknown {
                         let name = self.spec.name;
                         return Err(Refusal::busy(format!(
@@ -548,7 +548,7 @@ impl<H: Harness> Inner<H> {
         let _one = self.alone(&entry.id).await?;
         self.tell(ChangeKind::Accounts, Some(&entry.id));
         let place = self.place_of(&entry.id);
-        let before = self.identity(&place).await;
+        let before = self.cli_identity(&place).await;
         // No CLI got anywhere in it: only what the adapter prepared can be
         // there, and a sign-in it seems to have is another's.
         let delete = match before.held {
@@ -580,7 +580,12 @@ impl<H: Harness> Inner<H> {
         before: Identity,
         mut hold: Hold,
     ) -> Result<Arc<Live>, Refusal> {
-        let command = self.command(&place, shape, before.email.clone()).await?;
+        // Whom the person sees on the account, who may not be the CLI's.
+        let email = match place.builtin {
+            true => self.identity(&place).await.email,
+            false => before.email.clone(),
+        };
+        let command = self.command(&place, shape, email.clone()).await?;
         self.going()?;
         let (name, expires) = (self.spec.name, self.spec.expires);
         let opened = tokio::task::spawn_blocking(move || {
@@ -605,7 +610,7 @@ impl<H: Harness> Inner<H> {
             interval_s: None,
             browser: None,
             browser_url: None,
-            email: before.email.clone(),
+            email,
             choices: None,
             terminal: None,
             problem: None,
@@ -693,16 +698,9 @@ impl<H: Harness> Inner<H> {
         .await
         .ok();
         let end = self.ended(shape, end, &printed, &secrets, &live);
-        let says_so = matches!(end, End::Done);
-        if says_so {
-            self.signed_in(&place).await;
-        }
-        let identity = self.identity(&place).await;
+        let identity = self.cli_identity(&place).await;
         let held = identity.held;
         let gained = gained(&before, &identity);
-        if gained && !says_so {
-            self.signed_in(&place).await;
-        }
         let (state, problem) = match end {
             // Whatever it said last: the account has a sign-in it had not.
             _ if gained => (SignInState::Done, None),
@@ -717,6 +715,7 @@ impl<H: Harness> Inner<H> {
         let mut result = None;
         let mut left = None;
         if state == SignInState::Done {
+            self.signed_in(&place).await;
             // A person who cancelled it asked for no default any more, and
             // nobody can tell that one that can't be read works.
             let make_default = make_default && !stopped && held == Held::SignIn;

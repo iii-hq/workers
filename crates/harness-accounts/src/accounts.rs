@@ -144,7 +144,7 @@ impl<H: Harness> Accounts<H> {
     pub fn with_clocks(harness: H, clocks: Clocks) -> Self {
         let spec = harness.spec();
         let root = harness.root().filter(|_| !spec.one_store);
-        let registry = Registry::new(root, spec.name, harness.builtin_folder());
+        let registry = Registry::new(root, spec.name, harness.builtin_folder(), spec.expires);
         if let Err(refusal) = registry.apart() {
             tracing::error!(family = spec.id, error = refusal.message, "no accounts");
         }
@@ -709,6 +709,16 @@ impl<H: Harness> Inner<H> {
             }
         }
         identity
+    }
+
+    /// What the CLI itself keeps there; unknown when nobody could tell in time.
+    pub async fn cli_identity(self: &Arc<Self>, place: &Place) -> Identity {
+        let place = place.clone();
+        self.ask(self.clocks.answer, |inner| async move {
+            inner.harness.cli_identity(&place).await
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// Whether the CLI is here. One nobody could look for in time counts as

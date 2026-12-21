@@ -16,12 +16,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::group::{Group, Starting};
+use crate::group::{Group, Starting, is_known};
 use crate::now_ms;
 use crate::wire::Refusal;
 
@@ -287,8 +287,8 @@ pub(crate) struct Hold {
     record: Option<PathBuf>,
     /// The process groups of its sign-ins, a line each as they are written
     /// down: a later worker ends one this worker left ([`Registry::hold`]).
-    /// One stays until it is proven gone, and so does a line that can't be
-    /// read. An earlier worker's [`Starting`] is a line too.
+    /// One stays until it is proven gone. An earlier worker's [`Starting`] is
+    /// a line too, and what a line that can't be read is taken for.
     groups: Vec<String>,
     /// The CLI this one starts, until its group is known.
     starting: Option<String>,
@@ -305,7 +305,7 @@ impl Hold {
         start: impl FnOnce() -> Result<T, Refusal>,
         group: impl FnOnce(&T) -> Option<Group>,
     ) -> Result<T, Refusal> {
-        self.starting = serde_json::to_string(&Starting::now(limit)).ok();
+        self.starting = serde_json::to_string(&Starting::at(now_ms(), limit)).ok();
         let started = self.write().and_then(|()| {
             let started = start()?;
             // Where the computer doesn't tell the group, that it starts is all
@@ -404,14 +404,22 @@ pub(crate) struct Registry {
     builtin_name: String,
     /// The CLI's own folder.
     builtin: Option<PathBuf>,
+    /// How long a sign-in runs at most.
+    limit: Duration,
 }
 
 impl Registry {
-    pub fn new(root: Option<PathBuf>, builtin_name: &str, builtin: Option<PathBuf>) -> Self {
+    pub fn new(
+        root: Option<PathBuf>,
+        builtin_name: &str,
+        builtin: Option<PathBuf>,
+        limit: Duration,
+    ) -> Self {
         Self {
             root,
             builtin_name: builtin_name.into(),
             builtin,
+            limit,
         }
     }
 
@@ -862,13 +870,31 @@ impl Registry {
         };
         let groups = String::from_utf8_lossy(&groups);
         let groups = groups.lines().filter(|line| !line.trim().is_empty());
-        Ok(Some(Hold {
+        let mut hold = Hold {
             groups: groups.map(str::to_string).collect(),
             starting: None,
             lock: Some(lock),
             record: Some(record),
-        }))
+        };
+        // Broken, or another version's: nobody can tell what runs, and it has
+        // an end all the same.
+        if !hold.groups.iter().all(|line| is_known(line)) {
+            let starting = Starting::at(written_ms(hold.record.as_deref()), self.limit);
+            let starting = serde_json::to_string(&starting).unwrap_or_default();
+            hold.groups.retain(|line| is_known(line));
+            hold.groups.push(starting);
+            // Which boot it was in is known after the next one.
+            let _ = hold.write();
+        }
+        Ok(Some(hold))
     }
+}
+
+/// When a file was written; now, when nobody can tell.
+fn written_ms(path: Option<&Path>) -> u64 {
+    let modified = path.and_then(|path| path.metadata().ok()?.modified().ok());
+    let since = modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    since.map_or_else(now_ms, |since| since.as_millis() as u64)
 }
 
 /// A field that was given, checked.
@@ -1110,11 +1136,13 @@ fn lock(path: &Path, wait: Duration) -> Result<Option<File>, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
     fn registry() -> (tempfile::TempDir, Registry) {
         let folder = tempfile::tempdir().unwrap();
-        let registry = Registry::new(Some(folder.path().join("accounts")), "Codex", None);
+        let registry = Registry::new(Some(folder.path().join("accounts")), "Codex", None, LONG);
         (folder, registry)
     }
 
@@ -1307,7 +1335,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("file");
         std::fs::write(&file, "").unwrap();
-        let registry = Registry::new(Some(file.join("accounts")), "Codex", None);
+        let registry = Registry::new(Some(file.join("accounts")), "Codex", None, LONG);
         assert_eq!(registry.read().unwrap().accounts().count(), 1);
         assert!(registry.add(None, None).is_err());
     }
@@ -1387,7 +1415,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let at = |path: &str| folder.path().join(path);
         let apart = |builtin: &str| {
-            Registry::new(Some(at("accounts")), "Codex", Some(at(builtin)))
+            Registry::new(Some(at("accounts")), "Codex", Some(at(builtin)), LONG)
                 .apart()
                 .is_ok()
         };
@@ -1422,7 +1450,7 @@ mod tests {
         }
         // Nothing is deleted there, whoever forgot to ask.
         let own = Some(at("alias/client-2"));
-        let registry = Registry::new(Some(at("accounts")), "Codex", own);
+        let registry = Registry::new(Some(at("accounts")), "Codex", own, LONG);
         assert_eq!(registry.add(Some("Client"), None).unwrap().id, "client-2");
         let went = registry.remove("client-2", true, &Hold::default());
         assert!(matches!(went.unwrap(), Went::FolderStays(_)));
@@ -1481,11 +1509,48 @@ mod tests {
         written_down(&mut hold, &group);
         hold.over();
         assert!(hold.may_run());
-        assert_eq!(std::fs::read_to_string(&record).unwrap(), "{\"later\": 4}");
+        assert_eq!(std::fs::read_to_string(&record).unwrap().lines().count(), 1);
         child.wait().unwrap();
         drop(hold);
         std::fs::remove_file(&record).unwrap();
         assert!(!registry.hold(&id).unwrap().unwrap().may_run());
+    }
+
+    #[test]
+    fn a_line_nobody_can_read_keeps_an_account_for_as_long_as_a_sign_in() {
+        let (_folder, registry) = registry();
+        registry.add(Some("Studio"), None).unwrap();
+        let record = registry.root().unwrap().join("studio.running");
+        let may_run = || registry.hold("studio").unwrap().unwrap().may_run();
+        let written = |line: &[u8], ago: Duration| {
+            std::fs::write(&record, line).unwrap();
+            let file = File::options().write(true).open(&record).unwrap();
+            file.set_modified(SystemTime::now() - ago).unwrap();
+        };
+        let broken: [&[u8]; 4] = [
+            b"{\"later\": 4}",
+            b"\xff\xfe",
+            // No group a sign-in has: nothing would ever say that it is gone.
+            br#"{"pid":1,"boot":"b","started":"4"}"#,
+            br#"{"pid":-7,"boot":"b","started":"4"}"#,
+        ];
+        for line in broken {
+            let line_is = String::from_utf8_lossy(line);
+            written(line, LONG - Duration::from_secs(60));
+            assert!(may_run() && may_run(), "{line_is}");
+            written(line, LONG);
+            assert!(!may_run() && !record.exists(), "{line_is}");
+        }
+        // Nor does it outlive the computer's restart.
+        written(b"later", Duration::ZERO);
+        assert!(may_run());
+        let mut line: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        if line["boot"].is_string() {
+            line["boot"] = "before".into();
+            std::fs::write(&record, line.to_string()).unwrap();
+            assert!(!may_run() && !record.exists());
+        }
     }
 
     #[test]
@@ -1703,7 +1768,7 @@ mod tests {
 
     #[test]
     fn a_family_of_one_account_writes_nothing() {
-        let registry = Registry::new(None, "Antigravity", None);
+        let registry = Registry::new(None, "Antigravity", None, LONG);
         let book = registry.read().unwrap();
         assert_eq!(book.get(DEFAULT).unwrap().name, "Antigravity");
         assert_eq!(code(registry.add(None, None)), "not_supported");
