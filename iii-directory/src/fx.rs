@@ -60,7 +60,10 @@ pub struct ProjectFolder;
 
 impl Resource for ProjectFolder {
     const PLACE: Place = Place::Folder {
-        path: Location::Env { key: "III_COMPOSE_DIR", default: Some(".") },
+        path: Location::Env {
+            key: "III_COMPOSE_DIR",
+            default: Some("."),
+        },
     };
 }
 
@@ -78,7 +81,10 @@ impl Host for Registry {
 pub struct ModelHub;
 
 impl Host for ModelHub {
-    const ADDRESS: Address = Address::Fixed { host: "huggingface.co", port: 443 };
+    const ADDRESS: Address = Address::Fixed {
+        host: "huggingface.co",
+        port: 443,
+    };
 }
 
 /// The functions that the worker calls with an id that is a value in code.

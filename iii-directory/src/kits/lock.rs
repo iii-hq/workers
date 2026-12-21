@@ -27,8 +27,8 @@
 //! already there (or that another kit took the path over); the kit never
 //! writes it until that choice is reverted.
 
-use iii_sdk::fx::{Delete, Fx, Write};
 use crate::fx::ProjectFolder;
+use iii_sdk::fx::{Delete, Fx, Write};
 use std::collections::BTreeMap;
 use std::path::Path;
 

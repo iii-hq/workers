@@ -15,8 +15,8 @@
 //! another project still records, and a folder the kit does not own is a
 //! plan decision rather than an overwrite.
 
-use iii_sdk::fx::{self as fxt, Fx};
 use crate::fx::{ClaudeSkillsFolder, ProjectFolder};
+use iii_sdk::fx::{self as fxt, Fx};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -476,14 +476,16 @@ fn stage(root: &Path, dest: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
 }
 
 fn rename_staged(tmp: &Path, dest: &Path) -> Result<(), String> {
-    std::fs::rename(tmp, dest).fx::<fxt::Write<ClaudeSkillsFolder>>().map_err(|e| {
-        let _ = std::fs::remove_file(tmp).fx::<fxt::Delete<ClaudeSkillsFolder>>();
-        format!(
-            "rename {} -> {}: {e}",
-            display_path(tmp),
-            display_path(dest)
-        )
-    })
+    std::fs::rename(tmp, dest)
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
+        .map_err(|e| {
+            let _ = std::fs::remove_file(tmp).fx::<fxt::Delete<ClaudeSkillsFolder>>();
+            format!(
+                "rename {} -> {}: {e}",
+                display_path(tmp),
+                display_path(dest)
+            )
+        })
 }
 
 /// Delete a Claude Code file, never through a link. Missing is fine.
@@ -1360,7 +1362,10 @@ pub fn prune_empty(dir: &Path, root: &Path) {
         if std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()) {
             break;
         }
-        if std::fs::remove_dir(d).fx::<fxt::Delete<ClaudeSkillsFolder>>().is_err() {
+        if std::fs::remove_dir(d)
+            .fx::<fxt::Delete<ClaudeSkillsFolder>>()
+            .is_err()
+        {
             break;
         }
         current = d.parent();

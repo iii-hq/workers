@@ -1,7 +1,7 @@
 //! Filesystem-backed system-prompt reader.
 
-use iii_sdk::fx::{Fx, Read};
 use crate::fx::{LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Fx, Read};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;

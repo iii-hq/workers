@@ -20,8 +20,8 @@
 //! `agents/<id>.md` entries are routed to the agent profile root. A
 //! structured registry `prompts` field is ignored.
 
-use iii_sdk::fx::{Fx, Get, Write};
 use crate::fx::{AgentsFolder, Registry, SkillsFolder};
+use iii_sdk::fx::{Fx, Get, Write};
 use std::collections::BTreeMap;
 use std::path::Path;
 

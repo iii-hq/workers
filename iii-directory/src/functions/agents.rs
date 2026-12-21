@@ -37,8 +37,8 @@
 //! root (`~/.agents/skills`) — that is an external tool's *skills*
 //! convention; agent profiles live in the dedicated `agents_folder`.
 
-use iii_sdk::fx::{Delete, Fx, Read, Write};
 use crate::fx::{AgentsFolder, GlobalAgentsFolder};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -917,7 +917,9 @@ pub fn update_agent(
         existing.abs_path.clone()
     };
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
-    write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<AgentsFolder>>().fx::<Write<GlobalAgentsFolder>>()?;
+    write_file_atomic(&dest, req.content.as_bytes())
+        .fx::<Write<AgentsFolder>>()
+        .fx::<Write<GlobalAgentsFolder>>()?;
     Ok(write_output(&agent, req.content.len()))
 }
 
@@ -1047,7 +1049,9 @@ fn edit_agent_functions(
     };
     let content = fs_source::set_frontmatter_string_list(&raw, "functions", &next)?;
     let agent = validate_agent_content(&req.id, &content, &dest)?;
-    write_file_atomic(&dest, content.as_bytes()).fx::<Write<AgentsFolder>>().fx::<Write<GlobalAgentsFolder>>()?;
+    write_file_atomic(&dest, content.as_bytes())
+        .fx::<Write<AgentsFolder>>()
+        .fx::<Write<GlobalAgentsFolder>>()?;
     Ok(AgentFunctionsOutput {
         id: agent.name.clone(),
         functions: agent.functions,

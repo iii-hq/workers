@@ -33,8 +33,8 @@
 //! `directory::skills::on-change` / `directory::system-prompts::on-change`
 //! with `{ op: "update", ... }` payloads.
 
-use iii_sdk::fx::{Delete, Fx, Write};
 use crate::fx::{LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Delete, Fx, Write};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -498,7 +498,9 @@ pub fn update_skill_in(
     };
     ensure_writable(&fs, agents_roots)?;
 
-    write_file_atomic(&fs.abs_path, req.content.as_bytes()).fx::<Write<SkillsFolder>>().fx::<Write<LocalSkillsFolder>>()?;
+    write_file_atomic(&fs.abs_path, req.content.as_bytes())
+        .fx::<Write<SkillsFolder>>()
+        .fx::<Write<LocalSkillsFolder>>()?;
 
     let (fm_text, body) = fs_source::split_frontmatter(&req.content);
     let fm: SkillFrontmatter = fm_text
@@ -777,7 +779,9 @@ pub fn update_system_prompt(
     };
     let (effective_name, description) = validate_prompt_content(fs, &req.content)?;
 
-    write_file_atomic(&fs.abs_path, req.content.as_bytes()).fx::<Write<SkillsFolder>>().fx::<Write<LocalSkillsFolder>>()?;
+    write_file_atomic(&fs.abs_path, req.content.as_bytes())
+        .fx::<Write<SkillsFolder>>()
+        .fx::<Write<LocalSkillsFolder>>()?;
 
     Ok(SystemPromptUpdateOutput {
         name: effective_name,

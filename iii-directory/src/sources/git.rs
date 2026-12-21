@@ -5,8 +5,8 @@
 //! `skills_folder`, so two parallel downloads of different skills from
 //! the same repo never collide on disk.
 
-use iii_sdk::fx::{Fx, Write};
 use crate::fx::SkillsFolder;
+use iii_sdk::fx::{Fx, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

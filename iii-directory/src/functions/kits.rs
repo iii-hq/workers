@@ -6,8 +6,8 @@
 //! `.iii/directory/kit-plans/`), and `apply` executes one. The plan JSON is
 //! the contract the Kits page and the chat cards render.
 
-use iii_sdk::fx::{Fx, Write};
 use crate::fx::ProjectFolder;
+use iii_sdk::fx::{Fx, Write};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

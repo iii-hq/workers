@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-use iii_sdk::fx::{self as fxt, Fx};
 use crate::fx::{ModelHub, SearchModel};
+use iii_sdk::fx::{self as fxt, Fx};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1025,7 +1025,9 @@ async fn download_bundle_inner(root: &Path) -> Result<(), SemanticUnavailable> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
                     .fx::<fxt::Write<SearchModel>>()
-                    .map_err(|error| unavailable(format!("create {}: {error}", parent.display())))?;
+                    .map_err(|error| {
+                        unavailable(format!("create {}: {error}", parent.display()))
+                    })?;
             }
             let url = bundle_url(repository, revision, name);
             tracing::info!(%url, bytes = expected_size, "downloading search model artifact");

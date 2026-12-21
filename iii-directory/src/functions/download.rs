@@ -8,8 +8,8 @@
 //! success so that its observers (the `mcp` worker today) can forward MCP
 //! `notifications/*_list_changed` to their clients.
 
-use iii_sdk::fx::{Fx, Write};
 use crate::fx::SkillsFolder;
+use iii_sdk::fx::{Fx, Write};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;

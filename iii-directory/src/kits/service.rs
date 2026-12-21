@@ -2,8 +2,8 @@
 //! against the [`KitRegistry`] and [`ComposeControl`] seams so every flow
 //! runs in tests without an engine or a registry.
 
-use iii_sdk::fx::{Fx, Write};
 use crate::fx::ProjectFolder;
+use iii_sdk::fx::{Fx, Write};
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;

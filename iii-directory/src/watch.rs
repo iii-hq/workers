@@ -11,8 +11,8 @@
 //! (NFS and friends) leaves an open tab stale until its next
 //! interaction; nothing is lost because every read re-scans.
 
-use iii_sdk::fx::{Fx, Write};
 use crate::fx::{AgentsFolder, LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Fx, Write};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc;

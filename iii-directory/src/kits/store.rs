@@ -2,8 +2,8 @@
 //! valid for 24 hours. Each record holds the plan, the file bodies it refers
 //! to, and the apply journal that makes a retried apply converge.
 
-use iii_sdk::fx::{Delete, Fx, Write};
 use crate::fx::ProjectFolder;
+use iii_sdk::fx::{Delete, Fx, Write};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

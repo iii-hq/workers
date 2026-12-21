@@ -3,8 +3,8 @@
 //! everywhere): a field the registry stops sending degrades a preview, never
 //! an install.
 
-use iii_sdk::fx::{Fx, Get, Post};
 use crate::fx::Registry;
+use iii_sdk::fx::{Fx, Get, Post};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
@@ -401,7 +401,11 @@ impl HttpKitRegistry {
         if let (Some(v), false) = (&self.iii_version, explicit) {
             req = req.query(&[("iii_version", v.as_str())]);
         }
-        let response = req.send().await.fx::<Get<Registry>>().map_err(|_| unreachable_registry())?;
+        let response = req
+            .send()
+            .await
+            .fx::<Get<Registry>>()
+            .map_err(|_| unreachable_registry())?;
         if response.status().as_u16() == 404 {
             return Ok(None);
         }

@@ -39,8 +39,8 @@
 
 mod catalog;
 
-use iii_sdk::fx::{Fx, Get};
 use crate::fx::Registry;
+use iii_sdk::fx::{Fx, Get};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
