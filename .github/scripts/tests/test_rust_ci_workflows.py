@@ -420,6 +420,16 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
     }
 
 
+def test_the_harness_tests_run_side_by_side_and_leave_none_out() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    assert "matrix.worker != 'harness'" in named_step(steps, "Run tests")["if"]
+    run = named_step(steps, "Run tests (harness)")["run"]
+    selections = re.findall(r"^start \w+ (.+)$", run, re.M)
+    # `cargo test` alone: the library, the binaries, tests/ and the doc tests.
+    assert selections == ["--lib --bins", "--test '*'", "--doc"]
+    assert 'exit "$failed"' in run
+
+
 def test_engine_installs_require_only_iii() -> None:
     steps = workflow("_worker-e2e.yml")["jobs"]["build"]["steps"]
     run_ci = (REPOSITORY / "harness/tests/e2e/run-ci.sh").read_text().splitlines()

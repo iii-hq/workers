@@ -389,8 +389,40 @@ jobs:
           iii --version
 
       - name: Run tests
-        if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
+        if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
         run: cargo test --locked --all-features
+
+      # `cargo test` runs one test binary at a time, and the harness's mostly
+      # wait. Its unit and integration tests take as long as each other and
+      # share nothing (an integration test starts its own engine on a free
+      # port), so they run side by side, in half the time. The three
+      # selections together are all that `cargo test` runs.
+      - name: Run tests (harness)
+        if: matrix.worker == 'harness'
+        run: |
+          set -euo pipefail
+          cargo test --locked --all-features --no-run
+          declare -A running
+          start() {
+            cargo test --locked --all-features "${@:2}" > "$RUNNER_TEMP/$1.log" 2>&1 &
+            running[$1]=$!
+          }
+          start unit --lib --bins
+          start integration --test '*'
+          start doc --doc
+          failed=0
+          for tests in unit integration doc; do
+            if wait "${running[$tests]}"; then
+              echo "::group::$tests tests"
+            else
+              failed=1
+              echo "::error::harness $tests tests failed"
+              echo "::group::$tests tests (failed)"
+            fi
+            cat "$RUNNER_TEMP/$tests.log"
+            echo "::endgroup::"
+          done
+          exit "$failed"
 
       - name: Run tests (default features)
         if: matrix.worker == 'browser'
