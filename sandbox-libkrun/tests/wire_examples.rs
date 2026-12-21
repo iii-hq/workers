@@ -37,6 +37,7 @@ const COPIED: &[&str] = &[
     "WorkerStartResponse",
     "WorkerStatusRequest",
     "WorkerStatus",
+    "WorkerEndReason",
     "State",
     "WorkerLogsRequest",
     "WorkerLogsResponse",
@@ -78,6 +79,7 @@ fn wire_examples_round_trip() {
             "WorkerStartResponse" => round_trips::<WorkerStartResponse>(name, example),
             "WorkerStatusRequest" => round_trips::<WorkerStatusRequest>(name, example),
             "WorkerStatus" => round_trips::<WorkerStatus>(name, example),
+            "WorkerEndReason" => round_trips::<WorkerEndReason>(name, example),
             "State" => round_trips::<State>(name, example),
             "WorkerLogsRequest" => round_trips::<WorkerLogsRequest>(name, example),
             "WorkerLogsResponse" => round_trips::<WorkerLogsResponse>(name, example),
@@ -107,6 +109,7 @@ fn wire_examples_round_trip() {
         "WorkerStartRequest@1.5",
         "AdapterInfo@1.6",
         "AdapterInfo@1.7",
+        "WorkerStatus@1.7",
     ] {
         assert!(seen.contains(&name), "fixture has no example for {name}");
     }
@@ -385,6 +388,7 @@ fn constants_match_the_contract() {
     let version = serde_json::to_value(ContractVersion::CURRENT).unwrap();
     assert_eq!(version, fixture["ContractVersion"]);
     assert_eq!((CONTRACT_MAJOR, CONTRACT_MINOR), (1, 8));
+    assert_eq!(fixture["WorkerEndReason"]["code"], FX_SEAL_MEMORY_LIMIT);
     assert_eq!(
         fixture["AdapterInfo"]["boundaries"],
         json!([BOUNDARY_VM, BOUNDARY_JAIL])
