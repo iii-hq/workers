@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A window opens on its project's account.** `tmux::windows::create` and
+  `tmux::sessions::create` with `claude` and no account chosen (`account` absent or `global`)
+  ask the harness (`harness::accounts::resolve`) which account the project of the window's
+  folder is pinned to, and pin the window there. A harness without that function, or none,
+  leaves it as before: the global account. One that is there and doesn't answer in 2 seconds,
+  then in 5 more, fails the create with `{code: "accounts_unavailable", message, retry: true}`,
+  and no window is made. An account the worker doesn't have is the global one. A pin that
+  changes later moves no open window.
+- `over_project: true` beside `account: global`, there and on `tmux::panes::account`: the
+  global account, whatever the project says. Without it `tmux::panes::account` with `global`
+  gives a pane back to its project's account.
+- The feed's `claude` object of a pinned pane says who pinned it: `pinned_by` (`window` or
+  `project`) and `project_id`. `follow` stays `pinned`. tmux keeps both, and the folder the
+  pane was opened for, as `@iii_account_from` and `@iii_folder`.
+- `sign_in_refused` on an account whose sign-in Anthropic refused to renew. A new sign-in
+  clears it; it is kept in memory, so a restarted worker says it again once the renewal is
+  refused again.
+- `tmux::accounts::login_code` takes the code as `secret_code`, which iii masks in its traces,
+  or as `code`, as before: one of them, else `invalid_code`.
+- `tmux::accounts::remove` with `only_if_signed_out: true` never removes an account that holds
+  a sign-in, or may: `signed_in`, `signing_in` or `unreadable`, as one JSON object.
+- An entry of `logins` that is `done` has `landed_on`, the account signed in. One that `failed`
+  because the worker couldn't tell yet who signed in on `~/.claude` has `unreadable: true`.
+
+### Changed
+
+- A pinned pane whose Claude Code ended still has its `account` in the feed; it was null.
+- The worker's sentences for people say "default account" where they said "global account", as
+  the apps do, and "built-in account" for `default`. Fields, ids and logs stay, and so does the
+  `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
+
 ## 0.4.0
 
 ### Added
