@@ -87,8 +87,6 @@ fn whoever_holds_a_family_keeps_it() {
     let (before, _) = settle(&alone, &[]);
     let both = all([("a-first", one.clone()), ("one", one.clone())]);
     assert_eq!(holders(&settle(&both, &before).0), [("team", "one")]);
-    // With nobody before, the first by name.
-    assert_eq!(holders(&settle(&both, &[]).0), [("team", "a-first")]);
     // One that has the family's name is who it is.
     let named = all([("one", one.clone()), ("provider::team", one.clone())]);
     assert_eq!(
@@ -97,6 +95,56 @@ fn whoever_holds_a_family_keeps_it() {
     );
     let left = all([("a-first", one), ("one", says(false, &["team"]))]);
     assert_eq!(holders(&settle(&left, &before).0), [("team", "a-first")]);
+}
+
+// Prevents: a person signing in to the accounts of whichever worker's name
+// comes first in the alphabet.
+#[test]
+fn a_family_two_claim_as_well_is_neither_s() {
+    let team = says(true, &["team", "team"]);
+    let as_named = [("aaa::team", team.clone()), ("bbb::team", team.clone())];
+    let strangers = [("aaa", team.clone()), ("bbb", team.clone())];
+    for both in [as_named, strangers] {
+        let [one, other] = [both[0].0, both[1].0];
+        let said = all(both);
+        let (owned, ignored) = settle(&said, &[]);
+        assert!(owned.is_empty(), "{owned:?}");
+        let why = format!("it claims team, as others do: {one}, {other}");
+        let both = [one, other].map(|prefix| (prefix.to_string(), why.clone()));
+        assert_eq!(ignored, both.into());
+        // Whoever had it keeps it, and one that is left gets it.
+        let (before, _) = settle(&all([(other, team.clone())]), &[]);
+        assert_eq!(holders(&before), [("team", other)]);
+        assert_eq!(holders(&settle(&said, &before).0), [("team", other)]);
+    }
+    // A third with neither the name nor the family is only one more of them.
+    let said = all([
+        ("aaa::team", team.clone()),
+        ("bbb::team", team.clone()),
+        ("ccc", team),
+    ]);
+    let (owned, ignored) = settle(&said, &[]);
+    assert!(owned.is_empty() && ignored.len() == 3, "{ignored:?}");
+}
+
+// Prevents: a worker that says something else each time filling the memory,
+// or the log.
+#[test]
+fn what_is_ignored_is_logged_once_and_not_for_ever() {
+    let word = |n: usize| Ignored::from([("acme".to_string(), format!("it claims f{n}"))]);
+    let mut seen = Seen::default();
+    assert_eq!(seen.unlogged(word(0)), word(0));
+    assert_eq!(seen.unlogged(word(0)), Ignored::new());
+    let logged: usize = (0..10 * IGNORED_MAX)
+        .map(|n| seen.unlogged(word(n)).len())
+        .sum();
+    assert_eq!((logged, seen.ignored.len()), (IGNORED_MAX - 1, IGNORED_MAX));
+
+    let long = "x".repeat(5_000) + "\n";
+    let (_, ignored) = settle(&all([("acme", says(true, &[&long]))]), &[]);
+    let (_, why) = ignored.first().unwrap();
+    assert!(why.len() < 2 * QUOTED && why.ends_with("…\" is no family's name"));
+    assert_eq!(quoted("a\nb"), "a\\nb");
 }
 
 // Prevents: a family gone from the list while its worker is slow to answer,

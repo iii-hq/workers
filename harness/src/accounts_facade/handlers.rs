@@ -241,6 +241,7 @@ pub(super) async fn usage_read(
     request: UsageReadRequest,
 ) -> Result<UsageReadResponse, HarnessError> {
     let harness = named(request.harness.as_ref());
+    let since = Instant::now();
     let owned = match harness {
         Some(tmux::CLAUDE_CODE) => Arc::default(),
         _ => owners::owned(deps).await,
@@ -263,7 +264,7 @@ pub(super) async fn usage_read(
         }
     };
     let wanted = owned.iter().filter(|owned| wants(harness, &owned.info.id));
-    let of_owners = wanted.map(|owned| owned_usage(deps, owned, &request));
+    let of_owners = wanted.map(|owned| owned_usage(deps, owned, &request, since));
     let (of_tmux, of_owners) = tokio::join!(of_tmux, futures_util::future::join_all(of_owners));
     let mut harnesses = Vec::new();
     let mut failed = None;
@@ -292,17 +293,20 @@ pub(super) async fn usage_read(
     }
 }
 
-/// A family's usage from the worker that holds it.
+/// A family's usage from the worker that holds it, asked for at `since` (as
+/// in [`owners::read`]).
 async fn owned_usage(
     deps: &Deps,
     owned: &owners::Owned,
     request: &UsageReadRequest,
+    since: Instant,
 ) -> Result<Vec<FamilyUsage>, HarnessError> {
     let timeout = if request.refresh == Some(true) {
         REFRESH_MS
     } else {
         OWNER_MS
     };
+    let timeout = owners::left(timeout, since);
     let answer = owners::pass(deps, owned, "usage::read", request, timeout).await;
     match answer {
         Ok(UsageReadResponse { mut harnesses }) => {

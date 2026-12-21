@@ -6,8 +6,9 @@
 //! speaks this contract, and the family is its to have. `claude-code` is
 //! tmux's, and [`KNOWN`] families are the workers' they are named after,
 //! whoever else claims them. Any other family is the worker's that has its
-//! name, else whoever holds it already, else the first by prefix. What is
-//! left out is logged once.
+//! name, else whoever holds it already. Of two that are as good, neither
+//! gets it: any order between them would be a guess about whose accounts a
+//! person signs in to. What is left out is logged once.
 //!
 //! Each is asked once per registry snapshot, and again when it says that
 //! something changed, refuses because it holds the family no more, or did not
@@ -31,6 +32,11 @@ const DESCRIBE_SUFFIX: &str = "::accounts::describe";
 const DESCRIBE_MS: u64 = 3_000;
 /// What a worker is given at least to list its accounts.
 const LEAST_MS: u64 = 1_000;
+/// How many words not taken are remembered as logged: more are the noise of
+/// a worker that changes what it says.
+const IGNORED_MAX: usize = 200;
+/// How much of what a worker said a log line quotes.
+const QUOTED: usize = 80;
 /// What an owner refuses with once another worker holds the family.
 const NOT_OWNER: &str = "not_owner";
 
@@ -117,6 +123,24 @@ struct Seen {
     ignored: Ignored,
 }
 
+impl Seen {
+    /// The ones not logged yet, which now are.
+    fn unlogged(&mut self, ignored: Ignored) -> Ignored {
+        let known = &mut self.ignored;
+        let room = |known: &Ignored| known.len() < IGNORED_MAX;
+        let new = ignored.into_iter();
+        new.filter(|word| room(known) && known.insert(word.clone()))
+            .collect()
+    }
+}
+
+/// The start of what a worker said, on one line.
+fn quoted(text: &str) -> String {
+    let start: String = text.chars().take(QUOTED).collect();
+    let cut = start.len() < text.len();
+    format!("{}{}", start.escape_debug(), if cut { "…" } else { "" })
+}
+
 #[derive(Default)]
 pub(super) struct Owners {
     /// Held while the workers are asked: once for everybody who waits.
@@ -167,27 +191,26 @@ pub(super) async fn owned(deps: &Deps) -> Arc<Vec<Owned>> {
     let owners = deps.accounts_facade.owners();
     let _one = owners.asking.lock().await;
     let snapshot = deps.functions().await;
-    let (asked, doubts) = {
+    let (fresh, asked, doubts) = {
         let mut seen = owners.seen();
+        // Kept only with the answers: whoever asks may give up before them.
         let from = seen.from.upgrade();
-        let asked: Vec<String> = if from.is_some_and(|from| Arc::ptr_eq(&from, &snapshot)) {
+        let fresh = from.is_some_and(|from| Arc::ptr_eq(&from, &snapshot));
+        let asked: Vec<String> = if fresh {
             let now = Instant::now();
             let due = |said: &Said| said.again.is_some_and(|again| again <= now);
             let said = seen.said.iter().filter(|(_, said)| due(said));
             said.map(|(prefix, _)| prefix.clone()).collect()
         } else {
-            let prefixes = prefixes(&snapshot);
-            seen.said.retain(|prefix, _| prefixes.contains(prefix));
-            seen.from = Arc::downgrade(&snapshot);
-            prefixes.into_iter().collect()
+            prefixes(&snapshot).into_iter().collect()
         };
-        if asked.is_empty() {
+        if asked.is_empty() && fresh {
             if seen.said.is_empty() {
                 seen.owned = None;
             }
             return seen.owned.get_or_insert_default().clone();
         }
-        (asked, seen.doubts)
+        (fresh, asked, seen.doubts)
     };
     let answers = asked.iter().map(|prefix| describe(deps, prefix));
     let answers = futures_util::future::join_all(answers).await;
@@ -197,6 +220,10 @@ pub(super) async fn owned(deps: &Deps) -> Arc<Vec<Owned>> {
     let mut ignored = Ignored::new();
     let mut seen = owners.seen();
     let doubted = seen.doubts != doubts;
+    if !fresh {
+        seen.said.retain(|prefix, _| asked.contains(prefix));
+        seen.from = Arc::downgrade(&snapshot);
+    }
     for (prefix, answer) in asked.into_iter().zip(answers) {
         let mut said = seen.said.remove(&prefix).unwrap_or_default();
         let was_failing = said.failing.take().is_some();
@@ -209,10 +236,12 @@ pub(super) async fn owned(deps: &Deps) -> Arc<Vec<Owned>> {
             }
             Err(Unsaid::Foreign(contract)) => {
                 said.answer = None;
-                ignored.insert((
-                    prefix.clone(),
-                    format!("it speaks contract {contract}, not {CONTRACT}"),
-                ));
+                let contract = quoted(&contract.to_string());
+                let why = format!("it speaks contract {contract}, not {CONTRACT}");
+                // A known family's worker still has it: `list` says why
+                // nothing comes of it.
+                said.failing = Some(why.clone());
+                ignored.insert((prefix.clone(), why));
             }
             Err(Unsaid::Failing(why)) => {
                 if !was_failing {
@@ -227,10 +256,8 @@ pub(super) async fn owned(deps: &Deps) -> Arc<Vec<Owned>> {
     let before = seen.owned.take().unwrap_or_default();
     let (now, unheard) = settle(&seen.said, &before);
     ignored.extend(unheard);
-    for (prefix, why) in ignored {
-        if seen.ignored.insert((prefix.clone(), why.clone())) {
-            tracing::warn!(%prefix, %why, "an accounts owner is ignored");
-        }
+    for (prefix, why) in seen.unlogged(ignored) {
+        tracing::warn!(%prefix, %why, "an accounts owner is ignored");
     }
     seen.owned.insert(Arc::new(now)).clone()
 }
@@ -275,7 +302,8 @@ fn settle(said: &BTreeMap<String, Said>, before: &[Owned]) -> (Vec<Owned>, Ignor
     let mut claims: BTreeMap<&str, Vec<Owned>> = BTreeMap::new();
     for (prefix, said) in said {
         let Some(answer) = &said.answer else {
-            // Never heard, but it can only be about its own family.
+            // Not understood, or never heard; but it can only be about its own
+            // family.
             if let (Some(failing), Some((id, name, _))) =
                 (&said.failing, KNOWN.iter().find(|known| known.2 == prefix))
             {
@@ -308,7 +336,8 @@ fn settle(said: &BTreeMap<String, Said>, before: &[Owned]) -> (Vec<Owned>, Ignor
                     format!("it claims {id}, which is {theirs}'s"),
                 ));
             } else if !named(id) {
-                ignored.insert((prefix.clone(), format!("{id:?} is no family's name")));
+                let why = format!("\"{}\" is no family's name", quoted(id));
+                ignored.insert((prefix.clone(), why));
             } else {
                 claims.entry(id).or_default().push(Owned {
                     info: info.clone(),
@@ -326,14 +355,31 @@ fn settle(said: &BTreeMap<String, Said>, before: &[Owned]) -> (Vec<Owned>, Ignor
             before.any(|before| before.info.id == id && before.prefix == of.prefix)
         };
         let rank = |of: &Owned| (!namesake(of), !holder(of));
-        // The first of the best: the claims go by prefix.
-        let best = claims.iter().min_by_key(|of| rank(of));
-        let Some(best) = best.cloned() else { continue };
-        for other in claims.iter().filter(|other| other.prefix != best.prefix) {
-            let why = format!("it claims {id}, which is {}'s", best.prefix);
-            ignored.insert((other.prefix.clone(), why));
+        let Some(first) = claims.iter().map(rank).min() else {
+            continue;
+        };
+        let best: BTreeMap<&str, &Owned> = claims
+            .iter()
+            .filter(|of| rank(of) == first)
+            .map(|of| (of.prefix.as_str(), of))
+            .collect();
+        let holders: Vec<&str> = best.keys().copied().collect();
+        for of in &claims {
+            let prefix = of.prefix.as_str();
+            let why = if let [holder] = holders[..] {
+                if holder == prefix {
+                    continue;
+                }
+                format!("it claims {id}, which is {holder}'s")
+            } else {
+                // Only one of them is right, and nothing says which.
+                format!("it claims {id}, as others do: {}", holders.join(", "))
+            };
+            ignored.insert((of.prefix.clone(), why));
         }
-        owned.push(best);
+        if let [_] = holders[..] {
+            owned.extend(best.into_values().cloned());
+        }
     }
     let place = |of: &Owned| KNOWN.iter().position(|known| known.0 == of.info.id);
     owned.sort_by_key(|of| place(of).unwrap_or(KNOWN.len()));
@@ -406,15 +452,31 @@ pub(super) async fn read(
     since: Instant,
 ) -> Result<Family, HarnessError> {
     let id = &owned.info.id;
-    let spent = since.elapsed().as_millis() as u64;
-    let left = OWNER_MS.saturating_sub(spent).max(LEAST_MS);
+    let left = left(OWNER_MS, since);
     let value = ask(deps, owned, "list", json!({ "harness": id }), left).await?;
     let function_id = owned.function("list");
+    if value["contract"] != CONTRACT {
+        // What its fields mean there is anybody's guess.
+        return Err(refused(
+            "not_supported",
+            format!(
+                "The {} worker speaks another version of the accounts than this harness: update \
+                 them.",
+                owned.worker()
+            ),
+        ));
+    }
     let list: ListResponse = parse(&function_id, value)?;
     let mut families = list.harnesses.into_iter();
     families
         .find(|family| family.id == *id)
         .ok_or_else(|| unreadable(&function_id))
+}
+
+/// What is left of `timeout_ms` for a worker asked at `since`.
+pub(super) fn left(timeout_ms: u64, since: Instant) -> u64 {
+    let spent = since.elapsed().as_millis() as u64;
+    timeout_ms.saturating_sub(spent).max(LEAST_MS)
 }
 
 /// A request passed on as it came, and its answer in the wire's types.
