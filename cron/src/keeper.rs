@@ -644,13 +644,15 @@ impl Keeper {
     /// kept already. Once.
     pub fn tell_to(&self, watch: Arc<dyn Watch>) {
         if self.watch.set(watch).is_ok() {
-            self.show(self.entries().iter().map(|e| seen(e)).collect(), false);
+            self.show(|| self.entries().iter().map(|e| seen(e)).collect(), false);
         }
     }
 
-    fn show(&self, schedules: Vec<Saved>, all: bool) {
+    /// Tells the provider, when there is one, of what `schedules` gives:
+    /// nothing is worked out for nobody.
+    fn show(&self, schedules: impl FnOnce() -> Vec<Saved>, all: bool) {
         if let Some(watch) = self.watch.get() {
-            watch.saw(schedules, all);
+            watch.saw(schedules(), all);
         }
     }
 
@@ -807,7 +809,7 @@ impl Keeper {
                 retry.wait().await;
             }
             lock(&self.standing).store = Store::Ready;
-            self.show(self.entries().iter().map(|e| seen(e)).collect(), true);
+            self.show(|| self.entries().iter().map(|e| seen(e)).collect(), true);
             self.tell(ChangeEvent {
                 change: "ready".to_string(),
                 ..ChangeEvent::default()
@@ -1628,7 +1630,7 @@ impl Keeper {
         };
         let refusal = broken.refusal();
         lock(&self.broken).insert(entry.id.clone(), broken);
-        self.show(vec![Saved::gone(&entry.id, SavedIs::CannotRun)], false);
+        self.show(|| vec![Saved::gone(&entry.id, SavedIs::CannotRun)], false);
         self.tell(ChangeEvent {
             change: "updated".to_string(),
             id: Some(entry.id.clone()),
@@ -1809,7 +1811,7 @@ impl Keeper {
             if let Some(authority) = broken.authority() {
                 self.release(&authority);
             }
-            self.show(vec![Saved::gone(&broken.id, SavedIs::Deleted)], false);
+            self.show(|| vec![Saved::gone(&broken.id, SavedIs::Deleted)], false);
             self.tell(ChangeEvent {
                 change: "deleted".to_string(),
                 id: Some(broken.id.clone()),
@@ -1925,13 +1927,14 @@ impl Keeper {
     // ── Events ────────────────────────────────────────────────────────────
 
     fn ran(&self, entry: &Entry, run: &Run) {
-        // A run moves the next one on, and the last one ends it.
-        self.show(vec![seen(entry)], false);
         let event = RunEvent {
             schedule_id: entry.id.clone(),
             run: RunNews::from(run),
         };
         self.bus.emit(ON_RUN_FN, json!(event));
+        // A run moves the next one on, and the last one ends it. Told after
+        // the event, which leaves as soon as the log is written.
+        self.show(|| vec![seen(entry)], false);
     }
 
     /// An observer of `cron::on-tick`, which is a schedule too, came or went.
@@ -1948,7 +1951,6 @@ impl Keeper {
     }
 
     fn changed(&self, change: &str, entry: &Entry) {
-        self.show(vec![seen(entry)], false);
         let definition = entry.definition();
         let (next_at, skipped_at) = entry.ahead(Utc::now());
         self.tell(ChangeEvent {
@@ -1959,6 +1961,7 @@ impl Keeper {
             next_at,
             skipped_at,
         });
+        self.show(|| vec![seen(entry)], false);
     }
 
     fn tell(&self, event: ChangeEvent) {
