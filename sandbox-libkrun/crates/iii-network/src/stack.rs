@@ -154,6 +154,12 @@ pub fn poll_iteration(
                 state
                     .conn_tracker
                     .drop_off_target_listeners(dst, target, &mut state.sockets);
+                // A guest that reuses the source port of a finished
+                // connection opens a new one: the old socket must not drop
+                // or reset this SYN.
+                state
+                    .conn_tracker
+                    .retire_finished(src, dst, &mut state.sockets);
                 if state.conn_tracker.has_socket_for(&src, &dst) {
                     // The SYN falls through to the existing socket for this
                     // tuple. smoltcp silently drops a pure SYN against any
