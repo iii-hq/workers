@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work};
 use crate::keeper;
 use crate::keeper::{
-    Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Written,
+    Ask, ChangeEvent, Keeper, Kept, ON_RUN_FN, ON_SCHEDULE_CHANGED_FN, RunEvent, Started, Written,
 };
 use crate::log::{Asker, Hour, Run, RunStatus, Totals};
 use crate::reader::{self, SESSION_STAMP};
@@ -402,9 +402,22 @@ pub struct RunResponse {
     /// As in `cron::schedules::list`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redacted: bool,
-    /// The chat whose the schedule is, for who may read what.
+    /// The chat whose the schedule was when the run was claimed, for who may
+    /// read what.
     #[serde(skip)]
     pub(crate) session: Option<String>,
+}
+
+impl From<Started> for RunResponse {
+    fn from(Started { run, definition }: Started) -> Self {
+        let authority = definition.authority.as_ref();
+        let session = authority.and_then(|by| by.session_id().map(str::to_string));
+        Self {
+            run,
+            redacted: false,
+            session,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -716,17 +729,11 @@ pub fn register(
         serve!(RUN_FN, RUN_DESCRIPTION, |manager, request: RunRequest| {
             calling_agent()?;
             refuse_unknown(&request.unknown)?;
-            let run = manager
+            let started = manager
                 .keeper
                 .run_now(&request.id, request.authority)
                 .await?;
-            let kept = manager.keeper.get(&request.id).ok();
-            let authority = kept.and_then(|kept| kept.definition.authority.clone());
-            Ok::<_, Error>(RunResponse {
-                run,
-                redacted: false,
-                session: authority.and_then(|by| by.session_id().map(str::to_string)),
-            })
+            Ok::<_, Error>(RunResponse::from(started))
         }),
         serve!(
             RUNS_LIST_FN,
@@ -832,6 +839,29 @@ mod tests {
         assert!(refuse_unknown_but_authority(id.unknown).is_ok());
         let resume: ResumeRequest = serde_json::from_value(sent).unwrap();
         assert!(refuse_unknown_but_authority(resume.unknown).is_ok());
+    }
+
+    /// Whoever has the schedule by the time the answer is read.
+    #[test]
+    fn a_run_answers_to_the_chat_it_was_claimed_for() {
+        let wanted = Wanted {
+            name: Some("Sync".to_string()),
+            expression: Some("0 0 9 * * *".to_string()),
+            target: serde_json::from_value(json!({ "function_id": "acme::sync" })).unwrap(),
+            authority: Some(Some(Authority::Harness {
+                grant: "g".to_string(),
+                session_id: Some("s-1".to_string()),
+            })),
+            ..Wanted::default()
+        };
+        let now = chrono::Utc::now();
+        let id = "s1".to_string();
+        let definition = definition::Definition::new(id, wanted, "agent".into(), now).unwrap();
+        let answer = RunResponse::from(Started {
+            run: Run::new("r1".to_string(), RunStatus::Running, None),
+            definition: Arc::new(definition),
+        });
+        assert_eq!(answer.session.as_deref(), Some("s-1"));
     }
 
     #[test]

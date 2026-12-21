@@ -492,3 +492,56 @@ async fn deleted_through_another(says: Value) {
     }
     keeper.shutdown();
 }
+
+/// The fire came while State wrote down other times: those do not name it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fire_of_the_times_it_had_does_not_run_after_a_change() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let id = create(&keeper, wanted(EVERY_SECOND)).await;
+    until("it runs", || log(&keeper, &id).totals.ok >= 1).await;
+    let on_the_way = world.on_the_way.lock().await;
+    let change = tokio::spawn({
+        let (keeper, id) = (keeper.keeper.clone(), id.clone());
+        async move {
+            let yearly = Wanted {
+                expression: Some("0 0 0 1 1 *".to_string()),
+                ..Wanted::default()
+            };
+            keeper.update(&id, None, yearly).await.is_ok()
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let ran = world.calls_of(SYNC).len();
+    drop(on_the_way);
+    assert!(change.await.unwrap());
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(world.calls_of(SYNC).len(), ran, "{:?}", log(&keeper, &id));
+    keeper.shutdown();
+}
+
+/// A run that makes up for others waits for its target; whoever says
+/// meanwhile that they are not to be made up for is heard.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_run_is_not_made_once_nobody_wants_it() {
+    let world = World::new();
+    let late = Wanted {
+        missed: Some(Missed::RunOnce),
+        ..wanted(HOURLY)
+    };
+    let id = left_behind(&world, late, TimeDelta::hours(5), None);
+    let keeper = start(&world).await;
+    let skip = Wanted {
+        missed: Some(Missed::Skip),
+        ..Wanted::default()
+    };
+    keeper.update(&id, None, skip).await.unwrap();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    until("all are written off", || {
+        log(&keeper, &id).totals.missed == 5
+    })
+    .await;
+    assert!(world.calls_of(SYNC).is_empty());
+    keeper.shutdown();
+}

@@ -241,13 +241,19 @@ struct Held<T> {
     stored: Value,
 }
 
+type Logging = tokio::sync::Mutex<()>;
+type NoChange<'a> = tokio::sync::MutexGuard<'a, ()>;
+
 struct Entry {
     id: String,
     definition: RwLock<Held<Definition>>,
     log: RwLock<Held<Log>>,
-    /// Held while a record is written: one write at a time.
+    /// Held while the schedule is written: one write at a time.
     editing: tokio::sync::Mutex<()>,
-    logging: tokio::sync::Mutex<()>,
+    /// Held while its runs are written, and while the schedule changes: what
+    /// is decided about a fire is decided by the definition it is written
+    /// under. Taken last.
+    logging: Logging,
     timer: Mutex<Option<JoinHandle<()>>>,
     /// Runs this process started and has not written the end of.
     alive: Mutex<HashSet<String>>,
@@ -276,7 +282,7 @@ impl Entry {
                 stored: stored_log,
             }),
             editing: tokio::sync::Mutex::default(),
-            logging: tokio::sync::Mutex::default(),
+            logging: Logging::default(),
             timer: Mutex::default(),
             alive: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
@@ -309,11 +315,11 @@ impl Entry {
     }
 
     fn kept(&self) -> Kept {
-        let kept = Kept {
-            definition: self.definition(),
-            log: self.log(),
-        };
-        kept.put_right(Utc::now())
+        // The runs first: with a change in between, they are of whoever had
+        // the schedule before, and are told as such.
+        let log = self.log();
+        let definition = self.definition();
+        Kept { definition, log }.put_right(Utc::now())
     }
 
     /// Takes the log State has. After a crash it may have come back to one of
@@ -381,12 +387,17 @@ impl Entry {
 }
 
 /// Whether a fire at `at` belongs to the schedule: it is enabled, its times
-/// were the ones that named it, and it has not ended.
+/// are the ones that name it, and it has not ended.
 fn expects(definition: &Definition, log: &Log, at: i64) -> bool {
+    let names = |cadence: Cadence| {
+        let next = cadence.next(instant(at - 1));
+        next.is_some_and(|next| next.timestamp_millis() == at)
+    };
     definition.enabled
         && at > definition.armed_at
         && definition.expires_at.is_none_or(|expires| at < expires)
         && definition.max_fires.is_none_or(|max| log.fired < max)
+        && definition.cadence().is_ok_and(names)
 }
 
 /// The latest time that was dealt with, or before the schedule counted.
@@ -443,7 +454,7 @@ impl Drop for Due {
 
 /// How a try to take a fire ended.
 enum Claim {
-    Taken(Box<Run>),
+    Taken(Box<Started>),
     /// Somebody dealt with that time already, or asked to skip it, or the
     /// schedule changed.
     NotOurs,
@@ -452,6 +463,14 @@ enum Claim {
     Missed {
         perhaps_written: bool,
     },
+}
+
+/// A run that was claimed, and the schedule it was claimed for: what it calls,
+/// under whose authority and for how long, whatever changes afterwards.
+#[derive(Debug, Clone)]
+pub struct Started {
+    pub run: Run,
+    pub definition: Arc<Definition>,
 }
 
 /// Why a run starts.
@@ -809,10 +828,22 @@ impl Keeper {
     async fn write_log(
         &self,
         entry: &Entry,
-        durable: bool,
+        durable: impl Fn(&Definition) -> bool,
         change: impl Fn(&Definition, &Log) -> Option<Log>,
     ) -> Result<bool, Unavailable> {
-        let _one_at_a_time = entry.logging.lock().await;
+        let no_change = entry.logging.lock().await;
+        self.write_log_under(&no_change, entry, durable, change)
+            .await
+    }
+
+    /// [`Self::write_log`] for who holds the schedule as it is.
+    async fn write_log_under(
+        &self,
+        _no_change: &NoChange<'_>,
+        entry: &Entry,
+        durable: impl Fn(&Definition) -> bool,
+        change: impl Fn(&Definition, &Log) -> Option<Log>,
+    ) -> Result<bool, Unavailable> {
         for _ in 0..SWAPS {
             if entry.is_deleted() {
                 return Ok(false);
@@ -820,6 +851,7 @@ impl Keeper {
             let (log, stored) =
                 Entry::read(&entry.log, |held| (held.value.clone(), held.stored.clone()));
             let definition = entry.definition();
+            let durable = durable(&definition);
             let log = current(&definition, &log);
             let Some(next) = change(&definition, &log) else {
                 return Ok(false);
@@ -948,9 +980,8 @@ impl Keeper {
     /// A fire came while a run was in progress.
     async fn pass_busy(&self, entry: &Entry, at: i64) {
         let (id, gap_id) = (new_id(), new_id());
-        let durable = claims_on_disk(&entry.definition());
         let written = self
-            .write_log(entry, durable, |definition, log| {
+            .write_log(entry, claims_on_disk, |definition, log| {
                 entry.expects(definition, log, at).then(|| {
                     let missed = gap(definition, log, instant(at - 1));
                     log.skipped(
@@ -986,13 +1017,14 @@ impl Keeper {
         let (at, latest) = clock_limits(now);
         if entry.definition().put_right(at, latest).is_some() {
             let _one_at_a_time = entry.editing.lock().await;
+            let _no_claim = entry.logging.lock().await;
             let stored = Entry::read(&entry.definition, |held| held.stored.clone());
             if let Some(definition) = entry.definition().put_right(at, latest) {
                 Entry::write(&entry.definition, definition, stored);
             }
         }
         let caught_up = self
-            .write_log(entry, true, |definition, log| {
+            .write_log(entry, on_disk, |definition, log| {
                 let alive = lock(&entry.alive);
                 let mut next = Cow::Borrowed(log);
                 if let Some(log) = next.put_right(at, latest) {
@@ -1022,19 +1054,19 @@ impl Keeper {
         let now = lock(&entry.due)
             .first()
             .map_or(now, |due| now.min(instant(due - 1)));
-        let Some(gap) = gap(&definition, &entry.log(), now) else {
+        let Some(passed) = gap(&definition, &entry.log(), now) else {
             return;
         };
         if definition.missed == Missed::RunOnce && !definition.is_past_its_end(now_ms()) {
             let keeper = self.clone();
             let entry = entry.clone();
-            let due = Due::new(&entry, gap.last);
+            let due = Due::new(&entry, passed.last);
             tokio::spawn(async move {
                 let patience = keeper.patience.grace.to_std().unwrap_or_default();
                 target_is_there(keeper.bus.as_ref(), &definition, patience).await;
                 let _turn = entry.turn.lock().await;
                 let give_up = Utc::now() + keeper.patience.grace;
-                let cause = Cause::Late(gap.last);
+                let cause = Cause::Late(passed.last);
                 keeper.run(&entry, cause, give_up, due).await;
             });
             return;
@@ -1042,10 +1074,11 @@ impl Keeper {
         let id = new_id();
         // Not written: it is found missing again when State is back.
         let _ = self
-            .write_log(entry, true, |definition, log| {
+            .write_log(entry, on_disk, |definition, log| {
+                let passed = gap(definition, log, now)?;
                 entry
-                    .expects(definition, log, gap.last)
-                    .then(|| log.missed(gap, &id))?
+                    .expects(definition, log, passed.last)
+                    .then(|| log.missed(passed, &id))?
             })
             .await;
     }
@@ -1063,27 +1096,49 @@ impl Keeper {
         let claim = self.claim(entry, &cause, give_up).await;
         // It is in the log by now. What passes during the run is another's.
         drop(due);
-        if let Claim::Taken(run) = claim {
-            self.carry_out(entry, cause, *run).await;
+        if let Claim::Taken(started) = claim {
+            self.carry_out(entry, cause, *started).await;
         }
     }
 
-    /// Whether the schedule is still the one State has: another worker on this
-    /// store may have changed or deleted it.
-    async fn look_again(self: &Arc<Self>, entry: &Arc<Entry>) -> Result<(), Unavailable> {
-        let is_kept =
-            |stored: &Value| Entry::read(&entry.definition, |held| held.stored == *stored);
-        let look = || self.records.get(SCHEDULES, &entry.id);
-        if is_kept(&look().await.inspect_err(|error| self.lose(error))?) {
-            return Ok(());
+    /// Holds the schedule as State has it: another worker on this store may
+    /// have changed or deleted it, or a change of this one was made though its
+    /// answer was lost.
+    async fn as_stored<'a>(
+        self: &Arc<Self>,
+        entry: &'a Arc<Entry>,
+    ) -> Result<NoChange<'a>, Unavailable> {
+        for _ in 0..SWAPS {
+            let no_change = entry.logging.lock().await;
+            if entry.is_deleted() || self.stored_otherwise(entry).await?.is_none() {
+                return Ok(no_change);
+            }
+            drop(no_change);
+            self.look_again(entry).await?;
         }
-        // Or this one was in the middle of a change.
+        let why = "the schedule keeps changing";
+        Err(Unavailable::nothing_done(why))
+    }
+
+    /// What State has for the schedule, when it is not what is held here.
+    async fn stored_otherwise(&self, entry: &Entry) -> Result<Option<Value>, Unavailable> {
+        let stored = self.records.get(SCHEDULES, &entry.id).await;
+        let stored = stored.inspect_err(|error| self.lose(error))?;
+        let same = Entry::read(&entry.definition, |held| held.stored == stored);
+        Ok((!same).then_some(stored))
+    }
+
+    /// Takes the schedule as State has it.
+    async fn look_again(self: &Arc<Self>, entry: &Arc<Entry>) -> Result<(), Unavailable> {
         let _goes = self.membership.lock().await;
         let _one_at_a_time = entry.editing.lock().await;
-        let stored = look().await.inspect_err(|error| self.lose(error))?;
-        if entry.is_deleted() || is_kept(&stored) {
+        let _no_claim = entry.logging.lock().await;
+        if entry.is_deleted() {
             return Ok(());
         }
+        let Some(stored) = self.stored_otherwise(entry).await? else {
+            return Ok(());
+        };
         if !stored.is_null() {
             if self.adopt(entry, stored).is_ok() {
                 self.changed("updated", entry);
@@ -1117,12 +1172,14 @@ impl Keeper {
         lock(&entry.alive).insert(run.id.clone());
         let mut retry = Retry::new();
         let mut perhaps_written = false;
+        // When each try was made, and for which schedule.
+        let mut tries: Vec<(Option<i64>, Arc<Definition>)> = Vec::new();
         loop {
-            let looked = self.look_again(entry).await;
-            let durable = claims_on_disk(&entry.definition());
-            let write = self.write_log(entry, durable, |definition, log| {
+            let held = self.as_stored(entry).await;
+            let started_at = Some(now_ms());
+            let decide = |definition: &Definition, log: &Log| {
                 let run = Run {
-                    started_at: Some(now_ms()),
+                    started_at,
                     session_id: chat_of(definition),
                     ..run.clone()
                 };
@@ -1134,7 +1191,9 @@ impl Keeper {
                 if !entry.expects(definition, log, at) {
                     return None;
                 }
-                if run.late && definition.is_past_its_end(now_ms()) {
+                // It waited for its target, and nobody wants it any more.
+                let over = definition.is_past_its_end(now_ms());
+                if run.late && (over || definition.missed != Missed::RunOnce) {
                     return log.missed(gap(definition, log, instant(at))?, &gap_id);
                 }
                 // The fires between the last one dealt with and this one.
@@ -1143,20 +1202,29 @@ impl Keeper {
                     return log.passed_over(missed.map(|gap| (gap, gap_id.as_str())));
                 }
                 log.claimed(&run, missed, &gap_id)
-            });
-            let written = match looked {
-                Ok(()) => write
-                    .await
-                    .inspect_err(|error| perhaps_written |= error.perhaps_done),
+            };
+            let claimed = match held {
+                Ok(no_change) => {
+                    tries.push((started_at, entry.definition()));
+                    self.write_log_under(&no_change, entry, claims_on_disk, decide)
+                        .await
+                        .inspect_err(|error| perhaps_written |= error.perhaps_done)
+                        .map(|written| {
+                            let log = entry.log();
+                            let claimed = log.active.iter().find(|active| active.id == run.id);
+                            claimed.filter(|_| written).cloned()
+                        })
+                }
                 Err(error) => Err(error),
             };
-            match written {
-                Ok(written) => {
-                    let log = entry.log();
-                    let claimed = log.active.iter().find(|active| active.id == run.id);
-                    if let Some(claimed) = claimed.filter(|_| written) {
-                        return Claim::Taken(Box::new(claimed.clone()));
-                    }
+            match claimed {
+                Ok(Some(run)) => {
+                    // The try that State has, which may not be the last one.
+                    let made = tries.iter().rev().find(|(at, _)| *at == run.started_at);
+                    let definition = made.map_or_else(|| entry.definition(), |(_, it)| it.clone());
+                    return Claim::Taken(Box::new(Started { run, definition }));
+                }
+                Ok(None) => {
                     lock(&entry.alive).remove(&run.id);
                     return Claim::NotOurs;
                 }
@@ -1170,9 +1238,12 @@ impl Keeper {
         }
     }
 
-    async fn carry_out(self: &Arc<Self>, entry: &Arc<Entry>, cause: Cause, mut run: Run) {
+    async fn carry_out(self: &Arc<Self>, entry: &Arc<Entry>, cause: Cause, started: Started) {
+        let Started {
+            mut run,
+            definition,
+        } = started;
         self.ran(entry, &run);
-        let definition = entry.definition();
         let started = tokio::time::Instant::now();
         let outcome = {
             let authority = match &cause {
@@ -1204,9 +1275,8 @@ impl Keeper {
     /// Writes down how a run went, for as long as that takes.
     async fn settle(&self, entry: &Entry, run: Run) {
         let mut retry = Retry::new();
-        let durable = one_by_one(&entry.definition());
         while self
-            .write_log(entry, durable, |definition, log| {
+            .write_log(entry, one_by_one, |definition, log| {
                 log.settled(&run, one_by_one(definition))
             })
             .await
@@ -1471,6 +1541,7 @@ impl Keeper {
         loop {
             let goes = self.membership.lock().await;
             let editing = entry.editing.lock().await;
+            let no_claim = entry.logging.lock().await;
             if entry.is_deleted() {
                 return;
             }
@@ -1489,6 +1560,7 @@ impl Keeper {
                 }
                 return;
             }
+            drop(no_claim);
             drop(editing);
             drop(goes);
             retry.wait().await;
@@ -1540,22 +1612,22 @@ impl Keeper {
             return Err(self.unavailable());
         }
         let run_id = new_id();
-        let decide =
-            |definition: &Definition, log: &Log| asked(definition, log, ask, &run_id, Utc::now());
+        let refused = Mutex::new(None);
         let written = self
-            .write_log(&entry, true, |definition, log| {
-                decide(definition, log).ok().flatten()
+            .write_log(&entry, on_disk, |definition, log| {
+                asked(definition, log, ask, &run_id, Utc::now())
+                    .map_err(|refusal| *lock(&refused) = Some(refusal))
+                    .ok()?
             })
             .await
             .map_err(|error| self.refusal(&error))?;
+        let refused = lock(&refused).take();
         if written {
             self.changed(if ask.undo { "unskipped" } else { "skipped" }, &entry);
         } else if entry.is_deleted() {
             return not_found(id);
-        } else {
-            // Refused, or as it was asked already.
-            let definition = entry.definition();
-            decide(&definition, &current(&definition, &entry.log()))?;
+        } else if let Some(refusal) = refused {
+            return Err(refusal);
         }
         Ok(Written {
             kept: entry.kept(),
@@ -1571,6 +1643,8 @@ impl Keeper {
         let entry = self.entry(id)?;
         let _goes = self.membership.lock().await;
         let _one_at_a_time = entry.editing.lock().await;
+        // No run is claimed from here on.
+        let _no_claim = entry.logging.lock().await;
         for _ in 0..SWAPS {
             if entry.is_deleted() {
                 break;
@@ -1657,12 +1731,12 @@ impl Keeper {
     }
 
     /// Runs it now, whether or not it is enabled. Answers as soon as the run
-    /// is written down.
+    /// is written down, with the schedule it was written down for.
     pub async fn run_now(
         self: &Arc<Self>,
         id: &str,
         authority: Option<Authority>,
-    ) -> Outcomes<Run> {
+    ) -> Outcomes<Started> {
         let entry = self.entry(id)?;
         if self.store() != Store::Ready {
             return Err(self.unavailable());
@@ -1681,9 +1755,9 @@ impl Keeper {
                 return;
             };
             match keeper.claim(&entry, &cause, Utc::now()).await {
-                Claim::Taken(run) => {
-                    let _ = told.send(Ok(Run::clone(&run)));
-                    keeper.carry_out(&entry, cause, *run).await;
+                Claim::Taken(started) => {
+                    let _ = told.send(Ok(Started::clone(&started)));
+                    keeper.carry_out(&entry, cause, *started).await;
                 }
                 Claim::Missed {
                     perhaps_written: true,
@@ -1788,6 +1862,11 @@ fn one_by_one(definition: &Definition) -> bool {
     definition
         .cadence()
         .is_ok_and(|cadence| cadence.per_day() <= MAX_PER_DAY_ONE_BY_ONE)
+}
+
+/// For a write that waits for the disk whatever the schedule is.
+fn on_disk(_: &Definition) -> bool {
+    true
 }
 
 /// Whether a claim waits for the disk. A schedule that fires many times a

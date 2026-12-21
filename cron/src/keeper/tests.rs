@@ -27,6 +27,8 @@ enum StateIs {
     Deaf,
 }
 
+/// Called with each event, before whoever tells of it goes on.
+type Hook = Arc<dyn Fn(&Value) + Send + Sync>;
 type Target = Arc<dyn Fn(usize) -> (Duration, Result<Value, Error>) + Send + Sync>;
 
 struct World {
@@ -45,6 +47,7 @@ struct World {
     targets: Mutex<HashMap<String, Target>>,
     calls: Mutex<Vec<Outgoing>>,
     events: Mutex<Vec<(&'static str, Value)>>,
+    on_event: Mutex<Option<Hook>>,
 }
 
 fn remote(code: &str, message: &str) -> Error {
@@ -68,6 +71,7 @@ impl World {
             targets: Mutex::default(),
             calls: Mutex::default(),
             events: Mutex::default(),
+            on_event: Mutex::default(),
         })
     }
 
@@ -109,6 +113,13 @@ impl World {
 
     fn record(&self, scope: &str, key: &str) -> Value {
         lock(&self.stored)
+            .get(&(scope.to_string(), key.to_string()))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    fn on_disk(&self, scope: &str, key: &str) -> Value {
+        lock(&self.disk)
             .get(&(scope.to_string(), key.to_string()))
             .cloned()
             .unwrap_or(Value::Null)
@@ -277,6 +288,10 @@ impl Bus for Wire {
 
     fn emit(&self, function_id: &'static str, event: Value) {
         if !self.dead.load(Ordering::SeqCst) {
+            let hook = lock(&self.world.on_event).clone();
+            if let Some(hook) = hook {
+                hook(&event);
+            }
             lock(&self.world.events).push((function_id, event));
         }
     }
@@ -796,6 +811,34 @@ async fn a_claim_whose_answer_was_lost_runs_once() {
     keeper.shutdown();
 }
 
+/// State has the claim and its answer was lost; then the schedule is given
+/// another target, before the claim is asked for again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_asked_for_again_is_of_the_schedule_it_was_made_for() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    world.serves("acme::other", Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let at = Utc::now() + TimeDelta::milliseconds(2200);
+    let once = at.format("%-S %-M %-H %-d %-m * %Y").to_string();
+    let id = create(&keeper, wanted(&once)).await;
+    world.state_is(StateIs::MuteToWrites);
+    until("the claim is written", || {
+        world.record(&runs_of(&id), &id)["active"][0]["id"].is_string()
+    })
+    .await;
+    world.state_is(StateIs::Up);
+    let other = Wanted {
+        target: calling("acme::other", Value::Null),
+        ..Wanted::default()
+    };
+    keeper.update(&id, None, other).await.unwrap();
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    assert_eq!(world.calls_of(SYNC).len(), 1);
+    assert!(world.calls_of("acme::other").is_empty());
+    keeper.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claim_nobody_waited_for_is_interrupted_when_state_is_back() {
     let world = World::new();
@@ -945,7 +988,7 @@ async fn a_lost_connection_interrupts_the_runs_in_progress() {
     world.serves(SYNC, Duration::from_secs(60), Ok(Value::Null));
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(HOURLY)).await;
-    let run = keeper.run_now(&id, None).await.unwrap();
+    let run = keeper.run_now(&id, None).await.unwrap().run;
     until("it was called", || !world.calls_of(SYNC).is_empty()).await;
     world.connected.store(false, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -1000,7 +1043,7 @@ async fn a_schedule_runs_by_hand_once_at_a_time_paused_or_not() {
     let keeper = start(&world).await;
     let id = create(&keeper, wanted(HOURLY)).await;
     keeper.pause(&id).await.unwrap();
-    let run = keeper.run_now(&id, None).await.unwrap();
+    let run = keeper.run_now(&id, None).await.unwrap().run;
     assert_eq!((run.status, run.scheduled_at), (RunStatus::Running, None));
     assert_eq!(
         code(keeper.run_now(&id, None).await),
@@ -1057,6 +1100,37 @@ async fn a_limit_of_runs_holds_after_a_crash() {
     tokio::time::sleep(Duration::from_millis(2200)).await;
     assert_eq!(world.calls_of(SYNC).len(), 2);
     assert_eq!(log(&worker, &id).fired, 2);
+    worker.shutdown();
+}
+
+/// A fire that comes while State writes a limit down is one of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_claimed_as_a_limit_is_set_counts_after_a_crash() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let worker = start(&world).await;
+    let id = create(&worker, wanted(EVERY_SECOND)).await;
+    let on_the_way = world.on_the_way.lock().await;
+    let limit = tokio::spawn({
+        let (keeper, id) = (worker.keeper.clone(), id.clone());
+        async move {
+            let limited = Wanted {
+                max_fires: Some(Some(1000)),
+                ..Wanted::default()
+            };
+            keeper.update(&id, None, limited).await.is_ok()
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let before = log(&worker, &id).fired;
+    drop(on_the_way);
+    assert!(limit.await.unwrap());
+    until("the fire that waited runs", || {
+        log(&worker, &id).fired > before
+    })
+    .await;
+    let kept = world.on_disk(&runs_of(&id), &id);
+    assert!(kept["fired"].as_u64() > Some(before), "{kept}");
     worker.shutdown();
 }
 
@@ -1629,6 +1703,47 @@ async fn a_run_belongs_to_whoever_had_the_schedule_when_it_was_claimed() {
         world.calls_of("acme::other").len(),
         usize::from(of_the_person)
     );
+    keeper.shutdown();
+}
+
+/// A change that comes between a run's claim and its call is of the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_calls_what_it_was_claimed_for() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    world.serves("acme::other", Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let id = create(&keeper, wanted(HOURLY)).await;
+    let (started, changed) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    *lock(&world.on_event) = Some(Arc::new({
+        let (started, changed) = (started.clone(), changed.clone());
+        move |event| {
+            if event["run"]["status"] == "running" && !started.swap(true, Ordering::SeqCst) {
+                tokio::task::block_in_place(|| {
+                    while !changed.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                });
+            }
+        }
+    }));
+    keeper.run_now(&id, None).await.unwrap();
+    until("it starts", || started.load(Ordering::SeqCst)).await;
+    let other = Wanted {
+        target: calling("acme::other", Value::Null),
+        ..Wanted::default()
+    };
+    keeper.update(&id, None, other).await.unwrap();
+    changed.store(true, Ordering::SeqCst);
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    assert_eq!(world.calls_of(SYNC).len(), 1);
+    assert!(world.calls_of("acme::other").is_empty());
+    keeper.run_now(&id, None).await.unwrap();
+    until("the next one ran", || log(&keeper, &id).totals.ok == 2).await;
+    assert_eq!(world.calls_of("acme::other").len(), 1);
     keeper.shutdown();
 }
 
