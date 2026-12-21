@@ -759,8 +759,11 @@ async fn late_behind_a_long_run(world: &Arc<World>) -> (Worker, String, i64) {
         let delay = Duration::from_secs(if nth == 0 { 6 } else { 0 });
         (delay, Ok(Value::Null))
     };
+    // The late run waits for its target, until the other one has its turn.
+    world.unlisted.store(true, Ordering::SeqCst);
     world.serves_with(SYNC, Arc::new(slow_once));
     keeper.run_now(&id, None).await.ok().unwrap();
+    world.unlisted.store(false, Ordering::SeqCst);
     assert!(now_ms() < at * 1000, "the fire is still to come");
     (keeper, id, at * 1000)
 }
@@ -943,10 +946,55 @@ async fn a_fire_on_its_way_is_not_missed_for_the_one_after_it() {
     let first = (now_ms() / hour + 1) * hour;
     let claimed = Due::new(&entry, first).with_its_turn();
     let turn = entry.turn.lock().await;
-    let next = Due::new(&entry, first + hour);
-    keeper.on_time(next, Utc::now()).await;
+    let (busy, next) = (keeper.clone(), Due::new(&entry, first + hour));
+    let next = tokio::spawn(async move { busy.on_time(next, Utc::now()).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(*log(&keeper, &id), Log::of(&id));
-    drop((turn, claimed));
+
+    // It was claimed, and the one that found it there is skipped then.
+    let run = Run::new(new_id(), RunStatus::Running, Some(first));
+    let claim = |_: &Definition, log: &Log| log.claimed(&run, None, "");
+    assert!(keeper.write_log(&entry, on_disk, claim).await.unwrap());
+    drop(claimed);
+    next.await.unwrap();
+    let after = log(&keeper, &id);
+    assert_eq!((after.totals.missed, after.totals.skipped), (0, 1));
+    drop(turn);
+    keeper.shutdown();
+}
+
+/// The schedule ends while its late run waits, with a skip asked for of the
+/// last time that passed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_run_given_up_tells_the_skip_behind_it() {
+    let world = World::new();
+    let ends = Utc::now() + TimeDelta::seconds(2);
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        expires_at: Some(Some(ends.timestamp_millis())),
+        ..wanted(&hourly_away_from_now())
+    };
+    let ago = TimeDelta::hours(5);
+    let made = Definition::new(new_id(), once.clone(), "Acme".to_string(), Utc::now() - ago);
+    let made = made.unwrap();
+    let passed = gap(&made, &Log::of(&made.id), Utc::now()).unwrap();
+    let skips = Log {
+        skip: Some(Skip {
+            id: new_id(),
+            at: passed.last,
+            times_revision: made.times_revision,
+            by: skip_at(0).by,
+        }),
+        ..Log::of("skips")
+    };
+    let id = left_behind(&world, once, ago, Some(skips));
+    let keeper = start(&world).await;
+    // Its target never comes: it has its turn once the schedule ended.
+    until("it is given up", || log(&keeper, &id).totals.missed > 0).await;
+    let log = log(&keeper, &id);
+    assert_eq!((log.totals.missed, log.totals.skipped), (4, 1));
+    assert_eq!(log.skip, None);
+    assert!(world.calls_of(SYNC).is_empty());
     keeper.shutdown();
 }
 

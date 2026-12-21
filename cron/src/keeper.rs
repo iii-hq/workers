@@ -86,6 +86,8 @@ const MAX_WAITING: usize = 100;
 /// Schedules this worker keeps.
 pub const MAX_SCHEDULES: usize = 500;
 const SWAPS: usize = 8;
+/// How often a fire looks whether the one before it was claimed.
+const CLAIM_POLL: Duration = Duration::from_millis(50);
 
 pub mod codes {
     /// Nothing was changed.
@@ -1059,24 +1061,31 @@ impl Keeper {
     /// A fire came while a run was in progress.
     async fn pass_busy(&self, entry: &Entry, at: i64) {
         let (id, gap_id) = (new_id(), new_id());
-        let written = self
-            .write_log(entry, claims_on_disk, |definition, log| {
-                // That one is not missed. This one is found missing when the
-                // next is claimed.
-                if entry.claims_before(definition, log, at) {
-                    return None;
-                }
-                entry.expects(definition, log, at).then(|| {
-                    let missed = gap(definition, log, instant(at - 1));
-                    log.skipped(
-                        at,
-                        &id,
-                        missed.map(|gap| (gap, gap_id.as_str())),
-                        one_by_one(definition),
-                    )
-                })?
-            })
-            .await;
+        let written = loop {
+            let too_soon = AtomicBool::new(false);
+            let written = self
+                .write_log(entry, claims_on_disk, |definition, log| {
+                    // That one is not missed: it is written down first.
+                    if entry.claims_before(definition, log, at) {
+                        too_soon.store(true, Ordering::SeqCst);
+                        return None;
+                    }
+                    entry.expects(definition, log, at).then(|| {
+                        let missed = gap(definition, log, instant(at - 1));
+                        log.skipped(
+                            at,
+                            &id,
+                            missed.map(|gap| (gap, gap_id.as_str())),
+                            one_by_one(definition),
+                        )
+                    })?
+                })
+                .await;
+            if !too_soon.into_inner() {
+                break written;
+            }
+            tokio::time::sleep(CLAIM_POLL).await;
+        };
         // One that is only counted is told of here.
         let told = |run: &Run| run.at() == at && run.status == RunStatus::Skipped;
         if let Ok(true) = written
@@ -1287,7 +1296,8 @@ impl Keeper {
                 // It waited for its target, and nobody wants it any more.
                 let over = definition.is_past_its_end(now_ms());
                 if run.late && (over || definition.missed != Missed::RunOnce) {
-                    return log.missed(gap(definition, log, instant(at))?, &gap_id);
+                    let log = log.missed(gap(definition, log, instant(at))?, &gap_id)?;
+                    return Some(past_skip(definition, &log, Utc::now()).unwrap_or(log));
                 }
                 // The fires between the last one dealt with and this one.
                 let missed = gap(definition, log, instant(at - 1));

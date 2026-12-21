@@ -45,6 +45,8 @@ struct World {
     keeps_nulls: AtomicBool,
     connected: AtomicBool,
     targets: Mutex<HashMap<String, Target>>,
+    /// They answer, and the engine does not list them yet.
+    unlisted: AtomicBool,
     calls: Mutex<Vec<Outgoing>>,
     events: Mutex<Vec<(&'static str, Value)>>,
     on_event: Mutex<Option<Hook>>,
@@ -69,6 +71,7 @@ impl World {
             keeps_nulls: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             targets: Mutex::default(),
+            unlisted: AtomicBool::new(false),
             calls: Mutex::default(),
             events: Mutex::default(),
             on_event: Mutex::default(),
@@ -266,7 +269,8 @@ impl Bus for Wire {
             if id == crate::fire::FUNCTION_INFO_FN {
                 lock(&world.calls).push(call.clone());
                 let asked = call.payload["function_id"].as_str().unwrap_or_default();
-                return match lock(&world.targets).contains_key(asked) {
+                let listed = !world.unlisted.load(Ordering::SeqCst);
+                return match listed && lock(&world.targets).contains_key(asked) {
                     true => Ok(json!({ "function_id": asked })),
                     false => Err(remote("NOT_FOUND", asked)),
                 };
