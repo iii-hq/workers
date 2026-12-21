@@ -400,7 +400,86 @@
       },
       "grade": "confirmed",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "grade": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "grade": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "grade": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        }
+      ]
     },
     {
       "id": "cron::on-tick",
@@ -448,12 +527,62 @@
         "title": "CronTick",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "cron::on-tick: src/on_tick.rs:103 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "grade": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        }
+      ]
     },
     {
       "id": "cron::runs::list",
@@ -1822,7 +1951,7 @@
           "place": {
             "memory": "saved schedules"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "read",
@@ -1830,7 +1959,7 @@
           "place": {
             "memory": "saved schedules"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "delete",
@@ -1914,6 +2043,93 @@
         },
         {
           "kind": "call",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
           "function": "cron::state::get",
           "grade": "in code"
         },
@@ -1928,15 +2144,7 @@
         {
           "kind": "call",
           "function": "cron::state::compare-and-set",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "cron::state::compare-and-set",
-          "from": {
-            "function": "cron::state::compare-and-set",
-            "grade": "unknown"
-          }
+          "grade": "seen"
         }
       ]
     },
@@ -2075,6 +2283,93 @@
         },
         {
           "kind": "call",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
           "function": "cron::state::get",
           "grade": "in code"
         },
@@ -2090,14 +2385,6 @@
           "kind": "call",
           "function": "cron::state::compare-and-set",
           "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "cron::state::compare-and-set",
-          "from": {
-            "function": "cron::state::compare-and-set",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -4631,6 +4918,93 @@
         },
         {
           "kind": "call",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
           "function": "cron::state::get",
           "grade": "in code"
         },
@@ -4646,14 +5020,6 @@
           "kind": "call",
           "function": "cron::state::compare-and-set",
           "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "cron::state::compare-and-set",
-          "from": {
-            "function": "cron::state::compare-and-set",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -5762,6 +6128,93 @@
         },
         {
           "kind": "call",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
           "function": "cron::state::get",
           "grade": "in code"
         },
@@ -5777,14 +6230,6 @@
           "kind": "call",
           "function": "cron::state::compare-and-set",
           "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "cron::state::compare-and-set",
-          "from": {
-            "function": "cron::state::compare-and-set",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -6073,6 +6518,93 @@
         },
         {
           "kind": "call",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
           "function": "cron::state::get",
           "grade": "in code"
         },
@@ -6088,14 +6620,6 @@
           "kind": "call",
           "function": "cron::state::compare-and-set",
           "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "cron::state::compare-and-set",
-          "from": {
-            "function": "cron::state::compare-and-set",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -6783,8 +7307,82 @@
         },
         {
           "kind": "call",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
           "function": "cron::state::compare-and-set",
-          "grade": "in code"
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "unknown",
@@ -6793,6 +7391,11 @@
             "function": "cron::state::compare-and-set",
             "grade": "unknown"
           }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "grade": "in code"
         }
       ]
     },
@@ -7750,6 +8353,93 @@
         },
         {
           "kind": "call",
+          "function": "state::claim-namespace",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::list",
+          "from": {
+            "function": "cron::state::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::on-schedule-changed",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "cron::state::compare-and-set",
+          "from": {
+            "function": "cron::state::compare-and-set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
           "function": "cron::state::get",
           "grade": "in code"
         },
@@ -7765,14 +8455,6 @@
           "kind": "call",
           "function": "cron::state::compare-and-set",
           "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "cron::state::compare-and-set",
-          "from": {
-            "function": "cron::state::compare-and-set",
-            "grade": "unknown"
-          }
         }
       ]
     },
