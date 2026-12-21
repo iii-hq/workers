@@ -72,12 +72,14 @@ export function NewPage() {
   const create = async () => {
     const now = value()
     if (!ready() || busy() || !('value' in now)) return
+    // The fields can be typed in while it is written.
+    const made = { scope: scope(), key: key() }
     setBusy(true)
     setProblem(null)
     try {
-      const refused = await writeNew(scope(), key(), now.value)
+      const refused = await writeNew(made.scope, made.key, now.value)
       if (refused) setProblem(refused)
-      else page.replace('key', { scope: scope(), key: key() })
+      else page.replace('key', made)
     } finally {
       setBusy(false)
     }

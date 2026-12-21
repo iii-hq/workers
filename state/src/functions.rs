@@ -241,9 +241,14 @@ pub struct CompareAndSetInput {
     pub key: String,
     /// The value the caller believes is there. Omit to mean "expect absent" —
     /// the set-if-absent form.
+    /// A stored `null` counts as absent.
     #[serde(default)]
     pub expected: Option<Value>,
     pub value: Value,
+    /// Write only when the scope has no such key. Unlike without `expected`,
+    /// one that holds `null` is there and stays. Not with `expected`.
+    #[serde(default)]
+    pub create: bool,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -286,6 +291,12 @@ async fn private_compare_and_set(
 ) -> Result<PrivateCompareAndSetResult, Error> {
     let update = input.update;
     require_owned_scope(&ctx.private.owned_scopes(prefix), prefix, &update.scope)?;
+    if update.create {
+        return Err(Error::Handler(
+            "INVALID_INPUT: private state holds no `null`: leave `expected` out in place of `create`"
+                .into(),
+        ));
+    }
     // A namespace has no delete accessor: a swap to `null` is how its worker
     // deletes. It reads a key with no value and one that is not there alike.
     let value = Some(update.value).filter(|value| !value.is_null());
@@ -482,16 +493,22 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 let ctx = ctx.clone();
                 async move {
                     reject_reserved_scope(&ctx.private, &input.scope)?;
-                    let swapped = ctx
-                        .adapter
-                        .compare_and_set(
-                            &input.scope,
-                            &input.key,
-                            input.expected.as_ref(),
-                            Some(input.value.clone()),
-                        )
-                        .await
-                        .map_err(|e| Error::Handler(format!("CAS_ERROR: {e}")))?;
+                    if input.create && input.expected.is_some() {
+                        return Err(Error::Handler(
+                            "INVALID_INPUT: `create` writes a key that is not there, so it takes no `expected`"
+                                .into(),
+                        ));
+                    }
+                    let (scope, key, value) = (&input.scope, &input.key, input.value.clone());
+                    let swapped = if input.create {
+                        ctx.adapter.create(scope, key, value).await
+                    } else {
+                        let expected = input.expected.as_ref();
+                        ctx.adapter
+                            .compare_and_set(scope, key, expected, Some(value))
+                            .await
+                    }
+                    .map_err(|e| Error::Handler(format!("CAS_ERROR: {e}")))?;
                     match swapped {
                         CompareAndSetOutcome::Swapped { old_value, order } => {
                             // Same event a plain set emits: a watcher must not
@@ -526,8 +543,9 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
             })
             .description(
                 "Atomically set a value only if it currently equals `expected` (omit `expected` \
-                 to mean 'only if absent'). Returns { swapped, current }; on a miss `current` is \
-                 the stored value, so the caller can recompute and retry.",
+                 to mean 'only if absent', which a stored `null` counts as; `create: true` writes \
+                 only when the key is not there at all). Returns { swapped, current }; on a miss \
+                 `current` is the stored value, so the caller can recompute and retry.",
             ),
         );
     }
@@ -1566,6 +1584,9 @@ mod private_namespace_tests {
                 })
             }
         }
+        async fn create(&self, _: &str, _: &str, _: Value) -> anyhow::Result<CompareAndSetOutcome> {
+            unreachable!()
+        }
         async fn remove_nulls(&self, _: &str) -> anyhow::Result<usize> {
             Ok(0)
         }
@@ -1682,6 +1703,14 @@ mod private_namespace_tests {
                 .swapped
         );
         assert_eq!(adapter.flush_calls.load(Ordering::SeqCst), 2);
+
+        // It removes a key by swapping it to `null`, so it creates none.
+        let create = serde_json::from_value(serde_json::json!({
+            "scope":"auth", "key":"new", "value":null, "create":true
+        }))
+        .unwrap();
+        let refused = private_compare_and_set(&ctx, "provider-openai-codex", create).await;
+        assert!(refused.unwrap_err().to_string().contains("INVALID_INPUT"));
     }
 
     fn ctx_with(

@@ -160,11 +160,12 @@ export function changeOf(event: StateEvent): Change {
   }
   const was: JsonObject = {}
   const is: JsonObject = {}
-  for (const path of paths) {
+  const labels = labelsOf(paths)
+  paths.forEach((path, i) => {
     const [a, b] = smallPair(at(before, path), at(after, path))
-    graft(was, path, a)
-    graft(is, path, b)
-  }
+    graft(was, labels[i], a)
+    graft(is, labels[i], b)
+  })
   return { before: was, after: is, more: total - paths.length, paths, ends, ...(cut ? { cut } : {}) }
 }
 
@@ -175,16 +176,30 @@ export function stands({ paths, ends }: Change, i: number, now: Json | undefined
 }
 
 /**
- * Puts `value` at `path` inside `tree`. An index becomes part of a key
- * (`items[0]`): a list with holes would show every item before it as changed.
+ * The names of each path's steps. An index becomes part of a key (`items[0]`):
+ * a list with holes would show every item before it as changed. Unless a field
+ * is called just that, and one would be written inside the other: then an
+ * index is a step of its own, which no field beside it can be.
  */
-function graft(tree: JsonObject, path: Path, value: Json | undefined): void {
+function labelsOf(paths: readonly Path[]): string[][] {
+  const labels = (joined: boolean) =>
+    paths.map((path) => {
+      const names: string[] = []
+      for (const step of path) {
+        if (typeof step === 'number' && joined && names.length) names[names.length - 1] += `[${step}]`
+        else names.push(typeof step === 'number' ? `[${step}]` : step)
+      }
+      return names
+    })
+  const short = labels(true)
+  const inside = (a: string[], b: string[]) => a.every((name, i) => b[i] === name)
+  return short.some((a, i) => short.some((b, j) => i !== j && inside(a, b))) ? labels(false) : short
+}
+
+/** Puts `value` at `path` inside `tree`. */
+function graft(tree: JsonObject, path: readonly string[], value: Json | undefined): void {
   if (value === undefined) return
-  const names: string[] = []
-  for (const step of path) {
-    if (typeof step === 'number' && names.length) names[names.length - 1] += `[${step}]`
-    else names.push(typeof step === 'number' ? `[${step}]` : step)
-  }
+  const names = [...path]
   const last = names.pop() as string
   let at = tree
   for (const name of names) {
@@ -218,12 +233,26 @@ export const LATE = 10_000_000
 /** Whether a change happened before another one of the same store, going by their places. */
 export const precedes = (place: number, other: number): boolean => place < other && other - place < LATE
 
+/** Whether a row goes under another one that was heard before it. */
+const under = (row: FeedRow, other: FeedRow): boolean =>
+  row.order !== null && other.order !== null && precedes(row.order, other.order)
+
 /** Puts a change in a list, the newest first: under the later ones heard before it. */
 function insert(rows: FeedRow[], row: FeedRow): void {
   let i = 0
-  const later = (other: FeedRow) => row.order !== null && other.order !== null && precedes(row.order, other.order)
-  while (i < rows.length && later(rows[i])) i++
+  while (i < rows.length && under(row, rows[i])) i++
   rows.splice(i, 0, row)
+}
+
+/** Two lists as one, the newest first; `heard` came after `before`. */
+function merged(heard: readonly FeedRow[], before: readonly FeedRow[]): FeedRow[] {
+  const out: FeedRow[] = []
+  let i = 0
+  for (const row of heard) {
+    while (i < before.length && under(row, before[i])) out.push(before[i++])
+    out.push(row)
+  }
+  return [...out, ...before.slice(i)]
 }
 
 /** Rows kept; older ones are dropped, and counted. */
@@ -252,7 +281,7 @@ interface ScopePulse {
   stretches: Map<number, number>
 }
 
-const total = (beat: Beat) => beat.created + beat.updated + beat.deleted
+const total = (n: Record<ChangeType, number>) => n.created + n.updated + n.deleted
 
 export class Feed {
   /** When it began to watch, this time: no count reaches further back. */
@@ -264,7 +293,8 @@ export class Feed {
   private nextId = 1
   private rows: FeedRow[] = []
   private held: FeedRow[] = []
-  private heldCounts = new Map<string, number>()
+  /** Of each scope, by kind: more came than `held` keeps. */
+  private heldCounts = new Map<string, Record<ChangeType, number>>()
   private droppedRows = 0
   private beats: Beat[] = []
   private pulses = new Map<string, ScopePulse>()
@@ -347,7 +377,9 @@ export class Feed {
     }
     if (this.stopped) {
       insert(this.held, row)
-      this.heldCounts.set(scope, (this.heldCounts.get(scope) ?? 0) + 1)
+      const counts = this.heldCounts.get(scope) ?? { created: 0, updated: 0, deleted: 0 }
+      counts[type]++
+      this.heldCounts.set(scope, counts)
       if (this.held.length > MAX_ROWS) this.held.length = MAX_ROWS
     } else this.show([row])
     return row
@@ -370,9 +402,7 @@ export class Feed {
   resume(): void {
     if (!this.stopped) return
     this.stopped = false
-    let held = 0
-    for (const n of this.heldCounts.values()) held += n
-    this.droppedRows += held - this.held.length
+    this.droppedRows += this.waiting() - this.held.length
     this.show(this.held)
     this.held = []
     this.heldCounts = new Map()
@@ -385,11 +415,9 @@ export class Feed {
 
   /** How many arrived since the pause, of one scope or all, of one kind or any. */
   waiting(scope: string | null = null, type: ChangeType | null = null): number {
-    if (type !== null)
-      return this.held.filter((row) => row.type === type && (scope === null || row.scope === scope)).length
-    if (scope !== null) return this.heldCounts.get(scope) ?? 0
     let n = 0
-    for (const held of this.heldCounts.values()) n += held
+    for (const [name, counts] of this.heldCounts)
+      if (scope === null || name === scope) n += type === null ? total(counts) : counts[type]
     return n
   }
 
@@ -410,7 +438,8 @@ export class Feed {
 
   /** The changes of a scope since it began to watch, this time, the newest first. */
   recent(scope: string): FeedRow[] {
-    return [...this.held, ...this.rows].filter((r) => r.scope === scope && r.watch === this.watch)
+    const mine = (r: FeedRow) => r.scope === scope && r.watch === this.watch
+    return merged(this.held.filter(mine), this.rows.filter(mine))
   }
 
   /** How many changes a scope had since it began to watch. */

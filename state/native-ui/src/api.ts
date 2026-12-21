@@ -99,11 +99,9 @@ export const state = {
     }
   },
 
-  /** Writes a key that is not there yet; false when it is. */
+  /** Writes a key that is not there yet; false when it is, also when it holds null. */
   async create(scope: string, key: string, value: Json): Promise<boolean> {
-    // To a compare-and-set, a key that holds null is not there.
-    if (await state.read(scope, key)) return false
-    const answer = await iii.call('state::compare-and-set', { scope, key, value })
+    const answer = await iii.call('state::compare-and-set', { scope, key, value, create: true })
     return isObject(answer) && answer.swapped === true
   },
 

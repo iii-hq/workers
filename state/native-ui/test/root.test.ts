@@ -60,6 +60,24 @@ describe('the scopes', () => {
     expect(host.prop('scopes-order', 'text')).toBe('Most active first')
   })
 
+  it('the ones that come while it is open stay where they came', async () => {
+    const { host, fake } = await start()
+    const titles = () => (host.items('scopes') as Row[]).map((r) => r.title)
+    const before = titles()
+    await fake.write('bbb-new', 'k', 1)
+    await host.tick(6000)
+    await fake.write('aaa-new', 'k', 1)
+    await host.tick(6000)
+    expect(titles()).toEqual([...before, 'bbb-new', 'aaa-new'])
+  })
+
+  it('the rate goes down to none when nobody writes', async () => {
+    const { host, fake } = await start()
+    await fake.write('sessions', 'n', 8)
+    await host.tick(70_000)
+    expect(host.prop('rate', 'text')).toBe('0 writes a minute')
+  })
+
   it('count again when a key comes or goes', async () => {
     const { host, fake } = await start()
     await fake.write('counters', 'logins', 1)

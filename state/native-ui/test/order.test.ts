@@ -333,8 +333,14 @@ describe('a switch whose answer did not come', () => {
 })
 
 describe('what it costs the store', () => {
-  /** Each key written three times in a row, heard last first, for `seconds`. */
-  const storm = async (host: Host, fake: FakeState, keys: string[], seconds: number) => {
+  /** Each key written three times in a row, heard last first, for `seconds`; `after` each tenth of one. */
+  const storm = async (
+    host: Host,
+    fake: FakeState,
+    keys: string[],
+    seconds: number,
+    { heard = [2, 1, 0], after = async () => {} } = {},
+  ) => {
     for (let t = 0; t < seconds * 1000; t += 100) {
       for (const key of keys)
         await burst(
@@ -342,9 +348,24 @@ describe('what it costs the store', () => {
           's',
           key,
           [t + 1, t + 2, t + 3].map((n) => ({ n, status: 'a' })),
-          [2, 1, 0],
+          heard,
         )
       await host.tick(100)
+      await after()
+    }
+  }
+  /** A store that answers `takes` ms after it was asked, by the app's own clock: `answer` as the clock goes. */
+  const slow = (host: Host, fake: FakeState, takes: number) => {
+    const from = fake.reads().length
+    const asked = () => fake.asked.filter((call) => call.fn === 'state::entries' && call.payload.keys).slice(from)
+    fake.hold('entries')
+    return {
+      asked: () => asked().map((call) => call.at),
+      async answer() {
+        if (host.clock - (asked().at(-1)?.at ?? host.clock) < takes) return
+        await fake.release('entries')
+        fake.hold('entries')
+      },
     }
   }
   /** Values the storm never writes: none comes back to what it was (see late.test.ts). */
@@ -390,14 +411,55 @@ describe('what it costs the store', () => {
     const fake = busy()
     fake.ordered = false
     const { host } = await start({ fake, page: 'key', params: { scope: 's', key: 'k10001' } })
-    fake.overrides.entries = (p) => new Promise((go) => setTimeout(() => go(fake.own('entries', p)), 0))
-    const from = fake.reads().length
-    for (let i = 0; i < 20; i++) {
-      fake.hold('entries')
-      await storm(host, fake, ['k10001'], 1)
-      await fake.release('entries')
+    const store = slow(host, fake, 500)
+    // Changes are heard while each answer is on its way, too.
+    await storm(host, fake, ['k10001'], 20, { after: store.answer })
+    const asked = store.asked()
+    expect(asked.length).toBeGreaterThan(1)
+    expect(asked.length).toBeLessThanOrEqual(6)
+    for (let i = 1; i < asked.length; i++) expect(asked[i] - (asked[i - 1] + 500)).toBeGreaterThanOrEqual(5000)
+  })
+
+  it.each([
+    0, 500,
+  ])('changes that go on from each other are checked once they stop: a store of %i ms', async (takes) => {
+    const fake = busy()
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'key', params: { scope: 's', key: 'k10001' } })
+    const store = slow(host, fake, takes)
+    const after = async () => {
+      expect(subtitle(host)).not.toContain('not live')
+      await store.answer()
     }
-    expect(fake.reads().length - from).toBeLessThanOrEqual(6)
+    await storm(host, fake, ['k10001'], 20, { heard: [0, 1, 2], after })
+    expect(store.asked()).toEqual([])
+    for (let t = 0; t < 5000; t += 100) {
+      await host.tick(100)
+      await after()
+    }
+    expect(store.asked()).toHaveLength(1)
+  })
+
+  it.each([0, 500])('a key that goes on changing is checked less and less often: a store of %i ms', async (takes) => {
+    const fake = busy()
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'key', params: { scope: 's', key: 'k10001' } })
+    const store = slow(host, fake, takes)
+    for (let i = 0; i < 30; i++) {
+      await fake.write('s', 'k10001', { n: i, status: 'b' })
+      for (let t = 0; t < 2000; t += 100) {
+        await host.tick(100)
+        await store.answer()
+        expect(subtitle(host)).not.toContain('not live')
+      }
+    }
+    expect(store.asked().length).toBeLessThanOrEqual(3)
+    // One that does not go on from there is asked about at once, all the same.
+    const asked = store.asked().length
+    fake.change('s', 'k10001', { n: 100, status: 'b' }, null)
+    await fake.write('s', 'k10001', { n: 101, status: 'b' })
+    await host.tick(500)
+    expect(store.asked()).toHaveLength(asked + 1)
   })
 
   it('a key is read by its name alone, and its neighbours once', async () => {

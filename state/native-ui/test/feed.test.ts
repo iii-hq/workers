@@ -89,6 +89,19 @@ describe('what changed', () => {
     expect(diff({ a: 1 }, { a: 1 })).toEqual({ before: null, after: null, more: 0 })
   })
 
+  it('an item and a field called like it are told apart', () => {
+    const value = (n: number) => ({ a: [{ x: n }], 'a[0]': { x: { y: n } } })
+    expect(diff(value(1), value(2))).toEqual({
+      before: { a: { '[0]': { x: 1 } }, 'a[0]': { x: { y: 1 } } },
+      after: { a: { '[0]': { x: 2 } }, 'a[0]': { x: { y: 2 } } },
+      more: 0,
+    })
+    // The same name twice, one in place of the other.
+    expect(diff({ a: [1], 'a[0]': 1 }, { a: [2], 'a[0]': 3 })).toMatchObject({
+      after: { a: { '[0]': 2 }, 'a[0]': 3 },
+    })
+  })
+
   it('long texts are cut where they begin to differ', () => {
     const { before, after } = diff(`${'x'.repeat(5000)}old`, `${'x'.repeat(5000)}new`)
     expect(before).toBe(`…${'x'.repeat(20)}old`)
@@ -167,6 +180,31 @@ describe('the feed', () => {
     expect(feed.list().map((r) => r.key)).toEqual(['c', 'b', 'a'])
     expect(feed.list('orders').map((r) => r.key)).toEqual(['b', 'a'])
     expect(feed.waiting()).toBe(0)
+  })
+
+  it('counts by kind what arrives in a pause, also past what it keeps', () => {
+    const feed = new Feed(T0)
+    feed.pause()
+    for (let i = 0; i < MAX_ROWS + 1; i++) feed.add(event(), T0 + i)
+    feed.add(event({ type: 'created', scope: 'sessions' }), T0)
+    expect([feed.waiting(null, 'updated'), feed.waiting('orders', 'updated')]).toEqual([MAX_ROWS + 1, MAX_ROWS + 1])
+    expect([feed.waiting(null, 'created'), feed.waiting('orders', 'created')]).toEqual([1, 0])
+    expect([feed.waiting(), feed.waiting('orders')]).toEqual([MAX_ROWS + 2, MAX_ROWS + 1])
+    feed.resume()
+    expect([feed.waiting(null, 'updated'), feed.dropped]).toEqual([0, 2])
+  })
+
+  it('the changes of a key go by their places, also the ones of a pause', () => {
+    const feed = new Feed(T0)
+    const change = (order: number, writer: string) => feed.add(event({ order, writer }), T0)
+    change(10, 'w10')
+    change(12, 'w12')
+    feed.pause()
+    change(13, 'w13')
+    change(11, 'w11')
+    expect(feed.ofKey('orders', '4821').map((row) => row.writer)).toEqual(['w13', 'w12', 'w11', 'w10'])
+    // The list on screen does not move.
+    expect(feed.list().map((row) => row.writer)).toEqual(['w12', 'w10'])
   })
 
   it('drops the oldest past its limit, and says how many', () => {

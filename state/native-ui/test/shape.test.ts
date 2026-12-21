@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Size } from '../src/format'
-import type { Json } from '../src/json'
+import { isOver, type Json } from '../src/json'
 import { Neighbours } from '../src/kinds'
 import {
   comparison,
@@ -97,6 +97,13 @@ describe('what a column says', () => {
     expect(c?.grid.decimals).toBe(1)
   })
 
+  it('a number on the bound of two bars is counted by the one that shows it', () => {
+    const rows = entries([0.1, 0.18, 0.9].map((n) => ({ n })))
+    const found = column(rows, 'n')?.bars.map((b) => [b.part.value, rows.filter((r) => passes(r, b.filter)).length])
+    expect(found?.every(([said, shown]) => said === shown)).toBe(true)
+    expect(found?.reduce((sum, [said]) => sum + said, 0)).toBe(3)
+  })
+
   it('few whole numbers have a bar each; one alone has no bars', () => {
     expect(column(entries([{ n: 1 }, { n: 2 }, { n: 4 }]), 'n')?.bars.map((b) => [b.part.label, b.part.value])).toEqual(
       [
@@ -162,6 +169,12 @@ describe('order and search', () => {
     expect(sortRows(rows, 'field:n', 'desc').map((r) => r.key)).toEqual(['k4', 'k0', 'k2', 'k1', 'k3'])
     expect(sortRows(rows, 'key', 'desc')[0].key).toBe('k4')
   })
+  it('keys go as the worker has them, by code point, both ways', () => {
+    const keys = ['\u{10000}', 'a', '\uE000'].map((key) => ({ key, value: 1 }))
+    const sorted = (dir: 'asc' | 'desc') => sortRows(keys, 'key', dir).map((r) => r.key)
+    expect(sorted('asc')).toEqual(['a', '\uE000', '\u{10000}'])
+    expect(sorted('desc')).toEqual(['\u{10000}', '\uE000', 'a'])
+  })
   it('finds in the key, and in the texts and numbers of the value however deep, with any characters', () => {
     const value = { name: 'Ana (a+)+', n: 57.5, who: { mail: ['x@example.com'] }, on: true }
     const finds = (text: string) => finder(text)({ key: 'Ord/1', value })
@@ -222,4 +235,11 @@ it('a full table is worked out well within one step of the VM', () => {
   sortRows(rows, 'field:n', 'desc')
   expect(t.columns).toHaveLength(6)
   expect(performance.now() - start).toBeLessThan(250)
+})
+
+it('the names of the fields count as text, whatever they hold', () => {
+  for (const held of [{}, [], null, 1]) {
+    expect(isOver({ aa: held }, 1, 100)).toBe(true)
+    expect(isOver({ aa: held }, 2, 100)).toBe(false)
+  }
 })

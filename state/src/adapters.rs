@@ -78,6 +78,14 @@ pub trait StateAdapter: Send + Sync + 'static {
         expected: Option<&Value>,
         value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome>;
+    /// Write `scope/key` atomically, only when the scope has no such key. One
+    /// that holds `null` is there, which `compare_and_set` takes for absent.
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<CompareAndSetOutcome>;
     /// Remove the keys of `scope` that hold `null`, and say how many they were.
     async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize>;
 
@@ -181,6 +189,17 @@ impl StateAdapter for KvStoreAdapter {
         Ok(self
             .storage
             .compare_and_set(scope.to_string(), key.to_string(), expected, value)
+            .await)
+    }
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<CompareAndSetOutcome> {
+        Ok(self
+            .storage
+            .create(scope.to_string(), key.to_string(), value)
             .await)
     }
     async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize> {
@@ -779,6 +798,18 @@ static SET: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
+/// The value that is there, or nothing and the place of the new one.
+static CREATE: LazyLock<redis::Script> = LazyLock::new(|| {
+    write_script(
+        r#"
+        if redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2]) == 0 then
+            return {redis.call('HGET', KEYS[1], ARGV[1]), ''}
+        end
+        return {false, place()}
+        "#,
+    )
+});
+
 static DELETE: LazyLock<redis::Script> = LazyLock::new(|| {
     write_script(
         r#"
@@ -939,6 +970,87 @@ fn place(told: &str) -> Option<u64> {
     told.parse().ok()
 }
 
+/// What the size of a key's value says of it.
+#[derive(Debug, PartialEq)]
+enum Measured {
+    Fits,
+    /// Too large to send: this many bytes.
+    Omitted(usize),
+    /// Deleted since the keys were read.
+    Gone,
+}
+
+/// The keys of a page as far as their values fit, by the size of each, and
+/// whether one that did not ended it.
+fn measured<'a>(keys: impl Iterator<Item = (&'a str, usize)>) -> (Vec<(&'a str, Measured)>, bool) {
+    let mut budget = PageBudget::default();
+    let mut wanted = Vec::new();
+    for (key, bytes) in keys {
+        // No value is empty text: a key that measures nothing is not there.
+        let value = if bytes == 0 {
+            Measured::Gone
+        } else {
+            match budget.fit(key, bytes) {
+                Fit::Send => Measured::Fits,
+                Fit::Omit => Measured::Omitted(bytes),
+                Fit::Cut => return (wanted, true),
+            }
+        };
+        wanted.push((key, value));
+    }
+    (wanted, false)
+}
+
+/// The entries of a page and its cursor. `values` are those of the keys that
+/// fit, read after they were measured: another worker may have written a larger
+/// one since, so what is sent is measured again. `more`: keys follow these.
+fn page_of(
+    wanted: Vec<(&str, Measured)>,
+    values: Vec<Option<String>>,
+    mut more: bool,
+) -> anyhow::Result<(Vec<StateEntry>, Option<String>)> {
+    let mut budget = PageBudget::default();
+    let mut values = values.into_iter();
+    let mut entries = Vec::with_capacity(wanted.len());
+    // The last key the page got to, also one that is gone: the next page
+    // starts after it, and has the first one that did not fit.
+    let mut last = None;
+    for (key, value) in wanted {
+        let encoded = match value {
+            Measured::Fits => values.next().flatten(),
+            _ => None,
+        };
+        let bytes = match (&encoded, value) {
+            (Some(encoded), _) => encoded.len(),
+            (None, Measured::Omitted(bytes)) => bytes,
+            (None, _) => {
+                last = Some(key);
+                continue;
+            }
+        };
+        let (value, omitted_bytes) = match (budget.fit(key, bytes), encoded) {
+            (Fit::Cut, _) => {
+                more = true;
+                break;
+            }
+            (Fit::Send, Some(encoded)) => {
+                let value = serde_json::from_str(&encoded).map_err(|e| {
+                    anyhow::anyhow!("Failed to deserialize the value of `{key}`: {e}")
+                })?;
+                (value, None)
+            }
+            _ => (Value::Null, Some(bytes as u64)),
+        };
+        entries.push(StateEntry {
+            key: key.to_owned(),
+            value: StateValue::from(value),
+            omitted_bytes,
+        });
+        last = Some(key);
+    }
+    Ok((entries, last.filter(|_| more).map(str::to_owned)))
+}
+
 /// What a script read of a key before it wrote over it.
 fn old_value(encoded: Option<String>) -> Option<Value> {
     encoded.map(|s| serde_json::from_str(&s).unwrap_or(Value::Null))
@@ -1024,6 +1136,32 @@ impl StateAdapter for RedisAdapter {
         anyhow::bail!(
             "Failed to compare-and-set value in Redis after {REDIS_CAS_MAX_ATTEMPTS} attempts"
         )
+    }
+
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<CompareAndSetOutcome> {
+        let encoded = serde_json::to_string(&value)
+            .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+        let mut conn = self.publisher.lock().await;
+        ready(&mut conn).await?;
+        let (there, clock): (Option<String>, String) = CREATE
+            .key(format!("state:{scope}"))
+            .arg(key)
+            .arg(encoded)
+            .invoke_async(&mut *conn)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to create value in Redis: {}", e))?;
+        Ok(match old_value(there) {
+            Some(current) => CompareAndSetOutcome::NotSwapped { current },
+            None => CompareAndSetOutcome::Swapped {
+                old_value: None,
+                order: place(&clock),
+            },
+        })
     }
 
     /// Checked and removed in one script, so a key written in between stays;
@@ -1251,7 +1389,7 @@ impl StateAdapter for RedisAdapter {
         };
         let Selection {
             picked,
-            mut more,
+            more,
             mut total,
         } = page.select(keys.iter().map(|key| (key.as_str(), ())));
         if page.keys.is_some() {
@@ -1274,30 +1412,9 @@ impl StateAdapter for RedisAdapter {
         let lengths: Vec<usize> = retry_once!(dropped, lengths.query_async(&mut *conn).await)
             .map_err(|e| anyhow::anyhow!("Failed to measure values in Redis: {}", e))?;
 
-        let mut budget = PageBudget::default();
-        let mut wanted = Vec::with_capacity(picked.len());
-        // No value is empty text: a key asked by name that measures nothing is
-        // not there.
-        let there = picked.into_iter().zip(lengths).filter(|(_, n)| *n > 0);
-        for ((key, ()), bytes) in there {
-            match budget.fit(key, bytes) {
-                Fit::Send => wanted.push((key, None)),
-                Fit::Omit => wanted.push((key, Some(bytes as u64))),
-                Fit::Cut => {
-                    more = true;
-                    break;
-                }
-            }
-        }
-        // The last key read, even if it is deleted before its value is: the
-        // next page still starts after it.
-        let next_cursor = wanted
-            .last()
-            .filter(|_| more)
-            .map(|(key, _)| (*key).to_owned());
-
+        let (wanted, cut) = measured(picked.into_iter().map(|(key, ())| key).zip(lengths));
         let mut values = redis::pipe();
-        for (key, _) in wanted.iter().filter(|(_, omitted)| omitted.is_none()) {
+        for (key, _) in wanted.iter().filter(|(_, value)| *value == Measured::Fits) {
             values.cmd("HGET").arg(&scope_key).arg(key);
         }
         let values: Vec<Option<String>> = if values.is_empty() {
@@ -1307,26 +1424,7 @@ impl StateAdapter for RedisAdapter {
                 .map_err(|e| anyhow::anyhow!("Failed to get values from Redis: {}", e))?
         };
 
-        let mut values = values.into_iter();
-        let mut entries = Vec::with_capacity(wanted.len());
-        for (key, omitted_bytes) in wanted {
-            let value = if omitted_bytes.is_some() {
-                Value::Null
-            } else {
-                // Deleted since its size was read: it is no longer there.
-                let Some(encoded) = values.next().flatten() else {
-                    continue;
-                };
-                serde_json::from_str(&encoded).map_err(|e| {
-                    anyhow::anyhow!("Failed to deserialize the value of `{key}`: {e}")
-                })?
-            };
-            entries.push(StateEntry {
-                key: key.to_owned(),
-                value: StateValue::from(value),
-                omitted_bytes,
-            });
-        }
+        let (entries, next_cursor) = page_of(wanted, values, more || cut)?;
         Ok(StateEntriesResult {
             entries,
             next_cursor,
@@ -1412,6 +1510,71 @@ mod tests {
             Some(&serde_json::json!([])),
             Some(&serde_json::json!({}))
         ));
+    }
+
+    /// A page as another worker may change it between its steps.
+    fn page(
+        keys: &[(&str, usize)],
+        values: &[Option<&str>],
+        more: bool,
+    ) -> (Vec<(String, Option<u64>)>, Option<String>) {
+        let (wanted, cut) = measured(keys.iter().copied());
+        let values = values.iter().map(|value| value.map(str::to_owned));
+        let (entries, next) = page_of(wanted, values.collect(), more || cut).unwrap();
+        let entries = entries.into_iter().map(|one| (one.key, one.omitted_bytes));
+        (entries.collect(), next)
+    }
+
+    #[test]
+    fn a_redis_page_goes_on_past_the_keys_deleted_while_it_was_read() {
+        // Before their size was read, and before their value was.
+        for (bytes, values) in [(0, vec![]), (1, vec![None])] {
+            assert_eq!(
+                page(&[("a", bytes)], &values, true),
+                (vec![], Some("a".into()))
+            );
+            assert_eq!(page(&[("a", bytes)], &values, false), (vec![], None));
+        }
+        assert_eq!(
+            page(&[("a", 1), ("b", 0)], &[Some("1")], true),
+            (vec![("a".into(), None)], Some("b".into()))
+        );
+        // Not past one that did not fit: it is the next page's first.
+        let large = crate::entries::MAX_PAGE_BYTES;
+        assert_eq!(
+            page(&[("a", 1), ("b", 0), ("c", large)], &[Some("1")], false),
+            (vec![("a".into(), None)], Some("b".into()))
+        );
+    }
+
+    #[test]
+    fn a_redis_page_measures_the_values_it_sends() {
+        let text = |bytes: usize| format!("\"{}\"", "x".repeat(bytes - 2));
+        let (huge, large) = (crate::entries::MAX_VALUE_BYTES + 1, 600_000);
+        // Each was small when it was measured.
+        assert_eq!(
+            page(
+                &[("a", 1), ("b", 1), ("c", 1)],
+                &[Some("1"), Some(&text(huge)), Some("1")],
+                false
+            ),
+            (
+                vec![
+                    ("a".into(), None),
+                    ("b".into(), Some(huge as u64)),
+                    ("c".into(), None)
+                ],
+                None
+            )
+        );
+        assert_eq!(
+            page(
+                &[("a", 1), ("b", 1), ("c", 1)],
+                &[Some(&text(large)), Some(&text(large)), Some("1")],
+                false
+            ),
+            (vec![("a".into(), None)], Some("a".into()))
+        );
     }
 
     #[test]

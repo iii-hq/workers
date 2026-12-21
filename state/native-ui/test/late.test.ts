@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { acme, FakeState, type Json, start, words } from './fake'
+import { acme, FakeState, type Json, start, WIDE, words } from './fake'
 
 type Any = Record<string, any>
 type Host = Awaited<ReturnType<typeof start>>['host']
@@ -275,4 +275,188 @@ describe('a value the list does not keep', () => {
     expect(preview('long')).toBe('Over 300 KB: shown on its page')
     expect(preview('wide')).toBe('Too large to show (over 10,000 fields)')
   })
+})
+
+describe('a change whose place is not known', () => {
+  it('is checked with the store, though it begins where the key is', async () => {
+    const fake = new FakeState().put('s', { k: 'A' })
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'key', params: { scope: 's', key: 'k' } })
+    const there = fake.change('s', 'k', 'B', null)
+    await fake.tell(fake.change('s', 'k', 'A', null))
+    await host.tick(3000)
+    expect(shown(host)).toBe('A')
+    // The first of the two, heard after the store was asked.
+    await fake.tell(there)
+    await host.tick(3000)
+    expect(shown(host)).toBe('A')
+  })
+})
+
+describe('a list whose changes have no place', () => {
+  it('ends as the store when the first of two changes is heard long after the second', async () => {
+    const fake = new FakeState().put('s', { k: { is: 'A' }, other: { is: 'C' } })
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'scope', params: { scope: 's' } })
+    const row = () => JSON.stringify((host.items('table') as Any[]).find((item) => item.key === 'k')?.cells)
+    const there = fake.change('s', 'k', { is: 'B' }, null)
+    await fake.tell(fake.change('s', 'k', { is: 'A' }, null))
+    await host.tick(3000)
+    expect(row()).toContain('A')
+    await fake.tell(there)
+    await host.tick(3000)
+    expect(row()).toContain('A')
+    expect(row()).not.toContain('B')
+  })
+
+  it('does not ask about changes heard in order', async () => {
+    const fake = new FakeState().put('s', Object.fromEntries(Array.from({ length: 90 }, (_, i) => [`k${i}`, { n: 0 }])))
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'scope', params: { scope: 's' } })
+    for (let n = 1; n < 4; n++) {
+      for (let i = 0; i < 90; i++) await fake.write('s', `k${i}`, { n })
+      await host.tick(2000)
+    }
+    expect(fake.reads()).toEqual([])
+  })
+})
+
+describe('how many keys there are', () => {
+  const thousand = (more: Record<string, Json> = {}) =>
+    new FakeState().put('s', {
+      ...more,
+      ...Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`k${1000 + i}`, { n: i }])),
+    })
+  const says = (host: Host) => host.findAll({ type: 'Page' }).at(-1)?.props?.subtitle as string
+
+  it.each([true, false])('is asked for once, however many go unseen (places: %s)', async (ordered) => {
+    const nulls = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`a${i}`, null]))
+    const fake = thousand(nulls)
+    fake.ordered = ordered
+    const { host } = await start({ fake, page: 'scope', params: { scope: 's' } })
+    expect(says(host)).toContain('2,000 keys')
+    for (let i = 0; i < 2000; i++) {
+      // Half of them were there. Nothing before them says which.
+      await fake.tell(fake.change('s', `a${i}`, undefined, null))
+      if (i % 100 === 0) await host.tick(100)
+    }
+    // One on screen heard not to go on from what is there waits for none of them.
+    fake.change('s', 'k1990', { n: -1 }, null)
+    const event = fake.change('s', 'k1990', { n: -2 }, null)
+    if (ordered) event.order = 1
+    await fake.tell(event)
+    await host.tick(1500)
+    expect(fake.reads('k1990')).toHaveLength(1)
+    for (let t = 0; t < 10_000; t += 100) {
+      await host.tick(100)
+      expect(says(host)).not.toContain('not live')
+    }
+    expect(says(host)).toContain('1,000 keys')
+    expect(fake.reads().length).toBeLessThanOrEqual(2)
+  })
+
+  it.each([500, 2000])('is asked for now and then while they go, one each %i ms', async (every) => {
+    const { host, fake } = await start({ fake: thousand(), page: 'scope', params: { scope: 's' } })
+    for (let t = 0; t < 70_000; t += every) {
+      await fake.tell(fake.change('s', 'a', undefined, null))
+      await host.tick(every)
+    }
+    expect(fake.reads().length).toBeGreaterThanOrEqual(2)
+    expect(fake.reads().length).toBeLessThanOrEqual(4)
+  })
+
+  it('without places, is checked once the keys stop coming and going', async () => {
+    const fake = thousand()
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'scope', params: { scope: 's' } })
+    // Made before the page counted them, and heard after.
+    const late = Array.from({ length: 5 }, (_, i) => fake.change('s', `a${i}`, 1, null))
+    fake.change('s', 'k1999', { n: 'other' }, null)
+    await fake.write('s', 'k1999', { n: 'another' })
+    await host.tick(500)
+    for (const event of late) await fake.tell(event)
+    await host.tick(3000)
+    expect(says(host)).toContain('1,005 keys')
+    const asked = fake.reads().length
+    for (let i = 0; i < 60; i++) {
+      await fake.write('s', `b${i}`, 1)
+      await host.tick(500)
+    }
+    expect(fake.reads().length - asked).toBeLessThanOrEqual(1)
+    expect(says(host)).toContain('1,065 keys')
+  })
+
+  it('does not go back to an answer from before the page that came after it', async () => {
+    const { host, fake } = await start({ fake: thousand({ a: null }), page: 'scope', params: { scope: 's' } })
+    let answer = () => {}
+    fake.overrides.entries = (p) => {
+      const then = fake.own('entries', p)
+      if (!p.keys) return then
+      return new Promise((resolve) => {
+        answer = () => resolve(then)
+      })
+    }
+    await fake.write('s', 'a', undefined)
+    await host.tick(2000)
+    for (let i = 0; i < 100; i++) await fake.write('s', `k${1000 + i}`, undefined)
+    await host.emit(list(host), 'endReached')
+    await host.tick(1000)
+    expect(says(host)).toContain('900 keys')
+    answer()
+    await host.settle()
+    await host.tick(1000)
+    expect(says(host)).toContain('900 keys')
+  })
+})
+
+it('an answer asked for before the page that brought the key does not take it away', async () => {
+  // Read the greatest first: the first of them is on the last page.
+  const fake = new FakeState().put('s', {
+    a: null,
+    ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`k${i}`, { n: i }])),
+  })
+  const { host } = await start({ fake, page: 'scope', params: { scope: 's' }, env: WIDE })
+  const own = (p: Any) => fake.own('entries', p)
+  let answer = () => {}
+  fake.overrides.entries = (p) => {
+    if (!p.keys) return own(p)
+    const then = own(p)
+    return new Promise((resolve) => {
+      answer = () => resolve(then)
+    })
+  }
+  // Nothing before it: a null, or nothing there.
+  await fake.write('s', 'a', undefined)
+  await host.tick(1000)
+  fake.change('s', 'a', { n: 5 }, null)
+  for (let i = 0; i < 3; i++) await host.emit('table', 'endReached')
+  await host.tick(100)
+  expect(host.keys('table')).toContain('a')
+  answer()
+  for (let t = 0; t < 2000; t += 100) {
+    await host.tick(100)
+    expect(host.keys('table')).toContain('a')
+  }
+})
+
+it('a key in doubt for as long as a slow save says so once the save is over', async () => {
+  const fake = acme()
+  fake.ordered = false
+  const { host } = await start({ fake, page: 'key', params: { scope: 'feature-flags', key: 'new-search' } })
+  const subtitle = () => host.prop({ type: 'Page' }, 'subtitle')
+  fake.hold('update')
+  await host.edit('value', ['enabled'], true)
+  await host.press('save')
+  // Heard while the save is out, and it does not go on from what is known: the store is to be asked.
+  const was = flags(fake)
+  fake.change('feature-flags', 'new-search', { ...was, owner: 'ana' }, null)
+  await fake.tell(fake.change('feature-flags', 'new-search', { ...was, owner: 'bia' }, null))
+  await host.tick(5000)
+  fake.hold('entries')
+  await fake.release('update')
+  await host.tick(200)
+  expect([subtitle(), fake.reads('new-search').length > 1]).toEqual(['feature-flags · not live', true])
+  await fake.release('entries')
+  await host.tick(500)
+  expect(subtitle()).toBe('feature-flags')
 })

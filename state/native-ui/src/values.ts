@@ -2,7 +2,7 @@
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from '@iii-dev/native-ui'
 import { readable, state } from './api'
-import { type Doubter, idOf, writing } from './doubts'
+import { type Doubter, inTurn } from './doubts'
 import { precedes } from './feed'
 import type { Size } from './format'
 import { isOver, type Json, same, sizeOver } from './json'
@@ -69,16 +69,20 @@ interface Known {
   /** The place of the change that left it, when that one was heard. */
   from: number | null
 }
+/** A key is quiet when nothing more is heard of it for this, in ms; twice as long after each check that found it right. */
+const QUIET = 1000
+const MAX_QUIET = 30_000
 const NOTHING: Known = { held: { status: 'loading' }, order: -1, from: null }
 
 /**
  * Follows one key: read each time changes begin to be heard, then kept by what
  * is heard. Changes made together are heard in any order, so the last one by
- * its place wins. Without places, a change is taken when it begins where the
- * last one ended; else there is more to hear, or it came late, and the store
- * is asked. A change older by its place that begins where the key is says the
- * places went back (a store's clock, a failover): the store is asked, and
- * places are not believed until it answers. null: follows none.
+ * its place wins. Without places, a change is shown when it begins where the
+ * last one ended, and the store is asked once they stop; else there is more to
+ * hear, or it came late, and the store is asked. A change older by its place
+ * that begins where the key is says the places went back (a store's clock, a
+ * failover): the store is asked, and places are not believed until it answers.
+ * null: follows none.
  */
 export function useKey(channel: Channel, which: () => { scope: string; key: string } | null): KeyValue {
   const at = createMemo(which, null, { equals: (a, b) => a?.scope === b?.scope && a?.key === b?.key })
@@ -112,6 +116,22 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
     return late.some((change) => sameHeld(change.before, now) && !sameHeld(change.before, change.after))
   }
 
+  /**
+   * A change taken without its place may have come late, to a value that is
+   * again what it began from. The next change tells, as it goes on from here or
+   * not: only after the last one is there the store to ask.
+   */
+  let check: number | undefined
+  let quiet = QUIET
+  const checkOnceQuiet = () => {
+    clearTimeout(check)
+    check = setTimeout(() => {
+      quiet = Math.min(MAX_QUIET, 2 * quiet)
+      const key = at()?.key
+      if (key !== undefined) channel.doubts.check(who, key)
+    }, quiet)
+  }
+
   const know = (held: Held, order: number | null, from: number | null) => {
     const now = known()
     const still = sameHeld(held, now.held)
@@ -123,6 +143,8 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
     scope: () => at()?.scope ?? '',
     asked() {
       const [heardThen, wroteThen, hearingThen] = [heard, wrote, hearing]
+      // What was heard until now is in the answer.
+      clearTimeout(check)
       return (page, [key]) => {
         if (key === undefined || key !== at()?.key) return
         if (hearing === hearingThen) answered = true
@@ -139,7 +161,9 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
             if (!blank()) return
           }
           if (over) setMine(undefined)
-          know(heldOf(page.entries.find((entry) => entry.key === key) ?? null), page.order, null)
+          const says = heldOf(page.entries.find((entry) => entry.key === key) ?? null)
+          if (!sameHeld(says, known().held)) quiet = QUIET
+          know(says, page.order, null)
           // Those heard before it was asked are in it.
           late = late.filter((change) => change.heard > heardThen)
           if (wentBack()) distrust()
@@ -152,6 +176,7 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
     },
   }
   const doubt = (now = false) => {
+    quiet = QUIET
     const key = at()?.key
     if (key !== undefined) channel.doubts.doubt(who, key, now)
   }
@@ -168,7 +193,10 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
         setKnown(NOTHING)
         setMine(undefined)
       })
-      onCleanup(() => channel.doubts.forget(who))
+      onCleanup(() => {
+        clearTimeout(check)
+        channel.doubts.forget(who)
+      })
     }),
   )
   createEffect(
@@ -198,6 +226,7 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
           know(heldAfter(event.after), event.order, event.order)
           // One taken as late goes on from this one.
           if (wentBack()) return distrust()
+          if (newer === null) return checkOnceQuiet()
         } else if (event.order === null || order === null || !precedes(event.order, order)) return doubt()
         else late = [...late.slice(-7), { heard, before: heldAfter(event.before), after: heldAfter(event.after) }]
         // Newer than what a read said, not only than other changes heard: until a read answers, the store is asked.
@@ -233,14 +262,9 @@ export type Saved =
 /** Comparing a wide value takes a part of a step: what comes after it begins another. */
 const pause = () => new Promise<void>((go) => setTimeout(go, 0))
 
-/**
- * Saves `mine`, made from `base`, over whatever the key holds now. Never
- * throws. The writes of one key go one after the other: a second tap must not
- * overtake the first.
- */
+/** Saves `mine`, made from `base`, over whatever the key holds now. Never throws. */
 export function save(scope: string, key: string, base: Json, mine: Json): Promise<Saved> {
-  const id = idOf(scope, key)
-  const job = (writing.get(id) ?? Promise.resolve()).then(async (): Promise<Saved> => {
+  return inTurn(scope, key, async (): Promise<Saved> => {
     try {
       const entry = await state.read(scope, key)
       if (entry && heldOf(entry).status === 'large')
@@ -257,9 +281,4 @@ export function save(scope: string, key: string, base: Json, mine: Json): Promis
       return { kind: 'failed', why: readable(err) }
     }
   })
-  writing.set(id, job)
-  void job.then(() => {
-    if (writing.get(id) === job) writing.delete(id)
-  })
-  return job
 }

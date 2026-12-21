@@ -11,11 +11,43 @@ use common::redis::{connect, redis_url};
 use iii_helpers::stream::UpdateOp;
 use iii_state::adapters::{CompareAndSetOutcome, ORDER_KEY, RedisAdapter, StateAdapter};
 use iii_state::entries::EntriesPage;
-use serde_json::json;
+use serde_json::{Value, json};
 use serial_test::serial;
 use uuid::Uuid;
 
 // Serial: the dropped-connection test kills every client connection.
+#[tokio::test]
+#[serial]
+async fn redis_creates_a_key_once_and_a_null_is_one() {
+    let Some(adapter) = connect().await else {
+        return;
+    };
+    let scope = format!("e2e-redis-create-{}", Uuid::new_v4());
+    let create = |value| adapter.create(&scope, "k", value);
+
+    assert!(matches!(
+        create(Value::Null).await.expect("create"),
+        CompareAndSetOutcome::Swapped {
+            old_value: None,
+            order: Some(_)
+        }
+    ));
+    assert_eq!(
+        create(json!(1)).await.expect("a key that holds null"),
+        CompareAndSetOutcome::NotSwapped {
+            current: Value::Null
+        }
+    );
+    adapter.set(&scope, "k", json!({"n": 2})).await.unwrap();
+    assert_eq!(
+        create(json!(3)).await.expect("a key that is there"),
+        CompareAndSetOutcome::NotSwapped {
+            current: json!({"n": 2})
+        }
+    );
+    adapter.delete(&scope, "k").await.expect("cleanup");
+}
+
 #[tokio::test]
 #[serial]
 async fn redis_cas_swaps_only_on_match() {
@@ -294,6 +326,28 @@ async fn places_grow_on_every_worker_whatever_the_servers_clock_does() {
     );
 }
 
+/// `url` for another user of the same server and database, whoever it names.
+fn as_user(url: &str, user: &str, password: &str) -> String {
+    let (scheme, rest) = url.split_once("://").expect("a redis url");
+    let server = rest.find(['/', '?']).unwrap_or(rest.len());
+    let host = rest[..server].rfind('@').map_or(0, |at| at + 1);
+    format!("{scheme}://{user}:{password}@{}", &rest[host..])
+}
+
+#[test]
+fn a_url_for_another_user_keeps_the_server_and_the_database() {
+    for (url, expected) in [
+        ("redis://127.0.0.1:6379", "redis://u:pw@127.0.0.1:6379"),
+        ("redis://:old@h:1/2", "redis://u:pw@h:1/2"),
+        (
+            "rediss://me:old@h/2?protocol=resp3",
+            "rediss://u:pw@h/2?protocol=resp3",
+        ),
+    ] {
+        assert_eq!(as_user(url, "u", "pw"), expected);
+    }
+}
+
 /// A user limited to the scopes' keys writes them, and its changes have no
 /// place: it may not keep the last one.
 #[tokio::test]
@@ -318,7 +372,7 @@ async fn a_redis_user_without_the_order_key_still_writes() {
         eprintln!("[skip] no user limited to some keys: {error}");
         return;
     }
-    let url = redis_url().replacen("redis://", &format!("redis://{user}:pw@"), 1);
+    let url = as_user(&redis_url(), &user, "pw");
     let adapter = RedisAdapter::new(url).await.expect("connect as that user");
     let scope = format!("e2e-redis-scopes-only-{}", Uuid::new_v4());
 
@@ -371,7 +425,7 @@ async fn a_redis_user_without_the_clock_still_writes() {
         eprintln!("[skip] no user that may not run TIME: {error}");
         return;
     }
-    let url = redis_url().replacen("redis://", &format!("redis://{user}:pw@"), 1);
+    let url = as_user(&redis_url(), &user, "pw");
     let adapter = RedisAdapter::new(url).await.expect("connect as that user");
     let scope = format!("e2e-redis-noclock-{}", Uuid::new_v4());
 

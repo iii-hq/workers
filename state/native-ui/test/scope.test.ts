@@ -4,6 +4,8 @@ import { acme, FakeState, type Json, NOW, order, start, WIDE, words } from './fa
 type Any = Record<string, any>
 const open = (scope: string, options: Parameters<typeof start>[0] = {}) =>
   start({ page: 'scope', params: { scope }, ...options })
+const many = (n: number, value: Json = 1) =>
+  Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${100 + i}`, value]))
 const column = (host: { prop(t: string, n: string): unknown }, title: string) =>
   (host.prop('table', 'columns') as Any[]).find((c) => c.title === title) as Any
 
@@ -176,6 +178,19 @@ describe('a larger scope', () => {
     expect(host.prop('table-hidden', 'text')).toBe('111 fields more than the table takes. Open a key to see them all.')
   })
 
+  it('what a search found past the keys read is read again after a time unheard', async () => {
+    const fake = large(3000)
+    const { host } = await open('orders', { fake, env: WIDE })
+    await host.type('table-search', 'k10007')
+    await host.tick(1000)
+    expect(host.keys('table')).toEqual(['k10007'])
+    await host.env({ online: false })
+    fake.change('orders', 'k10007', undefined, null)
+    await host.env({ online: true })
+    await host.tick(2000)
+    expect(host.keys('table')).toEqual([])
+  })
+
   it('keys that keep coming do not grow it without end', async () => {
     const { host, fake } = await open('orders', { fake: large(1990), env: WIDE })
     await host.type('table-search', 'k')
@@ -261,6 +276,18 @@ describe('a scope of different things', () => {
     ])
   })
 
+  it('a key created while it is open keeps its place, however much is written after', async () => {
+    const fake = new FakeState().put('s', { z: 'text', b: 1 })
+    const { host } = await open('s', { fake })
+    await fake.write('s', 'a', 1)
+    await host.tick(500)
+    const keys = () => host.keys('keys')
+    expect(keys()).toEqual(['a', 'z', 'b'])
+    for (let i = 0; i < 600; i++) await fake.write('s', 'b', i)
+    await host.tick(1000)
+    expect(keys()).toEqual(['a', 'z', 'b'])
+  })
+
   it('a value too large is named, not fetched', async () => {
     const fake = acme()
     fake.put('sessions', { huge: 'x'.repeat(300_000) })
@@ -284,4 +311,46 @@ it('exports the rows on screen as JSON, and says what is missing', async () => {
   // The greatest keys are the ones read.
   expect(saved['4900']).toEqual(fake.get('orders', '4900'))
   expect(host.toasts.at(-1)?.text).toMatch(/, only the keys read so far$/)
+})
+
+describe('what an export has', () => {
+  const menu = { actionMenu: (args: Json) => (args as Any).actions.findIndex((a: Any) => a.label.startsWith('Export')) }
+  const saved = (host: Awaited<ReturnType<typeof open>>['host']) =>
+    Object.keys(JSON.parse(Buffer.from((host.saved.at(-1) as Any).data, 'base64').toString('utf8')))
+
+  it('is what the search of a list left on screen', async () => {
+    const { host } = await open('feature-flags', { ui: menu })
+    await host.press('scope-menu')
+    await host.tick(100)
+    expect(saved(host)).toHaveLength(3)
+    // Three keys have no search field: with more, it has one.
+    const fake = new FakeState().put('s', { ...many(20), 'the-one': 'text' })
+    const list = await open('s', { fake, ui: menu })
+    await list.host.type('keys-search', 'the-one')
+    await list.host.press('scope-menu')
+    await list.host.tick(100)
+    expect(saved(list.host)).toEqual(['the-one'])
+  })
+
+  it('says it is only a part when it was, though the rest came while it was made', async () => {
+    const fake = new FakeState().put('s', many(120, 'x'.repeat(3000)))
+    const { host } = await open('s', { fake, ui: menu })
+    // The host is a while saving it.
+    const inner = host as Any
+    const own = inner._request.bind(inner)
+    let save = () => {}
+    inner._request = (id: number, method: number, args: Any) => {
+      if (args.filename) save = () => own(id, method, args)
+      else own(id, method, args)
+    }
+    await host.press('scope-menu')
+    await host.tick(100)
+    await host.emit('keys', 'endReached')
+    await host.tick(500)
+    save()
+    await host.settle()
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('120 keys')
+    expect(saved(host)).toHaveLength(100)
+    expect(host.toasts.at(-1)?.text).toMatch(/, only the keys read so far$/)
+  })
 })

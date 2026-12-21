@@ -84,7 +84,7 @@ export function KeyPanel(props: {
                 small
                 kind="outline"
                 icon={isPinned(editor.scope, editor.key) ? 'pin-off' : 'pin'}
-                onPress={() => togglePin(editor.scope, editor.key)}
+                onPress={() => void togglePin(editor.scope, editor.key)}
               >
                 {isPinned(editor.scope, editor.key) ? 'Unpin' : 'Pin'}
               </Button>

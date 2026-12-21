@@ -1863,6 +1863,33 @@ async fn cas_misses_and_barrier_fan_in_via_bus() {
     .expect("set-if-absent");
     assert_eq!(created["swapped"], json!(true));
 
+    // …a `null` is as good as absent to it, and not to `create`, which refuses
+    // to be told what to expect…
+    let null = json!({"scope": scope, "key": "null", "value": null});
+    call(&iii, "state::set", null).await.expect("set null");
+    for (input, swapped) in [
+        (
+            json!({"scope": scope, "key": "null", "value": 1, "create": true}),
+            false,
+        ),
+        (json!({"scope": scope, "key": "null", "value": 1}), true),
+        (
+            json!({"scope": scope, "key": "new", "value": 1, "create": true}),
+            true,
+        ),
+    ] {
+        let answer = call(&iii, "state::compare-and-set", input.clone())
+            .await
+            .expect("create");
+        assert_eq!(answer["swapped"], json!(swapped), "{input}");
+    }
+    let both = json!({"scope": scope, "key": "n", "expected": 1, "value": 2, "create": true});
+    let err = call(&iii, "state::compare-and-set", both)
+        .await
+        .expect_err("`create` takes no `expected`")
+        .to_string();
+    assert!(err.contains("INVALID_INPUT"), "{err}");
+
     // …a stale expectation misses and returns the truth to retry against…
     let miss = call(
         &iii,
