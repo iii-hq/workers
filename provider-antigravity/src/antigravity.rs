@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
@@ -46,7 +46,7 @@ pub const ICON_SVG: &str = include_str!("../assets/icon.svg");
 
 /// Env vars agy needs: locale and temp, the keyring (Secret Service over
 /// D-Bus on Linux), and the sign-in modes the Antigravity docs list (API key,
-/// ADC). III_* and other worker secrets stay out.
+/// ADC). [`NETWORK_ENV`] too. III_* and other worker secrets stay out.
 pub const ENV_ALLOWLIST: [&str; 22] = [
     "HOME",
     "PATH",
@@ -71,6 +71,41 @@ pub const ENV_ALLOWLIST: [&str; 22] = [
     "GOOGLE_CLOUD_QUOTA_PROJECT",
     "GOOGLE_APPLICATION_CREDENTIALS",
 ];
+
+/// Those of [`ENV_ALLOWLIST`] that say how agy signs in: its sign-in command
+/// needs them too, or it would sign in where a turn doesn't look.
+pub const SIGN_IN_ENV: [&str; 7] = [
+    "GEMINI_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "AGY_ADC_AUTH",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+];
+
+/// How this computer reaches the network: its proxy, and the certificates of
+/// one that opens TLS. Every agy gets them, turns too (P94), as a sign-in does
+/// (`harness-accounts`).
+pub const NETWORK_ENV: [&str; 13] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+];
+
+/// Where agy keeps its sign-in without a keyring: `agy acp --login`'s and
+/// `agy login`'s.
+const TOKEN_FILES: [&str; 2] = ["antigravity-oauth-token", "antigravity-oauth-token-unified"];
 
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 static EFFORT_ID: LazyLock<Regex> =
@@ -257,20 +292,40 @@ pub fn setup_error(error: &io::Error, bin: &str, host: &str) -> String {
 }
 
 /// What a chat user reads when agy is signed out: the command that fixes it, on which machine.
-pub fn signed_out_error(bin: &str, detail: &str, host: &str) -> String {
+async fn signed_out_error(bin: &str, detail: &str) -> String {
+    let (version, _) = agy_version(bin).await;
     format!(
-        "The Antigravity CLI is not signed in on {host}. Run `{}` in a terminal there, then try again. (agy: {})",
-        login_command(bin),
+        "The Antigravity CLI is not signed in on {}. Run `{}` in a terminal there, then try again. (agy: {})",
+        host(),
+        login_command(bin, version.as_deref()),
         detail.trim()
     )
 }
 
-/// The sign-in command as the user pastes it into a shell.
-pub fn login_command(bin: &str) -> String {
-    format!("{} acp --login", shell_word(bin))
+/// The sign-in command as the user pastes it into a shell (P92): it works over
+/// a sign-in that is there, where `agy acp --login` refuses.
+pub fn login_command(bin: &str, version: Option<&str>) -> String {
+    let agy = shell_word(bin);
+    match version.is_some_and(too_old) {
+        true => format!("{agy} update && {agy} login"),
+        false => format!("{agy} login"),
+    }
 }
 
-fn shell_word(word: &str) -> String {
+/// `agy login`, `agy logout` and `agy login --status` came with 1.5.28.
+const SIGNS_IN_SINCE: [u64; 3] = [1, 5, 28];
+
+/// Whether this agy has no `agy login`; one whose version isn't three numbers
+/// is asked.
+pub(crate) fn too_old(version: &str) -> bool {
+    let numbers: Vec<u64> = version
+        .split(['.', '-', ' '])
+        .map_while(|part| part.parse().ok())
+        .collect();
+    numbers.len() >= 3 && numbers[..3] < SIGNS_IN_SINCE[..]
+}
+
+pub(crate) fn shell_word(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()
@@ -286,6 +341,7 @@ fn shell_word(word: &str) -> String {
 pub fn child_env(lookup: impl Fn(&str) -> Option<OsString>) -> Vec<(&'static str, OsString)> {
     ENV_ALLOWLIST
         .iter()
+        .chain(&NETWORK_ENV)
         .filter_map(|key| lookup(key).map(|value| (*key, value)))
         .collect()
 }
@@ -468,11 +524,6 @@ pub fn agy_turn_result(result: AcpTurnResult, bin: &str, host: &str) -> TurnResu
                 return TurnResult::UsageLimit { message };
             }
             let kind = classify_agy_error(&text, !rpc_error);
-            let message = if kind == ErrorKind::AuthExpired {
-                signed_out_error(bin, &message, host)
-            } else {
-                message
-            };
             return TurnResult::Failed { message, kind };
         }
         AcpTurnResult::Done {
@@ -760,6 +811,11 @@ impl Antigravity {
         }
     }
 
+    /// agy's own folder.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     pub fn binary(&self) -> AgyBinary {
         let configured = self
             .bin
@@ -784,16 +840,17 @@ impl Antigravity {
     /// The account's quota per model group: `agy usage --json` at `bin` (read-only, needs the network).
     pub async fn usage(&self, bin: &str) -> Result<Vec<QuotaGroup>, AgyError> {
         let stdout = run_agy(bin, &["usage", "--json"], USAGE_TIMEOUT).await?;
-        parse_usage(&stdout).ok_or_else(|| {
-            // agy's JSON answer says why in `response`.
-            let mut said = serde_json::from_str::<Value>(stdout.trim())
-                .ok()
-                .and_then(|answer| answer["response"].as_str().map(String::from))
-                .unwrap_or(stdout);
-            keep_tail(&mut said, STDERR_TAIL_BYTES);
-            let detail = format!("agy usage --json gave no quota: {}", said.trim());
-            agy_failure(bin, detail, &said)
-        })
+        if let Some(groups) = parse_usage(&stdout) {
+            return Ok(groups);
+        }
+        // agy's JSON answer says why in `response`.
+        let mut said = serde_json::from_str::<Value>(stdout.trim())
+            .ok()
+            .and_then(|answer| answer["response"].as_str().map(String::from))
+            .unwrap_or(stdout);
+        keep_tail(&mut said, STDERR_TAIL_BYTES);
+        let detail = format!("agy usage --json gave no quota: {}", said.trim());
+        Err(agy_failure(bin, detail, &said).await)
     }
 
     /// Cheap setup check: no model listing, no prompt.
@@ -805,7 +862,7 @@ impl Antigravity {
             && model_provider(&self.data_dir).await == Some(json!("gemini"));
         AgentProbe {
             login: Login {
-                command: login_command(&path),
+                command: login_command(&path, version.as_deref()),
                 cwd: self.home.to_string_lossy().into_owned(),
             },
             binary: BinaryProbe {
@@ -816,7 +873,9 @@ impl Antigravity {
             },
             // Presence only: the token file is never read and the key's value never leaves the worker.
             credentials: Credentials {
-                token_file: self.data_dir.join("antigravity-oauth-token").exists(),
+                token_file: TOKEN_FILES
+                    .iter()
+                    .any(|file| self.data_dir.join(file).exists()),
                 api_key,
                 adc: std::env::var("AGY_ADC_AUTH").as_deref() == Ok("true"),
             },
@@ -865,6 +924,7 @@ impl Antigravity {
         let model = agy_model_id(&turn.model, turn.effort.as_deref(), &known);
         // Fresh empty workspace per turn: nothing for agy to read, and the deny hook lives here.
         let cwd = make_workspace().await.map_err(|error| error.to_string())?;
+        let mut cancel = turn.cancel.clone();
         let acp = turn_in(&cwd, bin, model, turn, on_event).await;
         // run_acp_turn has waited for agy to exit, so nothing writes these files any more.
         remove_path(&cwd).await;
@@ -876,7 +936,16 @@ impl Antigravity {
             forget_session(&self.data_dir, session_id).await;
         }
         let acp = acp.map_err(|error| error.to_string())?;
-        Ok(agy_turn_result(acp.result, bin, &host()))
+        Ok(match agy_turn_result(acp.result, bin, &host()) {
+            TurnResult::Failed {
+                message,
+                kind: kind @ ErrorKind::AuthExpired,
+            } => tokio::select! {
+                message = signed_out_error(bin, &message) => TurnResult::Failed { message, kind },
+                () = fired(&mut cancel) => TurnResult::Aborted,
+            },
+            result => result,
+        })
     }
 }
 
@@ -941,7 +1010,7 @@ async fn model_provider(data_dir: &Path) -> Option<Value> {
 }
 
 /// `agy --version`: the version, or why agy cannot run.
-async fn agy_version(bin: &str) -> (Option<String>, Option<String>) {
+pub(crate) async fn agy_version(bin: &str) -> (Option<String>, Option<String>) {
     let mut command = Command::new(bin);
     command
         .arg("--version")
@@ -973,10 +1042,13 @@ async fn agy_version(bin: &str) -> (Option<String>, Option<String>) {
     }
 }
 
-/// The stdout of `agy <args>` (`models`, `usage --json`), killed after
-/// `timeout`; the error carries the kind the settings screen needs to tell a
-/// signed-out agy from any other failure.
-async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, AgyError> {
+/// How `agy <args>` ended, whatever it said: killed after `timeout`, which is
+/// an error, as is an agy that doesn't start.
+pub(crate) async fn agy_output(
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, AgyError> {
     let what = format!("agy {}", args.join(" "));
     let mut command = Command::new(bin);
     command
@@ -1012,15 +1084,23 @@ async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, 
         message: format!("{what} failed: {error}"),
         kind: ErrorKind::Transient,
     })?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
     // Killed by the timer: a stall, not a verdict on the request.
-    if timed_out.load(Ordering::SeqCst) {
+    if !output.status.success() && timed_out.load(Ordering::SeqCst) {
         return Err(AgyError {
             message: format!("{what} timed out after {timeout:?}"),
             kind: ErrorKind::Transient,
         });
+    }
+    Ok(output)
+}
+
+/// The stdout of `agy <args>` (`models`, `usage --json`), killed after
+/// `timeout`; the error carries the kind the settings screen needs to tell a
+/// signed-out agy from any other failure.
+async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, AgyError> {
+    let output = agy_output(bin, args, timeout).await?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     // An agy that explains itself on stdout (a JSON answer) and not on stderr is still read.
     let said = if output.stderr.is_empty() {
@@ -1034,22 +1114,22 @@ async fn run_agy(bin: &str, args: &[&str], timeout: Duration) -> Result<String, 
         .status
         .code()
         .map_or_else(|| "null".into(), |code| code.to_string());
-    let detail = format!("{what} exited with {code}: {}", said.trim());
-    Err(agy_failure(bin, detail, &said))
+    let detail = format!("agy {} exited with {code}: {}", args.join(" "), said.trim());
+    Err(agy_failure(bin, detail, &said).await)
 }
 
 /// A failure agy explained in `said`: classified, and a signed-out one says how to sign in.
-fn agy_failure(bin: &str, detail: String, said: &str) -> AgyError {
+async fn agy_failure(bin: &str, detail: String, said: &str) -> AgyError {
     let kind = classify_agy_error(said, false);
     let message = if kind == ErrorKind::AuthExpired {
-        signed_out_error(bin, &detail, &host())
+        signed_out_error(bin, &detail).await
     } else {
         detail
     };
     AgyError { message, kind }
 }
 
-/// An agy run of [`run_agy`] (its own process group). Dropped before it ended
+/// An agy run of [`agy_output`] (its own process group). Dropped before it ended
 /// (a cancelled turn, the worker shutting down), the group is killed.
 struct Listing {
     pid: Option<u32>,
@@ -1577,13 +1657,30 @@ mod tests {
     }
 
     #[test]
-    fn child_env_passes_the_keyring_and_sign_in_variables_and_drops_iii_and_other_secrets() {
+    fn an_agy_without_login_is_known_by_its_version() {
+        assert!(too_old("1.5.27"));
+        assert!(too_old("1.4.99"));
+        assert!(!too_old("1.5.28"));
+        assert!(!too_old("1.6.1"));
+        assert!(!too_old("2.0.0-rc.1"));
+        assert!(!too_old("dev"));
+        let command = |version| login_command("/opt/agy", version);
+        assert_eq!(command(Some("1.6.1")), "/opt/agy login");
+        assert_eq!(command(None), "/opt/agy login");
+        assert_eq!(command(Some("1.5.27")), "/opt/agy update && /opt/agy login");
+    }
+
+    #[test]
+    fn child_env_passes_the_keyring_sign_in_and_network_variables_and_drops_iii_and_other_secrets()
+    {
         let env: HashMap<&str, &str> = HashMap::from([
             ("HOME", "/h"),
             ("PATH", "/bin"),
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus"),
             ("AGY_ADC_AUTH", "true"),
             ("GOOGLE_CLOUD_QUOTA_PROJECT", "p"),
+            ("https_proxy", "http://proxy.example:3128"),
+            ("SSL_CERT_FILE", "/etc/ssl/proxy.pem"),
             ("III_URL", "ws://x"),
             ("III_TOKEN", "s"),
             ("OPENAI_API_KEY", "k"),
@@ -1597,6 +1694,8 @@ mod tests {
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus"),
             ("AGY_ADC_AUTH", "true"),
             ("GOOGLE_CLOUD_QUOTA_PROJECT", "p"),
+            ("https_proxy", "http://proxy.example:3128"),
+            ("SSL_CERT_FILE", "/etc/ssl/proxy.pem"),
         ]
         .into_iter()
         .map(|(key, value)| (key, OsString::from(value)))
