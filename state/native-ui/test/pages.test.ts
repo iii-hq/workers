@@ -1,4 +1,5 @@
 /** The live feed, the search and a new key. */
+import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { acme, FakeState, type Json, start } from './fake'
 
@@ -290,6 +291,24 @@ describe('go to any key', () => {
     // One that never stops is read all the same, now and then.
     expect(await churn(90)).toBeLessThanOrEqual(4)
     expect(fake.calls('list_keys').length).toBeGreaterThan(asked + 2)
+  })
+
+  it('a scope that comes while the last places are taken gets one that is given back', async () => {
+    const fake = new FakeState()
+    for (let i = 0; i < 298; i++) fake.put(`s${i}`, { k: 1 })
+    const { host } = await start({ fake, page: 'search' })
+    fake.hold('list_keys')
+    await fake.write('new-a', 'fresh', 1)
+    await fake.write('new-b', 'fresh', 1)
+    await host.tick(1500)
+    await fake.write('new-c', 'fresh', 1)
+    await host.tick(1500)
+    await fake.release('list_keys', new HostError('timeout', 'state::list_keys'))
+    await host.tick(35_000)
+    expect(host.prop('searched', 'text')).toBe(
+      'Searched 299 keys in 299 scopes. 2 scopes not searched: open one to search it.',
+    )
+    expect(fake.calls('list_keys').filter((p) => p.scope === 'new-c')).toHaveLength(1)
   })
 
   it('reads as many as fit of the scopes that come at once, and leaves out the rest', async () => {

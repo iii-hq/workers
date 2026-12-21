@@ -195,7 +195,8 @@ export function SearchPage() {
       const had = names().find((one) => one.scope === scope)?.keys.length
       leaveOut({ name: scope, keys: sizes.get(scope) ?? had ?? 0 })
     }
-    if (moved.has(scope)) patchSoon()
+    // It, or one that waited for its place.
+    if (moved.size) patchSoon()
   }
   /** Puts what was heard in the names; a scope that is new since they were read is read. */
   const patch = () => {
@@ -216,6 +217,8 @@ export function SearchPage() {
         if (coming.has(scope)) continue
         const was = had.get(scope)
         const enough = was && changes && !left.has(scope)
+        // The last places are of ones on their way, which may not come: it waits for them.
+        if (!was && !left.has(scope) && free <= 0 && coming.size && had.size < MAX_SCOPES) continue
         const asks = !enough && (was || (!left.has(scope) && free-- > 0))
         if (asks && now < rested) {
           patchSoon()

@@ -424,9 +424,11 @@ export function createScope(channel: Channel, scope: string): ScopeData {
             continue
           }
           const entry = found.get(key)
-          // It has a change that is still to be heard.
-          if (page.order === null && !follows({ key, before: entry?.value })) expectLate(key)
-          put(key, entry ? kept(entry) : null, page.order)
+          const now = entry ? kept(entry) : null
+          // Of two values too large to keep there is no telling. Else it has a change that is still to be heard.
+          const large = now?.omitted !== undefined && byKey.get(key)?.omitted !== undefined
+          if (page.order === null && !large && !follows({ key, before: entry?.value })) expectLate(key)
+          put(key, now, page.order)
         }
         // A page that came since was asked for later, and counted them too.
         if (counted !== counts && (page.order === null || page.order < countedAt)) return showSoon()

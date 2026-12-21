@@ -329,6 +329,23 @@ describe('a list whose changes have no place', () => {
     expect(row()).toContain('"k9","A"')
   })
 
+  it('a value too large to be sent is not asked for at each change', async () => {
+    const large = (n: number) => `${n}`.repeat(200_001)
+    const fake = new FakeState().put('s', { k: large(0), other: 'C' })
+    fake.large.set('s/k', 9_000_000)
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'scope', params: { scope: 's' } })
+    // In doubt once.
+    fake.change('s', 'k', 'small', null)
+    await fake.write('s', 'k', 'other')
+    await host.tick(4000)
+    for (let i = 0; i < 40; i++) {
+      await fake.write('s', 'k', large(i % 10))
+      await host.tick(4000)
+    }
+    expect(fake.reads().length).toBeLessThanOrEqual(6)
+  })
+
   it('does not ask about changes heard in order', async () => {
     const fake = new FakeState().put('s', Object.fromEntries(Array.from({ length: 90 }, (_, i) => [`k${i}`, { n: 0 }])))
     fake.ordered = false
