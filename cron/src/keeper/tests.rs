@@ -889,6 +889,20 @@ async fn a_state_that_lost_everything_gets_it_back() {
     }
     never_twice(&world, &log(&keeper, &id));
 
+    // Nor does it take the loss for a deletion when nobody noticed it was
+    // away: a fire looks at the schedule first, and finds nothing at all.
+    let before = log(&keeper, &id).totals.ok;
+    lock(&world.stored).clear();
+    until("it runs on", || {
+        keeper
+            .get(&id)
+            .is_ok_and(|kept| kept.log.totals.ok > before)
+    })
+    .await;
+    for id in [&id, &quiet] {
+        assert_eq!(world.record(SCHEDULES, id)["id"], json!(id));
+    }
+
     // One in memory may restart without being missed: the next write finds
     // nothing.
     *lock(&world.says) = json!({ "durable": false });
@@ -896,6 +910,23 @@ async fn a_state_that_lost_everything_gets_it_back() {
     lock(&world.stored).clear();
     keeper.pause(&quiet).await.unwrap();
     assert_eq!(world.record(SCHEDULES, &quiet)["enabled"], json!(false));
+    keeper.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_schedule_deleted_elsewhere_stays_deleted() {
+    let world = World::new();
+    let keeper = start(&world).await;
+    let id = create(&keeper, wanted(HOURLY)).await;
+    world.state_is(StateIs::Away);
+    let _ = keeper.pause(&id).await;
+    until("it is noticed", || keeper.store() != Store::Ready).await;
+    // By another worker, while this one cannot see it.
+    lock(&world.stored).retain(|(_, key), _| *key != id);
+    world.state_is(StateIs::Up);
+    until("State is found", || keeper.store() == Store::Ready).await;
+    assert!(keeper.all().is_empty());
+    assert!(world.record(SCHEDULES, &id).is_null());
     keeper.shutdown();
 }
 

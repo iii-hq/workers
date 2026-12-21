@@ -477,6 +477,8 @@ pub struct Keeper {
     entries: RwLock<HashMap<String, Arc<Entry>>>,
     /// By id. None of them is in `entries`.
     broken: Mutex<HashMap<String, Broken>>,
+    /// The store they were read from: another one never had them.
+    kept_in: Mutex<Option<String>>,
     /// Held while schedules come or go: what State lists and what is kept
     /// agree when it is free. Taken before an entry's own locks.
     membership: tokio::sync::Mutex<()>,
@@ -535,6 +537,7 @@ impl Keeper {
             bus,
             entries: RwLock::default(),
             broken: Mutex::default(),
+            kept_in: Mutex::default(),
             membership: tokio::sync::Mutex::default(),
             standing: Mutex::new(Standing {
                 store: Store::Starting,
@@ -570,9 +573,23 @@ impl Keeper {
     }
 
     /// Whether State may have lost what it does not have: it keeps everything
-    /// in memory, and restarts. From any other, somebody deleted it.
+    /// in memory, and restarts. From any other, somebody deleted it, unless
+    /// it is another store ([`Self::is_same_store`]).
     fn may_lose(&self) -> bool {
         self.durable() != Some(true)
+    }
+
+    /// Whether State still has the store the schedules were read from. What
+    /// is not in it was deleted; when it is not that one, State lost them all
+    /// and is asked for another look.
+    async fn is_same_store(&self) -> Result<bool, Unavailable> {
+        let store = self.records.store().await;
+        let store = store.inspect_err(|error| self.lose(error))?;
+        let same = *lock(&self.kept_in) == store;
+        if !same {
+            self.lose(&Unavailable::nothing_done("it has another store"));
+        }
+        Ok(same)
     }
 
     fn entries(&self) -> Vec<Arc<Entry>> {
@@ -707,7 +724,9 @@ impl Keeper {
     async fn load(self: &Arc<Self>) -> Result<(), Unavailable> {
         let _as_listed = self.membership.lock().await;
         self.records.claim().await?;
-        let schedules = self.records.list(SCHEDULES).await?;
+        let (schedules, store) = self.records.schedules().await?;
+        // With all it had, wherever it kept it.
+        let lost_all = *lock(&self.kept_in) != store;
         let mut logs: HashMap<String, Value> = HashMap::new();
         for stored in self.records.list_runs().await? {
             if let Some(id) = stored["id"].as_str() {
@@ -730,8 +749,7 @@ impl Keeper {
         for entry in self.entries() {
             let _one_at_a_time = entry.editing.lock().await;
             if !saved.contains(entry.id.as_str()) && !entry.is_deleted() {
-                // With none at all State lost them, wherever it keeps them.
-                let lost = self.may_lose() || schedules.is_empty();
+                let lost = self.may_lose() || lost_all;
                 if entry.deleting.load(Ordering::SeqCst) || !lost {
                     self.forget(&entry);
                     continue;
@@ -743,6 +761,11 @@ impl Keeper {
             }
             self.keep_time(&entry);
         }
+        let store = match store {
+            Some(store) => store,
+            None => self.records.name_store(new_id()).await?,
+        };
+        *lock(&self.kept_in) = Some(store);
         lock(&self.broken).clear();
         for record in schedules {
             let Some(id) = record["id"].as_str().map(str::to_string) else {
@@ -1075,7 +1098,7 @@ impl Keeper {
             if self.adopt(entry, stored).is_ok() {
                 self.changed("updated", entry);
             }
-        } else if self.store() == Store::Ready {
+        } else if self.store() == Store::Ready && self.is_same_store().await? {
             self.forget(entry);
         } else {
             // Not deleted, if State lost all of them: reading it again tells.
@@ -1381,8 +1404,10 @@ impl Keeper {
                 } else if self.may_lose() {
                     let before = Definition::clone(&before);
                     Entry::write(&entry.definition, before, Value::Null);
-                } else {
+                } else if matches!(self.is_same_store().await, Ok(true)) {
                     self.forget(&entry);
+                } else {
+                    return Err(self.unavailable());
                 }
                 continue;
             }

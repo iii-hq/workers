@@ -19,6 +19,10 @@ use crate::bus::{Bus, Outgoing};
 
 /// The schedules, by id. Written when a person (or an agent) changes one.
 pub const SCHEDULES: &str = "cron_schedules";
+/// Among them, the record that says which store this is. It is made once and
+/// never changes, so a store without it, or with another one, does not have
+/// what was written to this one.
+const STORE: &str = "store";
 /// What each schedule did, by the schedule's id, in [`runs_of`] its scope.
 /// Apart from the schedules, and in many scopes, because State's `kv` adapter
 /// writes a whole scope at a time: a run rewrites no schedule, and the runs of
@@ -138,6 +142,34 @@ impl Records {
                 Err(Unavailable::nothing_done(why))
             }
         }
+    }
+
+    /// Every schedule, and the store they are in: `None` when it was not
+    /// named yet.
+    pub async fn schedules(&self) -> Result<(Vec<Value>, Option<String>), Unavailable> {
+        let mut schedules = self.list(SCHEDULES).await?;
+        let mut store = None;
+        schedules.retain(|record| {
+            let name = record[STORE].as_str().filter(|_| record["id"].is_null());
+            store = name.map(str::to_string).or(store.take());
+            name.is_none()
+        });
+        Ok((schedules, store))
+    }
+
+    /// The name of the store there is.
+    pub async fn store(&self) -> Result<Option<String>, Unavailable> {
+        let record = self.get(SCHEDULES, STORE).await?;
+        Ok(record[STORE].as_str().map(str::to_string))
+    }
+
+    /// Names a store that has no name. Answers the one it has.
+    pub async fn name_store(&self, name: String) -> Result<String, Unavailable> {
+        let value = json!({ STORE: name });
+        let swap = self
+            .swap(SCHEDULES, STORE, &Value::Null, &value, true)
+            .await?;
+        Ok(swap.current[STORE].as_str().map_or(name, str::to_string))
     }
 
     /// What every schedule did.

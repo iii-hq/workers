@@ -252,7 +252,7 @@ drops the skip; a pause keeps it. Asking for the same again changes nothing.
 | What stops | What happens |
 |---|---|
 | This worker, or the engine | The schedules are on disk and are read at the next start. A run in progress becomes `interrupted`. |
-| State, or it starts late | Schedules in code do not notice. `store` is `starting`, then `none` after half a minute. A saved schedule's fire waits a minute for it, and is `missed` after that. |
+| State, or it starts late | Schedules in code do not notice. `store` is `starting`, then `none` after half a minute. A saved schedule's fire waits a minute for it, and is `missed` after that. One that comes back without its store gets the schedules back from this worker; what is missing from the same store was deleted. |
 | The target's worker | A run that finds it gone is `failed`; one it leaves halfway is `interrupted`. A run that makes up for missed ones waits a minute for it first: after a restart, workers come back one by one. |
 | The harness, for a schedule an agent made | A run that finds it gone is `failed`, and nothing is called: never unchecked. One it leaves halfway is `interrupted`: the harness had perhaps made the call. |
 
