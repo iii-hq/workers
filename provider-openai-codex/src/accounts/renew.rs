@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::file::{self, AuthFile};
-use super::{Codex, processes_on};
+use super::{Codex, Runs, runs_on};
 
 /// How long before its end a token is renewed. While it still runs, the turn
 /// that found it so goes on with it.
@@ -67,10 +67,12 @@ async fn ask_the_cli(codex: &Codex, place: &Place, token: Option<String>) -> &'s
         return "Codex was asked to renew it less than an hour ago";
     }
     // Two that renew it at the same time would have it refused.
-    let folder = home.clone();
-    let running = tokio::task::spawn_blocking(move || processes_on(&folder, true)).await;
-    if running.is_ok_and(|running| running > 0) {
-        return "Codex runs on it, and renews it by itself";
+    let (folder, named) = (home.clone(), codex.named);
+    let runs = tokio::task::spawn_blocking(move || runs_on(&folder, named, true)).await;
+    match runs.unwrap_or(Runs::Unknown) {
+        Runs::Nothing => {}
+        Runs::Something => return "Codex runs on it, and renews it by itself",
+        Runs::Unknown => return "a Codex runs, and nobody can tell whether on it",
     }
     let Some(command) = codex.cli(place, &["app-server"]) else {
         return "Codex isn't installed";

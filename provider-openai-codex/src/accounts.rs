@@ -58,6 +58,8 @@ pub struct Codex {
     rollouts: Arc<Mutex<HashMap<String, Rollouts>>>,
     /// How long its CLI has to renew a sign-in.
     renew_within: Duration,
+    /// What a process of the CLI is called, at least at its beginning.
+    named: &'static str,
 }
 
 /// The calls to OpenAI under way on each account, and the token it refused.
@@ -112,6 +114,7 @@ impl Codex {
             last_default: Mutex::default(),
             rollouts: Arc::default(),
             renew_within: renew::WITHIN,
+            named: "codex",
         }
     }
 
@@ -312,13 +315,17 @@ impl Harness for Codex {
         if on_a_turn() {
             return Some(turn.into());
         }
-        let home = place.folder.clone()?;
-        let running = tokio::task::spawn_blocking(move || processes_on(&home, false)).await;
-        match running {
+        let (home, named) = (place.folder.clone()?, self.named);
+        let runs = tokio::task::spawn_blocking(move || runs_on(&home, named, false)).await;
+        match runs.unwrap_or(Runs::Unknown) {
             // One may have begun while the processes were looked at.
-            Ok(0) => on_a_turn().then(|| turn.into()),
-            Ok(_) => Some("Codex is running on this account: close it first.".into()),
-            Err(_) => Some("Nobody could tell whether Codex runs on this account.".into()),
+            Runs::Nothing => on_a_turn().then(|| turn.into()),
+            Runs::Something => Some("Codex is running on this account: close it first.".into()),
+            Runs::Unknown => Some(
+                "iii can't tell whether Codex runs on this account: close every Codex, then try \
+                 again."
+                    .into(),
+            ),
         }
     }
 }
@@ -372,35 +379,84 @@ fn said(printed: &Printed) -> Said {
     }
 }
 
-/// How many processes run on `home` as their `CODEX_HOME`; `only_codex`: of
-/// Codex itself, which also has a folder when nothing sets it. Blocking.
-fn processes_on(home: &Path, only_codex: bool) -> usize {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+/// What runs on an account's folder.
+#[derive(Debug, PartialEq)]
+enum Runs {
+    Nothing,
+    Something,
+    /// Nobody could tell, so it is treated as if something did.
+    Unknown,
+}
+
+/// What runs on `home` as its `CODEX_HOME`; `only_codex`: Codex itself
+/// (`named` so), which also has a folder when nothing sets it. A Codex that
+/// doesn't show which folder it has may have this one. Blocking.
+fn runs_on(home: &Path, named: &str, only_codex: bool) -> Runs {
+    for _ in 0..3 {
+        match look_for(home, named, only_codex) {
+            // What begins or ends right now shows nothing for a moment.
+            Runs::Unknown => std::thread::sleep(Duration::from_millis(50)),
+            runs => return runs,
+        }
+    }
+    Runs::Unknown
+}
+
+fn look_for(home: &Path, named: &str, only_codex: bool) -> Runs {
+    use sysinfo::UpdateKind::Always;
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, Uid};
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let home = real(home);
     let what = ProcessRefreshKind::nothing()
-        .with_environ(UpdateKind::Always)
+        .with_environ(Always)
+        .with_user(Always)
         .without_tasks();
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
-    let on_it = |process: &&sysinfo::Process| {
-        let codex = process.name().to_string_lossy().starts_with("codex");
-        if only_codex && !codex {
-            return false;
+    // Who doesn't even see itself sees nobody.
+    let Some(me) = system.process(Pid::from_u32(std::process::id())) else {
+        return Runs::Unknown;
+    };
+    let root = "0".parse::<Uid>().ok();
+    let mut runs = Runs::Nothing;
+    for process in system.processes().values() {
+        let codex = process.name().to_string_lossy().starts_with(named);
+        let ended = matches!(
+            process.status(),
+            ProcessStatus::Zombie | ProcessStatus::Dead
+        );
+        if ended || (only_codex && !codex) {
+            continue;
         }
         let set = |name: &str| {
             let mut environment = process.environ().iter();
-            environment.find_map(|variable| variable.to_str()?.strip_prefix(name))
+            environment
+                .find_map(|variable| variable.to_str()?.strip_prefix(name))
+                .filter(|value| !value.is_empty())
         };
-        let usual = || set("HOME=").map(|user| Path::new(user).join(".codex"));
+        let usual = || {
+            let user = set("HOME=").or_else(|| set("USERPROFILE="));
+            user.map(|user| Path::new(user).join(".codex"))
+        };
         let folder = match set("CODEX_HOME=") {
             Some(folder) => Some(PathBuf::from(folder)),
             None if codex => usual(),
             None => None,
         };
-        folder.is_some_and(|folder| real(&folder) == home)
-    };
-    system.processes().values().filter(on_it).count()
+        match folder.filter(|folder| folder.is_absolute()) {
+            Some(folder) if real(&folder) == home => return Runs::Something,
+            Some(_) => {}
+            // Another user's can't be on it: the folder is this user's alone.
+            None => {
+                let theirs = process.user_id();
+                if codex && (theirs.is_none() || theirs == me.user_id() || theirs == root.as_ref())
+                {
+                    runs = Runs::Unknown;
+                }
+            }
+        }
+    }
+    runs
 }
 
 // The stand-in CLI is a shell script.

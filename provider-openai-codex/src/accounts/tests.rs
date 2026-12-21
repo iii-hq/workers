@@ -813,7 +813,7 @@ async fn a_renewal_takes_its_time_and_no_more() {
     assert_eq!(demo.renewals(), 1);
     // Nothing of it is left on the account.
     let until = Instant::now() + Duration::from_secs(10);
-    while processes_on(&demo.home("studio"), false) > 0 {
+    while runs_on(&demo.home("studio"), "codex", false) != Runs::Nothing {
         assert!(Instant::now() < until, "it is still there");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -823,11 +823,8 @@ async fn a_renewal_takes_its_time_and_no_more() {
 async fn nothing_renews_what_a_codex_runs_on() {
     let demo = demo();
     demo.add("Studio").await;
-    let runs = demo.root.path().join("codex-runs");
-    std::fs::write(&runs, "#!/bin/sh\nread -r line\n").unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&runs, mode).unwrap();
     let user = demo.root.path();
+    let runs = program(user, "codex-runs");
     std::os::unix::fs::symlink(demo.home(DEFAULT), user.join(".codex")).unwrap();
     for (account, name, folder) in [
         ("studio", "CODEX_HOME", demo.home("studio")),
@@ -845,8 +842,8 @@ async fn nothing_renews_what_a_codex_runs_on() {
     }
     // It was never asked: nothing waits for an hour. A shell somebody opened
     // on the account renews nothing.
-    let mut shell = std::process::Command::new("sleep");
-    shell.arg("600").env("CODEX_HOME", demo.home("studio"));
+    let mut shell = std::process::Command::new(program(user, "shell"));
+    shell.env("CODEX_HOME", demo.home("studio"));
     let shell = Running::on(&demo.home("studio"), shell, false).await;
     assert_eq!(demo.runs_on(Some("studio")).await.unwrap(), "acc-1");
     assert_eq!(demo.renewals(), 1);
@@ -860,6 +857,29 @@ async fn nothing_renews_what_a_codex_runs_on() {
 
 // ── what runs on an account ──
 
+/// A program that waits until nobody speaks to it any more, signed as Codex is
+/// where that matters: macOS shows no environment of the system's own.
+fn program(folder: &Path, name: &str) -> PathBuf {
+    use std::io::Write;
+    let path = folder.join(name);
+    let mut cc = std::process::Command::new("cc");
+    cc.args(["-x", "c", "-", "-o"]).arg(&path);
+    let mut cc = cc.stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let code = b"#include <unistd.h>\nint main(void) { char c; return (int)read(0, &c, 1); }\n";
+    cc.stdin.take().unwrap().write_all(code).unwrap();
+    assert!(cc.wait().unwrap().success());
+    signed(&path, "runtime");
+    path
+}
+
+fn signed(path: &Path, options: &str) {
+    if cfg!(target_os = "macos") {
+        let mut codesign = std::process::Command::new("codesign");
+        codesign.args(["--force", "--sign", "-", "--options", options]);
+        assert!(codesign.arg(path).output().unwrap().status.success());
+    }
+}
+
 /// A process that ends with this.
 struct Running(std::process::Child);
 
@@ -870,7 +890,7 @@ impl Running {
         command.stdin(std::process::Stdio::piped());
         let running = Self(command.spawn().unwrap());
         let until = Instant::now() + Duration::from_secs(10);
-        while processes_on(home, codex) == 0 {
+        while runs_on(home, "codex", codex) != Runs::Something {
             assert!(Instant::now() < until, "it is not seen");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -902,8 +922,8 @@ async fn an_account_something_runs_on_is_not_deleted() {
     // A Codex somebody opened on it, through another path to the folder.
     let link = demo.root.path().join("link");
     std::os::unix::fs::symlink(&home, &link).unwrap();
-    let mut codex = std::process::Command::new("sleep");
-    codex.arg("600").env("CODEX_HOME", &link);
+    let mut codex = std::process::Command::new(program(demo.root.path(), "anything"));
+    codex.env("CODEX_HOME", &link);
     let codex = Running::on(&home, codex, false).await;
     let refusal = demo.remove("studio").await;
     drop(codex);
@@ -913,6 +933,70 @@ async fn an_account_something_runs_on_is_not_deleted() {
     assert!(!home.exists());
     let error = demo.runs_on(Some("studio")).await.unwrap_err();
     assert_eq!(error.code, "unknown_account");
+}
+
+/// Whose program can't be told where it runs may run on any account.
+#[tokio::test]
+async fn nobody_is_sure_of_what_hides_its_folder() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::process::CommandExt;
+    let demo = demo();
+    demo.add("Studio").await;
+    demo.write("studio", signed_in(ANA, "acc-1", -5));
+    demo.renews_as("studio", signed_in(ANA, "acc-1", LONG));
+    let mut codex = Codex::on_computer(
+        Some(demo.home(DEFAULT)),
+        true,
+        Some(demo.root.path().join("accounts")),
+        Some(demo.root.path().join("bin/codex")),
+        demo.auth.session().clone(),
+    );
+    // Not a name another test looks for at this moment.
+    codex.named = String::leak(format!("w{}-", std::process::id()));
+    let named = codex.named;
+    let auth = CodexAuth::new(demo.auth.session().clone(), Accounts::new(codex));
+    let demo = Demo { auth, ..demo };
+
+    let hidden = program(demo.root.path(), &format!("{named}x"));
+    signed(&hidden, "restrict");
+    let mut command = std::process::Command::new(&hidden);
+    command.stdin(std::process::Stdio::piped());
+    let home = demo.home("studio");
+    if std::fs::metadata(&hidden).unwrap().uid() == 0 {
+        // Nothing hides from root but, in a container, what is somebody
+        // else's, who has no way into the folder.
+        let open = PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(demo.root.path(), open).unwrap();
+        let _codex = Running(command.uid(65534).spawn().unwrap());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(runs_on(&home, named, false), Runs::Nothing);
+        return;
+    }
+    // Linux shows none of a program its user can't read.
+    std::fs::set_permissions(&hidden, PermissionsExt::from_mode(0o111)).unwrap();
+    let mut codex = Running(command.env("CODEX_HOME", &home).spawn().unwrap());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(runs_on(&home, named, false), Runs::Unknown);
+    let refusal = demo.remove("studio").await.unwrap_err();
+    assert_eq!(refusal.code, "in_use");
+    assert!(
+        refusal.message.contains("can't tell"),
+        "{}",
+        refusal.message
+    );
+    assert!(home.join("auth.json").exists());
+    assert!(demo.runs_on(Some("studio")).await.is_err());
+    assert_eq!(demo.renewals(), 0);
+
+    // One that ended is on nothing, although nobody asked how it ended.
+    codex.0.kill().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while runs_on(&home, named, false) != Runs::Nothing {
+        assert!(Instant::now() < until, "it is still there");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(demo.remove("studio").await.unwrap());
+    assert!(!home.exists());
 }
 
 #[tokio::test]

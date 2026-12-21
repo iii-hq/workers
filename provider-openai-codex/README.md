@@ -166,6 +166,12 @@ app-server`, `account/read`): at most once an hour for an account, for at most
 30 s, and never while a Codex runs on it. When that doesn't help, a turn fails
 with `auth_expired` until the account is signed in again.
 
+An account a turn or a Codex runs on isn't removed. A process is on the folder
+its environment names; a Codex whose environment can't be read may be on any, so
+while one runs no account is removed and no token renewed. macOS shows no
+environment of its own programs: a shell opened on an account isn't seen there,
+the Codex it starts is.
+
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with backoff,
