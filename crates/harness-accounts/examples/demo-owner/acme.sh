@@ -51,6 +51,17 @@ unreadable)
         exit 0
     }
     ;;
+half-dies)
+    # It ends before its page, and its file is there already.
+    printf '{"email":' >"$ACME_HOME/auth.json"
+    printf 'Error: could not reach acme.example\n'
+    exit 3
+    ;;
+dots)
+    # A page on one line, and then it never falls silent nor ends a line.
+    printf 'Open this link to sign in:\n%s\n' "$page"
+    while :; do printf . && sleep 0.05; done
+    ;;
 half)
     # Not told yet, and its file is there already.
     printf '{"email":' >"$ACME_HOME/auth.json"

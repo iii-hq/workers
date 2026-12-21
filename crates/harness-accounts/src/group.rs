@@ -21,26 +21,36 @@ impl Group {
         Some(Self { pid, started })
     }
 
-    /// End it if it still runs. Blocking, at most [`GONE`].
-    pub fn end(&self) {
-        if self.pid <= 1 || started(self.pid).as_deref() != Some(self.started.as_str()) {
-            return;
+    /// End it if it still runs, and say whether nothing of it is left for
+    /// sure. Blocking, at most [`GONE`]. Only a group whose leader is proven
+    /// ours gets a signal: its number may be another group's by now.
+    pub fn end(&self) -> bool {
+        if self.pid <= 1 {
+            return false;
         }
-        tracing::warn!(
-            pid = self.pid,
-            "a sign-in outlived its worker: ending its CLI"
-        );
-        signal(self.pid, libc::SIGKILL);
-        let until = std::time::Instant::now() + GONE;
-        while runs(self.pid) && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        match started(self.pid) {
+            Some(started) if started == self.started => {
+                tracing::warn!(pid = self.pid, "ending the CLI of a sign-in that is over");
+                signal(self.pid, libc::SIGKILL);
+                let until = std::time::Instant::now() + GONE;
+                while runs(self.pid) && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                !runs(self.pid)
+            }
+            // A number is given out again only once no group has it.
+            Some(_) => true,
+            // A helper may have stayed when its leader left.
+            None => !runs(self.pid),
         }
     }
 }
 
 #[cfg(not(unix))]
 impl Group {
-    pub fn end(&self) {}
+    pub fn end(&self) -> bool {
+        false
+    }
 }
 
 /// How long a killed group may take to go. A process that got SIGKILL runs
@@ -55,21 +65,23 @@ pub(crate) fn signal(group: libc::pid_t, signal: libc::c_int) {
     unsafe { libc::kill(-group, signal) };
 }
 
-/// Whether the group has a process left that we could still end. A dead one
-/// nobody reaped is none: in a container without an init they stay.
+/// Whether the group has a process left that runs. A dead one nobody reaped
+/// is none: in a container without an init they stay.
 #[cfg(unix)]
 pub(crate) fn runs(group: libc::pid_t) -> bool {
     // SAFETY: as above; signal 0 sends nothing.
     let sent = unsafe { libc::kill(-group, 0) };
-    sent == 0 && has_one_alive(group)
+    // Another answer than "there is none" (one of another user's, or a dead
+    // one on macOS) says nothing yet.
+    let none = sent < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    !none && has_one_alive(group).unwrap_or(true)
 }
 
+/// `None` when the system doesn't tell.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn has_one_alive(group: libc::pid_t) -> bool {
-    let Ok(processes) = std::fs::read_dir("/proc") else {
-        return true;
-    };
-    processes.flatten().any(|process| {
+fn has_one_alive(group: libc::pid_t) -> Option<bool> {
+    let mut processes = std::fs::read_dir("/proc").ok()?.flatten();
+    Some(processes.any(|process| {
         let stat = std::fs::read_to_string(process.path().join("stat")).unwrap_or_default();
         // After the name: its state, its parent, its group.
         let mut fields = stat
@@ -80,13 +92,43 @@ fn has_one_alive(group: libc::pid_t) -> bool {
         let state = fields.next();
         fields.nth(1).and_then(|field| field.parse().ok()) == Some(group)
             && !matches!(state, Some("Z" | "X"))
-    })
+    }))
 }
 
-/// Elsewhere signal 0 doesn't reach a dead one.
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-fn has_one_alive(_: libc::pid_t) -> bool {
-    true
+#[cfg(target_os = "macos")]
+fn has_one_alive(group: libc::pid_t) -> Option<bool> {
+    // `sys/proc_info.h`: the processes of one group.
+    const PROC_PGRP_ONLY: u32 = 2;
+    // More than a sign-in starts; a full answer may have left some out.
+    let mut pids = [0 as libc::pid_t; 1024];
+    // SAFETY: the buffer is as long as said and outlives the call.
+    let bytes = unsafe {
+        libc::proc_listpids(
+            PROC_PGRP_ONLY,
+            group as u32,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as libc::c_int,
+        )
+    };
+    let bytes = usize::try_from(bytes).ok()?;
+    if bytes >= std::mem::size_of_val(&pids) {
+        return None;
+    }
+    let pids = &pids[..bytes / std::mem::size_of::<libc::pid_t>()];
+    let runs = |pid: &libc::pid_t| match info(*pid) {
+        Ok(info) => info.pbi_status != libc::SZOMB,
+        // One on its way out is not found any more; another user's may run.
+        Err(error) => error.raw_os_error() != Some(libc::ESRCH),
+    };
+    Some(pids.iter().filter(|pid| **pid > 0).any(runs))
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
+fn has_one_alive(_: libc::pid_t) -> Option<bool> {
+    None
 }
 
 /// When `pid` started, in this boot.
@@ -102,6 +144,15 @@ fn started(pid: i32) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn started(pid: i32) -> Option<String> {
+    let info = info(pid).ok()?;
+    Some(format!(
+        "{}.{}",
+        info.pbi_start_tvsec, info.pbi_start_tvusec
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn info(pid: i32) -> std::io::Result<libc::proc_bsdinfo> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: the buffer is `size` long and outlives the call.
@@ -109,20 +160,17 @@ fn started(pid: i32) -> Option<String> {
         libc::proc_pidinfo(
             pid,
             libc::PROC_PIDTBSDINFO,
-            0,
+            // A dead one too.
+            1,
             info.as_mut_ptr().cast(),
             size,
         )
     };
-    if read != size {
-        return None;
+    match read == size {
+        // SAFETY: filled whole; all of it is integers.
+        true => Ok(unsafe { info.assume_init() }),
+        false => Err(std::io::Error::last_os_error()),
     }
-    // SAFETY: filled whole, as `read` says; all of it is integers.
-    let info = unsafe { info.assume_init() };
-    Some(format!(
-        "{}.{}",
-        info.pbi_start_tvsec, info.pbi_start_tvusec
-    ))
 }
 
 #[cfg(all(
@@ -136,11 +184,13 @@ fn started(_: i32) -> Option<String> {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn only_the_same_group_is_ended() {
-        let mut child = std::process::Command::new("sleep")
+        let mut child = Command::new("sleep")
             .arg("600")
             .process_group(0)
             .spawn()
@@ -152,15 +202,44 @@ mod tests {
             started: "earlier".into(),
             ..group.clone()
         };
-        earlier.end();
+        assert!(earlier.end());
         assert!(child.try_wait().unwrap().is_none());
-        std::thread::scope(|scope| {
-            scope.spawn(|| child.wait().unwrap());
-            group.end();
-        });
-        assert!(!runs(pid));
+        assert!(runs(pid));
+        assert!(group.end(), "a dead one nobody reaped is gone");
+        child.wait().unwrap();
+        assert!(!runs(pid) && Group::of(pid).is_none());
         // Nobody has it now.
-        group.end();
-        assert!(Group::of(pid).is_none());
+        assert!(group.end());
+        assert!(!Group { pid: 1, ..group }.end());
+    }
+
+    #[test]
+    fn a_helper_that_outlives_its_leader_is_neither_ended_nor_forgotten() {
+        let mut leader = Command::new("sh")
+            .args(["-c", "sleep 600 >&- & echo $!; read -r line"])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // Nobody waits for it, should this fail.
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let group = Group::of(leader.id() as i32).unwrap();
+        let mut helper = String::new();
+        let mut said = BufReader::new(leader.stdout.take().unwrap());
+        said.read_line(&mut helper).unwrap();
+        let helper: i32 = helper.trim().parse().unwrap();
+        // The leader leaves by itself.
+        drop(leader.stdin.take());
+        leader.wait().unwrap();
+        assert!(!group.end(), "it is still there");
+        assert!(started(helper).is_some(), "and was not ended");
+        // SAFETY: no pointer; the helper is ours and runs.
+        unsafe { libc::kill(helper, libc::SIGKILL) };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !group.end() {
+            assert!(std::time::Instant::now() < until, "it never goes");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }

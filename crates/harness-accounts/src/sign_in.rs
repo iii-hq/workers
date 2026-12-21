@@ -30,6 +30,9 @@ use crate::{not_supported, now_ms};
 
 /// The longest `status` waits (contract §1.3).
 const STATUS_WAIT: Duration = Duration::from_secs(25);
+/// The longest a link that may go on is waited for while the CLI never falls
+/// silent.
+const ARRIVING: Duration = Duration::from_secs(5);
 /// Output is read this long after it came, so a page printed in pieces is
 /// read once.
 const READ_AFTER: Duration = Duration::from_millis(50);
@@ -52,7 +55,7 @@ pub(crate) struct Live {
     login_id: String,
     account: String,
     client_ref: Option<String>,
-    /// The account its start named; `None` for a new one.
+    /// The account its start named ([`Inner::asked`]); `None` for a new one.
     asked: Option<String>,
     shown: watch::Sender<SignIn>,
     asks: mpsc::UnboundedSender<Ask>,
@@ -138,7 +141,7 @@ impl Live {
 }
 
 /// A start's shape and account, as another start with its `client_ref` must
-/// have them.
+/// have them; `asked` as [`Inner::asked`] says it.
 fn same_start(live: &Live, asked: Option<&str>, shape: Shape) -> Result<(), Refusal> {
     let account = match asked {
         None => live.asked.is_none(),
@@ -153,10 +156,18 @@ fn same_start(live: &Live, asked: Option<&str>, shape: Shape) -> Result<(), Refu
     ))
 }
 
+fn who(identity: &Identity) -> (Option<&str>, Option<&str>) {
+    (identity.email.as_deref(), identity.organization.as_deref())
+}
+
+/// Whether the account seems to have a sign-in.
+fn has_one(identity: &Identity) -> bool {
+    matches!(identity.held, Held::SignIn | Held::Refused)
+}
+
 /// Whether the account got a sign-in it did not have. One that can't be told
 /// before or after is no proof.
 fn gained(before: &Identity, now: &Identity) -> bool {
-    let who = |identity: &Identity| (identity.email.clone(), identity.organization.clone());
     now.held == Held::SignIn
         && match before.held {
             Held::Unknown => false,
@@ -230,14 +241,14 @@ impl<H: Harness> Accounts<H> {
             let client_ref = given(&request.client_ref);
             // A retry waits here for what the first try makes.
             let _one = match client_ref {
-                Some(client_ref) => Some(inner.alone(&format!("client_ref {client_ref}")).await),
+                Some(client_ref) => Some(inner.alone(&format!("client_ref {client_ref}")).await?),
                 None => None,
             };
             let earlier = client_ref
                 .and_then(|wanted| inner.find(|live| live.client_ref.as_deref() == Some(wanted)));
             match earlier {
                 Some(live) => {
-                    same_start(&live, given(&request.account), shape)?;
+                    same_start(&live, inner.asked(&request), shape)?;
                     live
                 }
                 None => inner.begin(&request, shape).await?,
@@ -322,7 +333,8 @@ impl<H: Harness> Accounts<H> {
     }
 
     /// Stop every sign-in, end their CLIs and remove the accounts made for
-    /// them; nothing starts after this. To await before the worker stops.
+    /// them, and wait a while for what is done to other accounts; nothing
+    /// starts after this. To await before the worker stops.
     pub async fn shutdown(&self) {
         self.0.closing.send_replace(true);
         // One that is starting has its task after this.
@@ -331,6 +343,13 @@ impl<H: Harness> Accounts<H> {
         for task in tasks {
             let _ = task.await;
         }
+        let acts = std::mem::take(&mut *locked(&self.0.acts));
+        let acts = async {
+            for act in acts {
+                let _ = act.await;
+            }
+        };
+        let _ = timeout(self.0.clocks.act, acts).await;
     }
 }
 
@@ -367,7 +386,7 @@ impl<H: Harness> Inner<H> {
         sign_ins.iter().map(summary).collect()
     }
 
-    fn going(&self) -> Result<(), Refusal> {
+    pub fn going(&self) -> Result<(), Refusal> {
         match *self.closing.borrow() {
             true => Err(Refusal::busy(
                 "The worker is stopping: try again in a moment.",
@@ -395,6 +414,12 @@ impl<H: Harness> Inner<H> {
         Ok(shape)
     }
 
+    /// The account a start names: where there is only one, that one also when
+    /// it names none.
+    fn asked<'a>(&self, request: &'a SignInStartRequest) -> Option<&'a str> {
+        given(&request.account).or((!self.multi()).then_some(DEFAULT))
+    }
+
     async fn begin(
         self: &Arc<Self>,
         request: &SignInStartRequest,
@@ -403,14 +428,28 @@ impl<H: Harness> Inner<H> {
         self.installed()
             .await
             .map_err(|missing| Refusal::new("not_installed", missing))?;
+        // What an earlier try of this start left goes on: no second account.
+        let again = match (self.asked(request), given(&request.client_ref)) {
+            (None, Some(client_ref)) => {
+                let client_ref = client_ref.to_string();
+                self.registry(move |registry| registry.made_for(&client_ref))
+                    .await?
+            }
+            _ => None,
+        };
         self.sweep().await;
         self.going()?;
-        let account = match given(&request.account) {
-            None if self.multi() => return self.begin_new(request, shape).await,
-            account => account.unwrap_or(DEFAULT),
+        let again = match again {
+            Some(id) => self.place(Some(&id)).await.ok(),
+            None => None,
         };
-        let id = self.place(Some(account)).await?.account;
-        let _one = self.alone(&id).await;
+        let tried = again.is_some();
+        let id = match (self.asked(request), again) {
+            (Some(account), _) => self.place(Some(account)).await?.account,
+            (None, Some(place)) => place.account,
+            (None, None) => return self.begin_new(request, shape).await,
+        };
+        let _one = self.alone(&id).await?;
         if let Some(earlier) = self.live_on(&id) {
             earlier.stop(true);
             earlier.ended().await;
@@ -425,7 +464,29 @@ impl<H: Harness> Inner<H> {
                 .await?
         };
         let before = self.identity(&place).await;
+        if has_one(&before) && !place.builtin {
+            // Whose it is: another's when its folder is empty, and when it was
+            // made for a sign-in and is the same person as the built-in one.
+            let anothers = untouched(&place)
+                || (tried || made.is_some()) && {
+                    let first = self.identity(&self.place_of(DEFAULT)).await;
+                    first.held == before.held && who(&first) == who(&before)
+                };
+            if anothers {
+                return Err(self.one_sign_in());
+            }
+        }
         self.open(request, place, shape, made, before, hold).await
+    }
+
+    /// Before a CLI signs one account out by signing in another: its owner
+    /// should have said [`one_store`](crate::Spec::one_store).
+    fn one_sign_in(&self) -> Refusal {
+        not_supported(&format!(
+            "{} keeps one sign-in for the whole computer: signing in another account would take \
+             the place of the first one's.",
+            self.spec.name
+        ))
     }
 
     async fn begin_new(
@@ -440,30 +501,35 @@ impl<H: Harness> Inner<H> {
             ));
         }
         let (name, color) = (request.name.clone(), request.color.clone());
+        let client_ref = given(&request.client_ref).map(str::to_string);
         let New { entry, token, hold } = self
-            .registry(move |registry| registry.make(name.as_deref(), color.as_deref()))
+            .registry(move |registry| {
+                registry.make(name.as_deref(), color.as_deref(), client_ref.as_deref())
+            })
             .await?;
-        let _one = self.alone(&entry.id).await;
+        let _one = self.alone(&entry.id).await?;
         self.tell(ChangeKind::Accounts, Some(&entry.id));
         let place = self.place_of(&entry.id);
         let before = self.identity(&place).await;
-        // No CLI ran in it: only what the adapter prepared can be there.
+        // No CLI ran in it: only what the adapter prepared can be there, and a
+        // sign-in it seems to have is another's.
         let delete = match before.held {
-            Held::Nothing => Delete::Everything,
-            _ => Delete::IfEmpty,
+            Held::Unknown => Delete::IfEmpty,
+            _ => Delete::Everything,
         };
         let made = Some(token.clone());
-        let (hold, started) = {
-            let started = self.open(request, place, shape, made, before, hold).await;
-            match started {
-                Ok(live) => return Ok(live),
-                Err(refusal) => (self.hold(&entry.id).await, refusal),
-            }
+        let started = if has_one(&before) {
+            drop(hold);
+            Err(self.one_sign_in())
+        } else {
+            self.open(request, place, shape, made, before, hold).await
         };
-        if hold.is_ok() {
-            self.discard(&entry.id, &token, delete).await;
+        if started.is_err()
+            && let Ok(hold) = self.hold(&entry.id).await
+        {
+            self.discard(&hold, &entry.id, &token, delete).await;
         }
-        Err(started)
+        started
     }
 
     /// Start the CLI on an account that is held, and the task that follows it.
@@ -474,21 +540,15 @@ impl<H: Harness> Inner<H> {
         shape: Shape,
         made: Option<String>,
         before: Identity,
-        hold: Hold,
+        mut hold: Hold,
     ) -> Result<Arc<Live>, Refusal> {
-        if matches!(before.held, Held::SignIn | Held::Refused) && untouched(&place) {
-            // Its own folder is empty: the sign-in it reads is another's.
-            return Err(not_supported(&format!(
-                "{} keeps one sign-in for the whole computer: signing in another account would \
-                 take the place of the first one's.",
-                self.spec.name
-            )));
-        }
         let command = self.command(&place, shape, before.email.clone()).await?;
         self.going()?;
         let opened = tokio::task::spawn_blocking(move || {
             let opened = Terminal::open(command)?;
-            hold.runs(opened.0.group().as_ref());
+            if let Some(group) = opened.0.group() {
+                hold.runs(&group);
+            }
             Ok::<_, DidNotStart>((opened, hold))
         })
         .await;
@@ -523,7 +583,7 @@ impl<H: Harness> Inner<H> {
             login_id: sign_in.login_id.clone(),
             account: place.account.clone(),
             client_ref: given(&request.client_ref).map(str::to_string),
-            asked: given(&request.account).map(str::to_string),
+            asked: self.asked(request).map(str::to_string),
             shown: watch::Sender::new(sign_in),
             asks,
             next: Mutex::default(),
@@ -587,12 +647,18 @@ impl<H: Harness> Inner<H> {
             terminal,
             output,
             asks,
-            hold,
+            mut hold,
         } = task;
         let stopped = matches!(end, End::Stopped { .. });
         let replaced = matches!(end, End::Stopped { replaced: true });
         // The CLI goes, and its last words may still say how it ended.
         let printed = last_words(terminal, output, screen, self.clocks.stop).await;
+        let hold = tokio::task::spawn_blocking(move || {
+            hold.over();
+            hold
+        })
+        .await
+        .ok();
         let end = self.ended(shape, end, &printed, &secrets, &live);
         let identity = self.identity(&place).await;
         let held = identity.held;
@@ -610,16 +676,17 @@ impl<H: Harness> Inner<H> {
         let mut result = None;
         let mut left = None;
         if state == SignInState::Done {
-            // A person who cancelled it asked for no default any more.
-            let make_default = make_default && !stopped;
+            // A person who cancelled it asked for no default any more, and
+            // nobody can tell that one that can't be read works.
+            let make_default = make_default && !stopped && held == Held::SignIn;
             let created = made.is_some();
             result = Some(self.settle(&place, created, make_default, identity).await);
         } else if let Some(token) = made {
             if replaced || (seen && !stopped) {
                 self.wait_for_another(&place.account, &token).await;
                 left = (!replaced).then_some(token);
-            } else if held == Held::Nothing {
-                self.discard(&place.account, &token, Delete::Everything)
+            } else if let Some(hold) = hold.as_ref().filter(|_| held == Held::Nothing) {
+                self.discard(hold, &place.account, &token, Delete::Everything)
                     .await;
             }
         }
@@ -636,13 +703,9 @@ impl<H: Harness> Inner<H> {
             self.forget(&place.account);
         }
         // Whoever waited for the end may have the account.
-        let _ = tokio::task::spawn_blocking(move || {
-            hold.runs(None);
-            drop(hold);
-        })
-        .await;
+        drop(hold);
         // One that failed before its page is told to its start only: the same
-        // client may go on at once.
+        // client may go on at once, with its account if that had to stay.
         let told = seen || state != SignInState::Failed;
         if !told {
             self.unlist(&live);
@@ -737,6 +800,8 @@ impl<H: Harness> Inner<H> {
         let mut printed_at = Instant::now();
         let mut may_read = printed_at;
         let mut presses = 0;
+        // Where a link that may go on begins, and since when.
+        let mut arriving: Option<(usize, Instant)> = None;
         loop {
             tokio::select! {
                 biased;
@@ -781,7 +846,14 @@ impl<H: Harness> Inner<H> {
                     let quiet = read_at.is_some_and(|(_, quiet)| quiet);
                     read_at = (!quiet).then_some((printed_at + QUIET, true));
                     may_read = Instant::now() + READ_EVERY;
-                    let printed = screen.printed(None, quiet);
+                    let mut printed = screen.printed(None, quiet);
+                    arriving = printed.arriving().map(|link| match arriving {
+                        Some((same, since)) if same == link => (link, since),
+                        _ => (link, Instant::now()),
+                    });
+                    if arriving.is_some_and(|(_, since)| since.elapsed() >= ARRIVING) {
+                        printed = screen.printed(None, true);
+                    }
                     match self.harness.read(task.shape, &printed) {
                         Said::Page(page) if !page.url.as_deref().is_none_or(is_page) => {
                             return End::Broken(SignInState::Failed, problem(
