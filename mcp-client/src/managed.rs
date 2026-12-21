@@ -186,7 +186,7 @@ impl Manager {
     }
 
     pub async fn reload(self: &Arc<Self>) -> Result<(), String> {
-        let _lock = self.control.lock().await;
+        let _lock = self.control.serial.lock().await;
         if !self.control.policy.enabled() {
             self.apply_config(self.host().manual_config().await?).await;
         } else {
@@ -298,6 +298,33 @@ impl Manager {
         }
         snap.reconcile(self).await;
         Ok(Removed { removed })
+    }
+
+    /// Hold reconciliation until the operation ends, even on a manual-only
+    /// installation. Check the source too in case an update is still queued.
+    pub(crate) async fn manual_access(
+        &self,
+        name: &str,
+        fp: &str,
+    ) -> Result<MutexGuard<'_, ()>, iii_sdk::errors::Error> {
+        let refused = || {
+            iii_sdk::errors::Error::Handler("the manual MCP entry is unavailable or changed".into())
+        };
+        let guard = self.control.serial.lock().await;
+        let config = if self.control.policy.enabled() {
+            let snap = Snapshot::read(&*self.host()).await.map_err(|_| refused())?;
+            if snap.registry.servers.contains_key(name) {
+                return Err(refused());
+            }
+            snap.manual
+        } else {
+            self.host().manual_config().await.map_err(|_| refused())?
+        };
+        let raw = config.0.get(name).ok_or_else(refused)?;
+        if !self.approved_manual(name, fp, raw).await {
+            return Err(refused());
+        }
+        Ok(guard)
     }
 
     // Keep the arbitration lock through the actual operation. In particular

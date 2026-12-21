@@ -190,6 +190,8 @@ pub struct ServersList {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ServerView {
+    /// True for an entry from the console configuration.
+    pub manual: bool,
     pub name: String,
     /// `http` or `stdio`.
     pub transport: String,
@@ -2554,6 +2556,7 @@ impl Server {
             })
             .collect();
         ServerView {
+            manual: self.storage_key == self.name,
             name: self.name.clone(),
             transport: transport.into(),
             target,
@@ -2696,6 +2699,21 @@ impl Manager {
             }
         }
         self.apply_entries(raw, &managed).await;
+    }
+
+    pub(crate) async fn approved_manual(&self, name: &str, fp: &str, raw: &Value) -> bool {
+        let servers = self.servers.lock().await;
+        let Some(server) = servers.get(name) else {
+            return false;
+        };
+        let spec = server.spec();
+        server.storage_key == name
+            && spec.raw == *raw
+            && spec.checked.fingerprint == fp
+            && spec.checked.entry.as_ref().is_some_and(|entry| {
+                !entry.disabled && matches!(entry.transport, Transport::Http(_))
+            })
+            && self.approvals.is_approved(name, fp)
     }
 
     pub(crate) async fn has_managed(&self, name: &str) -> bool {

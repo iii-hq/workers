@@ -99,6 +99,16 @@ A server that leaves `ready` keeps its functions registered. Until it is back, a
 
 **Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta`, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
 
+## Selecting a console account
+
+Each row of `mcp-client::servers::list` has a `manual` flag. For a manual
+HTTP entry, `login::start`, `login::sign-out` and `servers::reconnect`
+also accept `{manual_server, manual_fingerprint}` instead of `{server}`.
+Use the name and fingerprint from that row. The worker checks the current
+configuration, ownership, approval and enabled state before acting.
+Do not include `server` or retry without the fingerprint on an older worker.
+A server that requested OAuth can sign in without changing its configuration.
+
 ## Managed OAuth accounts
 
 To let another worker add an account without replacing the console's

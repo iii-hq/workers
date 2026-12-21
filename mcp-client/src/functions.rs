@@ -160,6 +160,34 @@ pub struct ServerRequest {
     pub server: String,
 }
 
+/// The guarded form deliberately omits server. A worker predating this
+/// contract rejects it instead of silently ignoring a precondition.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SessionRequest {
+    server: Option<String>,
+    manual_server: Option<String>,
+    manual_fingerprint: Option<String>,
+}
+
+impl SessionRequest {
+    pub async fn select<'a>(
+        &self,
+        m: &'a Manager,
+    ) -> Result<(&str, Option<tokio::sync::MutexGuard<'a, ()>>), Error> {
+        match (
+            self.server.as_deref(),
+            self.manual_server.as_deref(),
+            self.manual_fingerprint.as_deref(),
+        ) {
+            (Some(name), None, None) => Ok((name, m.access(name, managed::Action::Session).await?)),
+            (None, Some(name), Some(fp)) => Ok((name, Some(m.manual_access(name, fp).await?))),
+            _ => Err(Error::Handler(
+                "expected a server or a manual server and fingerprint".into(),
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ApproveRequest {
     pub server: String,
@@ -507,7 +535,7 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
         ),
         (
             SERVERS_RECONNECT,
-            schema_value::<ServerRequest>(),
+            schema_value::<SessionRequest>(),
             schema_value::<StateResponse>(),
         ),
         (
@@ -532,7 +560,7 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
         ),
         (
             LOGIN_START,
-            schema_value::<ServerRequest>(),
+            schema_value::<SessionRequest>(),
             schema_value::<LoginStart>(),
         ),
         (
@@ -547,7 +575,7 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
         ),
         (
             LOGIN_SIGN_OUT,
-            schema_value::<ServerRequest>(),
+            schema_value::<SessionRequest>(),
             schema_value::<StateResponse>(),
         ),
         (
@@ -676,11 +704,11 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         iii,
         SERVERS_RECONNECT,
         "Connect an MCP server again now, with a fresh backoff. A disabled, unapproved or invalid entry is returned as it is.",
-        RegisterFunction::new_async(move |request: ServerRequest| {
+        RegisterFunction::new_async(move |request: SessionRequest| {
             let m = m.clone();
             async move {
-                let _guard = m.access(&request.server, managed::Action::Session).await?;
-                let state = m.reconnect(&request.server).await.map_err(Error::Handler)?;
+                let (name, _guard) = request.select(&m).await?;
+                let state = m.reconnect(name).await.map_err(Error::Handler)?;
                 Ok::<StateResponse, Error>(StateResponse { state })
             }
         }),
@@ -733,11 +761,11 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         iii,
         LOGIN_START,
         "Start the sign-in of an MCP server that asks for one: the authorize URL to open in a browser, the redirect URI and when the sign-in expires. Starting again replaces the pending one.",
-        RegisterFunction::new_async(move |request: ServerRequest| {
+        RegisterFunction::new_async(move |request: SessionRequest| {
             let m = m.clone();
             async move {
-                let _guard = m.access(&request.server, managed::Action::Session).await?;
-                m.login_start(&request.server).await.map_err(Error::Handler)
+                let (name, _guard) = request.select(&m).await?;
+                m.login_start(name).await.map_err(Error::Handler)
             }
         }),
     );
@@ -778,11 +806,11 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         iii,
         LOGIN_SIGN_OUT,
         "Sign an MCP server out: its session ends and is cleared from the vault; its functions stay registered and answer that a sign-in is required.",
-        RegisterFunction::new_async(move |request: ServerRequest| {
+        RegisterFunction::new_async(move |request: SessionRequest| {
             let m = m.clone();
             async move {
-                let _guard = m.access(&request.server, managed::Action::Session).await?;
-                let state = m.sign_out(&request.server).await.map_err(Error::Handler)?;
+                let (name, _guard) = request.select(&m).await?;
+                let state = m.sign_out(name).await.map_err(Error::Handler)?;
                 Ok::<StateResponse, Error>(StateResponse { state })
             }
         }),

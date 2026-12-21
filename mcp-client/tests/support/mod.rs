@@ -93,7 +93,7 @@ pub async fn connect_unapproved(host: &Arc<FakeHost>, config: Value) -> Arc<Mana
     manager
 }
 
-fn manager(host: &Arc<FakeHost>, timings: Timings) -> Arc<Manager> {
+pub fn manager(host: &Arc<FakeHost>, timings: Timings) -> Arc<Manager> {
     let options = ManagerOptions {
         public_url: None,
         stdio_enabled: true,
