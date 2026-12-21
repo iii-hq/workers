@@ -215,6 +215,12 @@ describe('conformance files', () => {
       [
         'action-menu',
         'catalog3',
+        'catalog5-time',
+        'catalog5-values',
+        'catalog5-grid',
+        'catalog5-maps',
+        'catalog5-variants',
+        'catalog5-feed',
         'chart-style',
         'counter',
         'env',

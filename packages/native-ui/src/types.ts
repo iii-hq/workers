@@ -1,6 +1,6 @@
 /** Types shared by the SDK's modules and the generated props. */
 
-import type { KnownIcon, StepState, Tone } from './generated/catalog'
+import type { Hue, KnownIcon, MarkState, SortDir, StepState, SummaryKind, Tone, ValueKind } from './generated/catalog'
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 export type JsonObject = { [key: string]: JsonValue }
@@ -32,6 +32,173 @@ export interface StepItem {
   state?: StepState
   /** 0..1: a thin bar under an active step. */
   progress?: number
+}
+
+/**
+ * A bar's tone instead of its hue (Chart `tones`): one per point when the
+ * series is a `number[]`; one entry per series when it is a `number[][]`,
+ * a tone for all its bars or an array with one per point.
+ */
+export type ChartTones = readonly (Tone | null | readonly (Tone | null)[])[]
+
+/** When a live Chart's last point began (epoch ms) and how long each lasts (ms): the host moves the bars on by itself. */
+export interface ChartLive {
+  at: number
+  every: number
+}
+
+/** A part of a Sentence: words, or a gap the person fills. */
+export type SentencePart = string | SentenceSlot
+
+export interface SentenceSlot {
+  id: string
+  /** What fills it now (`weekdays`, `09:00`); '' shows …. */
+  text: string
+  /** What it is for, to a screen reader (`days`). */
+  label?: string
+}
+
+/** A run on a Timeline, done or to come: the host draws it solid or hollow by its clock. */
+export interface TimelineMark {
+  /** Epoch ms. */
+  at: number
+  /** How long, ms; missing = 0 (the smallest mark). */
+  for?: number
+  /** What `onSelect` gives; a mark without one selects its track only. */
+  id?: string
+  /** Default ok. */
+  state?: MarkState
+}
+
+/** A lane of a Timeline. */
+export interface TimelineTrack {
+  id: string
+  label: string
+  detail?: string
+  /** Its dot and marks; missing = the text's color. */
+  hue?: Hue
+  marks: readonly TimelineMark[]
+  /** A schedule too frequent to draw each start: a stripe, under the marks. */
+  band?: { every: number; from?: number; to?: number }
+  /** A few words in the lane when nothing is in view (`Next Mon 08:00`). */
+  note?: string
+}
+
+/** A stretch marked down every lane of a Timeline (two starts together). */
+export interface TimelineHighlight {
+  at: number
+  for: number
+  tone?: Tone
+  label?: string
+}
+
+/** A dot on a Dial. */
+export interface DialMark {
+  id: string
+  /** Minutes from midnight, 0..1439. */
+  minute: number
+  hue?: Hue
+  /** Default ok. */
+  state?: MarkState
+  label?: string
+}
+
+/** What a cell of a HeatGrid holds; a cell not named is empty. */
+export interface HeatCell {
+  r: number
+  c: number
+  /** A dot each; past 4, three and a plus. */
+  dots?: readonly Hue[]
+  /** 0..1: how full of the grid's hue. */
+  level?: number
+  /** A border and a faint fill. */
+  tone?: Tone
+  /** What a screen reader says (`Mon 09:00, 2 schedules`). */
+  label?: string
+  /** Drawn faint (hours gone by). */
+  dim?: boolean
+}
+
+/**
+ * A place in a JSON value: object keys and list indexes, outermost first.
+ * `['customer', 'name']`, `['items', 0, 'qty']`; `[]` is the value itself.
+ * `valueAt` and `withValueAt` read and write one.
+ */
+export type ValuePath = readonly (string | number)[]
+
+/**
+ * What ValueView and Diff show: any JSON. `null` is the JSON null here, not
+ * the default; `undefined` is not set.
+ */
+export type ValueProp = JsonValue | Binding | undefined
+
+/** A choice: the value alone, or with a label and a color. */
+export type ValueOption = string | number | boolean | { value: string | number | boolean; label?: string; hue?: Hue }
+
+/** What the JSON alone does not say about the value at `path` (ValueView `hints`). */
+export interface ValueHint {
+  /** null as a step = every item of a list: `['items', null, 'price']`. */
+  path: readonly (string | number | null)[]
+  kind?: ValueKind
+  options?: readonly ValueOption[]
+  decimals?: number
+  /** Instead of the kind in words at the row's end (`one of 4`). */
+  note?: string
+}
+
+/** The order the rows of a DataGrid are in. */
+export interface GridSort {
+  id: string
+  /** Default asc. */
+  dir?: SortDir
+}
+
+/** A bar of a column's summary: how many rows hold what. */
+export interface GridSummaryPart {
+  /** Its size. */
+  value: number
+  label: string
+  hue?: Hue
+  /** What `onFilter` gives; missing = the label. */
+  filter?: JsonValue
+}
+
+/** Under a DataGrid column's title: how its values are spread. */
+export interface GridSummary {
+  kind: SummaryKind
+  parts?: readonly GridSummaryPart[]
+  hue?: Hue
+  /** The index of the part in force as a filter. */
+  selected?: number | null
+  /** For `text` (`187 different`). */
+  text?: string
+}
+
+/** A tile of a Treemap. */
+export interface TreemapItem {
+  id: string
+  label: string
+  detail?: string
+  /** Its size; 0 or less draws no tile. */
+  value: number
+  /** 0..1, how strong its color; missing = 0.5. */
+  heat?: number
+  hue?: Hue
+}
+
+/** A node of a Flow. */
+export interface FlowNode {
+  id: string
+  label: string
+  detail?: string
+}
+
+/** A ribbon of a Flow, from a node to one of the next column. */
+export interface FlowLink {
+  from: string
+  to: string
+  value: number
+  hue?: Hue
 }
 
 /** CodeView lines to mark, numbered as shown: `[12, [20, 24]]` marks 12 and 20 to 24. */

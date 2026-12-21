@@ -18,6 +18,7 @@ import {
   COMMON_PROPS,
   ENUMS,
   type EnumName,
+  LIMITS,
   OP,
   type PropSpec,
   SINCE,
@@ -60,6 +61,8 @@ export interface ListData {
   snapshot(): readonly unknown[]
   get(key: unknown): unknown
   detach(node: ElementNode): void
+  /** DataGrid: the rows as the host reads them (a List's depend on its templates). */
+  wire?(items: readonly unknown[]): unknown[]
 }
 
 export class ElementNode implements NodeRef {
@@ -129,7 +132,7 @@ const WIDGETS_SINCE = 4
 const WIDGET_ONLY = new Set(['Widget', 'List.fit'])
 
 /**
- * Warns once when `name` (a type, `Type.prop` or `Type.onEvent`) is newer
+ * Warns once when `name` (a type, `Type.prop`, `Type.slot` or `Type.onEvent`) is newer
  * than the declared catalogue: an iii app of that older catalogue would
  * still run the bundle, and draw a placeholder or ignore the prop. A node
  * can't tell a widget's view from a page, so in an app with widgets what
@@ -418,8 +421,48 @@ export function isBinding(value: unknown): value is { $item: string } {
   return typeof value === 'object' && value !== null && typeof (value as { $item?: unknown }).$item === 'string'
 }
 
+/** What a template's `row` fields answer true to: data that happens to hold a `$item` key does not. */
+export const ROW_BINDING = Symbol('row binding')
+
+/**
+ * The worker's data as a `value` prop sends it: in a box (so null is data
+ * and an object with a `$item` key is not a binding), copied (a store's
+ * object changed in place is a change), and with what is nested past
+ * `limits.maxValueDepth` as its JSON text.
+ */
+export function boxValue(value: unknown): [unknown] {
+  return [plain(value, 1)]
+}
+
+function plain(value: unknown, level: number): unknown {
+  if (value === null || typeof value !== 'object') return value === undefined ? null : value
+  if (typeof (value as { toJSON?: unknown }).toJSON === 'function')
+    return plain(JSON.parse(JSON.stringify(value)), level)
+  if (level > LIMITS.maxValueDepth) return JSON.stringify(value)
+  if (Array.isArray(value)) return value.map((v) => plain(v, level + 1))
+  const out: Record<string, unknown> = {}
+  for (const [key, v] of Object.entries(value)) {
+    // defineProperty: a key called __proto__ is data like any other.
+    if (v !== undefined) {
+      Object.defineProperty(out, key, {
+        value: plain(v, level + 1),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+  }
+  return out
+}
+
 /** The wire value of a prop (`undefined` = the default), checked against its catalog type. */
 export function encodeProp(spec: PropSpec, value: unknown, label: string): unknown {
+  if (spec[1] === 'value') {
+    if (value === undefined) return undefined
+    const bound =
+      value !== null && typeof value === 'object' && (value as Record<symbol, unknown>)[ROW_BINDING] === true
+    return bound ? { $item: (value as { $item: string }).$item } : boxValue(value)
+  }
   if (value === undefined || value === null) return undefined
   if (isBinding(value)) return { $item: value.$item }
   const [, type, enumName] = spec

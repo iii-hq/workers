@@ -4,6 +4,16 @@
 
 ### Added
 
+- **An ACP agent's mode and its other options in the composer.** For a harness that serves
+  acp-client's options functions, a pill after the memory picker names the mode the agent is in
+  ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
+  other lists and its switches. The choice belongs to the chat; picking the mode it is already in
+  counts as a pick. A line says what happens to permission requests ("acp-client allows every
+  request in this chat. Pick a mode to be asked." or "This chat shows you each request."), and
+  while a turn runs that a change takes effect with the next message. "Use the settings' default"
+  shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
+  On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
+  icon in a narrow composer and stays usable while a turn runs.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -38,6 +48,22 @@
 
 ### Fixed
 
+- A message with only a picture or a file is sent without an empty text block, which made
+  Anthropic refuse every later turn of the conversation.
+- The context pane names a sub-agent once when its title is its display name.
+- In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
+  while its result is not fetched yet. It showed the function id and the raw arguments until it was
+  opened. A row whose arguments are not fetched either still shows the function id.
+- A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
+  above the composer, on its card and on its task. They kept the name it was spawned with.
+- **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
+  rejects a key by answering with no models; when its `refresh_models` fails instead
+  (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
+  all the same, and sent the person to paste a key that was fine. With no HTTP answer
+  (`models fetch failed: …`: no network, a proxy, TLS) it now says "Could not reach <provider> to list
+  its models: <the provider's error>" and to check the machine's connection; when the API answered with
+  an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
+  again in a moment.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted

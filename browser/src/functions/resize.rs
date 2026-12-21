@@ -48,8 +48,7 @@ pub struct ResizeOutput {
     pub width: u32,
     pub height: u32,
     /// The emulation now in force: true for a phone, false for the desktop
-    /// browser. A fit that was refused or only grown (several viewers)
-    /// keeps the mode the tab had.
+    /// browser.
     pub mobile: bool,
     /// True when this call switched between phone and desktop; the page
     /// sees the other user agent only after it loads again.

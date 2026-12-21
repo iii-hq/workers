@@ -209,6 +209,12 @@ export class HostError extends Error {
 }
 
 export const HOST_VERSION = '0.1.0'
+/**
+ * The catalogue this host draws, which `init` says: catalog.json may be newer. A bundle that needs more
+ * fails to load as on an older iii app ("Needs a newer iii app"). Catalogue 5's types (Countdown,
+ * Timeline, DataGrid, …) have no web renderer yet.
+ */
+export const HOST_CATALOG = 4
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const
 const URL_SCHEMES = /^(https?|mailto):/i
 const TOAST_MS = 4000
@@ -443,7 +449,7 @@ export class WebHost {
           this.fail('load', "This bundle didn't call defineApp (no ready during the load)")
           return
         }
-        if (ready.catalog > catalog.catalogVersion) {
+        if (ready.catalog > HOST_CATALOG) {
           this.fail('catalog', `Needs a newer iii app: the bundle needs catalogue ${ready.catalog}`)
           return
         }
@@ -477,7 +483,7 @@ export class WebHost {
   /** The `init` info this host sends (design §5.6). */
   initInfo(): JsonObject {
     return {
-      catalog: catalog.catalogVersion,
+      catalog: HOST_CATALOG,
       features: [...catalog.features],
       host: this.options.host ?? `web ${HOST_VERSION}`,
       engine: 'browser-worker',
