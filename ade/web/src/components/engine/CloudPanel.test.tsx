@@ -189,4 +189,60 @@ describe('CloudPanel', () => {
     )
     expect(calls).not.toContain('POST /cloud/teams/t1/computers')
   })
+
+  it('creates and opens a computer from inside the Add engine form, by click and by Enter', async () => {
+    // The panel lives in Add engine's <form>: a nested form there submitted
+    // natively (a page reload) and the computer was never created.
+    const outerSubmit = vi.fn((e: React.FormEvent) => e.preventDefault())
+    let made = 0
+    routes = {
+      'GET /cloud/session': () => ({
+        signed_in: true,
+        teams: [{ id: 't1', name: 'Ada', personal: true }],
+        team_id: 't1',
+      }),
+      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
+      'POST /cloud/teams/t1/computers': (init) => {
+        made++
+        const body = JSON.parse(String(init?.body))
+        return {
+          id: `c${made}`,
+          name: body.name,
+          url: `https://${body.name}.iii.cloud`,
+          engine_url: `wss://${body.name}.iii.cloud/_iii/ws`,
+          state: 'creating',
+          can: { open: true, operate: true },
+        }
+      },
+    }
+    render(
+      <form onSubmit={outerSubmit}>
+        <CloudPanel onDone={() => undefined} />
+      </form>,
+    )
+    await settle()
+    click(button('New computer'))
+    expect(host.querySelectorAll('form')).toHaveLength(1)
+    const input = host.querySelector('input') as HTMLInputElement
+    type(input, 'ada-dev')
+    click(button('Create and open'))
+    await settle()
+    expect(calls).toContain('POST /cloud/teams/t1/computers')
+    expect(switchEngine).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'ada-dev', kind: 'cloud' }),
+      { start: true },
+    )
+
+    // The dialog closes on open in the app; here the form stays, so Enter
+    // in it makes a second one.
+    type(input, 'ada-two')
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      )
+    })
+    await settle()
+    expect(made).toBe(2)
+    expect(outerSubmit).not.toHaveBeenCalled()
+  })
 })

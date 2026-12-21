@@ -465,13 +465,12 @@ function SignedIn({
         </ul>
       ) : null}
       {creating ? (
-        <form
-          noValidate
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (!submitting) void create()
-          }}
+        // Not a <form>: this panel sits inside Add engine's form, and a
+        // nested form submits natively (a GET that reloads the page) without
+        // reaching React, so the computer was never created.
+        <fieldset
+          aria-label="New computer"
+          className="flex min-w-0 flex-col gap-3"
         >
           <div className="flex flex-col gap-1.5">
             <label
@@ -491,6 +490,12 @@ function SignedIn({
               onChange={(e) => {
                 setName(e.target.value)
                 setError(null)
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+                // Enter here would submit Add engine's form.
+                e.preventDefault()
+                if (!submitting) void create()
               }}
             />
           </div>
@@ -521,7 +526,11 @@ function SignedIn({
             </Tabs>
           </div>
           <div className="flex gap-2">
-            <Button type="submit" disabled={submitting}>
+            <Button
+              type="button"
+              disabled={submitting}
+              onClick={() => void create()}
+            >
               {submitting ? 'Creating' : 'Create and open'}
             </Button>
             <Button
@@ -533,7 +542,7 @@ function SignedIn({
               Cancel
             </Button>
           </div>
-        </form>
+        </fieldset>
       ) : computers !== null ? (
         <Button
           type="button"
