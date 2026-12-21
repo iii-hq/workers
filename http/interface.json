@@ -10,7 +10,7 @@
     "src/boot.rs": "sha256:82307f2cbc3633848b5da53eecbef41a5b77926b0f9df2b09e7a3142ab037774",
     "src/config.rs": "sha256:729749140393522899c9b87260ae936807f655d1b468d07f07b01dd57f539660",
     "src/configuration.rs": "sha256:18b8fa83a70bcf8fd0eed764999c0fee1637014051c64df0094ed8bdbc271152",
-    "src/fx.rs": "sha256:ea1ae54e0826029f70e54b0448e4c754f70869b51ec44cbfd43d7c97d669ce4c",
+    "src/fx.rs": "sha256:5efb8427d8f71d5ba631c6346ddd6ea944252e0053d4543a1f7369824d9adebb",
     "src/handler.rs": "sha256:1ea6b372450cb973ad7f8e78d0cb0a41e714c84b5ce4c290075888e546f62d4c",
     "src/inflight.rs": "sha256:d845b3d757b7e34e300edaba11654ab1b97cff5f8d9cd0ad37b029461f989cba",
     "src/lib.rs": "sha256:384051007eeb62c6c78d7cf3c19c989ac353caef1d95d6db913f617e225a1daf",
