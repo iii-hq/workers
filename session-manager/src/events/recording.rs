@@ -48,7 +48,7 @@ impl EventDeliverer for RecordingDeliverer {
             .is_none_or(|ids| ids.contains(&function_id))
     }
 
-    async fn call(&self, function_id: &str, payload: Value) {
+    async fn deliver(&self, function_id: &str, payload: Value) {
         self.seen
             .lock()
             .unwrap()

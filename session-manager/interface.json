@@ -18,8 +18,8 @@
     "src/config.rs": "sha256:6086dbe538199dd6cd8a76486d9d33b811c58bcdf15f88ae3a82b9b8fe912b36",
     "src/configuration.rs": "sha256:ecccacd99cfaa84f217dadc7fa486d0a54b68433929b4a8ccdbd02c77e8ff9f4",
     "src/error.rs": "sha256:ab809d4373a56a35ab6854d1d781f82fe9f34c62d8896ac106f60f3d7dcf1955",
-    "src/events/recording.rs": "sha256:1695fc81f2fad84e320d987a9da99ce61cd0dbc33f0e9a39f8a71f9b8f3246c4",
-    "src/events.rs": "sha256:8815afb9874c52417f886f065f590945b14abe35bc64e44ad5b61db227a139d5",
+    "src/events/recording.rs": "sha256:a269e664ae1454533379964e420ef766997a09b6639c4f6019c13e253641e783",
+    "src/events.rs": "sha256:496efa0703504ae75577e8f188e6b336a57669636ffc9731cdf94227ffe8da8d",
     "src/functions/append.rs": "sha256:6ce782e7cdc727c161f74cce7c4ca9f350153c4a2f6c4b6a6149350bbb578dff",
     "src/functions/append_many.rs": "sha256:fa36b3eaa4263ca939ff61fc0d989cd60ce41f9fafc1cc4b1023d383ebb42f7d",
     "src/functions/archive.rs": "sha256:a6f62d988dee750520263f8b85344b4d3ef82e75abdaa7f500f6bd6d24bb7961",
@@ -66,7 +66,7 @@
     "src/service.rs": "sha256:ec200a6f9ab80ee013eadf732361a84697a5895ea9ad1381f2619d3fbc85f835",
     "src/store/bridge.rs": "sha256:b7a3e98002c8c3a5a00f2ad0808de1ac6d014eade2882a9e6c170bc317a2cd68",
     "src/store/counting.rs": "sha256:60c04d3dc6fdc39c2add59853a6ab0de7ca4f8c172c44a9211f3012011aabe24",
-    "src/store/fs.rs": "sha256:57c9b2d3d597e6ba0c9d0ecf069558dc0953d60c6f131c3117d421b739308411",
+    "src/store/fs.rs": "sha256:1677e1a5c949ca26697987be07094075c87e105976120bf697ba38645665ec4b",
     "src/store/mod.rs": "sha256:aab448b78ecbf011a29b25bcd42f65e4d4f247009d60ff5d44094527e1079fd3",
     "src/surface.rs": "sha256:a857559085f2f2e7a15e6e39abbb7950dcd5ed6b48962d2b10721b237fdaef6a",
     "src/types.rs": "sha256:6cd0625a1e8fe91b67f4c51731e818d21e7c8b275f8d5f79359637d1d1c66de5"
@@ -519,8 +519,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -547,8 +572,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -1219,8 +1284,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -1247,8 +1337,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -1852,8 +1982,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -1880,8 +2035,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -2723,10 +2918,7 @@
         "title": "ReloadStatus",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "session::config-status: src/store/fs.rs:614 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -2934,8 +3126,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -2962,8 +3179,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -3283,8 +3540,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -3311,8 +3593,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -4544,8 +4866,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -4572,8 +4919,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -5016,8 +5403,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -5044,8 +5456,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -9844,8 +10296,33 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -12106,8 +12583,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -12134,8 +12636,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -14499,8 +15041,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -14527,8 +15094,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -14971,8 +15578,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -14999,8 +15631,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -15338,8 +16010,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -15366,8 +16063,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -20481,8 +21218,33 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -22273,8 +23035,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -22301,8 +23088,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
@@ -22854,8 +23681,33 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "grade": "in code"
         },
         {
@@ -22882,8 +23734,48 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "session::on-created",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-added",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-status-changed",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-deleted",
           "from": {
             "function": "session::store::publish-events",
             "grade": "declared"
