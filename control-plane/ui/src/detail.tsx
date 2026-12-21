@@ -27,7 +27,7 @@ import { Activity, ArrowLeft, ChevronDown, ChevronRight, Cloud, Eye, Link, Maxim
 import { useEffect, useMemo, useState } from 'react'
 import { type DetailSnapshot, } from './api'
 import { fetchOrigin } from './api-company'
-import { isTerminalAgent, terminalStatus } from './company'
+import { PAGE_ID } from './chat-slots'
 import { glyphIcon } from './glyphs'
 import { Lens } from './lens'
 import { useDetail, useRelations } from './live'
@@ -40,7 +40,6 @@ import {
   managedByIii,
   pathOf,
   rowActions,
-  stateWord,
   toneOf,
 } from './model'
 import {
@@ -51,8 +50,11 @@ import {
   lensOf,
   lensSentence,
   managementChip,
+  mastNextRun,
+  mastWord,
   originAction,
   originChip,
+  ownActivityId,
   takesMessages,
   ticketOf,
 } from './model-detail'
@@ -162,6 +164,8 @@ export interface DetailHandlers {
   onOpenChat?: (activity: ActivityDetail) => void
   /** Follow an origin link: a url, or a page (kanban ticket, tmux pane) beside Activity. */
   onOpenLink?: (link: NonNullable<OriginLink['link']>) => void
+  /** The name of an activity this Console already loaded (names the schedule an origin points at). */
+  nameOf?: (id: string) => string | null
 }
 
 function ResourceTiles({ activity, usage, cpuCount }: { activity: ActivityDetail; usage: UsagePoint[]; cpuCount: number | null }) {
@@ -247,6 +251,10 @@ function DetailBody({
   const link = originAction(origin, ticket?.key)
   const chip = originChip(activity.started_from)
   const impact = impactCounts(explain)
+  const nextRunWord = mastNextRun(activity, Date.now())
+  // An origin that points at a schedule of this Console is named by that schedule.
+  const scheduleId = ownActivityId(origin?.link, PAGE_ID)
+  const originName = scheduleId ? (handlers.nameOf?.(scheduleId) ?? null) : null
   const sentence = lensSentence(activity, lens, parent, port)
   const agoFinished = formatRelative(activity.finished_at ?? activity.last_seen_at ?? Number.NaN)
   const messageCopy = messageBoxCopy(activity)
@@ -255,12 +263,16 @@ function DetailBody({
       <div className="cp-ui-hrow cp-ui-mast">
         <ToneDot activity={activity} />
         <span className="cp-ui-dt-word">
-          {isTerminalAgent(activity.kind) ? terminalStatus(activity, activity.attention_count > 0).word : stateWord(activity.observed_state)}
+          {mastWord(activity)}
         </span>
-        {activity.started_at != null && (
-          <span className="cp-ui-meta">
-            {`· ${activity.finished_at != null ? `ran ${formatDuration((activity.finished_at ?? 0) - activity.started_at)}` : formatRelative(activity.started_at)}`}
-          </span>
+        {nextRunWord ? (
+          <span className="cp-ui-meta">{`· ${nextRunWord}`}</span>
+        ) : (
+          activity.started_at != null && (
+            <span className="cp-ui-meta">
+              {`· ${activity.finished_at != null ? `ran ${formatDuration((activity.finished_at ?? 0) - activity.started_at)}` : formatRelative(activity.started_at)}`}
+            </span>
+          )
         )}
         <span className="cp-ui-sp cp-ui-hrow is-tight">
           <Chip>{managementChip(activity)}</Chip>
@@ -309,7 +321,7 @@ function DetailBody({
             </Button>
           )}
         </div>
-        <Lens lens={lens} onOpen={onOpen} label={`The path from where it started to ${activity.name}`} />
+        <Lens lens={lens} onOpen={onOpen} originName={originName} label={`The path from where it started to ${activity.name}`} />
         <p className="cp-ui-reason">{sentence}</p>
       </section>
 
@@ -443,6 +455,7 @@ export function DetailPanel({
   cpuCount = null,
   onOpenChat,
   onOpenLink,
+  nameOf,
 }: {
   host: Host
   activityId: string
@@ -528,7 +541,7 @@ export function DetailPanel({
             data={detail}
             narrow={drill}
             cpuCount={cpuCount}
-            handlers={{ onOpenChat, onOpenLink }}
+            handlers={{ onOpenChat, onOpenLink, nameOf }}
             onOpen={onOpen}
             onPreview={send}
             onOpenHistory={() => onNavigate('history')}
@@ -568,6 +581,7 @@ export function ActivityDetailPage({
   cpuCount = null,
   onOpenChat,
   onOpenLink,
+  nameOf,
 }: {
   host: Host
   activityId: string | null
@@ -640,7 +654,7 @@ export function ActivityDetailPage({
                 data={detail}
                 narrow={narrow}
                 cpuCount={cpuCount}
-                handlers={{ onOpenChat, onOpenLink }}
+                handlers={{ onOpenChat, onOpenLink, nameOf }}
                 onOpen={onOpen}
                 onPreview={setRequest}
                 onOpenHistory={() => onNavigate('history')}

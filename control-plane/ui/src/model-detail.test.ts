@@ -14,7 +14,11 @@ import {
   lensOf,
   lensSentence,
   managementChip,
+  mastNextRun,
+  mastWord,
   originAction,
+  originLinkWord,
+  ownActivityId,
   originChip,
   previewHeadline,
   progressive,
@@ -185,5 +189,39 @@ describe('terminal agent texts (D-7)', () => {
     expect(messageBoxCopy({ kind: 'terminal.agent' })).toMatchObject({ open: 'pane', openLabel: 'Open pane' })
     expect(messageBoxCopy({ kind: 'terminal.agent' }).note).not.toContain('Chat')
     expect(messageBoxCopy({ kind: 'agent.session' })).toMatchObject({ open: 'chat', openLabel: 'Open chat' })
+  })
+})
+
+describe('an ended terminal agent reads like any ended activity (D-27)', () => {
+  it('says Finished, not Idle', () => {
+    expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'completed', health: 'ok', attention_count: 0, reason: null })).toBe('Finished')
+    expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'failed', health: 'ok', attention_count: 0, reason: null })).toBe('Failed')
+    expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'running', health: 'ok', attention_count: 0, reason: 'idle' })).toBe('Idle')
+  })
+})
+
+describe('a saved schedule in the detail (D-31, D-32, D-33)', () => {
+  const sched = (over: Partial<ActivityDetail> = {}) => detail({ kind: 'schedule', provider: 'cron', label: 'Scheduled task', observed_state: 'waiting', next_run_at: 5 * 60000, ...over })
+
+  it('says who saved it (D-31)', () => {
+    const mine = sched({ started_from: 'console' })
+    expect(lensSentence(mine, lensOf(mine, explain(), null), null, null)).toBe('You saved this schedule.')
+    const agents = sched({ started_from: 'chat', parent_id: 'p1' })
+    expect(lensSentence(agents, lensOf(agents, explain(), null), { kind: 'agent.session', name: 's' }, null)).toBe('Your Agent session saved it.')
+  })
+
+  it('reads Scheduled with the next run in the mast (D-32)', () => {
+    expect(mastWord(sched())).toBe('Scheduled')
+    expect(mastNextRun(sched(), 0)).toBe('next run in 5 min')
+    expect(mastNextRun(sched({ observed_state: 'paused' }), 0)).toBeNull()
+    expect(mastNextRun(detail(), 0)).toBeNull()
+  })
+
+  it('opens the schedule an agent came from in this Console (D-33)', () => {
+    expect(originLinkWord('schedule')).toBe('Open schedule')
+    const link = { page_id: 'control-plane', context: { activity_id: 's1' } }
+    expect(ownActivityId(link, 'control-plane')).toBe('s1')
+    expect(ownActivityId({ page_id: 'kanban', context: { activity_id: 's1' } }, 'control-plane')).toBeNull()
+    expect(originAction({ started_from: 'cron', link }, undefined)).toEqual({ word: 'Open schedule', link })
   })
 })

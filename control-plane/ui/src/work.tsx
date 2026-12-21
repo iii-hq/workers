@@ -49,7 +49,7 @@ import { toneOf, type Tone } from './model'
 import {
   activeFilterCount,
   bulkCounts,
-  filterActive,
+  filterWork,
   type Filters,
   flagsOf,
   heavyPanel,
@@ -411,8 +411,9 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   const needItems = useMemo(() => attention.filter((i) => i.kind !== 'resource_warning'), [attention])
   const needTotal = snapshot.openAttention || needItems.length
   const filtering = isFiltered(filters)
-  const filtered = useMemo(() => filterActive(active, filters, { byId, flags, projectName }), [active, filters, byId, flags, projectName])
-  const visibleIds = useMemo(() => (filtering ? new Set(filtered.map((a) => a.id)) : null), [filtering, filtered])
+  const matched = useMemo(() => filterWork(active, completed, filters, { byId, flags, projectName }), [active, completed, filters, byId, flags, projectName])
+  const filtered = matched.active
+  const visibleIds = useMemo(() => (filtering ? new Set([...filtered, ...matched.finished].map((a) => a.id)) : null), [filtering, filtered, matched.finished])
   const heavyRows = useMemo(() => active.filter((a) => flags.heavy.has(a.id)), [active, flags.heavy])
   const bulk = useMemo(() => bulkCounts(active, flags, byId), [active, flags, byId])
 
@@ -449,6 +450,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
     needYou: needTotal,
     running,
     projects: projectCount,
+    other: runningRows.filter((a) => !a.project_id).length,
     heavy: heavyRows.length,
     filteredProject: filters.project !== 'all' ? projectName(filters.project) : null,
     kindFilter: filters.kind !== 'all' ? kindPlural(filters.kind) : null,
@@ -512,11 +514,11 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   const sorted = filters.sort !== 'tree'
   const flatRows = useMemo(() => (sorted ? sortRows(filtered.filter((a) => !isWorker(a) && !isScheduled(a)), filters.sort) : []), [sorted, filtered, filters.sort])
   const shownGroups = useMemo(() => {
-    const keep = (id: string | null) => !filtering || filtered.some((a) => (a.project_id ?? null) === id)
+    const keep = (id: string | null) => !filtering || [...filtered, ...matched.finished].some((a) => (a.project_id ?? null) === id)
     return groups.projects.filter((g) => keep(g.projectId))
-  }, [groups.projects, filtering, filtered])
-  const showOther = groups.other && (!filtering || filtered.some((a) => a.project_id == null))
-  const nothingMatches = filtering && filtered.length === 0
+  }, [groups.projects, filtering, filtered, matched.finished])
+  const showOther = groups.other && (!filtering || [...filtered, ...matched.finished].some((a) => a.project_id == null))
+  const nothingMatches = filtering && filtered.length === 0 && matched.finished.length === 0
   const none = nothingMatches ? noMatch(filters, filters.project !== 'all' ? projectName(filters.project) : null) : null
   const projectOptions = groups.projects.filter((g) => g.projectId).map((g) => ({ id: g.projectId as string, name: g.title, needs: g.needYou }))
   const sortChip = SORTS.find((s) => s.value === filters.sort)?.chip ?? ''

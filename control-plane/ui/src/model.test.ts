@@ -354,6 +354,8 @@ describe('who closed an attention item', () => {
     expect(resolverText(by)).toBe('closed on its own')
     expect(resolverText({ origin: 'local', actor: { type: 'user' } })).toBe('by you · here')
     expect(resolverText({ origin: 'cloud', actor: { type: 'cloud' } })).toBe('by iii cloud · cloud')
+    expect(resolverText({ type: 'system', reason: 'activity_ended' })).toBe('closed on its own')
+    expect(resolverText({ type: 'system', reason: 'provider_no_longer_lists_it' })).toBe('closed on its own')
     expect(resolverText(null)).toBe('resolved')
   })
 })

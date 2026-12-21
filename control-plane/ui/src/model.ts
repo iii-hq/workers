@@ -295,7 +295,8 @@ const RESOLVER_WORD: Record<string, string> = { user: 'you', agent: 'an agent', 
 /** Who closed an attention item; the control plane's own closures carry no origin suffix. */
 export function resolverText(by: AttentionItem['resolved_by']): string {
   if (!by) return 'resolved'
-  const type = by.actor?.type ?? ''
+  // The control plane's own closings carry `{type: system, reason}` with no actor.
+  const type = by.actor?.type ?? by.type ?? ''
   if (type === 'system') return 'closed on its own'
   const who = RESOLVER_WORD[type] ?? (type || 'someone')
   return by.origin && by.origin !== 'local' ? `by ${who} · ${by.origin}` : `by ${who} · here`

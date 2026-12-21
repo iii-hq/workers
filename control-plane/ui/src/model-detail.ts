@@ -4,8 +4,9 @@
  * sentences, the status chips, the origin link's words and the tags.
  */
 
-import { isTerminalAgent, isTicket, ORIGIN_WORD, originKey, type OriginKey, terminalAgentWord, ticketKey, ticketTitle } from './company'
-import { kindWord, managedByIii, pathOf } from './model'
+import { isTerminalAgent, isTicket, ORIGIN_WORD, originKey, type OriginKey, terminalAgentWord, terminalStatus, ticketKey, ticketTitle } from './company'
+import { kindWord, managedByIii, pathOf, stateWord } from './model'
+import { isScheduled, nextRun } from './model-work'
 import type { ActivityDetail, Explain, GraphResponse, OriginLink, Preview, PreviewItem } from './types'
 
 // --- message and the footer ------------------------------------------------
@@ -24,6 +25,22 @@ export function managementChip(activity: Pick<ActivityDetail, 'management'> & { 
   if (activity.management === 'adopted') return 'Adopted'
   if (activity.kind && isTerminalAgent(activity.kind)) return 'In a terminal'
   return managedByIii(activity) ? 'Managed' : 'Watched'
+}
+
+const ENDED_STATES = ['completed', 'stopped', 'failed']
+
+/** The word of the detail's mast: live words for what lives, the same ended words for what ended. */
+export function mastWord(activity: Pick<ActivityDetail, 'kind' | 'provider' | 'observed_state' | 'health' | 'attention_count'> & { reason?: string | null }): string {
+  const live = !ENDED_STATES.includes(activity.observed_state)
+  if (live && isTerminalAgent(activity.kind)) return terminalStatus(activity, activity.attention_count > 0).word
+  if (live && isScheduled(activity) && (activity.observed_state === 'waiting' || activity.observed_state === 'running')) return 'Scheduled'
+  return stateWord(activity.observed_state)
+}
+
+/** "next run in 5 min" for a schedule that waits for its next run; nothing for anything else. */
+export function mastNextRun(activity: Pick<ActivityDetail, 'kind' | 'provider' | 'observed_state' | 'next_run_at'>, now: number): string | null {
+  if (!isScheduled(activity) || (activity.observed_state !== 'waiting' && activity.observed_state !== 'running')) return null
+  return nextRun(activity, now)
 }
 
 /** The origin chip of the status line: shown when the origin is not You. */
@@ -48,6 +65,8 @@ export function originLinkWord(key: OriginKey | null, ticket?: string): string |
       return 'Open mail'
     case 'ticket':
       return ticket ? `Open ${ticket}` : 'Open ticket'
+    case 'schedule':
+      return 'Open schedule'
     case 'cloud':
       return 'Open in iii cloud'
     case 'terminal':
@@ -62,6 +81,12 @@ export function originAction(origin: OriginLink | null, ticket?: string): { word
   if (!origin?.link) return null
   const word = originLinkWord(originKey(origin.started_from), ticket)
   return word ? { word, link: origin.link } : null
+}
+
+/** The activity a link points at inside this Console (`page_id` is this page), or null. */
+export function ownActivityId(link: OriginLink['link'], pageId: string): string | null {
+  const id = link?.page_id === pageId ? link.context?.activity_id : null
+  return typeof id === 'string' && id ? id : null
 }
 
 // --- the lens -------------------------------------------------------------------------
@@ -151,6 +176,11 @@ export function lensSentence(activity: ActivityDetail, lens: LensModel, parent: 
   const inside = runsInside(lens.children.length)
   const join = (head: string) => (inside ? `${head} ${inside}` : head)
   if (isTerminalAgent(activity.kind)) return join('Started in a terminal.')
+  // A saved schedule says who saved it; with nothing to say it falls through to the origin's sentence.
+  if (isScheduled(activity)) {
+    if (parent) return join(`Your ${kindWord(parent.kind)} saved it.`)
+    if (lens.origin.key === 'you') return join('You saved this schedule.')
+  }
   if (lens.origin.key === 'outside') return 'It was running before iii saw it. iii does not know who started it.'
   if (lens.cut) return `Its ${parent ? kindWord(parent.kind).toLowerCase() : 'starter'} ended and nothing uses it. Stopping it breaks nothing.`
   if (parent && isTicket(parent.kind)) return join(`You put ${ticketKey(parent)} in its hands.`)

@@ -608,7 +608,9 @@ export function ProjectPanel({
   const items = useMemo(() => flattenRows(roots, closed, shownAll, openGroups, FIRST_CHILDREN), [roots, closed, shownAll, openGroups])
   const isOpen = open || forceOpen
   const h = ctx.handlers
-  const lastEnded = group.finished[0]?.finished_at
+  // With a filter on, the Finished fold keeps only the rows that match.
+  const finished = useMemo(() => (visibleIds ? group.finished.filter((a) => visibleIds.has(a.id)) : group.finished), [group.finished, visibleIds])
+  const lastEnded = finished[0]?.finished_at
   const finishedSummary = lastEnded ? `the last one ended ${minutesWord(lastEnded, ctx.now)} ago` : null
   const nextScheduled = group.scheduled.map((s) => s.next_run_at).filter((n): n is number => n != null).sort((x, y) => x - y)[0]
   return (
@@ -695,10 +697,10 @@ export function ProjectPanel({
               {scheduledOpen && group.scheduled.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} />)}
             </>
           )}
-          {!visibleIds && group.finished.length > 0 && (
+          {finished.length > 0 && (
             <>
-              <FoldLine icon={<CheckCircle2 size={16} />} label="Finished" count={group.finished.length} summary={finishedSummary} open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)} tick />
-              {finishedOpen && group.finished.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} dim />)}
+              <FoldLine icon={<CheckCircle2 size={16} />} label="Finished" count={finished.length} summary={finishedSummary} open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)} tick />
+              {finishedOpen && finished.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} dim />)}
             </>
           )}
         </div>

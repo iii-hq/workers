@@ -9,6 +9,8 @@ import {
   placeClosed,
   cpuShare,
   filterActive,
+  filterWork,
+  nextRun,
   flagsOf,
   flattenRows,
   groupSiblings,
@@ -302,5 +304,46 @@ describe('Assign in the status line (D-9)', () => {
     expect(offersAssign('ticket', 'No agent yet')).toBe(true)
     expect(offersAssign('ticket', '3 min ago')).toBe(false)
     expect(offersAssign('agent', 'No agent yet')).toBe(false)
+  })
+})
+
+describe('a saved schedule in the list (D-31, D-32)', () => {
+  const schedule = (over: Partial<ActivitySummary>) => act({ id: 's', kind: 'schedule', provider: 'cron', observed_state: 'waiting', next_run_at: 30 * 60000 + 10 * 60000, ...over })
+
+  it('shows who saved it, and Schedule only when nothing says', () => {
+    expect(startedByCell(schedule({ started_from: 'console' }), null, 'schedule')).toMatchObject({ glyph: 'you', narrow: 'by you' })
+    const parent = act({ id: 'g' })
+    expect(startedByCell(schedule({ parent_id: 'g' }), parent, 'schedule')).toMatchObject({ glyph: 'parent', word: 'Agent session' })
+    expect(startedByCell(schedule({}), null, 'schedule')).toMatchObject({ glyph: 'schedule', narrow: 'by Schedule' })
+  })
+
+  it('reads Scheduled with the next run while it waits', () => {
+    expect(statusOf(schedule({}), 'schedule', ctx)).toMatchObject({ word: 'Scheduled', detail: 'next run in 30 min', hollow: true })
+    expect(statusOf(schedule({ observed_state: 'paused' }), 'schedule', ctx).word).toBe('Paused')
+  })
+
+  it('counts long waits in hours, then days', () => {
+    expect(nextRun({ next_run_at: 5 * 3600000 }, 0)).toBe('next run in 5 h')
+    expect(nextRun({ next_run_at: 24 * 3600000 }, 0)).toBe('next run in 1 d')
+    expect(nextRun({ next_run_at: 72 * 3600000 }, 0)).toBe('next run in 3 d')
+  })
+})
+
+describe('the filters reach the Finished fold (D-34)', () => {
+  const root = act({ id: 'r', started_from: 'slack', observed_state: 'completed', finished_at: 5 })
+  const child = act({ id: 'c', parent_id: 'r', observed_state: 'completed', finished_at: 6 })
+  const other = act({ id: 'o', started_from: 'console', observed_state: 'completed', finished_at: 7 })
+  const live = act({ id: 'l', started_from: 'console' })
+  const fctx = { byId: new Map([[live.id, live]]), flags: { waits: new Set<string>(), terminalWaits: new Set<string>(), orphans: new Set<string>(), heavy: new Set<string>() }, projectName: () => null } as unknown as Parameters<typeof filterWork>[3]
+
+  it('keeps a finished row that matches, and its child follows the root', () => {
+    const got = filterWork([live], [root, child, other], { ...NO_FILTERS, startedBy: 'slack' }, fctx)
+    expect(got.active).toEqual([])
+    expect(got.finished.map((a) => a.id)).toEqual(['r', 'c'])
+  })
+
+  it('finds nothing only when neither side matches', () => {
+    const got = filterWork([live], [root], { ...NO_FILTERS, startedBy: 'email' }, fctx)
+    expect(got.active.length + got.finished.length).toBe(0)
   })
 })

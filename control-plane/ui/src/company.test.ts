@@ -293,3 +293,12 @@ describe('a question in Needs you (D-2)', () => {
     expect(questionText({ title: null, description: null })).toBe('A question')
   })
 })
+
+describe('the count sentence counts Other work apart (D-25)', () => {
+  const base = { needYou: 0, running: 0, projects: 0, heavy: 0, filteredProject: null, kindFilter: null, search: '' }
+  it('names Other work next to the projects, or alone', () => {
+    expect(countSentence({ ...base, running: 25, projects: 2, other: 3 })[1]?.text).toBe('25 running in 2 projects and Other work')
+    expect(countSentence({ ...base, running: 3, projects: 0, other: 3 })[1]?.text).toBe('3 running in Other work')
+    expect(countSentence({ ...base, running: 4, projects: 1, other: 0 })[1]?.text).toBe('4 running in 1 project')
+  })
+})
