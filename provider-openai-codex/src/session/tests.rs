@@ -138,11 +138,16 @@ pub(crate) struct FakeLegacy {
     pub(crate) reads: AtomicUsize,
     /// `codex login` ran again: the CLI file holds another token.
     signed_in_again: AtomicBool,
+    pub(crate) vault: std::sync::Mutex<Option<Value>>,
 }
 impl LegacySource for FakeLegacy {
     fn resolve(&self) -> BoxFuture<'_, Result<Option<ResolvedCredential>, SessionError>> {
         Box::pin(async {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(value) = self.vault.lock().unwrap().clone() {
+                let source = CredentialSource::Vault;
+                return Ok(Some(ResolvedCredential { value, source }));
+            }
             let mut credential = credential("legacy", 3600);
             if self.signed_in_again.load(Ordering::SeqCst) {
                 credential.access_token = "secret-legacy-again".into();
@@ -152,6 +157,10 @@ impl LegacySource for FakeLegacy {
                 source: CredentialSource::Local,
             }))
         })
+    }
+
+    fn vault(&self) -> BoxFuture<'_, Result<Option<Value>, SessionError>> {
+        Box::pin(async { Ok(self.vault.lock().unwrap().clone()) })
     }
 }
 
@@ -289,6 +298,34 @@ async fn logout_wins_over_an_inflight_refresh() {
         manager.status().await.unwrap().status,
         AuthStatus::SignedOut
     );
+}
+
+/// Who signed in last is told by it.
+#[tokio::test]
+async fn a_session_says_when_its_person_signed_in() {
+    let (manager, store, oauth, _) = setup();
+    let since = || async { store.value.lock().await.as_ref().unwrap().signed_in_ms };
+    let before = crate::now_ms() as u64;
+    let mut changed = manager.subscribe();
+    manager.start().await.unwrap();
+    changed.changed().await.unwrap();
+    let signed_in = since().await;
+    assert!(signed_in.is_some_and(|at| (before..=crate::now_ms() as u64).contains(&at)));
+    // Renewed, and signed out: they still signed in then.
+    let renewed = manager.resolve(Some("secret-new-account")).await;
+    assert_eq!(
+        renewed.unwrap().unwrap().value["access_token"],
+        "rotated-access"
+    );
+    assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(since().await, signed_in);
+    manager.logout().await.unwrap();
+    assert_eq!(since().await, signed_in);
+    // One of an earlier version says nothing, and stays as it was written.
+    let earlier = serde_json::json!({ "revision": "a", "credential": null, "needs_login": false });
+    let record: SessionRecord = serde_json::from_value(earlier.clone()).unwrap();
+    assert_eq!(record.signed_in_ms, None);
+    assert_eq!(serde_json::to_value(record).unwrap(), earlier);
 }
 
 #[tokio::test]

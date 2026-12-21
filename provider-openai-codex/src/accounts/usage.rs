@@ -4,10 +4,11 @@
 //! (`tmux/src/accounts/codex.rs`). Read-only.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::DateTime;
 use iii_harness_accounts::wire::{AccountUsage, Credits, UsageWindow, WindowKind};
@@ -20,31 +21,121 @@ const TAIL_LIMIT: u64 = 4 * 1024 * 1024;
 const READ_BUDGET: u64 = 8 * 1024 * 1024;
 const CHUNK: u64 = 256 * 1024;
 
-/// The latest usage under `home` as it is at `now_ms`. The newest rollouts,
-/// last written first, are each read from their end until an event is found;
-/// one written before that event can't hold a newer one. Blocking.
-pub fn read(home: &Path, now_ms: u64) -> Option<AccountUsage> {
-    let mut files = newest_rollouts(&home.join("sessions"));
-    files.sort_by_key(|(modified, _)| Reverse(*modified));
-    let mut budget = READ_BUDGET;
-    let mut best: Option<AccountUsage> = None;
-    for (modified, path) in files {
-        if best.as_ref().is_some_and(|best| modified < best.as_of_ms) || budget == 0 {
-            break;
+/// How long ago a folder must have changed for its time to tell a later change.
+const SETTLED: Duration = Duration::from_secs(2);
+/// The beginning of a rollout, where the first line's time is.
+const BEGINNING: u64 = 256;
+
+/// What was read of an account's rollouts, not to read it again.
+#[derive(Default)]
+pub struct Rollouts {
+    /// A day's rollouts, as its folder was when it was last changed.
+    days: HashMap<PathBuf, (SystemTime, Vec<PathBuf>)>,
+    files: HashMap<PathBuf, Rollout>,
+}
+
+/// One rollout, as it was when it was this long and written then.
+struct Rollout {
+    written_ms: u64,
+    len: u64,
+    began_ms: u64,
+    /// Its latest event.
+    event: Option<AccountUsage>,
+}
+
+impl Rollouts {
+    /// The latest usage under `home` as it is at `now_ms`, of the person who
+    /// is there since `since_ms`. The newest rollouts, last written first, are
+    /// each read from their end until an event is found; one written before
+    /// that event can't hold a newer one. A session goes on as the person who
+    /// began it, whoever signs in meanwhile: one begun before them doesn't
+    /// count. Blocking.
+    pub fn read(&mut self, home: &Path, since_ms: u64, now_ms: u64) -> Option<AccountUsage> {
+        let mut files = self.newest(&home.join("sessions"));
+        files.sort_by_key(|(written, ..)| Reverse(*written));
+        let mut before = std::mem::take(&mut self.files);
+        let mut budget = READ_BUDGET;
+        let mut best: Option<AccountUsage> = None;
+        for (written_ms, len, path) in files {
+            let newer = |best: &AccountUsage| best.as_of_ms > written_ms;
+            if written_ms < since_ms || best.as_ref().is_some_and(newer) || budget == 0 {
+                break;
+            }
+            let known = before
+                .remove(&path)
+                .filter(|known| (known.written_ms, known.len) == (written_ms, len));
+            let began_ms = known.as_ref().map(|known| known.began_ms);
+            let Some(began_ms) = began_ms.or_else(|| began(&path)) else {
+                continue;
+            };
+            if began_ms < since_ms {
+                continue;
+            }
+            let (event, whole) = match known {
+                Some(known) => (known.event, true),
+                None => {
+                    let (event, read) = last_event(&path, budget.min(TAIL_LIMIT));
+                    budget = budget.saturating_sub(read);
+                    let whole = event.is_some() || read >= len.min(TAIL_LIMIT);
+                    (event, whole)
+                }
+            };
+            let newest = event.as_ref().filter(|event| {
+                let newest = |best: &AccountUsage| event.as_of_ms > best.as_of_ms;
+                event.as_of_ms >= since_ms && best.as_ref().is_none_or(newest)
+            });
+            best = newest.cloned().or(best);
+            if whole {
+                let rollout = Rollout {
+                    written_ms,
+                    len,
+                    began_ms,
+                    event,
+                };
+                self.files.insert(path, rollout);
+            }
         }
-        let (found, read) = last_event(&path, budget.min(TAIL_LIMIT));
-        budget = budget.saturating_sub(read);
-        if let Some(found) = found
-            && best
-                .as_ref()
-                .is_none_or(|best| found.as_of_ms > best.as_of_ms)
-        {
-            best = Some(found);
-        }
+        let mut usage = best?;
+        settle(&mut usage, now_ms);
+        Some(usage)
     }
-    let mut usage = best?;
-    settle(&mut usage, now_ms);
-    Some(usage)
+
+    /// The newest rollouts with when they were written and how long they are:
+    /// by their day's folder, then by that time.
+    fn newest(&mut self, sessions: &Path) -> Vec<(u64, u64, PathBuf)> {
+        let mut days = HashMap::new();
+        let mut found = Vec::new();
+        'days: for year in newest_first(sessions) {
+            for month in newest_first(&year) {
+                for day in newest_first(&month) {
+                    let changed = std::fs::metadata(&day).and_then(|day| day.modified());
+                    let changed = changed.unwrap_or(UNIX_EPOCH);
+                    let known = self.days.remove(&day);
+                    let known = known.filter(|(then, _)| *then == changed);
+                    let (_, files) = known.unwrap_or_else(|| (changed, rollouts(&day)));
+                    let mut written: Vec<_> = files
+                        .iter()
+                        .filter_map(|path| {
+                            let (written, len) = written(path)?;
+                            Some((written, len, path.clone()))
+                        })
+                        .collect();
+                    written.sort_by_key(|(written, ..)| Reverse(*written));
+                    found.extend(written);
+                    // One just changed may change again at the same time.
+                    if changed.elapsed().is_ok_and(|since| since > SETTLED) {
+                        days.insert(day, (changed, files));
+                    }
+                    if found.len() >= ROLLOUTS_TRIED {
+                        found.truncate(ROLLOUTS_TRIED);
+                        break 'days;
+                    }
+                }
+            }
+        }
+        self.days = days;
+        found
+    }
 }
 
 /// A window whose reset passed after Codex recorded it is empty now.
@@ -167,32 +258,24 @@ fn last_event(path: &Path, limit: u64) -> (Option<AccountUsage>, u64) {
     (None, len - end)
 }
 
-/// The newest rollouts with when they were written: by their day's folder,
-/// then by that time.
-fn newest_rollouts(sessions: &Path) -> Vec<(u64, PathBuf)> {
-    let mut found = Vec::new();
-    for year in newest_first(sessions) {
-        for month in newest_first(&year) {
-            for day in newest_first(&month) {
-                let files = newest_first(&day).into_iter().filter(|path| {
-                    let name = path.file_name().and_then(|name| name.to_str());
-                    name.is_some_and(|name| {
-                        name.starts_with("rollout-") && name.ends_with(".jsonl")
-                    })
-                });
-                let mut files: Vec<_> = files
-                    .filter_map(|path| Some((written_ms(&path)?, path)))
-                    .collect();
-                files.sort_by_key(|(written, _)| Reverse(*written));
-                found.extend(files);
-                if found.len() >= ROLLOUTS_TRIED {
-                    found.truncate(ROLLOUTS_TRIED);
-                    return found;
-                }
-            }
-        }
-    }
-    found
+/// When the session in `path` began: the time its first line has, which comes
+/// before anything of any length.
+fn began(path: &Path) -> Option<u64> {
+    let mut beginning = Vec::new();
+    let file = File::open(path).ok()?;
+    file.take(BEGINNING).read_to_end(&mut beginning).ok()?;
+    let beginning = String::from_utf8_lossy(&beginning);
+    let (_, time) = beginning.split_once("\"timestamp\":\"")?;
+    time_ms(&Value::from(time.split_once('"')?.0))
+}
+
+fn rollouts(day: &Path) -> Vec<PathBuf> {
+    let mut files = newest_first(day);
+    files.retain(|path| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        name.is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+    });
+    files
 }
 
 fn newest_first(folder: &Path) -> Vec<PathBuf> {
@@ -202,9 +285,11 @@ fn newest_first(folder: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn written_ms(path: &Path) -> Option<u64> {
-    let written: SystemTime = std::fs::metadata(path).ok()?.modified().ok()?;
-    Some(written.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
+/// When `path` was written, and how long it is.
+fn written(path: &Path) -> Option<(u64, u64)> {
+    let file = std::fs::metadata(path).ok()?;
+    let written = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some((written.as_millis() as u64, file.len()))
 }
 
 #[cfg(test)]
@@ -217,6 +302,11 @@ pub(crate) mod tests {
 
     /// Before every reset in the fixtures.
     const THEN: u64 = 1_767_225_600_000;
+
+    /// For somebody who was always there.
+    fn read(home: &Path, now_ms: u64) -> Option<AccountUsage> {
+        Rollouts::default().read(home, 0, now_ms)
+    }
 
     fn write(home: &Path, day: &str, name: &str, text: &str) -> PathBuf {
         let folder = home.join("sessions").join(day);
@@ -284,9 +374,58 @@ pub(crate) mod tests {
         assert_eq!(week(), 16.0);
         // A session of the older day goes on.
         std::fs::write(&old, used("21.0", "2026-10-23T15:00:00Z") + &long).unwrap();
-        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+        let later = SystemTime::now() + Duration::from_secs(60);
         let file = File::options().write(true).open(&old).unwrap();
         file.set_modified(later).unwrap();
         assert_eq!(week(), 21.0);
+    }
+
+    #[test]
+    fn only_what_the_person_there_now_did_counts() {
+        let home = tempfile::tempdir().unwrap();
+        let at = |time: &str| time_ms(&Value::from(time)).unwrap();
+        let since = |ms| Rollouts::default().read(home.path(), ms, THEN);
+        let day = "2026/10/23";
+        write(home.path(), day, "2026-10-23T14-26-00-a", PRO);
+        assert!(since(at("2026-10-23T14:26:00Z")).is_some());
+        // A session the one before them began goes on as theirs.
+        assert!(since(at("2026-10-23T14:26:10Z")).is_none());
+        let later = PRO.replace("2026-10-23T14:26", "2026-10-23T16:26");
+        write(home.path(), day, "2026-10-23T16-26-00-b", &later);
+        assert!(since(at("2026-10-23T14:26:10Z")).is_some());
+        // Nobody can tell when this one began.
+        let (_, event) = later.split_once('\n').unwrap();
+        let event = format!("{{}}\n{}", " ".repeat(BEGINNING as usize) + event);
+        write(home.path(), day, "2026-10-23T16-26-00-b", &event);
+        assert!(since(at("2026-10-23T14:26:10Z")).is_none());
+    }
+
+    #[test]
+    fn what_was_read_is_not_read_again() {
+        let home = tempfile::tempdir().unwrap();
+        let mut rollouts = Rollouts::default();
+        let mut week = || {
+            let usage = rollouts.read(home.path(), 0, THEN);
+            usage.map(|usage| usage.windows[0].used_percent)
+        };
+        let day = "2026/10/23";
+        let first = write(home.path(), day, "2026-10-23T14-26-30-a", PRO);
+        let sessions = home.path().join("sessions");
+        let then = SystemTime::now() - Duration::from_secs(60);
+        let touch = |path: &Path, at| File::open(path).unwrap().set_modified(at).unwrap();
+        touch(&first, then);
+        touch(&sessions.join(day), then);
+        assert_eq!(week(), Some(16.0));
+        // Neither the file nor its folder says it changed.
+        let other = PRO.replace("\"used_percent\":16.0", "\"used_percent\":61.0");
+        std::fs::write(&first, &other).unwrap();
+        touch(&first, then);
+        assert_eq!(week(), Some(16.0));
+        touch(&first, then + Duration::from_secs(1));
+        assert_eq!(week(), Some(61.0));
+        // A session that begins is seen at once.
+        let newer = PRO.replace("2026-10-23T14:26:30.073Z", "2026-10-23T16:00:00Z");
+        write(home.path(), day, "2026-10-23T16-00-00-b", &newer);
+        assert_eq!(week(), Some(16.0));
     }
 }

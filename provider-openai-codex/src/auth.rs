@@ -5,6 +5,7 @@ use crate::{PROVIDER_ID, router_client};
 use base64::Engine as _;
 use iii_sdk::IIIClient;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// The ChatGPT account-id claim namespace in Codex OAuth JWTs.
@@ -51,12 +52,57 @@ pub fn expires_at_from_access_token(token: &str) -> Option<i64> {
     claims(token)?.get("exp").and_then(Value::as_i64)
 }
 
-/// The email and the ChatGPT plan in a token's claims.
-pub(crate) fn person(claims: &Value) -> (Option<String>, Option<String>) {
-    let text = |value: &Value| value.as_str().map(str::to_string);
-    let email =
-        text(&claims["email"]).or_else(|| text(&claims["https://api.openai.com/profile"]["email"]));
-    (email, text(&claims[AUTH_CLAIM]["chatgpt_plan_type"]))
+/// Whose a ChatGPT sign-in is, as far as its tokens tell.
+#[derive(Clone, Default)]
+pub(crate) struct Person {
+    /// The ChatGPT account, which a whole workspace shares.
+    pub account: Option<String>,
+    pub email: Option<String>,
+    pub plan: Option<String>,
+    /// When OpenAI asked them who they are; it stays when a token is renewed.
+    login: Option<i64>,
+}
+
+impl Person {
+    pub fn of(credential: &Value, id_token: Option<&str>) -> Self {
+        let access_token = crate::config::extract_access_token(credential);
+        let tokens = [id_token, access_token.as_deref()];
+        let claims: Vec<Value> = tokens.into_iter().flatten().filter_map(claims).collect();
+        let first = |find: fn(&Value) -> &Value| {
+            let found = claims.iter().find_map(|claims| find(claims).as_str());
+            found.map(str::to_string)
+        };
+        Self {
+            account: crate::session::account_id(credential),
+            email: first(|claims| &claims["email"])
+                .or_else(|| first(|claims| &claims["https://api.openai.com/profile"]["email"])),
+            plan: first(|claims| &claims[AUTH_CLAIM]["chatgpt_plan_type"]),
+            login: id_token.and_then(claims_of_login),
+        }
+    }
+
+    /// For sure: what isn't known is not the same.
+    pub fn is(&self, other: &Self) -> bool {
+        let same = |one: &Option<String>, other: &Option<String>| {
+            let (Some(one), Some(other)) = (one, other) else {
+                return false;
+            };
+            one.eq_ignore_ascii_case(other)
+        };
+        same(&self.account, &other.account) && same(&self.email, &other.email)
+    }
+
+    /// Tells this sign-in from another's and from a later one of the same
+    /// person, and says nothing about them.
+    pub fn mark(&self) -> String {
+        let said = json!([self.account, self.email, self.login]).to_string();
+        let hash = Sha256::digest(said.as_bytes());
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash)
+    }
+}
+
+fn claims_of_login(id_token: &str) -> Option<i64> {
+    claims(id_token)?["auth_time"].as_i64()
 }
 
 /// Token expiry (seconds) from the credential's `expires_at`, else its JWT.
@@ -87,13 +133,20 @@ pub fn codex_home() -> Option<PathBuf> {
 }
 
 /// An engine started from a Codex that runs on an added account has that
-/// account's folder for its `CODEX_HOME`: that isn't the CLI's own.
+/// account's folder for its `CODEX_HOME`: that isn't the CLI's own, by
+/// whatever path it is reached.
 fn own_home(
     set: Option<PathBuf>,
     user: Option<PathBuf>,
     accounts: Option<&Path>,
 ) -> Option<PathBuf> {
-    set.filter(|set| !accounts.is_some_and(|accounts| set.starts_with(accounts)))
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let added = |set: &Path| {
+        accounts.is_some_and(|accounts| {
+            set.starts_with(accounts) || real(set).starts_with(real(accounts))
+        })
+    };
+    set.filter(|set| !added(set))
         .or_else(|| Some(user?.join(".codex")))
 }
 
@@ -228,6 +281,59 @@ pub(crate) mod tests {
             path("/home/ana/.codex")
         );
         assert_eq!(own_home(None, None, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nor_through_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        std::fs::create_dir_all(path("accounts/studio")).unwrap();
+        std::fs::create_dir(path("own")).unwrap();
+        for (from, to) in [("studio", "accounts/studio"), ("all", "accounts")] {
+            std::os::unix::fs::symlink(path(to), path(from)).unwrap();
+        }
+        let own = |set: &str, accounts: &str| {
+            let home = own_home(Some(path(set)), Some(path("ana")), Some(&path(accounts)));
+            home.unwrap()
+        };
+        for (set, accounts) in [
+            ("studio", "accounts"),
+            ("all/studio", "accounts"),
+            ("accounts/studio", "all"),
+        ] {
+            assert_eq!(own(set, accounts), path("ana/.codex"), "{set} {accounts}");
+        }
+        assert_eq!(own("own", "all"), path("own"));
+    }
+
+    #[test]
+    fn a_person_is_told_by_account_and_email() {
+        let person = |account: Option<&str>, email: Option<&str>| {
+            let auth = json!({ "chatgpt_account_id": account });
+            let access = jwt_with(json!({
+                AUTH_CLAIM: auth,
+                "https://api.openai.com/profile": { "email": email },
+            }));
+            Person::of(&json!({ "access_token": access }), None)
+        };
+        let ana = person(Some("team"), Some("ana@studio.example"));
+        assert_eq!(ana.email.as_deref(), Some("ana@studio.example"));
+        assert!(ana.is(&person(Some("team"), Some("Ana@studio.example"))));
+        // One workspace, two people.
+        let bia = person(Some("team"), Some("bia@studio.example"));
+        assert!(!ana.is(&bia) && ana.mark() != bia.mark());
+        assert!(!ana.is(&person(Some("own"), Some("ana@studio.example"))));
+        // What isn't known is nobody's proof.
+        let nobody = person(Some("team"), None);
+        assert!(!nobody.is(&nobody.clone()));
+        assert!(!ana.mark().contains("ana"));
+        // The same person, signed in again.
+        let login = |at: i64| {
+            let id = jwt_with(json!({ "email": "ana@studio.example", "auth_time": at }));
+            Person::of(&json!({ "account_id": "team" }), Some(&id)).mark()
+        };
+        assert!(login(1) == login(1) && login(1) != login(2));
     }
 
     #[test]

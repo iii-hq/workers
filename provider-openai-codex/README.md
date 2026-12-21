@@ -73,7 +73,8 @@ Before the first managed login or explicit disconnect, existing installations
 can still use `auth::get_token` from an external credential vault, then a
 read-only `${CODEX_HOME:-$HOME/.codex}/auth.json` fallback. The vault remains
 responsible for its own refresh. The provider never imports or writes the CLI
-file, and never refreshes the CLI's tokens. The file fallback needs host access
+file, and never refreshes the CLI's tokens: it has the CLI do that
+([Accounts](#accounts)). The file fallback needs host access
 and does not support an OS keyring-only login. Once Codex rejects a vault or CLI
 token, requests fail with `auth_expired` and `auth::status` reports `expired`
 until that token is replaced. Signing in with ChatGPT in the provider form works
@@ -123,25 +124,47 @@ denied both.
   needs the Codex CLI on this computer: `CODEX_BIN`, the `PATH`, or the folders
   its installers use. A cancelled sign-in leaves an earlier one as it was. The
   provider's own sign-in above needs no CLI, and is only this provider's.
-- **Usage** is what Codex records in the account's `sessions/`, at most 30 s
-  old. An account only the API path uses records none.
+- **Usage** is what Codex recorded in the account's `sessions/` at its last
+  turn, and `as_of_ms` says when that was; this worker looks every 30 s. Only
+  what the person of now did counts: sessions begun since they signed in. An
+  account only the API path uses records none.
 - **Removing** an account with its files is refused while a turn of this
   provider or a process with its `CODEX_HOME` runs.
+- **An API key** in an account's `auth.json` does for a terminal, and no chat
+  runs on it: the row says `needs_sign_in`.
+
+**`default` is one person**, in its row, in a turn that names it or names no
+account, in the model catalog, in `image::generate` and in `auth::token`. Two
+people may be signed in there, one to the Codex CLI and one to this provider
+([Credentials](#credentials)); it is the one who signed in through iii last:
+
+- While nobody signed in on `default` through the accounts, it is as described
+  above: the provider's own session, then the vault, then the CLI's
+  `auth.json`.
+- Whoever signs in on it through the accounts signs in to the CLI, and is that
+  person from then on; whoever signs in to the provider later, in the console,
+  takes it back. `default.signed-in.json`, beside `accounts.json`, has when.
+- Where that person has signed out, it is the other one. Signing out of the
+  provider is the exception, as ever: while it is the provider's person,
+  nobody is signed in then.
+- What can't be read is an error, never the other person.
+
+So the CLI may be signed in as somebody else than `default`: a `codex` typed in
+a terminal, and what else runs the CLI, run as the CLI's person, whatever the
+row says. To have one person everywhere, sign in on `default` through the
+accounts. `auth::status` and the provider's form speak of the provider's own
+session only.
 
 A turn runs on the account in its `provider_options.account` (an id; `global`
-or none is the default account) and stays on it:
+or none is the default account) and stays on it. It never goes on with another
+account. When the list of accounts can't be read, one that names none runs on
+the default account this worker saw last, else on `default`.
 
-| Account | Credential |
-| --- | --- |
-| none asked for, and the default is `default` | the provider's own session, then the vault, then `auth.json`, as described above |
-| `default`, by its name | the CLI's `auth.json`; the provider's own session when the CLI isn't signed in, or when that is the same ChatGPT account |
-| an added one | its `auth.json`, read-only |
-
-The token in an `auth.json` is renewed by the CLI, when it runs on that
-account: once it expired, or OpenAI refused it, a turn fails with
-`auth_expired` until Codex runs there or the account is signed in again. It
-never goes on with another account. The model catalog, `image::generate` and
-`auth::token` follow the default account.
+This worker never writes an `auth.json`. When the token in one is in its last
+day, ran out or was refused by OpenAI, it has the CLI renew it (`codex
+app-server`, `account/read`): at most once an hour for an account, for at most
+30 s, and never while a Codex runs on it. When that doesn't help, a turn fails
+with `auth_expired` until the account is signed in again.
 
 ## Behavior
 
@@ -306,6 +329,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | `storage_unavailable` | state worker is down or lacks private namespace support | start/update the state worker and retry; credentials are not replaced by a fallback |
 | `auth_expired` | token was revoked, or Codex rejected or expired the vault/CLI fallback | sign in again in the provider form; for a CLI fallback with no vault credential, `codex login` also works |
 | `requires a ChatGPT OAuth login … API keys belong on provider-openai` | credential is an API key | this provider is OAuth-only; use `provider-openai` for keys |
+| `keyring_unreadable` | the Codex CLI keeps the account's sign-in in the keyring, where this worker can't read it | set `cli_auth_credentials_store = "file"` in Codex's `config.toml`, then sign in again |
 | `missing ChatGPT account id` | token lacks the account claim | sign in again with a ChatGPT account |
 | backend `Unsupported parameter` / shape errors | Codex backend contract drifted | update this worker's request/SSE mapping against the current backend |
 | model refresh fails or returns no visible models | auth/network/backend catalog problem | the last known catalog is retained; fix the underlying error and call `provider::openai-codex::refresh_models` |

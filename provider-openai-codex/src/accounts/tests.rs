@@ -1,12 +1,13 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use iii_harness_accounts::Accounts;
 use iii_harness_accounts::wire::{
-    AccountState, AddRequest, FamilyState, ListRequest, RemoveRequest, SetDefaultRequest, SignIn,
-    SignInCancelRequest, SignInStartRequest, SignInState, SignInStatusRequest, WindowKind,
+    Account, AccountState, AddRequest, FamilyState, ListRequest, RemoveRequest, SetDefaultRequest,
+    SignIn, SignInCancelRequest, SignInStartRequest, SignInState, SignInStatusRequest, WindowKind,
 };
 use llm_router::types::events::ErrorKind;
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::file::tests::signed_in;
@@ -15,6 +16,10 @@ use crate::credential_store::SessionRecord;
 use crate::session::tests::{
     FakeLegacy, MemoryStore, STREAM_OK, UNAUTHORIZED, credential, setup, stream_requests,
 };
+use crate::session::{CredentialSource, SessionError, account_id};
+
+/// Codex has no reason to renew a token for so long.
+const LONG: i64 = 10 * 24 * 60 * 60;
 
 /// A computer with a Codex that signs nobody in (`tests/fixtures/codex`).
 struct Demo {
@@ -32,21 +37,25 @@ fn demo() -> Demo {
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex");
     std::os::unix::fs::symlink(fake, bin.join("codex")).unwrap();
     let (session, store, _, legacy) = setup();
-    let codex = Codex {
-        home: Some(root.path().join("codex")),
-        home_is_set: true,
-        root: Some(root.path().join("accounts")),
-        program: Some(bin.join("codex")),
-        session: session.clone(),
-        last_session: Mutex::new(Identity::signed_out()),
-        calls: Arc::default(),
-    };
+    let auth = codex_in(root.path(), session);
     Demo {
         root,
-        auth: CodexAuth::new(session, Accounts::new(codex)),
+        auth,
         store,
         legacy,
     }
+}
+
+/// This worker, just started.
+fn codex_in(root: &Path, session: Arc<AuthManager>) -> CodexAuth {
+    let codex = Codex::on_computer(
+        Some(root.join("codex")),
+        true,
+        Some(root.join("accounts")),
+        Some(root.join("bin/codex")),
+        session.clone(),
+    );
+    CodexAuth::new(session, Accounts::new(codex))
 }
 
 impl Demo {
@@ -65,9 +74,95 @@ impl Demo {
         std::fs::write(self.root.path().join("bin/play"), how).unwrap();
     }
 
-    /// Its `auth.json`, for an hour.
+    /// Its `auth.json`, as a sign-in in a terminal leaves it.
     fn sign_in(&self, account: &str, email: &str, chatgpt: &str) -> String {
-        self.write(account, signed_in(email, chatgpt, 3600))
+        self.write(account, signed_in(email, chatgpt, LONG))
+    }
+
+    /// What Codex writes when it is asked to renew.
+    fn renews_as(&self, account: &str, auth: Value) {
+        std::fs::write(self.home(account).join("renewed"), auth.to_string()).unwrap();
+    }
+
+    fn renewals(&self) -> usize {
+        let renewals = std::fs::read_to_string(self.root.path().join("bin/renewals"));
+        renewals.map_or(0, |renewals| renewals.len())
+    }
+
+    /// Somebody signs in through the accounts.
+    async fn signs_in(&self, account: &str, email: &str, chatgpt: &str) {
+        let sign_in = self.start(Some(account)).await.ok().unwrap();
+        let (part, approved) = (
+            self.home(account).join("part"),
+            self.home(account).join("approved"),
+        );
+        std::fs::write(&part, signed_in(email, chatgpt, LONG).to_string()).unwrap();
+        std::fs::rename(part, approved).unwrap();
+        let done = self.ended(&sign_in).await;
+        assert_eq!(done.state, SignInState::Done);
+        assert_eq!(done.result.unwrap().email.as_deref(), Some(email));
+    }
+
+    /// Somebody signs in to the provider, in the console.
+    async fn signs_in_to_the_provider(&self, email: &str, chatgpt: &str) {
+        let now = crate::now_ms() as u64;
+        self.providers(email, chatgpt, Some(now)).await;
+    }
+
+    async fn providers(&self, email: &str, chatgpt: &str, signed_in_ms: Option<u64>) {
+        let tokens = &signed_in(email, chatgpt, LONG)["tokens"];
+        let text = |name: &str| tokens[name].as_str().unwrap().to_string();
+        let mut credential = credential(chatgpt, LONG);
+        credential.access_token = text("access_token");
+        credential.id_token = Some(text("id_token"));
+        let record = SessionRecord::connected(credential).since(signed_in_ms);
+        *self.store.value.lock().await = Some(record);
+    }
+
+    async fn row(&self, account: &str) -> Account {
+        let list = self.accounts().list(ListRequest::default()).await.unwrap();
+        let mut rows = list.harnesses.into_iter().flat_map(|one| one.accounts);
+        rows.find(|row| row.id == account).unwrap()
+    }
+
+    /// Who a turn on `account` runs as; `None` while nobody is signed in.
+    async fn turn(&self, account: Option<&str>) -> Result<Option<String>, SessionError> {
+        let credential = self.auth.on(account).await?.resolve(None).await?;
+        Ok(credential.map(|credential| {
+            let person = crate::auth::Person::of(&credential.value, None);
+            person.email.expect("an e-mail")
+        }))
+    }
+
+    async fn is(&self, who: Option<&str>) {
+        let person = self.default_person().await.unwrap();
+        assert_eq!(person.as_deref(), who);
+    }
+
+    /// Who the built-in account is, which its row and every call say alike.
+    async fn default_person(&self) -> Result<Option<String>, SessionError> {
+        let turn = self.turn(None).await;
+        let named = self.turn(Some(DEFAULT)).await;
+        match (&turn, &named) {
+            (Ok(turn), Ok(named)) => assert_eq!(turn, named),
+            (Err(turn), Err(named)) => assert_eq!(turn.code, named.code),
+            _ => panic!("two people"),
+        }
+        let place = self.accounts().place(Some(DEFAULT)).await.unwrap();
+        let identity = self.accounts().harness().identity(&place).await;
+        match &turn {
+            Ok(person) => {
+                assert_eq!(&identity.email, person);
+                assert_eq!(&self.row(DEFAULT).await.email, person);
+                let held = person.as_ref().map_or(Held::Nothing, |_| Held::SignIn);
+                assert_eq!(identity.held, held);
+            }
+            Err(_) => {
+                assert_eq!(identity.email, None);
+                assert!(matches!(identity.held, Held::Unknown | Held::Refused));
+            }
+        }
+        turn
     }
 
     fn write(&self, account: &str, auth: Value) -> String {
@@ -163,7 +258,7 @@ async fn codex_signs_a_new_account_in_and_writes_its_own_file() {
     ];
     assert_eq!(calls[1..], args);
 
-    let auth = signed_in("ana@studio.example", "acc-studio", 3600).to_string();
+    let auth = signed_in("ana@studio.example", "acc-studio", LONG).to_string();
     std::fs::write(home.join("part"), &auth).unwrap();
     std::fs::rename(home.join("part"), home.join("approved")).unwrap();
     let done = demo.ended(&sign_in).await;
@@ -217,6 +312,8 @@ async fn what_goes_wrong_is_said_in_plain_words() {
     for (play, code, says) in [
         ("off", "shape_unavailable", "ChatGPT's security settings"),
         ("offline", "failed", "check this computer's connection"),
+        // Nobody knows what this is: what it said, without its secrets.
+        ("odd", "failed", "on hold, see https://example.test/hold?…"),
         ("old", "failed", "update it"),
     ] {
         demo.play(play);
@@ -224,6 +321,7 @@ async fn what_goes_wrong_is_said_in_plain_words() {
         assert_eq!(refusal.code, code, "{play}");
         assert!(refusal.message.contains(says), "{}", refusal.message);
         assert_eq!(refusal.next, None);
+        assert_eq!(play == "offline", refusal.message.contains("connection"));
         assert!(!demo.home("studio").exists(), "{play}");
     }
     demo.play("refused");
@@ -249,50 +347,165 @@ fn a_page_is_openais_and_comes_with_its_code() {
 
 // ── who an account is ──
 
+const ANA: &str = "ana@studio.example";
+const BIA: &str = "bia@studio.example";
+
+/// The built-in account is one person: the last who signed in through iii.
 #[tokio::test]
-async fn the_built_in_account_is_also_who_signed_in_to_the_provider() {
+async fn the_built_in_account_is_one_person() {
+    // Nobody signed in through the accounts: as it always was.
     let demo = demo();
-    let state = || async {
-        let list = demo.accounts().list(ListRequest::default()).await.unwrap();
-        list.harnesses[0].accounts[0].state
-    };
-    assert_eq!(state().await, AccountState::SignedOut);
-    // A vault that isn't there: nobody, or who it held last.
-    let vault_is_down = |down| demo.store.fail.store(down, Ordering::SeqCst);
-    vault_is_down(true);
-    assert_eq!(state().await, AccountState::SignedOut);
-    vault_is_down(false);
-    let mut record = SessionRecord::connected(credential("acc-own", 3600));
-    *demo.store.value.lock().await = Some(record.clone());
-    assert_eq!(state().await, AccountState::Ok);
-    vault_is_down(true);
-    assert_eq!(state().await, AccountState::Ok);
-    vault_is_down(false);
-    record.needs_login = true;
-    *demo.store.value.lock().await = Some(record);
-    assert_eq!(state().await, AccountState::NeedsSignIn);
-    // The CLI's own sign-in goes first; one that can't be read is no
-    // sign-out.
-    demo.sign_in(DEFAULT, "ana@studio.example", "acc-1");
-    assert_eq!(state().await, AccountState::Ok);
-    std::fs::write(demo.home(DEFAULT).join("auth.json"), "{ half").unwrap();
-    let place = demo.accounts().place(Some(DEFAULT)).await.unwrap();
-    let identity = demo.accounts().harness().identity(&place).await;
-    assert_eq!(identity.held, Held::Unknown);
+    demo.is(None).await;
+    assert_eq!(demo.row(DEFAULT).await.state, AccountState::SignedOut);
+    demo.sign_in(DEFAULT, ANA, "acc-ana");
+    demo.is(Some(ANA)).await;
+    // One of an earlier version says no time.
+    demo.providers(BIA, "acc-bia", None).await;
+    demo.is(Some(BIA)).await;
+    // A sign-in in a terminal is none through iii.
+    demo.sign_in(DEFAULT, ANA, "acc-ana");
+    demo.is(Some(BIA)).await;
+    // On its row is: it takes effect at once, also on another engine's worker
+    // and after this one starts again.
+    demo.signs_in(DEFAULT, ANA, "acc-ana").await;
+    demo.is(Some(ANA)).await;
+    let again = codex_in(demo.root.path(), demo.auth.session().clone());
+    let turn = again.on(None).await.unwrap().resolve(None).await.unwrap();
+    assert_eq!(account_id(&turn.unwrap().value).as_deref(), Some("acc-ana"));
+    // Then whoever signs in to the provider later, until one signs in on the
+    // row again.
+    demo.signs_in_to_the_provider(BIA, "acc-bia").await;
+    demo.is(Some(BIA)).await;
+    demo.signs_in(DEFAULT, ANA, "acc-ana").await;
+    demo.is(Some(ANA)).await;
+    // Both the same person.
+    demo.signs_in_to_the_provider(ANA, "acc-ana").await;
+    demo.is(Some(ANA)).await;
+}
+
+#[tokio::test]
+async fn a_sign_out_takes_only_its_own_sign_in() {
+    let demo = demo();
+    // Out of the CLI, whose person it was: the provider's.
+    demo.providers(BIA, "acc-bia", None).await;
+    demo.signs_in(DEFAULT, ANA, "acc-ana").await;
+    std::fs::remove_file(demo.home(DEFAULT).join("auth.json")).unwrap();
+    demo.is(Some(BIA)).await;
+    // An API key there is nobody's either.
+    demo.write(
+        DEFAULT,
+        json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "k" }),
+    );
+    demo.is(Some(BIA)).await;
+    // Out of the provider, whose person it is: nobody, as ever.
+    demo.sign_in(DEFAULT, ANA, "acc-ana");
+    demo.signs_in_to_the_provider(BIA, "acc-bia").await;
+    demo.is(Some(BIA)).await;
+    demo.auth.session().logout().await.unwrap();
+    demo.is(None).await;
+    assert_eq!(demo.row(DEFAULT).await.state, AccountState::SignedOut);
+    // Out of the provider, while it is the CLI's person: still theirs.
+    demo.signs_in(DEFAULT, ANA, "acc-ana").await;
+    demo.auth.session().logout().await.unwrap();
+    demo.is(Some(ANA)).await;
+    // The row itself is never removed.
+    assert_eq!(demo.remove(DEFAULT).await.unwrap_err().code, "is_builtin");
+}
+
+#[tokio::test]
+async fn the_vault_goes_before_the_cli_as_it_did() {
+    let demo = demo();
+    let vault = signed_in(BIA, "acc-bia", LONG)["tokens"].take();
+    *demo.legacy.vault.lock().unwrap() = Some(vault.clone());
+    demo.is(Some(BIA)).await;
+    demo.sign_in(DEFAULT, ANA, "acc-ana");
+    demo.is(Some(BIA)).await;
+    demo.signs_in(DEFAULT, ANA, "acc-ana").await;
+    demo.is(Some(ANA)).await;
+    // A token of the vault's that OpenAI refused.
+    let demo = self::demo();
+    *demo.legacy.vault.lock().unwrap() = Some(vault.clone());
+    let call = demo.auth.on(None).await.unwrap();
+    let refused = call.resolve(vault["access_token"].as_str()).await;
+    assert_eq!(refused.err().unwrap().code, "auth_expired");
+    let row = demo.row(DEFAULT).await;
+    assert_eq!(
+        (row.state, row.email.as_deref()),
+        (AccountState::NeedsSignIn, Some(BIA))
+    );
+}
+
+/// One that can't be read is never another person.
+#[tokio::test]
+async fn while_one_cannot_be_read_nobody_runs_as_the_other() {
+    let demo = demo();
+    let half = || std::fs::write(demo.home(DEFAULT).join("auth.json"), "{ half").unwrap();
+    // The CLI's, with nobody else: "try again".
+    half();
+    let error = demo.default_person().await.unwrap_err();
+    assert_eq!(error.error_kind(), ErrorKind::Transient);
+    // The CLI's isn't who it is.
+    demo.providers(BIA, "acc-bia", None).await;
+    demo.is(Some(BIA)).await;
+    // The provider's.
+    demo.store.fail.store(true, Ordering::SeqCst);
+    let error = demo.turn(None).await.unwrap_err();
+    assert_eq!(error.error_kind(), ErrorKind::Transient);
+    // Its row stays who it was.
+    assert_eq!(demo.row(DEFAULT).await.email.as_deref(), Some(BIA));
+    demo.store.fail.store(false, Ordering::SeqCst);
+    // The CLI's, whose person it is.
+    demo.signs_in(DEFAULT, ANA, "acc-ana").await;
+    half();
+    let error = demo.default_person().await;
+    assert_eq!(error.unwrap_err().error_kind(), ErrorKind::Transient);
+}
+
+#[tokio::test]
+async fn an_api_key_and_a_keyring_are_no_chats_sign_in() {
+    let demo = demo();
+    demo.add("Studio").await;
+    let key = json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "demo-key" });
+    demo.write("studio", key.clone());
+    demo.write(DEFAULT, key);
+    let error = demo.default_person().await.unwrap_err();
+    assert_eq!(error.code, "not_signed_in");
+    assert!(error.message.contains("is an API key"), "{error}");
+    let error = demo.turn(Some("studio")).await.unwrap_err();
+    assert!(
+        error.message.contains("\"studio\" is an API key"),
+        "{error}"
+    );
+    // Nobody's row says it is ready.
+    for account in [DEFAULT, "studio"] {
+        assert_eq!(demo.row(account).await.state, AccountState::NeedsSignIn);
+    }
+    // Who asks for a token has none.
+    let token = crate::token::token(&demo.auth, Some("judge-openai"), None).await;
+    assert_eq!(token.unwrap().access_token, None);
+    // The provider's person has a chat's.
+    demo.providers(BIA, "acc-bia", None).await;
+    demo.is(Some(BIA)).await;
+
+    let demo = self::demo();
+    let settings = "cli_auth_credentials_store = \"keyring\"\n";
+    std::fs::write(demo.home(DEFAULT).join("config.toml"), settings).unwrap();
+    let error = demo.default_person().await.unwrap_err();
+    assert_eq!(error.code, "keyring_unreadable");
+    assert_eq!(error.error_kind(), ErrorKind::Permanent);
+    assert!(!error.message.contains("ry again"), "{error}");
+    let token = crate::token::token(&demo.auth, Some("judge-openai"), None).await;
+    assert_eq!(token.unwrap().access_token, None);
 }
 
 #[tokio::test]
 async fn each_account_has_the_usage_of_its_own_rollouts() {
     let demo = demo();
     demo.add("Studio").await;
-    demo.sign_in("studio", "ana@studio.example", "acc-1");
-    demo.sign_in(DEFAULT, "bia@studio.example", "acc-2");
-    let day = demo.home("studio").join("sessions/2026/10/23");
-    std::fs::create_dir_all(&day).unwrap();
+    demo.sign_in("studio", ANA, "acc-1");
+    demo.sign_in(DEFAULT, BIA, "acc-2");
     // Full, for a long time yet.
-    let line = usage::tests::PRO.replace("16.0", "100.0");
-    let line = line.replace("1793303337", "4102444800");
-    std::fs::write(day.join("rollout-2026-10-23T11-25-28-a.jsonl"), line).unwrap();
+    demo.runs_a_session("studio", "a", "100.0");
     let list = demo.accounts().list(ListRequest::default()).await.unwrap();
     let [default, studio] = list.harnesses[0].accounts.as_slice() else {
         panic!("two accounts");
@@ -304,24 +517,85 @@ async fn each_account_has_the_usage_of_its_own_rollouts() {
     assert_eq!(usage.plan.as_deref(), Some("pro"));
 }
 
+impl Demo {
+    /// Codex does something on `account` just now, and is told how much it
+    /// used of a week that ends in years.
+    fn runs_a_session(&self, account: &str, name: &str, used: &str) {
+        let now = chrono::DateTime::from_timestamp_millis(crate::now_ms()).unwrap();
+        let now = format!("{now:?}");
+        let line = usage::tests::PRO.replace("16.0", used);
+        let line = line.replace("1793303337", "4102444800");
+        let line = line.replace("2026-10-23T14:26:00.000Z", &now);
+        let line = line.replace("2026-10-23T14:26:30.073Z", &now);
+        let day = self.home(account).join("sessions/2026/12/21");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join(format!("rollout-{name}.jsonl")), line).unwrap();
+    }
+
+    async fn used(&self, account: &str) -> Option<f64> {
+        let place = self.accounts().place(Some(account)).await.unwrap();
+        let usage = self.accounts().harness().usage(&place).await?;
+        Some(usage.windows[0].used_percent)
+    }
+}
+
+#[tokio::test]
+async fn nobody_has_the_usage_of_another() {
+    let demo = demo();
+    demo.sign_in(DEFAULT, ANA, "team");
+    // Seen there before the session.
+    assert_eq!(demo.used(DEFAULT).await, None);
+    let soon = || tokio::time::sleep(Duration::from_millis(5));
+    soon().await;
+    demo.runs_a_session(DEFAULT, "a", "10.0");
+    assert_eq!(demo.used(DEFAULT).await, Some(10.0));
+    // The provider's person is another, of the same workspace.
+    demo.providers(BIA, "team", None).await;
+    assert_eq!(demo.used(DEFAULT).await, None);
+    // The same one.
+    demo.providers(ANA, "team", None).await;
+    assert_eq!(demo.used(DEFAULT).await, Some(10.0));
+    *demo.store.value.lock().await = None;
+    // Another in the CLI's file, whoever wrote it.
+    soon().await;
+    demo.sign_in(DEFAULT, BIA, "acc-bia");
+    assert_eq!(demo.used(DEFAULT).await, None);
+    soon().await;
+    demo.runs_a_session(DEFAULT, "b", "20.0");
+    assert_eq!(demo.used(DEFAULT).await, Some(20.0));
+    // A renewed token is no other person.
+    demo.write(DEFAULT, signed_in(BIA, "acc-bia", 2 * LONG));
+    assert_eq!(demo.used(DEFAULT).await, Some(20.0));
+    // Who signs in begins without any, also when they were there.
+    demo.signs_in(DEFAULT, BIA, "acc-bia").await;
+    assert_eq!(demo.used(DEFAULT).await, None);
+}
+
 // ── the credential of a call ──
 
+/// Whoever never signs in through the accounts.
 #[tokio::test]
 async fn without_an_account_a_call_runs_as_it_always_did() {
     let demo = demo();
-    // The CLI's sign-in is the session's last resort, read by itself.
-    demo.sign_in(DEFAULT, "ana@studio.example", "acc-1");
+    // The CLI's sign-in is the last resort.
+    demo.sign_in(DEFAULT, ANA, "acc-1");
     for account in [
         json!({}),
         json!({ "account": "" }),
         json!({ "account": " global " }),
     ] {
         let account = requested_account(Some(&account));
-        assert_eq!(demo.runs_on(account).await.unwrap(), "legacy");
+        assert_eq!(demo.runs_on(account).await.unwrap(), "acc-1");
     }
-    assert_eq!(demo.legacy.reads.load(Ordering::SeqCst), 3);
+    let vault = signed_in(BIA, "acc-vault", LONG)["tokens"].take();
+    *demo.legacy.vault.lock().unwrap() = Some(vault);
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-vault");
     *demo.store.value.lock().await = Some(SessionRecord::connected(credential("acc-own", 3600)));
     assert_eq!(demo.runs_on(None).await.unwrap(), "acc-own");
+    // Once signed out nobody else is asked.
+    demo.auth.session().logout().await.unwrap();
+    let nobody = demo.auth.on(None).await.unwrap().resolve(None).await;
+    assert!(nobody.unwrap().is_none());
     assert!(!demo.root.path().join("accounts").exists());
 }
 
@@ -361,28 +635,26 @@ async fn a_call_runs_on_the_account_it_names_or_the_default_one() {
     assert_eq!(error.error_kind(), ErrorKind::Transient);
     let error = demo.runs_on(Some("client")).await.unwrap_err();
     assert_eq!(error.error_kind(), ErrorKind::Permanent);
-    // Which account is the default can't be told: never another one's.
-    std::fs::write(demo.root.path().join("accounts/accounts.json"), "{ half").unwrap();
-    let error = demo.runs_on(None).await.unwrap_err();
-    assert_eq!(error.error_kind(), ErrorKind::Transient);
 }
 
 #[tokio::test]
-async fn the_built_in_account_by_name_is_the_clis_person() {
+async fn a_list_that_cannot_be_read_stops_no_call_that_names_no_account() {
     let demo = demo();
-    let by_name = || demo.runs_on(Some(DEFAULT));
-    // The CLI has nobody: who signed in to the provider.
-    *demo.store.value.lock().await = Some(SessionRecord::connected(credential("acc-own", 3600)));
-    assert_eq!(by_name().await.unwrap(), "acc-own");
-    demo.sign_in(DEFAULT, "ana@studio.example", "acc-1");
-    assert_eq!(by_name().await.unwrap(), "acc-1");
-    // Its token expired: the provider's, only when it is the same person's.
-    demo.write(DEFAULT, signed_in("ana@studio.example", "acc-1", -5));
-    assert_eq!(by_name().await.unwrap_err().code, "auth_expired");
-    demo.write(DEFAULT, signed_in("ana@studio.example", "acc-own", -5));
-    let own = demo.auth.on(Some(DEFAULT)).await.unwrap();
-    let own = own.resolve(None).await.unwrap().unwrap();
-    assert_eq!(own.source, CredentialSource::Managed);
+    demo.add("Studio").await;
+    demo.add("Client").await;
+    demo.sign_in(DEFAULT, ANA, "acc-1");
+    demo.sign_in("studio", ANA, "acc-studio");
+    demo.default_is("studio").await;
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-studio");
+    std::fs::write(demo.root.path().join("accounts/accounts.json"), "{ half").unwrap();
+    // The default one as it was, else the one that is always there.
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-studio");
+    assert_eq!(demo.runs_on(Some(DEFAULT)).await.unwrap(), "acc-1");
+    let auth = codex_in(demo.root.path(), demo.auth.session().clone());
+    let demo = Demo { auth, ..demo };
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-1");
+    let error = demo.runs_on(Some("studio")).await.unwrap_err();
+    assert_eq!(error.error_kind(), ErrorKind::Transient);
 }
 
 #[tokio::test]
@@ -398,7 +670,7 @@ async fn a_refused_token_is_refused_until_codex_writes_another() {
         list.harnesses[0].accounts[1].state
     };
     // Another token is there already: worth another call.
-    demo.write("studio", signed_in("ana@studio.example", "acc-1", 7200));
+    demo.write("studio", signed_in("ana@studio.example", "acc-1", LONG + 1));
     let fresh = call.resolve(Some(&token)).await.unwrap().unwrap();
     assert!(call.renewed(&fresh));
     assert_eq!(state().await, AccountState::Ok);
@@ -407,9 +679,29 @@ async fn a_refused_token_is_refused_until_codex_writes_another() {
     assert_eq!(error.error_kind(), ErrorKind::AuthExpired);
     assert_eq!(state().await, AccountState::NeedsSignIn);
     assert!(demo.runs_on(Some("studio")).await.is_err());
-    demo.write("studio", signed_in("ana@studio.example", "acc-1", 9000));
+    demo.write("studio", signed_in("ana@studio.example", "acc-1", LONG + 2));
     assert_eq!(state().await, AccountState::Ok);
     assert!(demo.runs_on(Some("studio")).await.is_ok());
+
+    // The built-in one's doesn't come back by another way, though its person
+    // signed in to the provider too.
+    demo.signs_in(DEFAULT, ANA, "acc-1").await;
+    demo.providers(ANA, "acc-1", None).await;
+    let call = demo.auth.on(None).await.unwrap();
+    let first = call.resolve(None).await.unwrap().unwrap();
+    assert_eq!(first.source, CredentialSource::Local);
+    let token = crate::config::extract_access_token(&first.value).unwrap();
+    let error = call.resolve(Some(&token)).await.err().unwrap();
+    assert_eq!(error.code, "auth_expired");
+    assert!(
+        error
+            .message
+            .starts_with("Codex's sign-in on this computer")
+    );
+    for account in [None, Some(DEFAULT)] {
+        assert!(demo.runs_on(account).await.is_err());
+    }
+    assert_eq!(demo.row(DEFAULT).await.state, AccountState::NeedsSignIn);
 }
 
 #[tokio::test]
@@ -431,7 +723,167 @@ async fn a_turn_refused_goes_on_with_the_token_codex_wrote_meanwhile() {
     assert_eq!(requests.len(), 1);
 }
 
+// ── a sign-in Codex renews ──
+
+#[tokio::test]
+async fn codex_renews_a_sign_in_that_ran_out() {
+    let demo = demo();
+    demo.add("Studio").await;
+    demo.write("studio", signed_in(ANA, "acc-1", -5));
+    demo.renews_as("studio", signed_in(ANA, "acc-1", LONG));
+    // Two at once: one renews, and the other waits for it.
+    let run = || demo.runs_on(Some("studio"));
+    let (one, other) = tokio::join!(run(), run());
+    assert_eq!(
+        (one.unwrap(), other.unwrap()),
+        ("acc-1".into(), "acc-1".into())
+    );
+    assert_eq!(demo.renewals(), 1);
+    let calls = std::fs::read_to_string(demo.root.path().join("bin/calls")).unwrap();
+    let home = demo.home("studio");
+    let calls: Vec<&str> = calls.lines().collect();
+    let args = ["app-server", "-c", "cli_auth_credentials_store=\"file\""];
+    assert_eq!((calls[0], &calls[1..]), (home.to_str().unwrap(), &args[..]));
+    // Once an hour at most, also when this worker starts again.
+    demo.write("studio", signed_in(ANA, "acc-1", -4));
+    demo.renews_as("studio", signed_in(ANA, "acc-1", LONG + 1));
+    let auth = codex_in(demo.root.path(), demo.auth.session().clone());
+    let demo = Demo { auth, ..demo };
+    let error = demo.runs_on(Some("studio")).await.unwrap_err();
+    assert_eq!(error.code, "auth_expired");
+    assert!(error.message.contains("\"studio\" has expired"), "{error}");
+    assert_eq!(demo.renewals(), 1);
+    // Another account's hour is its own; here Codex has nothing new.
+    demo.add("Client").await;
+    demo.sign_in("client", BIA, "acc-2");
+    let call = demo.auth.on(Some("client")).await.unwrap();
+    let now = call.resolve(None).await.unwrap().unwrap();
+    let token = crate::config::extract_access_token(&now.value);
+    let error = call.resolve(token.as_deref()).await.err().unwrap();
+    assert!(error.message.contains("\"client\" was refused"), "{error}");
+    assert_eq!(demo.renewals(), 2);
+}
+
+#[tokio::test]
+async fn a_token_in_its_last_day_is_renewed_behind_a_turn() {
+    let demo = demo();
+    demo.sign_in(DEFAULT, ANA, "acc-1");
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-1");
+    let old = demo.write(DEFAULT, signed_in(ANA, "acc-1", 3600));
+    demo.renews_as(DEFAULT, signed_in(ANA, "acc-1", LONG));
+    let auth = demo.home(DEFAULT).join("auth.json");
+    let read = || std::fs::read_to_string(&auth).unwrap();
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-1");
+    let until = Instant::now() + Duration::from_secs(10);
+    while read() == old {
+        assert!(Instant::now() < until, "nobody renewed it");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(demo.renewals(), 1);
+
+    // Not the CLI's while the account is the provider's person.
+    let demo = self::demo();
+    demo.write(DEFAULT, signed_in(ANA, "acc-1", 3600));
+    demo.providers(BIA, "acc-bia", None).await;
+    assert_eq!(demo.runs_on(None).await.unwrap(), "acc-bia");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(demo.renewals(), 0);
+}
+
+#[tokio::test]
+async fn a_renewal_takes_its_time_and_no_more() {
+    let demo = demo();
+    demo.add("Studio").await;
+    demo.write("studio", signed_in(ANA, "acc-1", -5));
+    let mut codex = Codex::on_computer(
+        Some(demo.home(DEFAULT)),
+        true,
+        Some(demo.root.path().join("accounts")),
+        Some(demo.root.path().join("bin/codex")),
+        demo.auth.session().clone(),
+    );
+    codex.renew_within = Duration::from_millis(300);
+    let auth = CodexAuth::new(demo.auth.session().clone(), Accounts::new(codex));
+    let demo = Demo { auth, ..demo };
+    demo.play("hangs");
+    let began = Instant::now();
+    let error = demo.runs_on(Some("studio")).await.unwrap_err();
+    assert_eq!(error.code, "auth_expired");
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert_eq!(demo.renewals(), 1);
+    // Nothing of it is left on the account.
+    let until = Instant::now() + Duration::from_secs(10);
+    while processes_on(&demo.home("studio"), false) > 0 {
+        assert!(Instant::now() < until, "it is still there");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn nothing_renews_what_a_codex_runs_on() {
+    let demo = demo();
+    demo.add("Studio").await;
+    let runs = demo.root.path().join("codex-runs");
+    std::fs::write(&runs, "#!/bin/sh\nread -r line\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&runs, mode).unwrap();
+    let user = demo.root.path();
+    std::os::unix::fs::symlink(demo.home(DEFAULT), user.join(".codex")).unwrap();
+    for (account, name, folder) in [
+        ("studio", "CODEX_HOME", demo.home("studio")),
+        // One nobody told where its folder is.
+        (DEFAULT, "HOME", user.to_path_buf()),
+    ] {
+        demo.write(account, signed_in(ANA, "acc-1", -5));
+        demo.renews_as(account, signed_in(ANA, "acc-1", LONG));
+        let mut running = std::process::Command::new(&runs);
+        running.env_remove("CODEX_HOME").env(name, folder);
+        let running = Running::on(&demo.home(account), running, true).await;
+        assert!(demo.runs_on(Some(account)).await.is_err());
+        assert_eq!(demo.renewals(), 0, "{account}");
+        drop(running);
+    }
+    // It was never asked: nothing waits for an hour. A shell somebody opened
+    // on the account renews nothing.
+    let mut shell = std::process::Command::new("sleep");
+    shell.arg("600").env("CODEX_HOME", demo.home("studio"));
+    let shell = Running::on(&demo.home("studio"), shell, false).await;
+    assert_eq!(demo.runs_on(Some("studio")).await.unwrap(), "acc-1");
+    assert_eq!(demo.renewals(), 1);
+    drop(shell);
+    // Nor is it asked for what is there by now.
+    demo.sign_in(DEFAULT, ANA, "acc-1");
+    let place = demo.accounts().place(Some(DEFAULT)).await.unwrap();
+    renew::renew(demo.accounts(), &place, Some("an-older-token".into())).await;
+    assert_eq!(demo.renewals(), 1);
+}
+
 // ── what runs on an account ──
+
+/// A process that ends with this.
+struct Running(std::process::Child);
+
+impl Running {
+    /// Once it is seen to run on `home`: it has its environment when it runs
+    /// its program.
+    async fn on(home: &Path, mut command: std::process::Command, codex: bool) -> Self {
+        command.stdin(std::process::Stdio::piped());
+        let running = Self(command.spawn().unwrap());
+        let until = Instant::now() + Duration::from_secs(10);
+        while processes_on(home, codex) == 0 {
+            assert!(Instant::now() < until, "it is not seen");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 #[tokio::test]
 async fn an_account_something_runs_on_is_not_deleted() {
@@ -450,24 +902,17 @@ async fn an_account_something_runs_on_is_not_deleted() {
     // A Codex somebody opened on it, through another path to the folder.
     let link = demo.root.path().join("link");
     std::os::unix::fs::symlink(&home, &link).unwrap();
-    let mut codex = std::process::Command::new("sleep")
-        .arg("600")
-        .env("CODEX_HOME", &link)
-        .spawn()
-        .unwrap();
-    // It has its environment once it runs its program.
-    let until = Instant::now() + Duration::from_secs(10);
-    while processes_on(&home) == 0 {
-        assert!(Instant::now() < until, "it is not seen");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let mut codex = std::process::Command::new("sleep");
+    codex.arg("600").env("CODEX_HOME", &link);
+    let codex = Running::on(&home, codex, false).await;
     let refusal = demo.remove("studio").await;
-    codex.kill().unwrap();
-    codex.wait().unwrap();
+    drop(codex);
     assert_eq!(refusal.unwrap_err().code, "in_use");
     assert!(home.join("auth.json").exists());
     assert!(demo.remove("studio").await.unwrap());
     assert!(!home.exists());
+    let error = demo.runs_on(Some("studio")).await.unwrap_err();
+    assert_eq!(error.code, "unknown_account");
 }
 
 #[tokio::test]
@@ -475,15 +920,8 @@ async fn a_user_with_no_home_folder_has_the_providers_own_session() {
     let demo = demo();
     let (session, store, _, _) = setup();
     *store.value.lock().await = Some(SessionRecord::connected(credential("acc-own", 3600)));
-    let codex = Codex {
-        home: None,
-        home_is_set: false,
-        root: None,
-        program: Some(demo.root.path().join("bin/codex")),
-        session: session.clone(),
-        last_session: Mutex::new(Identity::signed_out()),
-        calls: Arc::default(),
-    };
+    let program = demo.root.path().join("bin/codex");
+    let codex = Codex::on_computer(None, false, None, Some(program), session.clone());
     let auth = CodexAuth::new(session, Accounts::new(codex));
     for account in [None, Some(DEFAULT)] {
         let own = auth.on(account).await.unwrap().resolve(None).await.unwrap();
@@ -520,4 +958,26 @@ fn an_account_is_one_folder_of_codex() {
     let settings = "cli_auth_credentials_store = \"keyring\"\n";
     std::fs::write(demo.home(DEFAULT).join("config.toml"), settings).unwrap();
     assert!(command(true).keyring && !command(false).keyring);
+}
+
+#[test]
+fn codex_is_where_it_is_said_to_be_or_on_the_path() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = |name: &str| root.path().join(name);
+    for name in ["one", "two"] {
+        std::fs::create_dir(folder(name)).unwrap();
+    }
+    let program = folder("two").join("codex");
+    std::fs::write(&program, "").unwrap();
+    let folders = || ["relative".into(), folder("one"), folder("two")];
+    let found = |set: Option<&Path>| program_in(set.map(Path::to_path_buf), folders());
+    assert_eq!(found(None).as_deref(), Some(program.as_path()));
+    let other = folder("one").join("my-codex");
+    // It isn't there: what is on the path does.
+    assert_eq!(found(Some(&other)).as_deref(), Some(program.as_path()));
+    assert_eq!(found(Some(Path::new(""))), found(None));
+    assert_eq!(found(Some(&folder("one"))), found(None));
+    std::fs::write(&other, "").unwrap();
+    assert_eq!(found(Some(&other)), Some(other));
+    assert_eq!(program_in(None, [folder("one")]), None);
 }

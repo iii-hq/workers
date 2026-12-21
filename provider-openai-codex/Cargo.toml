@@ -37,6 +37,9 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 base64 = "0.22"
 httpdate = "1"
 uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+# What this worker remembers of its accounts is written whole or not at all.
+tempfile = "3"
 # The times in Codex's rollouts.
 chrono = { version = "0.4", default-features = false }
 # Which processes run on an account's CODEX_HOME.
@@ -51,7 +54,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [dev-dependencies]
 tokio = { version = "1", features = ["net", "io-util", "test-util"] }
 tokio-tungstenite = "0.28"
-tempfile = "3"
 
 [features]
 default = ["console-ui"]

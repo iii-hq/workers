@@ -22,10 +22,10 @@
 //! front door.
 
 use crate::accounts::CodexAuth;
-use crate::config::{CodexBackendConfig, CodexConfig, build_backend_config};
+use crate::config::{CodexBackendConfig, CodexConfig, build_backend_config, extract_access_token};
 use crate::errors::{classify, classify_bus_error};
 use crate::request::build_headers;
-use crate::session::SessionError;
+use crate::session::{SessionError, account_id};
 use crate::state;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -807,16 +807,13 @@ pub async fn handle(
     // a 401 on a token the session can renew is not the caller's problem.
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED
         && let Ok(Some(fresh)) = auth.resolve(Some(&backend.access_token)).await
-        && let Some(token) = fresh.value.get("access_token").and_then(Value::as_str)
+        && let Some(access_token) = extract_access_token(&fresh.value)
+        // Another person's by now: this image isn't theirs.
+        && account_id(&fresh.value).as_deref() == Some(&backend.account_id)
     {
         let renewed = CodexBackendConfig {
-            access_token: token.to_string(),
-            account_id: fresh
-                .value
-                .get("account_id")
-                .and_then(Value::as_str)
-                .unwrap_or(&backend.account_id)
-                .to_string(),
+            access_token,
+            account_id: backend.account_id.clone(),
             api_url: backend.api_url.clone(),
         };
         resp = send(http, &renewed, &params.host_model, &body).await?;

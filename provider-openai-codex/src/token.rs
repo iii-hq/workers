@@ -47,7 +47,13 @@ pub async fn token(
         ));
     }
     let auth = auth.on(None).await?;
-    let mut resolved = auth.resolve(None).await?;
+    let mut resolved = match auth.resolve(None).await {
+        // Signed out, or as good as that to who asks for a token.
+        Err(error) if matches!(error.code.as_str(), "not_signed_in" | SessionError::KEYRING) => {
+            None
+        }
+        resolved => resolved?,
+    };
     if let (Some(rejected), Some(current)) = (rejected, resolved.as_ref()) {
         // Vault and CLI credentials cannot be refreshed here; resolve(Some)
         // would mark them rejected for the provider's own streams too.
