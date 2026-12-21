@@ -20,15 +20,41 @@ fn conversation(by: &Authority) -> Option<&str> {
     by.actor.activity_id.as_deref()
 }
 
-fn record(ctx: &Ctx, by: &Authority, function: &str, ok: bool, text: String, target: Value) {
+/// What one action did: whether it happened, in words, where it shows and the
+/// gateway's word for it (`status`, A17), when it says one.
+struct Said {
+    ok: bool,
+    text: String,
+    status: Option<String>,
+}
+
+impl Said {
+    fn new(ok: bool, text: impl Into<String>) -> Self {
+        Said {
+            ok,
+            text: text.into(),
+            status: None,
+        }
+    }
+
+    /// With the gateway's word for it, when its answer has one.
+    fn with_status_of(self, answer: &Value) -> Self {
+        Said {
+            status: answer["status"].as_str().map(str::to_owned),
+            ..self
+        }
+    }
+}
+
+fn record(ctx: &Ctx, by: &Authority, function: &str, said: Said, target: Value) {
     let Some(conversation) = conversation(by) else {
         return;
     };
     let target = (!target.is_null()).then(|| target.to_string());
     let _ = ctx.store.with_conn(|conn| {
         conn.execute(
-            "INSERT INTO chat_results (conversation, at, function_id, ok, text, target) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![conversation, now_ms(), format!("control-plane::{function}"), ok, text, target],
+            "INSERT INTO chat_results (conversation, at, function_id, ok, text, target, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![conversation, now_ms(), format!("control-plane::{function}"), said.ok, said.text, target, said.status],
         )
     });
 }
@@ -75,8 +101,7 @@ pub fn executed(ctx: &Ctx, by: &Authority, out: &Result<Value, Error>) {
                 ctx,
                 by,
                 "commands::execute",
-                false,
-                said(error),
+                Said::new(false, said(error)),
                 Value::Null,
             );
         }
@@ -133,7 +158,13 @@ pub fn executed(ctx: &Ctx, by: &Authority, out: &Result<Value, Error>) {
     } else {
         text
     };
-    record(ctx, by, "commands::execute", ok, text, target);
+    record(
+        ctx,
+        by,
+        "commands::execute",
+        Said::new(ok, text).with_status_of(command),
+        target,
+    );
 }
 
 /// `attention::respond`.
@@ -161,20 +192,31 @@ pub fn responded(
         Some(id) => activity(&ctx.store, id),
         None => ("an activity".into(), json!({ "type": "machine" })),
     };
-    if let Some((ok, text)) = response_said(&name, action_id, out) {
-        record(ctx, by, "attention::respond", ok, text, target);
-    }
+    record(
+        ctx,
+        by,
+        "attention::respond",
+        response_said(&name, action_id, out),
+        target,
+    );
 }
 
-/// What a response did, in words; `None` for a preview, which only says what
-/// an action would do: nothing changed and nothing failed (D-28).
-fn response_said(
-    name: &str,
-    action_id: &str,
-    out: &Result<Value, Error>,
-) -> Option<(bool, String)> {
+/// What a response did, in words, with the gateway's word for it. A preview
+/// only says what an action would do: nothing changed yet and nothing failed,
+/// which its `status` says (D-28).
+fn response_said(name: &str, action_id: &str, out: &Result<Value, Error>) -> Said {
     match out {
-        Ok(answer) if answer["status"] == "preview" => None,
+        Ok(answer) if answer["status"] == "preview" => {
+            let what = match action_id {
+                "stop" => format!("stopping {name}"),
+                "pause" => format!("pausing {name}"),
+                "restart" => format!("restarting {name}"),
+                "pause_background" => "pausing the background work".to_owned(),
+                other => format!("{other} on {name}"),
+            };
+            Said::new(false, format!("Previewed {what}. Nothing changed yet."))
+                .with_status_of(answer)
+        }
         Ok(answer) if answer["status"] == "completed" => {
             let verb = match action_id {
                 "approve" => "Approved",
@@ -182,17 +224,17 @@ fn response_said(
                 "dismiss" => "Dismissed",
                 _ => "Answered",
             };
-            Some((true, format!("{verb} what {name} asked.")))
+            Said::new(true, format!("{verb} what {name} asked.")).with_status_of(answer)
         }
-        Ok(answer) => Some((
+        Ok(answer) => Said::new(
             false,
             answer["message"]
                 .as_str()
                 .or(answer["reason"].as_str())
-                .unwrap_or("Nothing changed.")
-                .to_owned(),
-        )),
-        Err(error) => Some((false, said(error))),
+                .unwrap_or("Nothing changed."),
+        )
+        .with_status_of(answer),
+        Err(error) => Said::new(false, said(error)),
     }
 }
 
@@ -210,8 +252,7 @@ pub fn started(ctx: &Ctx, by: &Authority, activity_id: Option<&str>, out: Result
                 ctx,
                 by,
                 "work::start",
-                true,
-                format!("Started {name}."),
+                Said::new(true, format!("Started {name}.")),
                 target,
             );
         }
@@ -219,11 +260,16 @@ pub fn started(ctx: &Ctx, by: &Authority, activity_id: Option<&str>, out: Result
             ctx,
             by,
             "work::start",
-            true,
-            "Started the work.".into(),
+            Said::new(true, "Started the work."),
             json!({ "type": "machine" }),
         ),
-        (Err(error), _) => record(ctx, by, "work::start", false, said(error), Value::Null),
+        (Err(error), _) => record(
+            ctx,
+            by,
+            "work::start",
+            Said::new(false, said(error)),
+            Value::Null,
+        ),
     }
 }
 
@@ -240,8 +286,7 @@ pub fn shared(ctx: &Ctx, by: &Authority, out: Result<(), &Error>) {
         ctx,
         by,
         "federation::set",
-        ok,
-        text,
+        Said::new(ok, text),
         json!({ "type": "machine" }),
     );
 }
@@ -271,8 +316,7 @@ pub fn channel_set(
         ctx,
         by,
         "channels::set",
-        ok,
-        text,
+        Said::new(ok, text),
         json!({ "type": "machine" }),
     );
 }
@@ -307,7 +351,7 @@ pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
         let rows = store
             .with_conn(|conn| {
                 let mut statement = conn.prepare(
-                    "SELECT function_id, ok, text, target FROM chat_results
+                    "SELECT function_id, ok, text, target, status FROM chat_results
                      WHERE conversation = ?1 AND at >= ?2 AND at < ?3 ORDER BY at, rowid",
                 )?;
                 let rows = statement
@@ -317,6 +361,7 @@ pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
                             r.get::<_, bool>(1)?,
                             r.get::<_, String>(2)?,
                             r.get::<_, Option<String>>(3)?,
+                            r.get::<_, Option<String>>(4)?,
                         ))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -326,11 +371,14 @@ pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
         let results: Vec<Value> = rows
             .into_iter()
             .filter(|(function_id, ..)| through || calls.contains(function_id))
-            .map(|(function_id, ok, text, target)| {
+            .map(|(function_id, ok, text, target, status)| {
                 let target = target
                     .and_then(|t| serde_json::from_str::<Value>(&t).ok())
                     .unwrap_or(Value::Null);
-                json!({ "function_id": function_id, "ok": ok, "text": text, "target": target })
+                json!({
+                    "function_id": function_id, "ok": ok, "text": text, "target": target,
+                    "status": status,
+                })
             })
             .collect();
         if !results.is_empty() {
@@ -365,7 +413,7 @@ mod tests {
         store
             .with_conn(|conn| {
                 conn.execute(
-                    "INSERT INTO chat_results (conversation, at, function_id, ok, text, target) VALUES ('c', 10, 'control-plane::commands::execute', 1, 'Stopped it.', ?1)",
+                    "INSERT INTO chat_results (conversation, at, function_id, ok, text, target, status) VALUES ('c', 10, 'control-plane::commands::execute', 1, 'Stopped it.', ?1, 'completed')",
                     [json!({ "type": "activity", "id": "a1", "project": "p1" }).to_string()],
                 )
             })
@@ -379,6 +427,15 @@ mod tests {
         assert_eq!(keys(ours), keys(&theirs));
         assert_eq!(keys(&ours["target"]), keys(&theirs["target"]));
         assert_eq!(ours["target"]["type"], theirs["target"]["type"]);
+        // The fixture's statuses are words the gateway says (D-28).
+        let statuses: BTreeSet<&str> = frame["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["results"].as_array().into_iter().flatten())
+            .filter_map(|r| r["status"].as_str())
+            .collect();
+        assert_eq!(statuses, BTreeSet::from(["completed", "preview"]));
     }
 
     #[test]
@@ -460,22 +517,73 @@ mod tests {
         assert!(messages[2].get("results").is_none());
     }
 
-    /// D-28: a stop through `attention::respond` first answers with a preview;
-    /// it did nothing, so the chat shows no card for it, and certainly no failure.
+    fn told(said: Said) -> (bool, String, Option<String>) {
+        (said.ok, said.text, said.status)
+    }
+
+    /// D-28: a stop through `attention::respond` first answers with a preview,
+    /// and a command a policy holds waits for approval: neither changed
+    /// anything yet, and the result says so in `status`, which iii cloud's
+    /// chat draws as a neutral card, not "Nothing changed." in red.
     #[test]
-    fn a_preview_is_no_result_and_an_answer_or_a_refusal_is() {
+    fn a_preview_or_a_held_command_says_its_status_and_is_no_failure() {
         let preview =
             Ok(json!({ "status": "preview", "preview": { "counts": { "will_apply": 1 } } }));
-        assert_eq!(response_said("Job (sh)", "stop", &preview), None);
+        assert_eq!(
+            told(response_said("Job (sh)", "stop", &preview)),
+            (
+                false,
+                "Previewed stopping Job (sh). Nothing changed yet.".to_owned(),
+                Some("preview".to_owned())
+            )
+        );
         let answered = Ok(json!({ "status": "completed" }));
         assert_eq!(
-            response_said("B", "approve", &answered),
-            Some((true, "Approved what B asked.".to_owned()))
+            told(response_said("B", "approve", &answered)),
+            (
+                true,
+                "Approved what B asked.".to_owned(),
+                Some("completed".to_owned())
+            )
         );
         let refused = Ok(json!({ "status": "refused", "message": "It is no longer open." }));
         assert_eq!(
-            response_said("B", "answer", &refused),
-            Some((false, "It is no longer open.".to_owned()))
+            told(response_said("B", "answer", &refused)).2.as_deref(),
+            Some("refused")
+        );
+        let lost = Err(Error::Remote {
+            code: "x".into(),
+            message: "It did not answer.".into(),
+            stacktrace: None,
+        });
+        assert_eq!(told(response_said("B", "answer", &lost)).2, None);
+
+        // What the chat shows for each, read back from the store.
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO chat_results (conversation, at, function_id, ok, text, target, status) VALUES
+                       ('c', 10, 'control-plane::attention::respond', 0, 'Previewed stopping B. Nothing changed yet.', NULL, 'preview'),
+                       ('c', 11, 'control-plane::commands::execute', 0, 'A policy asks for approval first; it waits in Attention.', NULL, 'awaiting_approval'),
+                       ('c', 12, 'control-plane::federation::set', 1, 'Changed what this machine shares with iii cloud.', NULL, NULL)",
+                )
+            })
+            .unwrap();
+        let mut messages = vec![json!({
+            "id": "m1", "role": "agent", "text": "…", "at": 5,
+            "calls": ["control-plane::attention::respond", "control-plane::commands::execute", "control-plane::federation::set"],
+        })];
+        for_messages(&store, "c", &mut messages);
+        let statuses: Vec<&Value> = messages[0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| &r["status"])
+            .collect();
+        assert_eq!(
+            statuses,
+            [&json!("preview"), &json!("awaiting_approval"), &Value::Null]
         );
     }
 
