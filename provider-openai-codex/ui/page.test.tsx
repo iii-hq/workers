@@ -269,6 +269,9 @@ describe('Codex console login', () => {
   it('stays short before signing in: one line, the action and the CLI fallback', async () => {
     await mount()
     expect(container.textContent).toContain('Uses your ChatGPT plan — no API key.')
+    // Who is signed in here isn't always who chats run as.
+    expect(container.textContent).toContain("This provider's own sign-in.")
+    expect(container.textContent).toContain('Chats run on the default Codex account, which may be another.')
     expect(container.textContent).not.toContain('Enable device code login')
     expect(container.querySelectorAll('.codex-provider-card p').length).toBeLessThanOrEqual(3)
     expect(button('Sign in with ChatGPT').disabled).toBe(false)

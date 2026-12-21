@@ -2,8 +2,8 @@
 //! The receiver dropping aborts the upstream: every send error returns,
 //! which drops the reqwest response mid-body and closes the connection.
 use crate::PROVIDER_ID;
+use crate::accounts::CallAuth;
 use crate::errors::classify;
-use crate::session::{AuthManager, CredentialSource};
 use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
 use futures::StreamExt;
 use llm_router::chat::speed::{StandardFallback, fallback_warning, refused_fast};
@@ -13,7 +13,6 @@ use llm_router::provider_scaffold::sse_transport::{
 };
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
 use serde_json::Value;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 
 pub struct UpstreamArgs {
@@ -32,7 +31,7 @@ pub struct UpstreamArgs {
 pub fn spawn_upstream(
     client: reqwest::Client,
     args: UpstreamArgs,
-    auth: Option<Arc<AuthManager>>,
+    auth: Option<CallAuth>,
 ) -> mpsc::Receiver<AssistantMessageEvent> {
     let (tx, rx) = mpsc::channel(64);
     tokio::spawn(async move {
@@ -62,7 +61,7 @@ async fn run_upstream(
     client: reqwest::Client,
     mut args: UpstreamArgs,
     tx: mpsc::Sender<AssistantMessageEvent>,
-    auth: Option<Arc<AuthManager>>,
+    auth: Option<CallAuth>,
 ) {
     let mut req = client.post(&args.api_url);
     for (name, value) in &args.headers {
@@ -87,7 +86,7 @@ async fn run_upstream(
     // This branch runs before Start or any content is emitted. A 401 after
     // streaming starts is terminal and is never replayed.
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED
-        && let Some(auth) = auth
+        && let Some(auth) = &auth
     {
         let rejected = args
             .headers
@@ -96,23 +95,7 @@ async fn run_upstream(
             .and_then(|(_, v)| v.strip_prefix("Bearer "));
         if let Some(rejected) = rejected {
             match auth.resolve(Some(rejected)).await {
-                Ok(Some(fresh)) if fresh.source == CredentialSource::Managed => {
-                    let account = fresh.value.get("account_id").and_then(Value::as_str);
-                    let original_account = args
-                        .headers
-                        .iter()
-                        .find(|(k, _)| *k == "chatgpt-account-id")
-                        .map(|(_, v)| v.as_str());
-                    if account != original_account {
-                        let _ = tx
-                            .send(synthetic_error_event(
-                                "Codex account changed. Send the request again.",
-                                &args.model,
-                                ErrorKind::AuthExpired,
-                            ))
-                            .await;
-                        return;
-                    }
+                Ok(Some(fresh)) if auth.renewed(&fresh) => {
                     if let Some(token) = fresh.value.get("access_token").and_then(Value::as_str) {
                         let mut retry = client.post(&args.api_url);
                         for (name, value) in &args.headers {

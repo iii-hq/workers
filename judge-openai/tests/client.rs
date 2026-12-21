@@ -817,6 +817,31 @@ async fn codex_renew_reuses_a_token_a_sibling_already_renewed() {
 }
 
 #[tokio::test]
+async fn codex_renew_asks_whose_a_token_is_that_a_lookup_found() {
+    let (source, log) = codex_source(&[
+        Ok("ana-1"),
+        Ok("ana-2"),
+        Ok("bia-1"),
+        Err("the Codex account changed"),
+    ]);
+    source.current().await.unwrap();
+    assert_eq!(
+        source.renew("ana-1").await.unwrap().as_deref(),
+        Some("ana-2")
+    );
+    // The default account became another person's, as a later call found.
+    source.current().await.unwrap();
+    assert_eq!(source.latest().as_deref(), Some("bia-1"));
+    for _ in 0..2 {
+        let error = source.renew("ana-1").await.unwrap_err();
+        assert_eq!(error, "the Codex account changed");
+    }
+    // It is still the one for new calls.
+    assert_eq!(source.latest().as_deref(), Some("bia-1"));
+    assert_eq!(log.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
 async fn codex_lookup_that_started_before_a_renewal_does_not_restore_the_old_token() {
     use std::sync::{Arc, Mutex};
     let (release, gate) = tokio::sync::oneshot::channel::<()>();

@@ -176,7 +176,10 @@ function CodexProviderForm({ host }: ProviderConfigFormProps & { host: Host }) {
             {status}
           </Chip>
         </header>
-        <p className="codex-provider-lede">Uses your ChatGPT plan — no API key.</p>
+        <p className="codex-provider-lede">
+          This provider's own sign-in. Uses your ChatGPT plan — no API key. Chats run on the default Codex account,
+          which may be another.
+        </p>
         {account || state.auth ? (
           <dl className="codex-provider-facts">
             {account ? (

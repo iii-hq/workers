@@ -25,7 +25,6 @@
     },
     "properties": {
       "account": {
-        "default": null,
         "description": "Sign this account in again. Absent: a new account, made now.",
         "type": [
           "string",
@@ -40,19 +39,16 @@
           {
             "type": "null"
           }
-        ],
-        "default": null
+        ]
       },
       "client_ref": {
-        "default": null,
-        "description": "Required for a new account: a start with the `client_ref` of a live sign-in answers that sign-in. Once that one is over it starts another (and, with no `account`, makes another account): to try again on the same account, name it.",
+        "description": "Required for a new account, and new for each sign-in a person asks for: a start with the `client_ref` of a sign-in still told (under way, or ended a moment ago) answers that one, so a call sent twice makes one account. With another account or shape it is refused. To try again on the same account, name it.",
         "type": [
           "string",
           "null"
         ]
       },
       "color": {
-        "default": null,
         "description": "A new account's colour (default the next free one).",
         "type": [
           "string",
@@ -63,7 +59,6 @@
         "type": "string"
       },
       "make_default": {
-        "default": null,
         "description": "Make the account the default once signed in.",
         "type": [
           "boolean",
@@ -71,7 +66,6 @@
         ]
       },
       "name": {
-        "default": null,
         "description": "A new account's name (default `Account <n>`).",
         "type": [
           "string",
@@ -86,8 +80,7 @@
           {
             "type": "null"
           }
-        ],
-        "default": null
+        ]
       }
     },
     "required": [
@@ -127,6 +120,7 @@
         "type": "object"
       },
       "Problem": {
+        "description": "`unreadable` comes with a sign-in that is `done`: the CLI says so, and this computer can't tell who it is.",
         "properties": {
           "code": {
             "type": "string"

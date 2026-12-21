@@ -166,6 +166,10 @@ async fn a_token_that_cannot_be_had_is_missing_key_with_the_reason_and_no_fallba
             "provider-openai-codex refused judge-openai (different namespace?)",
         ),
         (
+            Err(json!({"code": "provider/account_changed", "message": "codex-secret-marker"})),
+            "the Codex account changed; send the request again",
+        ),
+        (
             Err(json!({"code": "provider/storage_unavailable", "message": "codex-secret-marker"})),
             "could not read the Codex session (storage_unavailable); retry",
         ),

@@ -5,7 +5,6 @@
     "description": "The rules to change; what is left out stays (claude-code: tmux's `RulesInput`).",
     "properties": {
       "at": {
-        "default": null,
         "description": "`week_80`, `week_90` or `limit`.",
         "type": [
           "string",
@@ -13,14 +12,12 @@
         ]
       },
       "back_after_reset": {
-        "default": null,
         "type": [
           "boolean",
           "null"
         ]
       },
       "five_hour": {
-        "default": null,
         "type": [
           "boolean",
           "null"
@@ -30,7 +27,6 @@
         "type": "string"
       },
       "mode": {
-        "default": null,
         "description": "`off`, `suggest` or `switch`.",
         "type": [
           "string",
@@ -38,7 +34,6 @@
         ]
       },
       "order": {
-        "default": null,
         "items": {
           "type": "string"
         },

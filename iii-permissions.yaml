@@ -293,13 +293,16 @@ rules:
   # and what is pinned to them (allowed below). Sign-ins, the default account,
   # pins, edits, removals and rules have no rule: they wait for the person, as
   # tmux's own functions do. `resolve` is tmux's, for a new window; the change
-  # event and the feed it comes from are delivered by iii.
+  # event and the ones it comes from are delivered by iii.
   - '!harness::accounts::resolve'
   - '!harness::accounts::on-changed'
   - '!harness::accounts::on-tmux-changed'
+  - '!harness::accounts::on-owner-changed'
   # The accounts' owners, which only workers call; `credential` returns an
-  # account's token, never an agent's to have. Also under a wider rule above
-  # ('!claude-code::*', '!provider::*'), named here on purpose.
+  # account's token, never an agent's to have, whoever holds the account. Also
+  # under a wider rule above ('!claude-code::*', '!provider::*'), named here on
+  # purpose.
+  - '!*::accounts::credential'
   - '!claude-code::accounts::credential'
   - '!provider::openai-codex::accounts::*'
   - '!provider::antigravity::accounts::*'

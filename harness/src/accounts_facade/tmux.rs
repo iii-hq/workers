@@ -2,10 +2,6 @@
 //! (harness-hub F2a, contract §2.1 "F2a mapping"): tmux's shapes in, the
 //! facade's out. tmux and its wire do not change (W1).
 
-use std::time::Duration;
-
-use iii_sdk::IIIClient;
-use iii_sdk::protocol::CallRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -43,91 +39,6 @@ pub const OWNER: &str = "tmux";
 pub const GLOBAL: &str = "global";
 /// The id of Claude Code's built-in account (and of a one-account family's).
 pub const BUILTIN: &str = "default";
-
-// ── calls ──
-
-/// Why a call to tmux did not answer.
-#[derive(Debug, Clone, PartialEq)]
-pub enum CallError {
-    /// No such function: no tmux worker, or one too old for it.
-    Absent,
-    /// No answer within the facade's bound (D129).
-    Timeout,
-    /// tmux refused with its own `{code, message, …}` object (P47: passed
-    /// through).
-    Refused(Value),
-    /// tmux refused with a plain sentence (its `add`, `update`, `remove`).
-    Sentence(String),
-    /// The bus failed (not connected, a dropped socket).
-    Bus(String),
-}
-
-/// One call to tmux, bounded by `timeout_ms` (its own timeout, then a
-/// guard a second later).
-pub async fn call(
-    iii: &IIIClient,
-    function_id: &str,
-    payload: Value,
-    timeout_ms: u64,
-) -> Result<Value, CallError> {
-    let request = iii.call(CallRequest {
-        function_id: function_id.into(),
-        payload,
-        action: None,
-        timeout_ms: Some(timeout_ms),
-    });
-    match tokio::time::timeout(Duration::from_millis(timeout_ms + 1_000), request).await {
-        Err(_) => Err(CallError::Timeout),
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(classify(&error)),
-    }
-}
-
-fn classify(error: &iii_sdk::errors::Error) -> CallError {
-    use iii_sdk::errors::Error;
-    match error {
-        Error::Timeout => CallError::Timeout,
-        Error::Remote { code, .. } if code == "function_not_found" || code == "NOT_FOUND" => {
-            CallError::Absent
-        }
-        Error::Remote { message, .. } | Error::Handler(message) => {
-            if message.contains("function_not_found") {
-                return CallError::Absent;
-            }
-            refusal(message)
-        }
-        Error::NotConnected | Error::WebSocket(_) => CallError::Bus(error.to_string()),
-        other => {
-            let text = other.to_string();
-            if text.contains("function_not_found") {
-                CallError::Absent
-            } else if text.contains("timed out") {
-                CallError::Timeout
-            } else {
-                refusal(&text)
-            }
-        }
-    }
-}
-
-/// A handler's refusal as clients read it: the first `{` to the last `}`
-/// when that is an object with a `code` (the SDK wraps it in
-/// `handler error: …`), else the sentence itself.
-pub fn refusal(message: &str) -> CallError {
-    if let (Some(start), Some(end)) = (message.find('{'), message.rfind('}'))
-        && start < end
-        && let Ok(object) = serde_json::from_str::<Value>(&message[start..=end])
-        && object.get("code").and_then(Value::as_str).is_some()
-    {
-        return CallError::Refused(object);
-    }
-    let sentence = message
-        .trim()
-        .trim_start_matches("handler error:")
-        .trim()
-        .to_string();
-    CallError::Sentence(sentence)
-}
 
 // ── tmux's shapes, read leniently (field names from tmux/src/model.rs) ──
 
@@ -576,7 +487,8 @@ pub fn claude_failing(frame: &FamilyFrame, code: &str, message: &str) -> Family 
     failing(claude_frame(frame), code, message)
 }
 
-fn failing(family: Family, code: &str, message: &str) -> Family {
+/// `family` when whoever holds it failed to answer.
+pub fn failing(family: Family, code: &str, message: &str) -> Family {
     Family {
         state: FamilyState::Unavailable,
         detail: Some(message.to_string()),
