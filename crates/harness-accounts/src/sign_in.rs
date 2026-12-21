@@ -158,16 +158,16 @@ fn same_start(live: &Live, asked: Option<&str>, shape: Shape) -> Result<(), Refu
     ))
 }
 
-/// The person, as far as the CLI tells: with another organization it is
-/// another plan and another usage.
-pub(crate) fn who(identity: &Identity) -> (Option<&str>, Option<&str>) {
-    (identity.email.as_deref(), identity.organization.as_deref())
+/// The person, as far as the CLI tells: with another organization or in
+/// another workspace it is another plan and another usage.
+pub(crate) fn who(identity: &Identity) -> [Option<&str>; 3] {
+    [&identity.email, &identity.organization, &identity.workspace].map(Option::as_deref)
 }
 
 /// Whether two accounts seem to have the same sign-in. Two refused ones that
 /// name nobody have nothing in common.
 fn same_sign_in(one: &Identity, other: &Identity) -> bool {
-    let nobody = one.held == Held::Refused && who(one) == (None, None);
+    let nobody = one.held == Held::Refused && who(one) == [None; 3];
     one.held == other.held && who(one) == who(other) && !nobody
 }
 

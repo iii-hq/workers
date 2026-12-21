@@ -74,6 +74,10 @@ pub struct Identity {
     pub held: Held,
     pub email: Option<String>,
     pub organization: Option<String>,
+    /// Which of the person's workspaces it is, where the CLI has no more than
+    /// an id for it. Nobody is told; the same e-mail in another one is another
+    /// sign-in, with another plan and another usage.
+    pub workspace: Option<String>,
     pub plan: Option<String>,
     pub tier: Option<String>,
     /// Its access token expired and is renewed on its next use.

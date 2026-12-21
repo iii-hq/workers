@@ -82,6 +82,7 @@ impl Harness for Acme {
                 _ => Held::Unknown,
             },
             email: field("email"),
+            workspace: field("workspace"),
             plan: field("plan"),
             ..Identity::default()
         }

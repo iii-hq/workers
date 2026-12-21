@@ -172,7 +172,16 @@ came after the person's last value.
 - `Accounts::with_account` does something to what the CLI keeps of an account
   while no sign-in and no removal can, on any engine of this computer (on this
   one alone, for a family of one account). It goes on to its end like a
-  sign-out: whoever asked is told `busy` after 20 s.
+  sign-out, or to the limit it gives: whoever asked is told `busy` after 20 s,
+  and so is a sign-in or a removal meanwhile, with what is being done. What must
+  not be cut short hears from `Accounts::closed` that the worker stops, which
+  waits 20 s for it.
+- `Accounts::place` says where a run goes. For one that names no account while
+  `accounts.json` can't be read, that is the default account it named last, and
+  an error when this process never read it: never the built-in account on a
+  guess, who may be another person.
+- `Identity::workspace` tells two sign-ins of one e-mail apart where the CLI has
+  no more than an id for it. Nobody is told that id.
 - `Command::pipe` runs a CLI without a terminal, spoken to in lines, for one
   with a protocol for programs (`codex app-server`). It has a sign-in's
   environment and a process group that goes with it. One that says a line of

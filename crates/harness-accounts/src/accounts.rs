@@ -49,9 +49,6 @@ const READ_AT_ONCE: usize = 4;
 /// How long `list` waits for it before it answers the one before.
 const LIST_WAIT: Duration = Duration::from_secs(3);
 
-/// How long a request waits for what else goes on with its account.
-const ALONE: Duration = Duration::from_secs(20);
-
 /// How long a sign-in's steps may take. Tests shorten them.
 #[derive(Debug, Clone, Copy)]
 pub struct Clocks {
@@ -66,11 +63,14 @@ pub struct Clocks {
     pub stop: Duration,
     /// The adapter's, to say something about an account.
     pub answer: Duration,
+    /// How long a request waits for what else goes on with its account.
+    pub alone: Duration,
     /// How long a caller waits for the adapter to sign one out, to fetch its
     /// token or to read their usage, which goes on after that.
     pub act: Duration,
     /// How long that may go on at all: then it is dropped where it is, and
-    /// the account let go.
+    /// the account let go. What is done with [`Accounts::with_account`] says
+    /// so itself.
     pub give_up: Duration,
 }
 
@@ -82,6 +82,7 @@ impl Default for Clocks {
             linger: Duration::from_secs(60),
             stop: Duration::from_secs(3),
             answer: Duration::from_secs(5),
+            alone: Duration::from_secs(20),
             act: Duration::from_secs(20),
             give_up: Duration::from_secs(2 * 60),
         }
@@ -111,8 +112,12 @@ pub(crate) struct Inner<H> {
     pub tasks: Mutex<Vec<JoinHandle<()>>>,
     /// What the adapter does to accounts now ([`Self::act`]).
     pub acts: Mutex<Vec<JoinHandle<()>>>,
+    /// Which account that is, and what it does, for who waits for it.
+    doing: Arc<Mutex<HashMap<String, String>>>,
     gates: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     swept: Mutex<Option<Instant>>,
+    /// The default account as the list named it last.
+    last_default: Mutex<Option<String>>,
     /// Who each account was when that could be told last.
     known: Mutex<HashMap<String, Identity>>,
     readings: Mutex<HashMap<String, Arc<Reading>>>,
@@ -161,8 +166,10 @@ impl<H: Harness> Accounts<H> {
             closing: watch::Sender::new(false),
             tasks: Mutex::default(),
             acts: Mutex::default(),
+            doing: Arc::default(),
             gates: Mutex::default(),
             swept: Mutex::default(),
+            last_default: Mutex::default(),
             known: Mutex::default(),
             readings: Mutex::default(),
             changes: broadcast::Sender::new(64),
@@ -185,10 +192,40 @@ impl<H: Harness> Accounts<H> {
         self.0.changes.subscribe()
     }
 
-    /// Where the CLI keeps `account`; the default one for `None` and
-    /// `global`.
+    /// Where the CLI keeps `account`; the default one for `None` and `global`:
+    /// what a run that names none asks. While the list can't be read that is
+    /// the one it named last, and nobody's when this process never read it:
+    /// the built-in account may be another person.
     pub async fn place(&self, account: Option<&str>) -> Result<Place, Refusal> {
-        self.0.place(account).await
+        let inner = &self.0;
+        let refusal = match inner.place(account).await {
+            Err(refusal) if refusal.code != "unknown_account" => refusal,
+            told => return told,
+        };
+        tracing::warn!(
+            family = inner.spec.id,
+            error = refusal.message,
+            "the accounts can't be read"
+        );
+        let last = || locked(&inner.last_default).clone();
+        let id = match account.map(str::trim) {
+            None | Some("" | GLOBAL) => match last() {
+                Some(id) => id,
+                // There can be no other one, whatever the list says.
+                None if inner.has_no_others().await => DEFAULT.into(),
+                None => return Err(refusal),
+            },
+            // It is there without a list.
+            Some(DEFAULT) => DEFAULT.into(),
+            Some(_) => return Err(refusal),
+        };
+        Ok(inner.place_of(&id))
+    }
+
+    /// Once the worker stops ([`Self::shutdown`]): for what an adapter does
+    /// that must not be cut short, and can be told to end.
+    pub async fn closed(&self) {
+        self.0.closed().await;
     }
 
     pub fn describe(&self) -> DescribeResponse {
@@ -299,7 +336,7 @@ impl<H: Harness> Accounts<H> {
         // Its sign-in may still end without one, and take the account away.
         let hold = match inner.live_on(&place.account) {
             Some(_) => return Err(signing_in()),
-            None => inner.hold(&place.account).await.map_err(held_elsewhere)?,
+            None => inner.hold(&place.account).await?,
         };
         inner.still(&place.account, since).await?;
         // The built-in one always can: it is how things were with no accounts,
@@ -400,12 +437,13 @@ impl<H: Harness> Accounts<H> {
                     acting.tell(ChangeKind::Accounts, Some(&place.account));
                     signed_out
                 };
-                inner.act(one, "signing out", sign_out).await?;
+                let limit = inner.clocks.give_up;
+                inner.act(one, &id, "signing out", limit, sign_out).await?;
             }
             return Ok(RemoveResponse { removed: signed_in });
         }
         inner.for_many("be removed")?;
-        let hold = inner.hold(&id).await.map_err(held_elsewhere)?;
+        let hold = inner.hold(&id).await?;
         // Under the hold: another process may have changed the default, or
         // removed it and given its id to another.
         let book = inner.read_book().await?;
@@ -472,7 +510,7 @@ impl<H: Harness> Accounts<H> {
         };
         let hold = hold.filter(|hold| !hold.may_run());
         inner.still(&place.account, since).await?;
-        let acting = inner.clone();
+        let (acting, id) = (inner.clone(), place.account.clone());
         let credential = async move {
             let credential = acting.harness.credential(&place, hold.is_some()).await?;
             if hold.is_none() {
@@ -481,19 +519,23 @@ impl<H: Harness> Accounts<H> {
             }
             Ok(credential)
         };
-        inner.act(one, "fetching its token", credential).await
+        let limit = inner.clocks.give_up;
+        inner
+            .act(one, &id, "fetching its token", limit, credential)
+            .await
     }
 
     /// Do something to what the CLI keeps of `account` while nothing else
     /// can: no sign-in, no removal, on any engine of this computer; on this
     /// one alone for a family of one account, which has nothing to hold over
-    /// several. `doing` names it for a person ("renewing its sign-in"). Like a
-    /// sign-out it goes on when nobody waits any more, and is given up when it
-    /// hangs.
+    /// several. `doing` names it for a person ("renewing its sign-in"): who
+    /// wants the account meanwhile is told. Like a sign-out it goes on when
+    /// nobody waits any more; it is dropped where it is after `limit`.
     pub async fn with_account<T: Send + 'static>(
         &self,
         account: &str,
         doing: &str,
+        limit: Duration,
         act: impl Future<Output = Result<T, Refusal>> + Send + 'static,
     ) -> Result<T, Refusal> {
         let inner = &self.0;
@@ -502,7 +544,7 @@ impl<H: Harness> Accounts<H> {
         if inner.live_on(&id).is_some() {
             return Err(signing_in());
         }
-        let hold = inner.hold(&id).await.map_err(held_elsewhere)?;
+        let hold = inner.hold(&id).await?;
         if hold.may_run() {
             return Err(still_running());
         }
@@ -511,7 +553,7 @@ impl<H: Harness> Accounts<H> {
             let _hold = hold;
             act.await
         };
-        inner.act(one, doing, act).await
+        inner.act(one, &id, doing, limit, act).await
     }
 
     /// Look at the accounts while someone watches them (they read them less
@@ -626,11 +668,15 @@ fn signing_in() -> Refusal {
     )
 }
 
-/// An account another process holds is signing in there.
-fn held_elsewhere(refusal: Refusal) -> Refusal {
-    match refusal.code == "busy" {
-        true => signing_in(),
-        false => refusal,
+/// What is done to an account, told until this is dropped.
+struct Doing {
+    all: Arc<Mutex<HashMap<String, String>>>,
+    account: String,
+}
+
+impl Drop for Doing {
+    fn drop(&mut self) {
+        locked(&self.all).remove(&self.account);
     }
 }
 
@@ -669,11 +715,13 @@ impl<H: Harness> Inner<H> {
     /// What the adapter does to an account, `alone` with it to its end: half a
     /// sign-out, or a token renewed and lost, is worse than a late one.
     /// Whoever asked is told `busy` meanwhile. One that hangs is dropped in
-    /// the end ([`Clocks::give_up`]), or the account would never be let go.
+    /// the end, after `limit`, or the account would never be let go.
     pub async fn act<T: Send + 'static>(
         &self,
         alone: OwnedMutexGuard<()>,
+        account: &str,
         what: &str,
+        limit: Duration,
         act: impl Future<Output = Result<T, Refusal>> + Send + 'static,
     ) -> Result<T, Refusal> {
         let (done, answer) = oneshot::channel();
@@ -681,10 +729,16 @@ impl<H: Harness> Inner<H> {
         {
             let _start = self.starts.read().await;
             self.going()?;
-            let (give_up, what) = (self.clocks.give_up, what.to_string());
+            let what = what.to_string();
+            locked(&self.doing).insert(account.into(), what.clone());
+            let doing = Doing {
+                all: self.doing.clone(),
+                account: account.into(),
+            };
             let task = tokio::spawn(async move {
                 let _alone = alone;
-                match timeout(give_up, act).await {
+                let _doing = doing;
+                match timeout(limit, act).await {
                     Ok(acted) => drop(done.send(acted)),
                     Err(_) => tracing::warn!(harness = name, "gave up {what}: it hangs"),
                 }
@@ -696,10 +750,13 @@ impl<H: Harness> Inner<H> {
         match timeout(self.clocks.act, answer).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err(Refusal::new("failed", format!("{name} failed {what}."))),
-            Err(_) => Err(Refusal::busy(format!(
-                "{name} is still {what}: try again in a moment."
-            ))),
+            Err(_) => Err(self.still_doing(what)),
         }
+    }
+
+    fn still_doing(&self, what: &str) -> Refusal {
+        let name = self.spec.name;
+        Refusal::busy(format!("{name} is still {what}: try again in a moment."))
     }
 
     /// Who the account is signed in as; unknown when nobody could tell in
@@ -715,10 +772,10 @@ impl<H: Harness> Inner<H> {
         if identity.held != Held::Unknown {
             let known = locked(&self.known).insert(place.account.clone(), identity.clone());
             // Somebody else signed in outside this process: the usage read
-            // before is not theirs. A refused sign-in is still the same one's.
-            if identity.held != Held::Refused
-                && known.is_some_and(|known| who(&known) != who(&identity))
-            {
+            // before is not theirs. A refused sign-in that names nobody is still
+            // the same one's.
+            let nobody = identity.held == Held::Refused && who(&identity) == [None; 3];
+            if !nobody && known.is_some_and(|known| who(&known) != who(&identity)) {
                 locked(&self.readings).remove(&place.account);
             }
         }
@@ -758,8 +815,10 @@ impl<H: Harness> Inner<H> {
                 gate
             })
         };
-        timeout(ALONE, gate.lock_owned()).await.map_err(|_| {
-            Refusal::busy("Something else is still being done to this account: try again.")
+        let alone = timeout(self.clocks.alone, gate.lock_owned()).await;
+        alone.map_err(|_| match locked(&self.doing).get(what) {
+            Some(doing) => self.still_doing(doing),
+            None => Refusal::busy("Something else is still being done to this account: try again."),
         })
     }
 
@@ -831,7 +890,16 @@ impl<H: Harness> Inner<H> {
     }
 
     async fn read_book(&self) -> Result<Book, Refusal> {
-        self.registry(Registry::read).await
+        let book = self.registry(Registry::read).await?;
+        *locked(&self.last_default) = Some(book.default().into());
+        Ok(book)
+    }
+
+    /// Whether there can be no account but the built-in one.
+    async fn has_no_others(&self) -> bool {
+        let registry = self.registry.clone();
+        let apart = tokio::task::spawn_blocking(move || registry.apart()).await;
+        matches!(apart, Ok(Err(_)))
     }
 
     pub fn place_of(&self, id: &str) -> Place {
@@ -879,7 +947,12 @@ impl<H: Harness> Inner<H> {
         let hold = self
             .registry(move |registry| registry.hold(&account))
             .await?;
-        hold.ok_or_else(|| Refusal::busy("This account is being signed in elsewhere."))
+        hold.ok_or_else(|| {
+            Refusal::busy(
+                "Another iii on this computer is signing this account in, or renewing its \
+                 sign-in: try again in a moment.",
+            )
+        })
     }
 
     /// What a worker that was killed left: CLIs that still run, accounts made
@@ -1051,6 +1124,7 @@ impl<H: Harness> Inner<H> {
         let moved = self
             .registry(move |registry| registry.set_default(&account))
             .await?;
+        *locked(&self.last_default) = Some(id.into());
         if moved {
             self.tell(ChangeKind::Default, Some(id));
         }
