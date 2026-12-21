@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "fp"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "aho-corasick",
  "anyhow",
