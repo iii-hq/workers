@@ -843,6 +843,7 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         .entries(&input.scope, &page)
                         .await
                         .fx::<Read<Entry>>()
+                        .fx::<Write<Entry>>() // the read moves the store's last place (last-order)
                         .map_err(|e| {
                             Error::Handler(format!("ENTRIES_ERROR: Failed to read entries: {e}"))
                         })
