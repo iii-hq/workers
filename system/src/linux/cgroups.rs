@@ -112,6 +112,24 @@ fn classify(name: &str, parent: &str) -> Option<(String, bool)> {
     None
 }
 
+/// The container a `/proc/<pid>/cgroup` file puts its process in: the key of
+/// the first cgroup on any of its paths that is a container's (the full id
+/// for Docker and Podman). A process in a sub-cgroup of a container counts.
+pub fn container_of(cgroup_file: &str) -> Option<String> {
+    cgroup_file.lines().find_map(|line| {
+        // `hierarchy:controllers:path`; the path may hold colons.
+        let path = line.splitn(3, ':').nth(2)?;
+        let mut parent = "";
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            if let Some((key, _)) = classify(part, parent) {
+                return Some(key);
+            }
+            parent = part;
+        }
+        None
+    })
+}
+
 /// The directories containers' cgroups live in, relative to the root.
 fn parents(root: &Root) -> Vec<String> {
     let base = "sys/fs/cgroup";
@@ -314,6 +332,20 @@ mod tests {
         );
         assert_eq!(classify("docker.service", "system.slice"), None);
         assert_eq!(classify("ssh.service", "system.slice"), None);
+    }
+
+    #[test]
+    fn a_process_cgroup_file_names_its_container() {
+        let docker = format!("0::/system.slice/docker-{ID}.scope/init\n");
+        assert_eq!(container_of(&docker).as_deref(), Some(ID));
+        let v1 = format!("12:cpu:/docker/{ID}\n11:memory:/docker/{ID}\n");
+        assert_eq!(container_of(&v1).as_deref(), Some(ID));
+        assert_eq!(
+            container_of("0::/user.slice/user-1000.slice/session-3.scope\n"),
+            None
+        );
+        assert_eq!(container_of("0::/\n"), None);
+        assert_eq!(container_of(""), None);
     }
 
     #[test]

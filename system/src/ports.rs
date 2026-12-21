@@ -63,6 +63,8 @@ pub fn listeners(procs: &[Proc]) -> Option<Vec<Listener>> {
                 port: *port,
                 pid: p.pid,
                 start_time: p.start_ms / 1_000,
+                name: Some(p.name.to_text()).filter(|n| !n.is_empty()),
+                cwd: crate::procs::cwd_of(p.pid),
             };
             if !out.contains(&listener) {
                 out.push(listener);

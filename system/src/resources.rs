@@ -4,7 +4,7 @@
 //!
 //! | Function | Request | Response |
 //! |---|---|---|
-//! | `system::processes::usage` | `{targets: [{key, pid, start_time}], ports?}` | `{sampled_at, machine, samples, listeners?}` |
+//! | `system::processes::usage` | `{targets: [{key, pid, start_time}], ports?, top?}` | `{sampled_at, machine, samples, listeners?, top?}` |
 //! | `system::ports::list` | `{}` | `{supported, listeners}` |
 //! | `system::capabilities` | `{}` | what this machine can measure and enforce |
 //! | `system::processes::stop` | `{pid, start_time, signal?}` | `{stopped, reason?}` |
@@ -40,16 +40,19 @@ pub const CAPABILITIES_FN: &str = "system::capabilities";
 pub const STOP_FN: &str = "system::processes::stop";
 
 pub const USAGE_DESCRIPTION: &str = "Usage of the processes behind the control plane's activities, \
-     in one sample. Request: { targets: [{ key, pid, start_time }], ports?: bool }. Each target's \
+     in one sample. Request: { targets: [{ key, pid, start_time }], ports?: bool, top?: number }. Each target's \
      tree (the process and every descendant) is summed: { key, alive, same_process (the start \
      time still matches; a reused PID is not the process), cpu_percent (of one core, null on the \
      first reading), rss_bytes, process_count, pids }. machine: { cpu_percent (of all cores), \
      cpu_count (logical CPUs), memory_used, memory_total (bytes), pressure: normal | warning | critical | unknown }. With \
-     ports, listeners: [{ protocol, address, port, pid, start_time }] (omitted where the machine \
-     cannot list them).";
+     ports, listeners: [{ protocol, address, port, pid, start_time, name?, cwd? }] (omitted where \
+     the machine cannot list them). With top: N, top: [{ pid, start_time, ppid, name, cpu_percent, \
+     rss_bytes, cwd?, container? }]: the machine's N heaviest processes by CPU, then memory, \
+     leaving out the targets' processes and their descendants (container is the id of the \
+     container the process runs in).";
 
 pub const PORTS_DESCRIPTION: &str = "The TCP ports something listens on, with the owning \
-     process: { supported, listeners: [{ protocol, address, port, pid, start_time }] }. \
+     process: { supported, listeners: [{ protocol, address, port, pid, start_time, name?, cwd? }] }. \
      supported is false where the machine cannot list them.";
 
 pub const CAPABILITIES_DESCRIPTION: &str = "What this machine can measure and guarantee for the \
@@ -71,6 +74,10 @@ pub struct UsageRequest {
     /// Also list the listening ports in this call.
     #[serde(default)]
     pub ports: bool,
+    /// Also list this many of the machine's heaviest processes (by CPU, then
+    /// memory), leaving out the targets' trees. 0 or absent: not asked.
+    #[serde(default)]
+    pub top: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -137,6 +144,32 @@ pub struct Listener {
     pub pid: u32,
     /// Seconds since the epoch.
     pub start_time: u64,
+    /// What the kernel calls the process (`comm`); absent when unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Where the process works (`/proc/<pid>/cwd`); absent when unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// One of the machine's heaviest processes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TopProcess {
+    pub pid: u32,
+    /// Seconds since the epoch.
+    pub start_time: u64,
+    pub ppid: u32,
+    pub name: String,
+    /// Percent of one core since the previous call; 0 before a call has seen
+    /// the process twice.
+    pub cpu_percent: f64,
+    pub rss_bytes: u64,
+    /// Absent when unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The container the process runs in, by the id the container list gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -148,6 +181,9 @@ pub struct Usage {
     /// Present when `ports` was asked and this machine can list them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listeners: Option<Vec<Listener>>,
+    /// Present when `top` was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<Vec<TopProcess>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
@@ -296,6 +332,41 @@ impl Scan {
         order
     }
 
+    /// The `n` heaviest processes by CPU, then memory, leaving out every pid
+    /// in the targets' trees (the control plane already reports those).
+    fn top(&mut self, n: usize, samples: &[Sample]) -> Vec<TopProcess> {
+        let skip: HashSet<u32> = samples
+            .iter()
+            .flat_map(|s| s.pids.iter().copied())
+            .collect();
+        let mut order: Vec<usize> = (0..self.table.procs.len())
+            .filter(|&i| !skip.contains(&self.table.procs[i].pid))
+            .collect();
+        order.sort_by(|&a, &b| {
+            self.table
+                .share(b)
+                .total_cmp(&self.table.share(a))
+                .then(self.table.procs[b].rss.cmp(&self.table.procs[a].rss))
+        });
+        order.truncate(n);
+        order
+            .into_iter()
+            .map(|i| {
+                let p = self.table.procs[i];
+                TopProcess {
+                    pid: p.pid,
+                    start_time: p.start_ms / 1_000,
+                    ppid: p.ppid,
+                    name: self.scanner.name(&p),
+                    cpu_percent: (f64::from(self.table.share(i)) * 10.0).round() / 10.0,
+                    rss_bytes: p.rss,
+                    cwd: crate::procs::cwd_of(p.pid),
+                    container: crate::procs::container_of(p.pid),
+                }
+            })
+            .collect()
+    }
+
     fn sample(&self, target: &Target) -> Sample {
         let mut sample = Sample {
             key: target.key.clone(),
@@ -363,16 +434,18 @@ impl Resources {
         };
         let mut scan = self.scan();
         scan.refresh();
-        let samples = request.targets.iter().map(|t| scan.sample(t)).collect();
+        let samples: Vec<Sample> = request.targets.iter().map(|t| scan.sample(t)).collect();
         let listeners = request
             .ports
             .then(|| crate::ports::listeners(&scan.table.procs))
             .flatten();
+        let top = (request.top > 0).then(|| scan.top(request.top as usize, &samples));
         Usage {
             sampled_at: now_ms(),
             machine,
             samples,
             listeners,
+            top,
         }
     }
 
@@ -563,6 +636,7 @@ mod tests {
         let request = UsageRequest {
             targets: vec![t.clone()],
             ports: false,
+            top: 0,
         };
         wait_for("the shell's two children", || {
             r.usage(&request).samples[0].process_count == 3
@@ -594,6 +668,7 @@ mod tests {
         let request = UsageRequest {
             targets: vec![target("busy", child.id())],
             ports: false,
+            top: 0,
         };
         assert_eq!(
             r.usage(&request).samples[0].cpu_percent,
@@ -615,6 +690,7 @@ mod tests {
         let usage = resources().usage(&UsageRequest {
             targets: vec![t],
             ports: false,
+            top: 0,
         });
         let s = &usage.samples[0];
         assert!(s.alive, "a process has that PID");
@@ -638,6 +714,7 @@ mod tests {
             .usage(&UsageRequest {
                 targets: vec![t],
                 ports: false,
+                top: 0,
             })
             .samples
             .remove(0);
@@ -654,6 +731,7 @@ mod tests {
         let usage = r.usage(&UsageRequest {
             targets: vec![target("me", me)],
             ports: true,
+            top: 0,
         });
         let listeners = usage.listeners.expect("ports are listed on Linux");
         let found = listeners
@@ -663,6 +741,14 @@ mod tests {
         assert_eq!(found.pid, me);
         assert_eq!(found.protocol, "tcp");
         assert_eq!(found.address, "127.0.0.1");
+        // The owner's name and working directory, as /proc says them.
+        let comm = std::fs::read_to_string("/proc/self/comm").unwrap();
+        assert_eq!(found.name.as_deref(), Some(comm.trim()));
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(found.cwd.as_deref(), cwd.to_str());
+        let wire = serde_json::to_value(found).unwrap();
+        assert_eq!(wire["name"], comm.trim());
+        assert_eq!(wire["cwd"], cwd.to_str().unwrap());
         assert!(same_start(
             found.start_time,
             ProcessIdentity::of(me).unwrap().start_time
@@ -674,6 +760,83 @@ mod tests {
             r.usage(&UsageRequest::default()).listeners.is_none(),
             "listeners only when asked"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn top_lists_the_heaviest_processes_without_the_targets_trees() {
+        let mut child = tree_of_three();
+        let t = target("job", child.id());
+        let r = resources();
+        let with_target = UsageRequest {
+            targets: vec![t.clone()],
+            ports: false,
+            top: 100_000,
+        };
+        wait_for("the shell's two children", || {
+            r.usage(&with_target).samples[0].process_count == 3
+        });
+        let usage = r.usage(&with_target);
+        let tree = usage.samples[0].pids.clone();
+        assert_eq!(tree.len(), 3);
+        let top = usage.top.expect("top was asked");
+        assert!(!top.is_empty());
+        assert!(
+            top.iter().all(|p| !tree.contains(&p.pid)),
+            "the target and its children are left out"
+        );
+        // Everything else is there, this process among them, with its facts.
+        let me = std::process::id();
+        let own = top.iter().find(|p| p.pid == me).expect("this process");
+        let comm = std::fs::read_to_string("/proc/self/comm").unwrap();
+        // `comm` is cut at 15 bytes; the name is the command it is the start of.
+        assert!(own.name.starts_with(comm.trim()), "{} / {}", own.name, comm);
+        assert_eq!(own.ppid, std::os::unix::process::parent_id());
+        assert!(own.rss_bytes > 0);
+        assert!(same_start(
+            own.start_time,
+            ProcessIdentity::of(me).unwrap().start_time
+        ));
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(own.cwd.as_deref(), cwd.to_str());
+        // Heaviest first: CPU, then memory.
+        assert!(top.windows(2).all(|w| {
+            (w[0].cpu_percent, w[0].rss_bytes) >= (w[1].cpu_percent, w[1].rss_bytes)
+                || w[0].cpu_percent > w[1].cpu_percent
+        }));
+
+        // Without the target, its tree is back among the processes.
+        let all = r
+            .usage(&UsageRequest {
+                targets: vec![],
+                ports: false,
+                top: 100_000,
+            })
+            .top
+            .unwrap();
+        assert!(tree.iter().all(|pid| all.iter().any(|p| p.pid == *pid)));
+        let child_row = all.iter().find(|p| p.pid == t.pid).unwrap();
+        assert_eq!(child_row.ppid, me);
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn top_is_capped_and_only_there_when_asked() {
+        let r = resources();
+        let mut request = UsageRequest {
+            top: 3,
+            ..UsageRequest::default()
+        };
+        let top = r.usage(&request).top.expect("asked");
+        assert!(top.len() <= 3 && !top.is_empty());
+        let wire = serde_json::to_value(&top[0]).unwrap();
+        assert!(wire["pid"].is_u64() && wire["name"].is_string() && wire["rss_bytes"].is_u64());
+        request.top = 0;
+        let usage = r.usage(&request);
+        assert!(usage.top.is_none());
+        assert!(serde_json::to_value(&usage).unwrap().get("top").is_none());
     }
 
     #[test]
@@ -717,6 +880,7 @@ mod tests {
         let request = UsageRequest {
             targets: vec![t.clone()],
             ports: false,
+            top: 0,
         };
         wait_for("two children", || {
             r.usage(&request).samples[0].process_count == 3
@@ -742,6 +906,7 @@ mod tests {
         let request = UsageRequest {
             targets: vec![t.clone()],
             ports: false,
+            top: 0,
         };
         wait_for("two children", || {
             r.usage(&request).samples[0].process_count == 3
