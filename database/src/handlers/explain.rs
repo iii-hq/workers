@@ -195,7 +195,7 @@ pub async fn handle_explain(state: &AppState, req: ExplainReq) -> Result<Explain
         (DriverKind::Sqlite, _) => format!("EXPLAIN QUERY PLAN {}", req.sql),
     };
 
-    let resp = query::handle_query(
+    let resp = query::run_query(
         state,
         QueryReq {
             db: Some(db),

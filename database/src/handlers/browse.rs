@@ -150,7 +150,7 @@ pub async fn handle_browse(
     let limit = page_size as u64 + 1;
     let sql = format!("SELECT * FROM {target}{predicate}{order_by} LIMIT {limit} OFFSET {offset}");
 
-    let mut resp = query::handle_query(
+    let mut resp = query::run_query(
         state,
         QueryReq {
             db: Some(db.clone()),
@@ -170,7 +170,7 @@ pub async fn handle_browse(
 
     let total = if req.include_total {
         let count_sql = format!("SELECT COUNT(*) AS total FROM {target}{predicate}");
-        let counted = query::handle_query(
+        let counted = query::run_query(
             state,
             QueryReq {
                 db: Some(db),

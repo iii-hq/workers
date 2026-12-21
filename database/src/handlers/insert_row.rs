@@ -486,7 +486,7 @@ pub async fn handle_insert_row(
                             other => other,
                         })
                         .collect();
-                    let read = query::handle_query(
+                    let read = query::run_query(
                         state,
                         QueryReq {
                             db: Some(db),

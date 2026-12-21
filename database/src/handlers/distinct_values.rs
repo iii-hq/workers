@@ -147,7 +147,7 @@ pub async fn handle_distinct_values(
     let params = search
         .map(|s| vec![Value::String(format!("%{}%", escape_like(s)))])
         .unwrap_or_default();
-    let resp = query::handle_query(
+    let resp = query::run_query(
         state,
         QueryReq {
             db: Some(db),
