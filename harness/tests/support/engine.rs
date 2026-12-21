@@ -37,6 +37,17 @@ pub fn worker_options(name: &str) -> InitOptions {
     }
 }
 
+/// No engine to test with: the test skips, except in CI, where a green run
+/// must have run it (`ci.yml` installs one for the harness).
+#[allow(dead_code)]
+fn none(wanted: &str) -> Option<std::path::PathBuf> {
+    assert!(
+        std::env::var("CI").as_deref() != Ok("true"),
+        "CI=true and no {wanted}: set III_ENGINE_BIN"
+    );
+    None
+}
+
 #[allow(dead_code)]
 pub async fn isolated_engine() -> Option<Engine> {
     isolated_engine_with("").await
@@ -60,7 +71,8 @@ pub async fn isolated_engine_with(extra: &str) -> Option<Engine> {
                 .ok()
                 .filter(|status| status.success())
                 .map(|_| std::path::PathBuf::from("iii"))
-        })?;
+        })
+        .or_else(|| none("iii engine"))?;
     let explicit = std::env::var_os("III_ENGINE_BIN").is_some();
     start(binary, extra, false, explicit).await
 }
@@ -92,7 +104,7 @@ fn explicit_version(name: &str, binary: &std::ffi::OsStr) -> (u64, u64) {
 /// An isolated engine of iii 0.28 or later: `III_ENGINE_BIN_028`, else
 /// `III_ENGINE_BIN`, else `iiii` or `iii` on PATH, the first that runs and
 /// is new enough. `None` without one (an `III_ENGINE_BIN` below 0.28
-/// included), and the test skips. A binary either variable names must run
+/// included), and the test skips (in CI it fails). A binary either variable names must run
 /// `--version` and start (and `III_ENGINE_BIN_028` must be 0.28+): the
 /// test fails rather than skip.
 #[allow(dead_code)]
@@ -112,8 +124,10 @@ pub async fn isolated_engine_028() -> Option<Engine> {
     }
     let binary = ["iiii", "iii"]
         .into_iter()
-        .find(|binary| version_of(binary.as_ref()).is_some_and(|version| version >= NEW_ENOUGH))?;
-    start(binary.into(), "", true, false).await
+        .find(|binary| version_of(binary.as_ref()).is_some_and(|version| version >= NEW_ENOUGH))
+        .map(std::path::PathBuf::from)
+        .or_else(|| none("iii 0.28+ engine"))?;
+    start(binary, "", true, false).await
 }
 
 /// Start `binary` on `III_TEST_ENGINE_PORT`, else a free port. With

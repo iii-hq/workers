@@ -371,9 +371,10 @@ jobs:
           echo "III_REDIS_REQUIRE=1" >> "$GITHUB_ENV"
 
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
-      # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud)
-        if: matrix.worker == 'iii-cloud'
+      # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
+      # (observers, accounts, the ask relay). Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
