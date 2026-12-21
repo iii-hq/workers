@@ -539,8 +539,9 @@ pub(super) async fn ask(
 /// the same ids, and would remove, or be given the code of, the wrong one.
 fn any_holder_can(function: &str, payload: &Value) -> bool {
     match function {
-        "list" | "usage::read" => true,
-        "sign_in::start" => payload["account"].is_null(),
+        "list" => true,
+        // Of no account named, or a new one.
+        "usage::read" | "sign_in::start" => payload["account"].is_null(),
         _ => false,
     }
 }

@@ -841,6 +841,12 @@ async fn a_request_about_an_account_goes_to_no_other_worker() {
         (
             facade::USAGE_READ_ID,
             "usage::read",
+            json!({ "account": "default" }),
+            None,
+        ),
+        (
+            facade::USAGE_READ_ID,
+            "usage::read",
             json!({}),
             Some(&usage),
         ),

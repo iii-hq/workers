@@ -1999,9 +1999,10 @@ signed in, `done` also has a `problem` with the code `default_unchanged`, what
 tmux said, and `retry: "none"`: the sign-in is good, and `set_default` is the
 way to try again. A switch that waits has none: `switch.pending` in `list`
 shows it. When nothing tells which
-account it landed on (the default changed again meanwhile), it is `done` with
-no `result`, a `problem` with the code `unreadable`, and no switch of the
-default account. One finished in the browser of
+account it landed on (the default changed again meanwhile, or the account
+became the default before tmux placed the sign-in, or tmux's accounts can't be
+read), it is `done` with no `result`, a `problem` with the code `unreadable`,
+and no switch of the default account. One finished in the browser of
 the engine's computer is completed (`make_default` included) within 15 s when
 no client asks.
 
