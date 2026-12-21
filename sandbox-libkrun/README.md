@@ -293,10 +293,16 @@ process starts.
   positional writes, which the grant allows, so in the VM it can succeed and
   grow the file. **`fsync` on an exact file is not durable on the host, on
   either boundary:** it succeeds, but the mediator never syncs the host
-  file. File locks stay inside the guest and do not cross to the host, so a
-  read during a host process's write can see part of it. SQLite can read a
-  database granted as an exact file, but not write it, nor read one in WAL
-  mode: both need new files beside the database.
+  file.
+- **A live database as an exact file.** File locks do not cross between the
+  guest and the host. **Do not grant a live database read-write:** when a
+  guest and a host process write it at the same time, they corrupt it.
+  Nothing stops the guest's write: SQLite's default journal fails (it needs
+  a new file beside the database), but `journal_mode=MEMORY` or `OFF` needs
+  none. Reads of a live database can also be wrong, with no error: a part of
+  a host process's write; after a host writer crashed, its uncommitted rows,
+  until a host process recovers the file; and in a WAL database, which opens
+  only with `immutable=1`, no row that is still in the `-wal` file.
 
 The current sealed network supports unicast IPv4 peers. A trusted resolver pins
 one address per declared name at setup; an unsupported or unresolved peer fails
@@ -1000,6 +1006,12 @@ Sealed folder grants:
   control channel closes. A proxy thread blocked in a host call that never returns (for example on a hung
   network file system) keeps the proxy and its folder descriptors until that
   call returns.
+
+Sealed exact files:
+
+- `fcntl(F_SETFL, O_APPEND)` on an open file succeeds; a write then goes to
+  the end that the guest last saw, over what a host process appended since.
+- `pwritev2(RWF_DSYNC)` succeeds in the VM and is not durable, as `fsync`.
 
 Sealed workers on macOS (the guest is the Linux one; the VMM's confinement
 on the host is weaker):

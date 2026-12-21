@@ -660,8 +660,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   database file", reads too. Neither flag has an effect on a regular file,
   and both are now accepted. `O_APPEND`, `O_TRUNC`, `O_SYNC`, `O_DSYNC`,
   `O_DIRECT` and every other flag that reaches the mediator stay refused. A
-  SQLite write, and a read of a database in WAL mode, still fail: they need
-  new files beside the database.
+  SQLite write with the default journal, and a read of a database in WAL
+  mode, still fail: they need new files beside the database. With
+  `journal_mode=MEMORY` or `OFF` a write succeeds. File locks do not cross
+  to the host, so do not grant a live database read-write (README, "A live
+  database as an exact file").
 
 ## 0.5.3
 
