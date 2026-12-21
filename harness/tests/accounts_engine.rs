@@ -26,6 +26,8 @@ use tokio::sync::RwLock;
 /// How long an ended sign-in is listed and answered for: a minute, in tmux
 /// and in the harness ([`quick`]).
 const LINGER: Duration = Duration::from_millis(900);
+/// How long after a cancel Claude Code may still save a sign-in it checks.
+const CHECKED: Duration = Duration::from_millis(1_000);
 const LINK: &str = "https://claude.example/oauth?state=secret-link";
 const TMUX: [&str; 14] = [
     "tmux::accounts::list",
@@ -620,7 +622,8 @@ fn quick() -> Timings {
         status_poll: Duration::from_millis(100),
         watch_poll: Duration::from_millis(100),
         code_answer: Duration::from_millis(500),
-        check_grace: Duration::from_millis(1_000),
+        check_grace: CHECKED,
+        stop_grace: Duration::from_millis(400),
         describe_again: Duration::from_millis(300),
     }
 }
@@ -1673,20 +1676,99 @@ async fn a_cancel_says_how_the_sign_in_really_ended() {
     tokio::time::sleep(LINGER + Duration::from_millis(500)).await;
     assert!(stack.tmux.has("account-4") && stack.tmux.has("account-5"));
 
-    // Claude Code still checks its code, and saves the sign-in after all:
-    // the account made for it goes as the cancel said.
+    stack.finish();
+}
+
+// Prevents: a sign-in deleted with the account made for it, because Claude
+// Code saved it after the person's cancel.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_that_holds_a_sign_in_only_goes_by_hand() {
+    let Some(stack) = stack().await else { return };
+    let removals = || stack.tmux.calls("tmux::accounts::remove");
+
+    // Cancelled during a check: nothing goes while Claude Code may save it.
+    for (client_ref, account, saved) in [
+        ("phone-1", "account-4", true),
+        ("phone-2", "account-5", false),
+    ] {
+        let login = stack.start(client_ref).await;
+        let asked = Instant::now();
+        let (typed, cancelled) = stack
+            .while_checked(&login, "demo-ok#x", stack.cancel(&login))
+            .await;
+        assert_eq!(typed.unwrap_err()["code"], "gone");
+        assert_eq!(cancelled, "checking");
+        if saved {
+            stack.tmux.world().signs_in(account);
+            let done = stack.ended(&login).await;
+            assert_eq!(done["state"], "done");
+            assert_eq!(done["result"]["account"], account);
+            assert_eq!(done["result"]["created"], true);
+            assert_eq!(done["result"]["default"], false);
+        } else {
+            assert_eq!(stack.ended(&login).await["state"], "cancelled");
+            stack
+                .tmux
+                .wait("the account removed", |tmux| !tmux.has("account-5"))
+                .await;
+            assert!(asked.elapsed() >= CHECKED, "removed during the check");
+        }
+    }
+    assert_eq!(removals().len(), 1);
+
+    // Finished in the browser as it was cancelled: saved while Claude Code
+    // is being stopped.
     let login = stack.start("phone-3").await;
-    stack.tmux.world().held = 1;
-    let (typed, cancelled) = stack
-        .while_checked(&login, "demo-ok#x", stack.cancel(&login))
+    let account = login["account"].as_str().unwrap().to_string();
+    assert_eq!(stack.cancel(&login).await, "cancelled");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    stack.tmux.world().signs_in(&account);
+
+    // Replaced during its check, and saved after the next one's cancel.
+    let login = stack.start("phone-7").await;
+    let replaced = login["account"].as_str().unwrap().to_string();
+    let again = json!({ "harness": "claude-code", "account": replaced });
+    let (_, next) = stack
+        .while_checked(
+            &login,
+            "demo-ok#x",
+            stack.ok(facade::SIGN_IN_START_ID, again),
+        )
         .await;
-    assert_eq!(typed.unwrap_err()["code"], "gone");
-    assert_eq!(cancelled, "cancelled");
-    stack.tmux.world().signs_in("account-6");
-    stack
-        .tmux
-        .wait("the account removed", |tmux| !tmux.has("account-6"))
-        .await;
+    assert_eq!(stack.cancel(&next).await, "cancelled");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    stack.tmux.world().signs_in(&replaced);
+
+    // Saved by a sign-in that failed for tmux.
+    let failed = stack.start("phone-4").await;
+    assert!(stack.input(&failed, "nope#x").await.is_err());
+    let other = failed["account"].as_str().unwrap().to_string();
+    stack.tmux.world().signs_in(&other);
+    tokio::time::sleep(LINGER + Duration::from_millis(700)).await;
+    for kept in [&account, &replaced, &other] {
+        assert!(stack.tmux.has(kept), "{kept} was removed");
+    }
+    assert_eq!(removals().len(), 1);
+
+    // tmux doesn't answer, or can't read a sign-in: one may be there.
+    for unread in ["phone-5", "phone-6"] {
+        let login = stack.start(unread).await;
+        let account = login["account"].as_str().unwrap().to_string();
+        assert_eq!(stack.cancel(&login).await, "cancelled");
+        {
+            let mut world = stack.tmux.world();
+            if unread == "phone-5" {
+                world.failing.insert("tmux::accounts::list", u32::MAX);
+            } else {
+                let index = world.index("personal").unwrap();
+                world.claude["accounts"][index]["usage"]["error"] = json!("unreadable");
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1_400)).await;
+        assert!(stack.tmux.has(&account));
+        stack.tmux.world().failing.clear();
+    }
+    assert_eq!(removals().len(), 1);
     stack.finish();
 }
 

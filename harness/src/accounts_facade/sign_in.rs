@@ -4,7 +4,8 @@
 //!
 //! The facade keeps, in memory, the sign-ins it knows and which accounts
 //! are provisional (D108): made for a sign-in, and removed with their
-//! folder when it ends without `done`. A restarted harness adopts the
+//! folder when it ends without `done`, unless they hold a sign-in all the
+//! same (D154). A restarted harness adopts the
 //! sign-ins still under way from tmux, without what only it knew
 //! (`client_ref`, `make_default`, that it made the account); an account it
 //! made before stays `signed_out` until the person removes it or signs it
@@ -28,7 +29,7 @@ use super::wire::{
     SignInStatusRequest, SignInSummary,
 };
 use super::{
-    Hub, INPUT_MS, OWNER_MS, START_MS, STATUS_WAIT_MAX_MS, SWITCH_MS, ask, conversations,
+    Hub, INPUT_MS, OWNER_MS, START_MS, STATUS_WAIT_MAX_MS, SWITCH_MS, Timings, ask, conversations,
     driven_family, handlers, invalid_input, now_ms, owner_failed, owner_unavailable, refused,
     unknown_account,
 };
@@ -236,9 +237,9 @@ impl Drop for Marked {
 struct Provisional {
     /// Its latest removal: an earlier one stands down.
     removal: u64,
-    /// The person cancelled its sign-in: it goes even when Claude Code
-    /// still saved that sign-in (tmux lets a check end).
-    given_up: bool,
+    /// Until then a Claude Code being stopped may still save a sign-in
+    /// there: tmux's list doesn't tell before.
+    settles: Option<Instant>,
 }
 
 /// What must not run at the same time.
@@ -328,6 +329,19 @@ impl Book {
         self.sign_ins.values().find(|tracked| {
             tracked.live() && !tracked.given_up && tracked.client_ref.as_deref() == Some(client_ref)
         })
+    }
+
+    /// tmux is stopping a Claude Code that signed `account` in.
+    fn stopping(&mut self, account: &str, timings: &Timings, checking: bool) {
+        let within = if checking {
+            timings.check_grace
+        } else {
+            timings.stop_grace
+        };
+        if let Some(provisional) = self.provisional.get_mut(account) {
+            let settles = Instant::now() + within;
+            provisional.settles = provisional.settles.max(Some(settles));
+        }
     }
 
     /// The family's sign-ins as `list` shows them: the facade's, then the
@@ -482,14 +496,20 @@ async fn start_one(
     let shown = {
         let mut book = deps.accounts_facade.book();
         // The one it replaces (contract §1.5).
+        let mut replaced = None;
         for tracked in book.sign_ins.values_mut() {
             if tracked.open()
                 && tracked.shown.account == account
                 && tracked.shown.login_id != started.login_id
             {
+                let checking = tracked.shown.state == SignInState::Checking;
+                replaced = replaced.max(Some(checking));
                 tracked.set(SignInState::Cancelled, None);
                 told.push(tracked.subject());
             }
+        }
+        if let Some(checking) = replaced {
+            book.stopping(&account, deps.accounts_facade.timings(), checking);
         }
         let shown = SignIn {
             login_id: started.login_id.clone(),
@@ -513,9 +533,6 @@ async fn start_one(
             problem: None,
             result: None,
         };
-        if let Some(provisional) = book.provisional.get_mut(&account) {
-            provisional.given_up = false;
-        }
         // Somebody may have asked tmux about it already ([`refresh`]).
         let tracked = book
             .sign_ins
@@ -636,6 +653,10 @@ async fn forsake(deps: &Deps, account: &str) {
             let _ = tmux::call(&deps.iii, tmux::LOGIN_CANCEL_ID, payload, OWNER_MS).await;
         }
     }
+    let timings = deps.accounts_facade.timings();
+    deps.accounts_facade
+        .book()
+        .stopping(account, timings, false);
     remove_later(deps, account, Duration::ZERO);
 }
 
@@ -978,18 +999,20 @@ enum Removal {
     Again,
 }
 
-/// Remove a provisional account `after` a while, then after each of
-/// `removal_retries` while tmux's guards refuse (its Claude Code may still
-/// be saving a sign-in). Then it stays, `signed_out`, for the person to
-/// remove (D108).
+/// Remove a provisional account `after` a while, and not before its Claude
+/// Code is gone, then after each of `removal_retries` while tmux's guards
+/// refuse or its list can't be read. Then it stays, `signed_out`, for the
+/// person to remove (D108).
 fn remove_later(deps: &Deps, account: &str, after: Duration) {
-    let turn = {
+    let (turn, after) = {
         let mut book = deps.accounts_facade.book();
         let Some(provisional) = book.provisional.get_mut(account) else {
             return;
         };
         provisional.removal += 1;
-        provisional.removal
+        let settles = provisional.settles.unwrap_or_else(Instant::now);
+        let settled = settles.saturating_duration_since(Instant::now());
+        (provisional.removal, after.max(settled))
     };
     let (deps, account) = (deps.clone(), account.to_string());
     tokio::spawn(async move {
@@ -1018,29 +1041,29 @@ async fn remove_provisional(deps: &Deps, account: &str, turn: u64) -> Removal {
     if !stands(deps) {
         return Removal::Settled;
     }
-    // Its sign-in may have been taken up elsewhere meanwhile.
+    let Ok(_reserved) = conversations::reserve(deps, account).await else {
+        return Removal::Again;
+    };
+    // The last thing asked before it goes: nothing that holds a sign-in is
+    // removed but by the person, and what can't be read may hold one.
     let Ok(snapshot) = look(deps).await else {
         return Removal::Again;
     };
     if !stands(deps) {
         return Removal::Settled;
     }
-    let given_up = {
-        let book = deps.accounts_facade.book();
-        let provisional = book.provisional.get(account);
-        provisional.is_some_and(|provisional| provisional.given_up)
-    };
     match snapshot.account(account) {
-        Some(found) if (!found.signed_in || given_up) && snapshot.global != account => {}
-        // Gone, signed in by other means, or the default account.
+        Some(found) if !found.signed_in && snapshot.global != account => {
+            if snapshot.unreadable() {
+                return Removal::Again;
+            }
+        }
+        // Gone, signed in after all, or the default account.
         _ => {
             deps.accounts_facade.book().provisional.remove(account);
             return Removal::Settled;
         }
     }
-    let Ok(_reserved) = conversations::reserve(deps, account).await else {
-        return Removal::Again;
-    };
     let payload = json!({ "account": account, "delete_files": true });
     match ask(deps, tmux::REMOVE_ID, payload, SWITCH_MS).await {
         Ok(_) => {
@@ -1274,11 +1297,16 @@ pub(super) async fn cancel(
     if let Some(answer) = answered(deps) {
         return Ok(answer);
     }
-    if shown(deps, login_id).is_none() {
+    let Some((sign_in, _)) = shown(deps, login_id) else {
         return Err(no_such_sign_in());
-    }
+    };
     let payload = json!({ "login_id": login_id });
     ask(deps, tmux::LOGIN_CANCEL_ID, payload, OWNER_MS).await?;
+    let checking = sign_in.state == SignInState::Checking;
+    let timings = deps.accounts_facade.timings();
+    deps.accounts_facade
+        .book()
+        .stopping(&sign_in.account, timings, checking);
     code_answered(deps, login_id).await;
     if let Some(answer) = answered(deps) {
         return Ok(answer);
@@ -1290,18 +1318,14 @@ pub(super) async fn cancel(
     }
     let undecided = {
         let mut book = deps.accounts_facade.book();
-        let Book {
-            sign_ins,
-            provisional,
-            ..
-        } = &mut *book;
-        let tracked = sign_ins.get_mut(login_id).ok_or_else(no_such_sign_in)?;
+        let tracked = book
+            .sign_ins
+            .get_mut(login_id)
+            .ok_or_else(no_such_sign_in)?;
         if !tracked.open() {
             return Ok(tracked.outcome());
         }
-        tracked.given_up = tracked.shown.state == SignInState::Checking
-            && !tracked.refused
-            && !provisional.contains_key(&tracked.shown.account);
+        tracked.given_up = tracked.shown.state == SignInState::Checking && !tracked.refused;
         tracked.given_up.then(|| tracked.outcome())
     };
     if let Some(answer) = undecided {
@@ -1323,13 +1347,7 @@ fn end_cancelled(deps: &Deps, login_id: &str) {
             return;
         }
         tracked.set(SignInState::Cancelled, None);
-        let subject = tracked.subject();
-        // The person gave it up: nothing to keep the account for.
-        let account = subject.account.as_deref().unwrap_or_default();
-        if let Some(provisional) = book.provisional.get_mut(account) {
-            provisional.given_up = true;
-        }
-        subject
+        tracked.subject()
     };
     let account = subject.account.clone().unwrap_or_default();
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);

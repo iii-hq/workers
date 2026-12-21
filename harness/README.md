@@ -1943,27 +1943,29 @@ Asking twice is safe: a second sign-in of an account ends the first as
 and `cancel` of a sign-in that is over answers how it ended.
 
 `cancel` answers what is known: `cancelled`; `done` when the sign-in finished
-all the same; or `checking`. The last is for an account that was there before
-the sign-in: Claude Code was still checking the code, and may save the sign-in
-after the cancel. `status` and the event then say which it was, `done` (with
-its `result`) or `cancelled`, within about 20 s. One saved for the same person
-as before can't be told from none: it ends `cancelled`, and the account works
-either way. A sign-in given up is never made the default account.
+all the same; or `checking`: Claude Code was still checking the code, and may
+save the sign-in after the cancel. `status` and the event then say which it
+was, `done` (with its `result`) or `cancelled`, within about 20 s. One saved
+on an account already signed in as the same person can't be told from none: it
+ends `cancelled`, and the account works either way. A sign-in given up is
+never made the default account.
 
 A sign-in on `~/.claude` as another account lands on that account, which
 becomes the default: `result.account` names it. One finished in the browser of
 the engine's computer is completed (`make_default` included) within 15 s when
 no client asks.
 
-An account made for a sign-in goes with it: a cancel removes it at once (even
-when Claude Code still saved the sign-in whose code it was checking), any
-other end without `done` after that minute, unless another sign-in of it
-started. It is removed with its folder only once tmux lets it go (never while
-Claude Code runs there): tried again after 2 s, 15 s and 60 s, then left as a
-signed-out account the person can remove. When tmux does not answer the
-request for a new account, or not readably, `start` fails and says that the
-account may be there all the same: nothing is removed, as one with that name
-may be somebody else's.
+An account made for a sign-in goes with it, folder included: about 4 s after a
+cancel, once its Claude Code is gone, and after that minute for any other end
+without `done`, unless another sign-in of it started. **An account that holds
+a sign-in is never removed by itself**, the person's own cancel included: it
+stays, signed in, for the person to use or remove. So the facade reads tmux's
+list last, right before it removes one, and keeps what tmux doesn't answer
+about or can't read. It tries again after 2 s, 15 s and 60 s (tmux also
+refuses while Claude Code runs there), then leaves a signed-out account the
+person can remove. When tmux does not answer the request for a new account,
+or not readably, `start` fails and says that the account may be there all the
+same: nothing is removed, as one with that name may be somebody else's.
 
 What a sign-in was started with is kept in memory. A harness that restarts
 takes the sign-ins still under way up from tmux, without their `client_ref`

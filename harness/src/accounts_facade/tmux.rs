@@ -273,6 +273,15 @@ impl Snapshot {
         self.logins.iter().find(|login| login.login_id == login_id)
     }
 
+    /// Whether a sign-in could not be read, which looks signed out. On
+    /// macOS the login Keychain has them all: one tells for every account.
+    pub fn unreadable(&self) -> bool {
+        self.accounts.iter().any(|account| {
+            let usage = account.usage.as_ref();
+            usage.and_then(|usage| usage.error.as_deref()) == Some("unreadable")
+        })
+    }
+
     /// The account a switch waits to make the default.
     pub fn pending_account(&self) -> Option<&str> {
         self.pending_global

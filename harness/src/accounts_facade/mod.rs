@@ -11,7 +11,8 @@
 //!   link, code or key ever reaches them.
 //! - **Sign-ins** (`sign_in::*`) run one state machine (§5); a new account
 //!   is made when its sign-in starts and removed when it ends without
-//!   `done` (D108). Which accounts are provisional is kept here, in memory.
+//!   `done`, unless it holds a sign-in all the same (D108, D154). Which
+//!   accounts are provisional is kept here, in memory.
 //! - **Writes** (`set_default`, `pin`, `update`, `remove`, `rules`,
 //!   `dismiss`) and sign-ins are internal; an agent's call to one waits
 //!   for the person (`iii-permissions.yaml`).
@@ -79,7 +80,7 @@ pub const SIGN_IN_START_DESC: &str = "Internal (the person approves): start sign
      and answer the sign-in with its page's link. { harness, account? } signs that account in \
      again; without account a new account is made now (name?, color?; client_ref required: a start \
      with the client_ref of a live sign-in answers that sign-in) and removed if the sign-in ends \
-     without done. browser: host opens the engine computer's browser; make_default makes the \
+     without done and left it signed out. browser: host opens the engine computer's browser; make_default makes the \
      account the default once signed in.";
 pub const SIGN_IN_STATUS_DESC: &str = "Internal (the person approves): a sign-in, as soon as its \
      version is above the one given or wait_ms (at most 25000) runs out. gone a minute after it \
@@ -138,8 +139,8 @@ pub struct Timings {
     /// as long, `LINGER_MS`).
     pub ended_kept: Duration,
     /// A provisional account's removal: tried when its sign-in ends (after
-    /// `ended_kept` for one that failed or expired, at once for one
-    /// cancelled), then again after each of these (D108).
+    /// `ended_kept` for one that failed or expired, once its Claude Code
+    /// is gone for one cancelled), then again after each of these (D108).
     pub removal_retries: Vec<Duration>,
     /// How often `sign_in::status` asks tmux while it waits.
     pub status_poll: Duration,
@@ -152,6 +153,9 @@ pub struct Timings {
     /// How long after its cancel a sign-in may still be saved: tmux gives a
     /// check under way 15 s to finish, then a few to stop.
     pub check_grace: Duration,
+    /// The same for a cancelled sign-in with no check under way: tmux kills
+    /// a Claude Code that hasn't stopped after 3 s.
+    pub stop_grace: Duration,
     /// How soon the Chat's harnesses are asked again what they run on when
     /// one of them did not answer.
     pub describe_again: Duration,
@@ -162,12 +166,12 @@ impl Default for Timings {
         Self {
             coalesce: Duration::from_millis(250),
             ended_kept: Duration::from_secs(60),
-            // A cancelled sign-in's Claude Code is gone in a second or two.
             removal_retries: [2, 15, 60].map(Duration::from_secs).to_vec(),
             status_poll: Duration::from_secs(2),
             watch_poll: Duration::from_secs(15),
             code_answer: Duration::from_secs(3),
             check_grace: Duration::from_secs(20),
+            stop_grace: Duration::from_secs(4),
             describe_again: Duration::from_secs(15),
         }
     }
