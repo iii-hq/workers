@@ -88,7 +88,7 @@ impl Fires {
             };
             for (first, last) in more {
                 match spans.last_mut() {
-                    Some((_, end)) if first - *end <= widest => *end = last,
+                    Some((_, end)) if first - *end <= widest => *end = last.max(*end),
                     _ => spans.push((first, last)),
                 }
             }
@@ -287,7 +287,7 @@ impl Cadence {
     /// The `nth` fire after `after`, counting from 1, by counting days and not
     /// fires. `None` when it is a century away.
     pub fn nth(&self, nth: u64, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let mut from = whole_second(after + Duration::milliseconds(1));
+        let mut from = whole_second(after + Duration::nanoseconds(1));
         let mut left = nth;
         let mut step = 86_400;
         // Past longer and longer stretches that hold fewer than are left, and
@@ -759,6 +759,19 @@ pub(crate) mod tests {
                 "{expression} in {}: {nth} after {after} is {walked:?}, not {counted:?}",
                 cadence.timezone()
             );
+        }
+    }
+
+    #[test]
+    fn the_first_fire_after_an_instant_is_not_passed_over() {
+        let cadence = cadence("* * * * * *", Tz::UTC);
+        let second = utc(2026, 12, 21, 0, 0, 1);
+        for (before, first) in [
+            (Duration::microseconds(500), second),
+            (Duration::nanoseconds(1), second),
+            (Duration::zero(), second + SECOND),
+        ] {
+            assert_eq!(cadence.nth(1, second - before), Some(first), "{before}");
         }
     }
 

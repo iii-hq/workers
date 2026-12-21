@@ -369,3 +369,29 @@ fn a_dense_one_that_passes_over_fires_ran_only_as_often_as_it_did() {
     let told = spans(&fires);
     assert!(matches!(told[..], [(239, last)] if last <= 1), "{told:?}");
 }
+
+/// A run that has not ended is in no hour yet.
+#[test]
+fn a_run_in_progress_is_told_beside_the_hours() {
+    let this = ms(now()) / HOUR * HOUR;
+    let at = |ago: i64| ms(now()) / 10_000 * 10_000 - ago * 10_000;
+    let ran = |running: Value| {
+        let planned = of(
+            "*/10 * * * * *",
+            json!({ "enabled": false }),
+            json!({
+                "last_scheduled_at": at(0),
+                "active": running,
+                "hours": [{ "from": this, "ok": 60, "skipped": 100 }],
+            }),
+        );
+        let band = last_hours(&planned, 1, 20)["band"].clone();
+        let end = band["spans"].as_array().unwrap().last().unwrap()["to"].clone();
+        (band["count"].as_u64().unwrap(), end)
+    };
+    let (settled, end) = ran(json!([]));
+    assert_eq!(settled, 60);
+    let running = json!([{ "id": "r1", "status": "running", "scheduled_at": at(30) }]);
+    // Nor does the stretch end where the run began.
+    assert_eq!(ran(running), (61, end));
+}

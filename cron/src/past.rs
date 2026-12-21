@@ -11,7 +11,7 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 
 use crate::cadence::{Band, Cadence, Fires, widest_gap};
-use crate::log::{Hour, KEPT_HOURS, Log, MAX_PER_DAY_ONE_BY_ONE, RunStatus};
+use crate::log::{Hour, KEPT_HOURS, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunStatus};
 
 const HOUR: Duration = Duration::hours(1);
 const MOMENT: Duration = Duration::milliseconds(1);
@@ -38,11 +38,16 @@ pub fn past(
     (from, to): (DateTime<Utc>, DateTime<Utc>),
     max: usize,
 ) -> Past {
-    let mut ran: Vec<_> = log.active.iter().chain(&log.runs).collect();
-    ran.retain(|run| run.status.started());
-    let mut ran: Vec<_> = ran.iter().filter_map(|run| instant(run.at())).collect();
-    ran.sort_unstable();
-    ran.dedup();
+    let times = |runs: &[Run]| {
+        let started = runs.iter().filter(|run| run.status.started());
+        let mut times: Vec<_> = started.filter_map(|run| instant(run.at())).collect();
+        times.sort_unstable();
+        times.dedup();
+        times
+    };
+    let mut ran = times(&log.runs);
+    // No hour counts these yet.
+    let mut in_progress = times(&log.active);
     let oldest_run = log.runs.last().and_then(|run| instant(run.at()));
     let oldest_run = oldest_run.filter(|_| log.is_full());
 
@@ -77,6 +82,7 @@ pub fn past(
                 .map(|part| (window.0, part)),
         );
         ran.retain(|at| *at < exact);
+        in_progress.retain(|at| *at < exact);
         for hour in &log.hours {
             let Some(mut hour) = Counted::of(hour, cadence.per_hour(), end) else {
                 continue;
@@ -89,6 +95,7 @@ pub fn past(
             parts.extend(hour.in_window(from, to.min(exact)));
         }
     }
+    ran.append(&mut in_progress);
     ran.retain(|at| from <= *at && *at < to && known_from.is_none_or(|known| known <= *at));
     parts.extend(ran.into_iter().map(|at| (at, Fires::Each(vec![at]))));
     parts.sort_by_key(|(at, _)| *at);

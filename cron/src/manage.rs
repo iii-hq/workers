@@ -226,6 +226,13 @@ fn refuse_unknown(unknown: &Unknown) -> Result<(), Error> {
     }
 }
 
+/// Of a request that changes nothing of what is called: an `authority` that
+/// comes along counts for nothing.
+fn refuse_unknown_but_authority(mut unknown: Unknown) -> Result<(), Error> {
+    unknown.remove("authority");
+    refuse_unknown(&unknown)
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CreateRequest {
     /// An id for it, so that asking again after an answer that was lost does
@@ -326,6 +333,9 @@ pub struct IdRequest {
     pub id: String,
     #[serde(default)]
     pub viewer_timezone: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub unknown: Unknown,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -336,6 +346,9 @@ pub struct RunRequest {
     /// and the schedule stays as it is.
     #[serde(default)]
     pub authority: Option<Authority>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub unknown: Unknown,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -349,6 +362,9 @@ pub struct SkipRequest {
     pub undo: bool,
     #[serde(default)]
     pub viewer_timezone: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub unknown: Unknown,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -360,6 +376,9 @@ pub struct ResumeRequest {
     pub revision: Option<u64>,
     #[serde(default)]
     pub viewer_timezone: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub unknown: Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -556,6 +575,7 @@ impl Manager {
     /// Like a pause it changes nothing of what is called, so an agent's call
     /// needs no check of the harness.
     async fn skip(&self, request: SkipRequest) -> Result<ScheduleResponse, Error> {
+        refuse_unknown_but_authority(request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
         let ask = Ask {
@@ -659,6 +679,7 @@ pub fn register(
             PAUSE_FN,
             PAUSE_DESCRIPTION,
             |manager, request: IdRequest| {
+                refuse_unknown_but_authority(request.unknown)?;
                 let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
                 let written = manager.keeper.pause(&request.id).await?;
                 manager.answer(written, viewer)
@@ -669,6 +690,7 @@ pub fn register(
             RESUME_DESCRIPTION,
             |manager, request: ResumeRequest| {
                 calling_agent()?;
+                refuse_unknown_but_authority(request.unknown)?;
                 let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
                 let written = manager.keeper.resume(&request.id, request.revision).await?;
                 manager.answer(written, viewer)
@@ -683,6 +705,7 @@ pub fn register(
             DELETE_FN,
             DELETE_DESCRIPTION,
             |manager, request: IdRequest| {
+                refuse_unknown_but_authority(request.unknown)?;
                 manager.keeper.delete(&request.id).await?;
                 Ok::<_, Error>(DeleteResponse {
                     deleted: true,
@@ -692,6 +715,7 @@ pub fn register(
         ),
         serve!(RUN_FN, RUN_DESCRIPTION, |manager, request: RunRequest| {
             calling_agent()?;
+            refuse_unknown(&request.unknown)?;
             let run = manager
                 .keeper
                 .run_now(&request.id, request.authority)
@@ -797,6 +821,17 @@ mod tests {
         assert!(request("created_by").is_ok());
         let refused = request("time_zone").unwrap_err().to_string();
         assert!(refused.contains("time_zone"), "{refused}");
+        // `undo` mistyped would skip the run it was to bring back.
+        let mistyped = json!({ "id": "s1", "scheduled_at": 5, "un_do": true });
+        let skip: SkipRequest = serde_json::from_value(mistyped).unwrap();
+        let refused = refuse_unknown_but_authority(skip.unknown).unwrap_err();
+        assert!(refused.to_string().contains("un_do"), "{refused}");
+        // It answers for nothing here, and is no mistake.
+        let sent = json!({ "id": "s1", "authority": null, "_caller_worker_id": "w" });
+        let id: IdRequest = serde_json::from_value(sent.clone()).unwrap();
+        assert!(refuse_unknown_but_authority(id.unknown).is_ok());
+        let resume: ResumeRequest = serde_json::from_value(sent).unwrap();
+        assert!(refuse_unknown_but_authority(resume.unknown).is_ok());
     }
 
     #[test]
