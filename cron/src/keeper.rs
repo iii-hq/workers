@@ -754,7 +754,7 @@ impl Keeper {
     }
 
     /// Reads every record, and has each schedule make up for what it missed.
-    /// What is already kept stays as this process knows it.
+    /// The runs of what is already kept stay as this process knows them.
     async fn load(self: &Arc<Self>) -> Result<(), Unavailable> {
         let _as_listed = self.membership.lock().await;
         self.records.claim().await?;
@@ -771,9 +771,9 @@ impl Keeper {
             logs.remove(&entry.id);
             self.read_log_again(&entry).await?;
         }
-        let saved: HashSet<&str> = schedules
+        let saved: HashMap<&str, &Value> = schedules
             .iter()
-            .filter_map(|stored| stored["id"].as_str())
+            .filter_map(|stored| Some((stored["id"].as_str()?, stored)))
             .collect();
         let mut known: HashSet<String> = self
             .entries()
@@ -782,15 +782,29 @@ impl Keeper {
             .collect();
         for entry in self.entries() {
             let _one_at_a_time = entry.editing.lock().await;
-            if !saved.contains(entry.id.as_str()) && !entry.is_deleted() {
-                if entry.deleting.load(Ordering::SeqCst) || !lost_all {
+            if entry.is_deleted() {
+                continue;
+            }
+            let held = Entry::read(&entry.definition, |held| held.stored.clone());
+            match saved.get(entry.id.as_str()) {
+                Some(stored) if **stored == held => {}
+                // Another worker's change, or one made here since it was read.
+                Some(_) => {
+                    let _no_claim = entry.logging.lock().await;
+                    self.take_stored(&entry).await?;
+                    if entry.is_deleted() {
+                        continue;
+                    }
+                }
+                None if entry.deleting.load(Ordering::SeqCst) || !lost_all => {
                     self.forget(&entry);
                     continue;
                 }
-                let value = Entry::read(&entry.definition, |held| held.stored.clone());
-                self.records
-                    .swap(SCHEDULES, &entry.id, &Value::Null, &value, true)
-                    .await?;
+                None => {
+                    self.records
+                        .swap(SCHEDULES, &entry.id, &Value::Null, &held, true)
+                        .await?;
+                }
             }
             self.keep_time(&entry);
         }
@@ -799,7 +813,8 @@ impl Keeper {
             None => self.records.name_store(new_id()).await?,
         };
         *lock(&self.kept_in) = Some(store);
-        lock(&self.broken).clear();
+        // One that was kept until just now stays as it was found.
+        lock(&self.broken).retain(|id, _| known.contains(id));
         for record in schedules {
             let Some(id) = record["id"].as_str().map(str::to_string) else {
                 tracing::error!("a saved schedule has no id");
@@ -1158,6 +1173,11 @@ impl Keeper {
         let _goes = self.membership.lock().await;
         let _one_at_a_time = entry.editing.lock().await;
         let _no_claim = entry.logging.lock().await;
+        self.take_stored(entry).await
+    }
+
+    /// [`Self::look_again`] for who holds its three locks.
+    async fn take_stored(self: &Arc<Self>, entry: &Arc<Entry>) -> Result<(), Unavailable> {
         if entry.is_deleted() {
             return Ok(());
         }

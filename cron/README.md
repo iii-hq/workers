@@ -251,8 +251,10 @@ so.
 
 **One cron worker on a store.** Two on the same State take turns at the fires,
 and a pause or a deletion asked of either holds for both: each looks at the
-schedule again before it claims a fire. Nothing else is promised: the one that
-starts takes the other's runs in progress for interrupted.
+schedule again before it claims a fire, and at all of them when State is back
+after it was away. Nothing else is promised: one that is resumed by the other
+waits for that, and the one that starts takes the other's runs in progress for
+interrupted.
 
 **Skipping a run.** `skip` takes the next fire of a schedule, one at a time, and
 leaves the schedule as it is, its `revision` too. It is kept with the runs: the

@@ -705,3 +705,36 @@ async fn a_late_run_makes_up_also_for_what_passed_while_it_waited() {
     assert_eq!(log(&keeper, &id).totals.missed, 6);
     keeper.shutdown();
 }
+
+/// What State has when it is read again counts, whoever wrote it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_through_another_worker_is_found_when_state_is_read_again() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let resumed = create(&keeper, wanted(EVERY_SECOND)).await;
+    let ruined = create(&keeper, wanted(&hourly_away_from_now())).await;
+    let same = create(&keeper, wanted(&hourly_away_from_now())).await;
+    keeper.pause(&resumed).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ran = world.calls_of(SYNC).len();
+    tamper(&world, SCHEDULES, &resumed, |record| {
+        record["enabled"] = json!(true);
+        record["revision"] = json!(3);
+        record["armed_at"] = json!(now_ms());
+    });
+    tamper(&world, SCHEDULES, &ruined, |record| {
+        record["expression"] = json!("every now and then");
+    });
+    let told = world.events_of(ON_SCHEDULE_CHANGED_FN).len();
+    keeper.lost.notify_one();
+    until("it runs again", || world.calls_of(SYNC).len() > ran).await;
+    assert_eq!(keeper.get(&resumed).unwrap().definition.revision, 3);
+    let broken: Vec<_> = keeper.broken().into_iter().map(|it| it.id).collect();
+    assert_eq!(broken, [ruined.as_str()]);
+    assert_eq!(code(keeper.get(&ruined)), codes::BROKEN_SCHEDULE);
+    let events = world.events_of(ON_SCHEDULE_CHANGED_FN);
+    let of = |id: &str| events[told..].iter().filter(|it| it["id"] == id).count();
+    assert_eq!((of(&resumed), of(&ruined), of(&same)), (1, 1, 0));
+    keeper.shutdown();
+}
