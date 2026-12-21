@@ -495,13 +495,8 @@ impl Definition {
                     );
                 }
             }
+            // An agent's schedule starts an agent too ("liberar tudo", L20).
             Work::Agent { agent } => {
-                if self.authority.is_some() {
-                    return refuse(
-                        codes::INVALID_TARGET,
-                        "only a person's schedule starts an agent: an agent's calls a function",
-                    );
-                }
                 if agent.prompt.trim().is_empty() {
                     return refuse(
                         codes::INVALID_TARGET,
@@ -711,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_persons_schedule_starts_an_agent() {
+    fn a_persons_schedule_and_an_agents_both_start_an_agent() {
         let by = |authority: Option<Authority>| {
             made(Wanted {
                 target: Some(Work::Agent {
@@ -731,7 +726,7 @@ mod tests {
             grant: "g".to_string(),
             session_id: None,
         };
-        assert_eq!(code(by(Some(grant))), "INVALID_TARGET");
+        assert_eq!(by(Some(grant)).unwrap().timeout_ms, 3_600_000);
     }
 
     #[test]

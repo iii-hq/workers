@@ -297,6 +297,9 @@
 
 ### Changed
 
+- A binding of `harness::observe` may call `harness::send`, so a schedule an agent wires on
+  `cron::on-tick` starts or messages an agent ("liberar tudo", L19 of the local control
+  plane's limits). The harness's other functions are still not binding targets.
 - A turn's step reads the chat from its latest `compaction` record (or from the kept tail it
   names, when that starts before it) with `session::messages { start_at }`, instead of every
   page of the active path: on a 2,000-entry compacted chat, 33 entries instead of 2,022. The

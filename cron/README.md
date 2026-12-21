@@ -301,8 +301,9 @@ change to anything else keeps it, whoever makes the change; another target
 brings its own, or none; `authority: null` drops it. `run` takes one for that
 run alone, and `pause`, `resume`, `skip` and `delete` ignore one. A grant is released
 when no schedule carries it. Answers say `{ via }` and never the grant, and the
-`owner` is `{ kind: 'agent', session_id }`, the chat the call was made for. Only
-a schedule without an authority can start an agent.
+`owner` is `{ kind: 'agent', session_id }`, the chat the call was made for. A
+schedule with an authority starts an agent as one without does: the run sends
+the prompt to its chat.
 
 The harness marks the calls it makes for an agent with `__harness_session` in
 their metadata, and the ones it checked with `__harness_schedule_checked: true`
@@ -468,6 +469,21 @@ registers `cron::activities::snapshot` and the private event function
   call each fire makes carries `iii.started_from = cron`, with the schedule's
   activity id as `iii.started_from.ref` when one schedule holds the expression
   (observers of one expression share one call, so with several there is no ref).
+
+Every saved schedule (`cron::schedules::*`) is a scheduled task too, of the
+same kind:
+
+- `external_id` is the schedule's id and `name` the name it was given; the
+  attribute `target` is the function it calls, `harness::send` for one that
+  starts an agent.
+- `waiting` while it has a fire to come, with that fire as `next_run_at` (none
+  for one that fires more often than every 30 s); `paused` (`reason: "paused"`)
+  while paused; `completed` (`reason: "ended"`) once no fire is to come;
+  `failed` (`reason: "cannot_run"`) when this worker cannot run it any more;
+  `stopped` (`reason: "deleted"`) once deleted.
+- Each of its runs carries `iii.started_from = cron` and the schedule's
+  activity id as `iii.started_from.ref`, so what a run starts, an agent's
+  chat included, says it came from that schedule.
 
 ## Configuration
 

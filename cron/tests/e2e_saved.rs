@@ -1252,3 +1252,96 @@ async fn a_stored_record_that_fails_the_checks_never_runs() {
         .expect("list");
     assert_eq!(listed["schedules"], json!([]));
 }
+
+/// The record of the saved schedule `id` in cron's activity snapshot, the
+/// ones that ended too.
+async fn activity(iii: &IIIClient, id: &str) -> Option<Value> {
+    let page = call(iii, "cron::activities::snapshot", json!({ "since_ms": 0 }))
+        .await
+        .ok()?;
+    page["activities"]
+        .as_array()?
+        .iter()
+        .find(|record| record["external_id"] == id)
+        .cloned()
+}
+
+/// A saved schedule is a scheduled task of the local control plane, with its
+/// next run, and what a run calls says it came from it (ARCHITECTURE-empresa
+/// A19).
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_saved_schedule_is_a_scheduled_task_and_its_runs_say_so() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-activities").await;
+    let origins = Arc::new(Mutex::new(Vec::<iii_activity::ExecutionContext>::new()));
+    {
+        let origins = origins.clone();
+        acme.register_function(
+            SYNC,
+            RegisterFunction::new_async(move |_: Value| {
+                let context = iii_activity::ExecutionContext::current();
+                origins.lock().unwrap().push(context);
+                async move { Ok::<_, Error>(json!({ "synced": 1 })) }
+            }),
+        );
+    }
+    ready(&live, &acme).await;
+    let id = create(&acme, schedule("0 0 9 * * Mon-Fri")).await;
+    let state_of = |record: &Value| {
+        record["observed_state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    live.until("the schedule is a scheduled task", || async {
+        activity(&acme, &id)
+            .await
+            .is_some_and(|r| state_of(&r) == "waiting")
+    })
+    .await;
+    let record = activity(&acme, &id).await.unwrap();
+    assert_eq!(record["kind"], "schedule");
+    assert_eq!(record["name"], "Sync the orders");
+    assert_eq!(record["attributes"]["target"], SYNC);
+    let next = record["attributes"]["next_run_at"]
+        .as_i64()
+        .expect("its next run");
+    assert!(next > Utc::now().timestamp_millis(), "{record}");
+
+    call(&acme, "cron::schedules::pause", json!({ "id": id }))
+        .await
+        .expect("pause");
+    live.until("it is paused", || async {
+        activity(&acme, &id)
+            .await
+            .is_some_and(|r| state_of(&r) == "paused")
+    })
+    .await;
+
+    // A run, paused or not: the target hears where it came from.
+    call(&acme, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    live.until("it ran", || async { !origins.lock().unwrap().is_empty() })
+        .await;
+    let origin = origins.lock().unwrap()[0].clone();
+    assert_eq!(origin.started_from.as_deref(), Some("cron"));
+    assert_eq!(
+        origin.started_from_ref.as_deref(),
+        record["id"].as_str(),
+        "the schedule's own activity"
+    );
+
+    call(&acme, "cron::schedules::delete", json!({ "id": id }))
+        .await
+        .expect("delete");
+    live.until("it is gone", || async {
+        activity(&acme, &id)
+            .await
+            .is_some_and(|r| state_of(&r) == "stopped" && r["reason"] == "deleted")
+    })
+    .await;
+}
