@@ -277,3 +277,8 @@ off and chooses the kinds it receives; `channels::test` sends a test notice.
 request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind that can start here,
 the chat from iii cloud, and every project. Each one is switched off in Sharing. A browser's chat key is valid
 as soon as iii cloud hands it over; the machine raises an item to review or block it.
+
+**What the chat did.** Each action a conversation of the person takes through the control plane
+(`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words
+with where it shows: an activity, or the machine. The chat from iii cloud reads it with the transcript, as the
+`results` of the agent's message that called it, sealed like the rest. A read keeps nothing.

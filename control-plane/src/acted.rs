@@ -1,0 +1,437 @@
+//! What the person's conversations did (company view §3.3, `results`): one row for each
+//! action a conversation took through the control plane, said in words and with where it
+//! shows. The sealed chat adds the rows to the agent's message that made the calls
+//! ([`for_messages`]). A read is no action and has no row.
+
+use iii_activity::{Authority, Origin, now_ms};
+use iii_sdk::Error;
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+
+use crate::ctx::Ctx;
+use crate::store::Store;
+
+/// The conversation `by` acts for: an agent session that counts as the person
+/// ([`crate::authority::current_in`]). The person in the Console has none.
+fn conversation(by: &Authority) -> Option<&str> {
+    if by.origin != Origin::Local || by.actor.session_id.is_none() {
+        return None;
+    }
+    by.actor.activity_id.as_deref()
+}
+
+fn record(ctx: &Ctx, by: &Authority, function: &str, ok: bool, text: String, target: Value) {
+    let Some(conversation) = conversation(by) else {
+        return;
+    };
+    let target = (!target.is_null()).then(|| target.to_string());
+    let _ = ctx.store.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO chat_results (conversation, at, function_id, ok, text, target) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![conversation, now_ms(), format!("control-plane::{function}"), ok, text, target],
+        )
+    });
+}
+
+/// What an error says to the person.
+fn said(error: &Error) -> String {
+    match error {
+        Error::Remote { message, .. } if !message.is_empty() => message.clone(),
+        _ => "It did not answer.".into(),
+    }
+}
+
+/// An activity's name and project, as the result names it and links to it.
+fn activity(store: &Store, id: &str) -> (String, Value) {
+    let found = store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(NULLIF(name, ''), label), project_id FROM activities WHERE id = ?1",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    match found {
+        Some((name, project)) => (
+            name,
+            json!({ "type": "activity", "id": id, "project": project }),
+        ),
+        None => (
+            "an activity".into(),
+            json!({ "type": "activity", "id": id }),
+        ),
+    }
+}
+
+/// `commands::execute`: stop, pause, resume, restart, close, start, message, delegate.
+pub fn executed(ctx: &Ctx, by: &Authority, out: &Result<Value, Error>) {
+    let command = match out {
+        Ok(command) => command,
+        Err(error) => {
+            return record(
+                ctx,
+                by,
+                "commands::execute",
+                false,
+                said(error),
+                Value::Null,
+            );
+        }
+    };
+    let verb = match command["action"].as_str().unwrap_or_default() {
+        "stop" => "Stopped",
+        "pause" => "Paused",
+        "resume" => "Resumed",
+        "restart" => "Restarted",
+        "close" => "Closed",
+        "start" => "Started",
+        "message" => "Sent the message to",
+        "delegate" => "Delegated",
+        _ => "Did it to",
+    };
+    let results = command["results"].as_array().cloned().unwrap_or_default();
+    let done: Vec<&Value> = results
+        .iter()
+        .filter(|r| r["status"] == "completed")
+        .collect();
+    let first = done
+        .first()
+        .copied()
+        .or(results.first())
+        .and_then(|r| r["activity_id"].as_str());
+    let (name, target) = match first {
+        Some(id) => activity(&ctx.store, id),
+        None => ("it".into(), Value::Null),
+    };
+    let (ok, text) = match command["status"].as_str().unwrap_or_default() {
+        "awaiting_approval" => (
+            false,
+            "A policy asks for approval first; it waits in Attention.".to_owned(),
+        ),
+        // Taken on to run (a start or a delegation through its provider).
+        "accepted" if done.is_empty() => (true, format!("{verb} the work.")),
+        _ if done.is_empty() => {
+            let why = results
+                .iter()
+                .find_map(|r| r["message"].as_str().or(r["reason"].as_str()))
+                .or(command["reason"].as_str())
+                .unwrap_or("Nothing changed.");
+            (false, why.to_owned())
+        }
+        _ if done.len() > 1 => (true, format!("{verb} {} activities.", done.len())),
+        _ => (true, format!("{verb} {name}.")),
+    };
+    let left = results
+        .iter()
+        .filter(|r| !matches!(r["status"].as_str(), Some("completed" | "accepted")))
+        .count();
+    let text = if ok && left > 0 {
+        format!("{text} {left} could not be changed.")
+    } else {
+        text
+    };
+    record(ctx, by, "commands::execute", ok, text, target);
+}
+
+/// `attention::respond`.
+pub fn responded(
+    ctx: &Ctx,
+    by: &Authority,
+    item_id: &str,
+    action_id: &str,
+    out: &Result<Value, Error>,
+) {
+    let activity_id = ctx
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT activity_id FROM attention WHERE id = ?1",
+                [item_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .flatten();
+    let (name, target) = match activity_id.as_deref() {
+        Some(id) => activity(&ctx.store, id),
+        None => ("an activity".into(), json!({ "type": "machine" })),
+    };
+    let (ok, text) = match out {
+        Ok(answer) if answer["status"] == "completed" => {
+            let verb = match action_id {
+                "approve" => "Approved",
+                "deny" => "Denied",
+                "dismiss" => "Dismissed",
+                _ => "Answered",
+            };
+            (true, format!("{verb} what {name} asked."))
+        }
+        Ok(answer) => (
+            false,
+            answer["message"]
+                .as_str()
+                .or(answer["reason"].as_str())
+                .unwrap_or("Nothing changed.")
+                .to_owned(),
+        ),
+        Err(error) => (false, said(error)),
+    };
+    record(ctx, by, "attention::respond", ok, text, target);
+}
+
+/// `work::start`: the activity it started, or the ticket's delegation.
+pub fn started(ctx: &Ctx, by: &Authority, activity_id: Option<&str>, out: Result<(), &Error>) {
+    match (out, activity_id) {
+        (Ok(()), Some(id)) => {
+            let (name, target) = activity(&ctx.store, id);
+            let name = if name == "an activity" {
+                "the work".to_owned()
+            } else {
+                name
+            };
+            record(
+                ctx,
+                by,
+                "work::start",
+                true,
+                format!("Started {name}."),
+                target,
+            );
+        }
+        (Ok(()), None) => record(
+            ctx,
+            by,
+            "work::start",
+            true,
+            "Started the work.".into(),
+            json!({ "type": "machine" }),
+        ),
+        (Err(error), _) => record(ctx, by, "work::start", false, said(error), Value::Null),
+    }
+}
+
+/// `federation::set`.
+pub fn shared(ctx: &Ctx, by: &Authority, out: Result<(), &Error>) {
+    let (ok, text) = match out {
+        Ok(()) => (
+            true,
+            "Changed what this machine shares with iii cloud.".to_owned(),
+        ),
+        Err(error) => (false, said(error)),
+    };
+    record(
+        ctx,
+        by,
+        "federation::set",
+        ok,
+        text,
+        json!({ "type": "machine" }),
+    );
+}
+
+/// `channels::set`.
+pub fn channel_set(
+    ctx: &Ctx,
+    by: &Authority,
+    channel: &str,
+    enabled: Option<bool>,
+    out: Result<(), &Error>,
+) {
+    let name = match channel {
+        "slack" => "Slack",
+        "telegram" => "Telegram",
+        "whatsapp" => "WhatsApp",
+        "email" => "E-mail",
+        other => other,
+    };
+    let (ok, text) = match (out, enabled) {
+        (Ok(()), Some(true)) => (true, format!("Turned {name} on.")),
+        (Ok(()), Some(false)) => (true, format!("Turned {name} off.")),
+        (Ok(()), None) => (true, format!("Changed what {name} receives.")),
+        (Err(error), _) => (false, said(error)),
+    };
+    record(
+        ctx,
+        by,
+        "channels::set",
+        ok,
+        text,
+        json!({ "type": "machine" }),
+    );
+}
+
+/// Adds `results` to the agent's messages of a conversation's transcript: an action belongs
+/// to the message that called it, the last one at or before the action and before the next
+/// message.
+pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
+    let ends: Vec<i64> = messages
+        .iter()
+        .skip(1)
+        .map(|m| m["at"].as_i64().unwrap_or(i64::MAX))
+        .chain([i64::MAX])
+        .collect();
+    for (message, end) in messages.iter_mut().zip(ends) {
+        let calls: Vec<String> = message["calls"]
+            .as_array()
+            .map(|c| {
+                c.iter()
+                    .filter_map(|c| c.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if message["role"] != "agent" || calls.is_empty() {
+            continue;
+        }
+        let start = message["at"].as_i64().unwrap_or(0);
+        let rows = store
+            .with_conn(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT function_id, ok, text, target FROM chat_results
+                     WHERE conversation = ?1 AND at >= ?2 AND at < ?3 ORDER BY at, rowid",
+                )?;
+                let rows = statement
+                    .query_map(params![conversation, start, end], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, bool>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap_or_default();
+        let results: Vec<Value> = rows
+            .into_iter()
+            .filter(|(function_id, ..)| calls.contains(function_id))
+            .map(|(function_id, ok, text, target)| {
+                let target = target
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .unwrap_or(Value::Null);
+                json!({ "function_id": function_id, "ok": ok, "text": text, "target": target })
+            })
+            .collect();
+        if !results.is_empty() {
+            message["results"] = Value::Array(results);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn keys(value: &Value) -> BTreeSet<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    /// The shape iii cloud's chat reads (`ChatResult`), as the shared fixture has it.
+    #[test]
+    fn a_result_has_the_keys_of_the_shared_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/chat-v1.json")).unwrap();
+        let frame: Value =
+            serde_json::from_str(fixture["frame"]["plaintext"].as_str().unwrap()).unwrap();
+        let theirs = frame["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|m| m["results"].as_array().and_then(|r| r.first()).cloned())
+            .expect("the fixture carries a result");
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO chat_results (conversation, at, function_id, ok, text, target) VALUES ('c', 10, 'control-plane::commands::execute', 1, 'Stopped it.', ?1)",
+                    [json!({ "type": "activity", "id": "a1", "project": "p1" }).to_string()],
+                )
+            })
+            .unwrap();
+        let mut messages = vec![json!({
+            "id": "m1", "role": "agent", "text": "Stopped it.", "at": 5,
+            "calls": ["control-plane::commands::execute"],
+        })];
+        for_messages(&store, "c", &mut messages);
+        let ours = &messages[0]["results"][0];
+        assert_eq!(keys(ours), keys(&theirs));
+        assert_eq!(keys(&ours["target"]), keys(&theirs["target"]));
+        assert_eq!(ours["target"]["type"], theirs["target"]["type"]);
+    }
+
+    #[test]
+    fn an_action_goes_to_the_message_that_called_it_and_never_to_another() {
+        let store = Store::open_in_memory().unwrap();
+        let add = |at: i64, function: &str, text: &str| {
+            store
+                .with_conn(|conn| {
+                    conn.execute(
+                        "INSERT INTO chat_results (conversation, at, function_id, ok, text) VALUES ('c', ?1, ?2, 1, ?3)",
+                        params![at, function, text],
+                    )
+                })
+                .unwrap();
+        };
+        add(12, "control-plane::commands::execute", "Stopped A.");
+        add(
+            13,
+            "control-plane::attention::respond",
+            "Approved what B asked.",
+        );
+        add(25, "control-plane::commands::execute", "Paused C.");
+        // Another conversation's action never shows here.
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO chat_results (conversation, at, function_id, ok, text) VALUES ('other', 12, 'control-plane::commands::execute', 1, 'Elsewhere.')",
+                    [],
+                )
+            })
+            .unwrap();
+        let mut messages = vec![
+            json!({ "id": "m1", "role": "agent", "text": "", "at": 10, "calls": ["control-plane::commands::execute"] }),
+            json!({ "id": "m2", "role": "person", "text": "and pause C", "at": 20 }),
+            json!({ "id": "m3", "role": "agent", "text": "", "at": 22, "calls": ["control-plane::commands::execute", "control-plane::attention::respond"] }),
+            json!({ "id": "m4", "role": "agent", "text": "Only read.", "at": 30, "calls": ["control-plane::activities::list"] }),
+        ];
+        for_messages(&store, "c", &mut messages);
+        let texts = |m: &Value| -> Vec<String> {
+            m["results"]
+                .as_array()
+                .map(|r| {
+                    r.iter()
+                        .map(|r| r["text"].as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        // m1 called only execute: the answer at 13 is not its.
+        assert_eq!(texts(&messages[0]), ["Stopped A."]);
+        assert!(messages[1].get("results").is_none());
+        assert_eq!(texts(&messages[2]), ["Paused C."]);
+        assert!(messages[3].get("results").is_none(), "a read has no result");
+    }
+
+    #[test]
+    fn only_a_conversation_of_the_person_records() {
+        let person = Authority {
+            origin: Origin::Local,
+            actor: iii_activity::Actor::user(),
+            via: None,
+        };
+        assert_eq!(conversation(&person), None);
+        let mut chat = person.clone();
+        chat.actor.session_id = Some("s1".into());
+        chat.actor.activity_id = Some("a1".into());
+        assert_eq!(conversation(&chat), Some("a1"));
+        let mut agent = chat.clone();
+        agent.origin = Origin::Agent;
+        assert_eq!(conversation(&agent), None);
+    }
+}

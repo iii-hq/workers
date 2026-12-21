@@ -1,5 +1,6 @@
 //! The local control plane worker (see README.md).
 
+pub mod acted;
 pub mod admission;
 pub mod attention;
 pub mod authority;
