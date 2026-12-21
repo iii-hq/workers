@@ -46,6 +46,7 @@ use crate::config::{
 use crate::credential_store::VaultCredentialStore;
 use crate::functions::SecretChange;
 use crate::host::{EventKind, Handler, Host, ServerEvent};
+use crate::managed::scopes::Ceiling;
 use crate::prompts::{self, PromptInfo, prompt_wanted};
 use crate::reconcile::{
     Registry, Skipped, Target, ToolInfo, Wanted, WantedSet, function_id, tool_wanted,
@@ -351,8 +352,13 @@ async fn oauth_manager(
 async fn discover(
     manager: &mut AuthorizationManager,
     challenge: Option<&str>,
+    ceiling: Option<&Ceiling>,
 ) -> Result<auth::IssuerRule, AuthError> {
-    let resolution = manager.resolve_metadata_from_challenge(challenge).await?;
+    let mut resolution = manager.resolve_metadata_from_challenge(challenge).await?;
+    if let Some(limit) = ceiling {
+        limit.constrain(&mut resolution.metadata)?;
+        manager.set_refresh_scopes(limit.scopes.clone());
+    }
     let rule = auth::IssuerRule::of(&resolution.metadata);
     manager.set_metadata(resolution.metadata);
     Ok(rule)
@@ -1840,9 +1846,17 @@ impl Server {
                 s.request_failed(CallFailure::LoginRequired);
             }
         });
-        let store =
+        let mut store =
             VaultCredentialStore::new(self.host.clone(), &self.storage_key, resource, rejected)
                 .with_secrets(self.secrets.clone());
+        if self.name != self.storage_key {
+            store.ceiling = self
+                .spec()
+                .checked
+                .entry
+                .as_ref()
+                .and_then(Ceiling::for_entry);
+        }
         *held = Some((resource.into(), store.clone()));
         store
     }
@@ -1877,7 +1891,7 @@ impl Server {
     ) -> Result<Option<AuthorizationManager>, ()> {
         let store = self.store(url);
         let restored: Result<_, AuthError> = async {
-            if challenge.is_some()
+            if (challenge.is_some() || store.ceiling.is_some())
                 && store
                     .load()
                     .await?
@@ -1885,9 +1899,10 @@ impl Server {
             {
                 return Ok(None);
             }
+            let limit = store.ceiling.clone();
             let mut manager = oauth_manager(url, store).await?;
-            if challenge.is_some() {
-                discover(&mut manager, challenge).await?;
+            if challenge.is_some() || limit.is_some() {
+                discover(&mut manager, challenge, limit.as_ref()).await?;
             }
             if !manager.initialize_from_store().await? {
                 return Ok(None);
@@ -2679,11 +2694,15 @@ impl Manager {
             .is_some_and(|s| s.storage_key != name && s.spec().checked.fingerprint == fp)
     }
 
-    pub(crate) async fn retire_managed(&self, name: &str) -> Result<(), String> {
-        if !self.has_managed(name).await {
-            return Err("missing managed entry".into());
+    pub(crate) async fn retire_managed(&self, name: &str, url: &str) -> Result<(), String> {
+        if self.has_managed(name).await {
+            self.sign_out(name).await?;
+        } else {
+            // Stale entries never start a transport. Clear only their private slot.
+            VaultCredentialStore::new(self.host.clone(), &format!("-{name}"), url, Arc::new(|| {}))
+                .sign_out()
+                .await?;
         }
-        self.sign_out(name).await?;
         self.approvals
             .forget(&*self.host, &format!("-{name}"))
             .await
@@ -2713,6 +2732,11 @@ impl Manager {
             s.stop().await;
             s.emit(EventKind::State);
             self.logins.cancel(name);
+            // A blocked managed entry is dormant. Only explicit replacement
+            // or removal retires its session and approval.
+            if s.storage_key != *name {
+                return;
+            }
             // After the stop: a refresh of the stopped task saved or went.
             if let Some(store) = s.session_store()
                 && let Err(e) = store.sign_out().await
@@ -2962,7 +2986,8 @@ impl Manager {
         let store = s.store(&url);
         let started: Result<_, AuthError> = async {
             let mut manager = oauth_manager(&url, store.clone()).await?;
-            let issuer = discover(&mut manager, challenge.as_deref()).await?;
+            let issuer =
+                discover(&mut manager, challenge.as_deref(), store.ceiling.as_ref()).await?;
             AuthorizationSession::new(manager, request)
                 .await
                 .map(|session| (session, issuer))
@@ -2971,6 +2996,19 @@ impl Manager {
         .await;
         let (session, issuer) = started.map_err(|e| auth::login_error_text(&e))?;
         let authorize_url = session.get_authorization_url().to_string();
+        let consent = url::Url::parse(&authorize_url).map_err(|_| "invalid authorization URL")?;
+        if !consent
+            .query_pairs()
+            .filter(|(k, _)| k == "redirect_uri")
+            .map(|(_, v)| v)
+            .eq([redirect_uri.as_str()])
+            || store
+                .ceiling
+                .as_ref()
+                .is_some_and(|limit| !limit.permits_link(&consent))
+        {
+            return Err("authorization URL differs from the sign-in request".into());
+        }
         let state = auth::state_of(&authorize_url).ok_or("sign-in failed")?;
         let now = std::time::Instant::now();
         let login = Login {

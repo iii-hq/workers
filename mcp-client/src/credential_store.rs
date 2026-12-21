@@ -10,6 +10,7 @@ use rmcp::transport::auth::{
 use serde_json::{Value, json};
 
 use crate::host::{Host, SecretError};
+use crate::managed::scopes::Ceiling;
 use crate::translate::ServerSecrets;
 
 /// `MCP_CLIENT_<SERVER>_OAUTH`, the server name upper-cased with `-` as `_`.
@@ -79,6 +80,7 @@ pub struct VaultCredentialStore {
     on_rejected: Arc<dyn Fn() + Send + Sync>,
     refresh: Arc<tokio::sync::Mutex<()>>,
     secrets: Option<Arc<ServerSecrets>>,
+    pub(crate) ceiling: Option<Ceiling>,
 }
 
 impl VaultCredentialStore {
@@ -97,6 +99,7 @@ impl VaultCredentialStore {
             on_rejected,
             refresh: Arc::default(),
             secrets: None,
+            ceiling: None,
         }
     }
 
@@ -129,6 +132,19 @@ impl VaultCredentialStore {
         let credentials = decode(text, &self.resource)?;
         self.remember(&credentials);
         Some(credentials)
+    }
+
+    fn check_scope(&self, credentials: &Value) -> Result<(), AuthError> {
+        if self
+            .ceiling
+            .as_ref()
+            .is_some_and(|c| !c.permits(credentials))
+        {
+            return Err(store_error(
+                "the session exceeds the configured OAuth scopes",
+            ));
+        }
+        Ok(())
     }
 
     fn remember(&self, credentials: &Value) {
@@ -169,15 +185,18 @@ impl CredentialStore for VaultCredentialStore {
             return Ok(None);
         };
         // A session this version cannot read is no session: sign in again.
-        Ok(self
-            .session(&text)
-            .and_then(|c| serde_json::from_value(c).ok()))
+        let Some(c) = self.session(&text) else {
+            return Ok(None);
+        };
+        self.check_scope(&c)?;
+        Ok(serde_json::from_value(c).ok())
     }
 
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
         let credentials = serde_json::to_value(&credentials)
             .map_err(|_| store_error("the session could not be encoded"))?;
         self.remember(&credentials);
+        self.check_scope(&credentials)?;
         let expected = self.read().await?;
         let text = encode(&self.resource, Some(&credentials));
         if !self.swap(expected.as_deref(), &text).await? {

@@ -2,9 +2,10 @@
 //! registry. The console's configuration is never written by a manager.
 mod api;
 mod policy;
+pub(crate) mod scopes;
 pub use api::*;
 pub use policy::Policy;
-use policy::{Record, entry};
+use policy::Record;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -115,17 +116,11 @@ impl Snapshot {
         for (name, record) in &self.registry.servers {
             // A collision disables the name until the operator resolves it.
             // Neither source may silently inherit the other's approval.
-            if !manager.control.policy.covers(name) || raw.0.remove(name).is_some() {
+            if raw.0.remove(name).is_some() {
                 continue;
             }
-            let value = entry(&record.url);
-            if manager
-                .control
-                .policy
-                .validate(&record.owner, name, &value, &record.fingerprint)
-                .is_ok()
-            {
-                raw.0.insert(name.clone(), value);
+            if let Ok(value) = manager.control.policy.current(name, record) {
+                raw.0.insert(name.clone(), value.clone());
                 managed.insert(name.clone());
             }
         }
@@ -217,16 +212,17 @@ impl Manager {
             if Some(r.owner.as_str()) != caller {
                 continue;
             }
-            self.control
-                .policy
-                .validate(&r.owner, name, &entry(&r.url), &r.fingerprint)?;
             servers.push(Row {
+                stale: self.control.policy.current(name, r).is_err(),
                 server: name.clone(),
                 fingerprint: r.fingerprint.clone(),
                 conflict: snap.manual.0.contains_key(name),
             });
         }
-        Ok(List { servers })
+        Ok(List {
+            servers,
+            templates: self.control.policy.templates(caller.ok_or(Code::NotOwner)?),
+        })
     }
 
     pub async fn managed_put(
@@ -241,8 +237,27 @@ impl Manager {
                 .policy
                 .validate(owner, &req.server, &req.entry, &req.fingerprint)?;
         let mut snap = self.snapshot(caller).await?;
-        let created = !snap.owned(owner, &req.server, &req.fingerprint)?;
-        if created {
+        let existing = snap.registry.servers.get(&req.server);
+        let created = existing.is_none();
+        snap.no_manual(&req.server)?;
+        if let Some(old) = existing {
+            if old.owner != owner {
+                return Err(Code::NotOwner);
+            }
+            if old.url != record.url {
+                return Err(Code::InvalidEntry);
+            }
+            if old.fingerprint != record.fingerprint {
+                // A downgrade to automatic scope selection requires removal.
+                if req.entry["auth"].get("scopes").is_none() {
+                    return Err(Code::FingerprintMismatch);
+                }
+                self.retire_managed(&req.server, &old.url)
+                    .await
+                    .map_err(|_| Code::Unavailable)?;
+            }
+        }
+        if existing.is_none_or(|old| old.fingerprint != record.fingerprint) {
             snap.registry.servers.insert(req.server.clone(), record);
             snap.save(&*self.host()).await?;
             snap = self.snapshot(caller).await?;
@@ -267,12 +282,14 @@ impl Manager {
     ) -> Result<Removed, Code> {
         let _lock = self.control.lock().await;
         let owner = caller.ok_or(Code::NotOwner)?;
-        self.control.policy.target(owner, &req.server)?;
         let mut snap = self.snapshot(caller).await?;
         let removed = snap.owned(owner, &req.server, &req.fingerprint)?;
+        if !removed {
+            self.control.policy.target(owner, &req.server)?;
+        }
         if removed {
             snap.reconcile(self).await;
-            self.retire_managed(&req.server)
+            self.retire_managed(&req.server, &snap.registry.servers[&req.server].url)
                 .await
                 .map_err(|_| Code::Unavailable)?;
             snap.registry.servers.remove(&req.server);
@@ -306,11 +323,7 @@ impl Manager {
             if Some(&r.owner) != actor.as_ref()
                 || snap.manual.0.contains_key(name)
                 || matches!(action,Action::Approve(fp) if fp!=Some(r.fingerprint.as_str()))
-                || self
-                    .control
-                    .policy
-                    .validate(&r.owner, name, &entry(&r.url), &r.fingerprint)
-                    .is_err()
+                || self.control.policy.current(name, r).is_err()
                 || !self.loaded_managed(name, &r.fingerprint).await
             {
                 return Err(refused());

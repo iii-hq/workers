@@ -44,10 +44,18 @@ pub struct Row {
     pub server: String,
     pub fingerprint: String,
     pub conflict: bool,
+    pub stale: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Template {
+    pub prefix: String,
+    pub entry: Value,
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct List {
+    pub templates: Vec<Template>,
     pub servers: Vec<Row>,
 }
 

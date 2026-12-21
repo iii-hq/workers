@@ -118,9 +118,25 @@ permits no managers. Enable this only on an engine where registered worker
 names are trusted. The engine must identify the direct calling worker.
 Observer activations cannot manage accounts.
 
-1. Validate the entry with `mcp-client::config::validate`. The only accepted
+The URL form uses discovery for scope selection. To limit a service to
+specific scopes, use a template in place of the URL.
+
+```json
+{"accounts":{"books-":{"url":"https://books.example.com/mcp","auth":{"scopes":["books:read"]}}}}
+```
+
+Use a nonempty list of distinct OAuth scope tokens. Include `offline_access`
+only when intended. To require a client metadata document, also set
+`auth.client_metadata_url` to its HTTPS URL. An issuer without document
+support cannot use this template. Registration and sign-in use the named
+scopes in order. A token that reports additional scopes is refused, including
+on refresh. An omitted scope follows the OAuth rule that the requested
+scopes were granted.
+
+1. Validate the entry with `mcp-client::config::validate`. For a URL the
    entry is `{"type":"http","url":"https://books.example.com/mcp","auth":{"type":"oauth"}}`
-   with the configured URL. Keep the fingerprint for this name.
+   with the configured URL. For a template, include its exact options in
+   `auth`. Keep the fingerprint for this name.
 2. Call `mcp-client::managed::put` with `{server, entry, fingerprint}`. It
    returns `{server, fingerprint, created}`. Repeating the same request
    returns `created: false`. It never approves a new account. Check that the
@@ -131,7 +147,8 @@ Observer activations cannot manage accounts.
    is supported only for manual accounts.
 4. Join `mcp-client::managed::list` (`{}`) to `mcp-client::servers::list` by
    name. The first returns only the calling worker's entries as
-   `{servers: [{server, fingerprint, conflict}]}`. A console entry of the
+   `{servers: [{server, fingerprint, conflict, stale}], templates: [{prefix, entry}]}`.
+   Each template contains the complete entry to validate. A console entry of the
    same name blocks both entries. Resolve the collision in the console
    before continuing. Manual settings are never adopted or edited.
 5. Call `mcp-client::managed::remove` with `{server, fingerprint}`. It
@@ -139,6 +156,12 @@ Observer activations cannot manage accounts.
    write can leave the account signed out. Retry with the same fingerprint.
    An unused name returns `{removed: false}`. A name
    occupied by a manual account always returns `MANUAL_CONFLICT`.
+
+Changing a template suspends affected accounts. They remain listed as
+`stale`. To reconnect at the same URL with explicit scopes, repeat the
+steps above. Replacing the entry clears its old sign-in and approval.
+To change the URL or return to discovery, remove the old entry by its
+saved fingerprint first. A failed replacement may require a new sign-in.
 
 The three managed operations return `{error: {code}}` on refusal.
 `MANUAL_CONFLICT` indicates a console entry, `NOT_OWNER` a missing grant,
