@@ -1,0 +1,69 @@
+{
+  "contract": 1,
+  "harnesses": [
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "owner": "provider-antigravity",
+      "state": "ready",
+      "runs": [
+        "antigravity"
+      ],
+      "multi": false,
+      "sign_in": [
+        "paste_code"
+      ],
+      "can": {
+        "add": false,
+        "set_default": false,
+        "update": false,
+        "remove": false,
+        "sign_out": true,
+        "rules": false,
+        "usage": true,
+        "pin": []
+      },
+      "default": "default",
+      "revision": 3,
+      "accounts": [
+        {
+          "id": "default",
+          "name": "Antigravity",
+          "color": "blue",
+          "builtin": true,
+          "email": "ana@studio.example",
+          "tier": "Pro",
+          "state": "ok",
+          "usage": {
+            "as_of_ms": 1790000000000,
+            "windows": [
+              {
+                "kind": "five_hour",
+                "group": {
+                  "id": "gemini",
+                  "name": "Gemini"
+                },
+                "used_percent": 12.5,
+                "resets_at_ms": 1790007200000
+              },
+              {
+                "kind": "week",
+                "group": {
+                  "id": "other",
+                  "name": "Claude and GPT"
+                },
+                "used_percent": 100.0,
+                "resets_at_ms": 1790086400000
+              }
+            ]
+          },
+          "used_by": {
+            "conversations": 0,
+            "windows": 0
+          }
+        }
+      ],
+      "sign_ins": []
+    }
+  ]
+}

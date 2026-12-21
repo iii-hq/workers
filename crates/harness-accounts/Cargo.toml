@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "iii-harness-accounts"
+version = "0.1.0"
+edition = "2024"
+description = "The wire types of harness::accounts::*, for the harness worker and the workers that hold accounts"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished: workers in this repo link it by path
+# (iii-harness-accounts = { path = "../crates/harness-accounts" }), the same
+# way they link crates/config-client.
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Must stay on the same schemars major as iii-sdk so the derived schemas line up.
+schemars = "0.8"
