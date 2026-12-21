@@ -34,6 +34,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
+use iii_sdk::fx::{Connect, Fx};
 use redis::{AsyncCommands, Client, aio::ConnectionManager};
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock, mpsc};
@@ -41,6 +42,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::adapter::{QueueAdapter, QueueMessage, TopicInfo};
+use crate::fx::Redis;
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 
@@ -72,7 +74,7 @@ impl RedisAdapter {
 
         let manager = timeout(
             DEFAULT_REDIS_CONNECTION_TIMEOUT,
-            client.get_connection_manager(),
+            client.get_connection_manager().fx::<Connect<Redis>>(),
         )
         .await
         .map_err(|_| {
@@ -192,7 +194,7 @@ impl QueueAdapter for RedisAdapter {
         tracing::debug!(topic = %topic_for_task, id = %id_for_task, subscriber = %subscriber_id_for_task, "Subscribing to Redis channel");
 
         let task_handle = tokio::spawn(async move {
-            let mut pubsub = match connection.get_async_pubsub().await {
+            let mut pubsub = match connection.get_async_pubsub().await.fx::<Connect<Redis>>() {
                 Ok(pubsub) => pubsub,
                 Err(e) => {
                     tracing::error!(error = %e, topic = %topic_for_task, "Failed to get async pubsub connection");
