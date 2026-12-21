@@ -12,7 +12,7 @@
     "../crates/mention-contract/src/provider.rs": "sha256:28f8e79908f2413b2554a00f7d9432e4850e2fac13df348f9904eca2118ead14",
     "../crates/mention-contract/src/token.rs": "sha256:6789e9776791482b030e6927e884b55b13aa60e8724b460d12af1372804ddea0",
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
-    "../crates/native-ui/Cargo.toml": "sha256:f8e3d0e1abf4a312b5478d2d9faad76c28d6e8602bac23b43e2528841d7ef7bc",
+    "../crates/native-ui/Cargo.toml": "sha256:d1d8dbbe1412762c1004d2cd477e8a1069494b2ba8c78119d5769ffc8f53af00",
     "../crates/native-ui/src/lib.rs": "sha256:cca88250fba904133ea6e2363a59fe5f950d737595b14f6aad19bb2a70ab5748",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
