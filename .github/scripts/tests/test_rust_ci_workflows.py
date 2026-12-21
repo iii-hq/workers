@@ -79,7 +79,6 @@ def test_prs_restore_rust_caches_and_main_pushes_publish_them() -> None:
     expected = "${{ github.event_name == 'push' }}"
     assert rust_cache["with"]["save-if"] == expected
     assert crate_cache["with"]["save-if"] == expected
-    assert "github.event_name == 'pull_request'" in ci["jobs"]["interface-smoke"]["if"]
 
 
 def test_every_push_to_main_runs_to_the_end_and_a_pull_request_only_its_last() -> None:
@@ -140,11 +139,11 @@ def test_rust_jobs_share_the_compile_cache() -> None:
     jobs = workflow("ci.yml")["jobs"]
     for job_name in ("rust", "interface-smoke"):
         steps = jobs[job_name]["steps"]
-        uses = [step.get("uses") for step in steps]
-        cache = steps[uses.index("./.github/actions/sccache")]
+        cache = next(step for step in steps if step.get("uses") == "./.github/actions/sccache")
         assert cache["with"]["endpoint"] == "${{ secrets.CI_CACHE_ENDPOINT }}"
-        # rust-cache hashes CARGO_* variables into its key: enable sccache after it.
-        assert uses.index(RUST_CACHE_ACTION) < uses.index("./.github/actions/sccache")
+    # rust-cache hashes CARGO_* variables into its key: enable sccache after it.
+    uses = [step.get("uses") for step in jobs["rust"]["steps"]]
+    assert uses.index(RUST_CACHE_ACTION) < uses.index("./.github/actions/sccache")
     last = jobs["rust"]["steps"][-1]
     assert last["name"] == "sccache stats"
     assert "sccache --show-stats" in last["run"]
@@ -283,14 +282,50 @@ def test_interface_smoke_builds_voice_in_the_release_glibc_image() -> None:
     setup_python = next(step for step in steps if step.get("uses", "").startswith("actions/setup-python@"))
     assert setup_python["if"] == "matrix.worker != 'voice'"
     # The rust job's cache holds build scripts linked against the runner's glibc.
-    cache = next(step for step in steps if step.get("uses") == RUST_CACHE_ACTION)
-    assert "matrix.worker != 'voice'" in cache["if"]
+    assert all(step.get("uses") != RUST_CACHE_ACTION for step in steps)
     build = named_step(steps, "Build Voice release archive")["run"]
     assert "sh voice/scripts/verify-linux-build.sh" in build
+    # What it boots is that archive's binary.
+    smoke = named_step(steps, "Interface boot smoke")["with"]["executable"]
+    assert "voice/target/x86_64-unknown-linux-gnu/release/voice" in smoke
+
+
+def test_every_changed_binary_worker_is_booted_once() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    boot = named_step(jobs["rust"]["steps"], "Interface boot smoke")
+    assert boot["uses"] == "./.github/actions/interface-smoke"
+    assert boot["if"] == "github.event_name == 'pull_request' && matrix.worker != 'voice'"
+    names = [step.get("name") for step in jobs["rust"]["steps"]]
+    # Only a worker that also booted counts as passed.
+    assert names.index("Run tests") < names.index("Interface boot smoke") < names.index("Record that this content passed")
+    # Go workers and Voice: discover's `smoke`.
+    other = jobs["interface-smoke"]
+    assert other["strategy"]["matrix"]["worker"] == "${{ fromJSON(needs.discover.outputs.smoke) }}"
+    assert "github.event_name == 'pull_request'" in other["if"]
+    assert named_step(other["steps"], "Interface boot smoke")["uses"] == "./.github/actions/interface-smoke"
+
+
+def test_the_smoke_boots_in_a_clean_copy_of_the_worker() -> None:
+    # What the tests left in the checkout (a data/ dir) would hide the crash
+    # this smoke exists for.
+    start = named_step(composite_action("interface-smoke")["runs"]["steps"], "Start worker from source")["run"]
+    assert 'git archive HEAD "$WORKER" | tar -x -C "$checkout"' in start
+    assert 'cd "$checkout/$WORKER"' in start
+
+
+def test_only_pull_requests_skip_what_already_passed() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    skip = named_step(jobs["discover"]["steps"], "Leave out the workers whose content already passed")
+    assert skip["if"].startswith("github.event_name == 'pull_request' && ")
+    assert jobs["discover"]["outputs"]["rust"] == (
+        "${{ steps.remaining.outputs.rust || steps.bucket.outputs.rust }}"
+    )
+    record = named_step(jobs["rust"]["steps"], "Record that this content passed")
+    assert record["if"] == "github.event_name == 'pull_request'"
 
 
 def test_interface_smoke_bounds_each_engine_readiness_probe() -> None:
-    steps = workflow("ci.yml")["jobs"]["interface-smoke"]["steps"]
+    steps = composite_action("interface-smoke")["runs"]["steps"]
     run = named_step(steps, "Start III engine")["run"]
 
     assert "deadline=$((SECONDS + 60))" in run
@@ -302,7 +337,7 @@ def test_interface_smoke_bounds_each_engine_readiness_probe() -> None:
 
 
 def test_interface_smoke_reads_and_asserts_the_workers_observers() -> None:
-    steps = workflow("ci.yml")["jobs"]["interface-smoke"]["steps"]
+    steps = composite_action("interface-smoke")["runs"]["steps"]
     collect = named_step(steps, "Collect worker interface")["run"]
     assert_step = named_step(steps, "Assert worker interface and observers")["run"]
 

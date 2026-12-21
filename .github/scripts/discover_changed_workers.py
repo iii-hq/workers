@@ -582,7 +582,9 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"source_changed={json.dumps(source_changed)}\n")
             for lang in ("rust", "go", "node", "python"):
                 f.write(f"{lang}={json.dumps(by_language[lang])}\n")
-            f.write(f"binary={json.dumps(sorted(by_language['rust'] + by_language['go']))}\n")
+            # The rust job boots its own workers, but for Voice.
+            smoke = sorted(by_language["go"] + [w for w in by_language["rust"] if w == "voice"])
+            f.write(f"smoke={json.dumps(smoke)}\n")
             f.write(
                 f"integration_changed={'true' if integration_changed else 'false'}\n"
             )

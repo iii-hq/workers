@@ -22,6 +22,15 @@ Outputs:
 | `source_changed` | Workers with non-metadata file changes |
 | `rust` / `node` / `python` | Language buckets from `.deploy/workers.yaml` artifact kinds |
 
+**What already passed is not repeated.** On a pull request, `discover` leaves
+out of `rust` every worker whose content passed its lint, tests and boot smoke
+on a pull request in the last seven days, and the run's summary links the run
+where each one passed. The content is everything those checks read: the worker
+with its tests, its path dependencies, the files they name elsewhere, and the
+CI itself (`ci.yml`, `.github/actions`, `.github/scripts`). The push to `main`
+runs every changed worker, whatever passed before. To repeat a worker anyway,
+rerun its job in the run the summary links: `discover` would skip it again.
+
 **Harness fan-out:** when `harness/` changes, in-repo deps listed in
 `harness/worker-compose.yaml` `dependencies` join the rust matrix (version-bump
 gates still apply only to workers the PR author edited).
@@ -30,7 +39,7 @@ gates still apply only to workers the PR author edited).
 `.deploy/workers.yaml`, `iii.worker.yaml`, `README.md`, `Cargo.toml`, `Cargo.lock`, `AGENTS*.md`,
 `screenshots/**`, version/tests/README gates downgrade to GitHub notices.
 
-## pr-checks (per changed worker)
+## pr-checks (one job for every changed worker)
 
 [`validate_worker.py`](../../.github/scripts/validate_worker.py):
 
@@ -54,8 +63,10 @@ Skill documentation is optional and is not part of this validation gate.
 | Node | `biome ci` | `npm test` (if `tests/` exists) |
 | Python | `ruff check`, `ruff format --check` | `pytest` (if `tests/` exists) |
 
-Workers with `web/package.json` (e.g. `ade`) pre-build the SPA before cargo
-in both `rust` and `interface-smoke` jobs.
+Workers with a frontend (`web/`, `ui/` or `native-ui/`) pre-build it before
+cargo. On a pull request the `rust` job ends with the interface boot smoke
+below, on the binary its tests already compiled; the `interface-smoke` job
+covers Go workers and Voice, which boots its release archive.
 
 ### Rust reproducibility and caches
 
@@ -112,18 +123,20 @@ inputs behind it: compare two commits to see why a worker was rebuilt.
 - **Expiry.** An entry is never updated, only replaced by another key. Keep a
   lifecycle rule on the bucket that deletes objects after 30 days.
 
-## Interface registration checks and release capture (Rust)
+## Interface registration checks and release capture
 
 **Why it exists:** Registry discovery is generated from the functions a worker
 registers: their request and response schemas, and for its event sources the
 `args_format` observers pass and the `private` flag. A successful build cannot
 prove that this metadata is present or typed.
 
-**Flow:**
+**Flow** ([`.github/actions/interface-smoke`](../../.github/actions/interface-smoke/action.yml)):
 
 1. `cargo build --locked` (default features — same as release binary)
 2. Install `iii` CLI + start engine
-3. Start worker from `./target/debug/<bin>` (with `--config config.collect.yaml` when shipped)
+3. Start the worker's binary from a clean copy of its folder, so nothing its
+   tests left behind hides a crash (with `--config config.collect.yaml` when
+   shipped)
 4. `collect_worker_interface.py` — 120 s wait; reads the worker's functions
    (`engine::functions::list|info`) and the observers it created
    (`engine::observers::list`); asserts a non-empty, typed interface and no
