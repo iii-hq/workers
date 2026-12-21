@@ -9,7 +9,7 @@
 //!   sensitive, and the observers of one expression share a job. What the
 //!   schedule calls is the attribute `target` (a function id, as the observer
 //!   named it).
-//! - No actions: a schedule belongs to whoever registered the observer. No
+//! - No actions on an observer: it belongs to whoever registered it. No
 //!   Execution Context: nothing here is called on behalf of an activity, and
 //!   the control plane makes the owner a `worker`.
 //!
@@ -28,18 +28,24 @@
 //! of its runs is made from a schedule (`started_from = cron`, with this
 //! activity as the reference). They are `waiting`, `paused`, `completed`
 //! (`ended`: no fire to come), `failed` (`cannot_run`) or `stopped`
-//! (`deleted`).
+//! (`deleted`). The person controls them from the company view (A20): one
+//! that waits takes `pause`, `run` and `stop`, a paused one `resume`, `run`
+//! and `stop`, through `cron::activities::command`, which makes the keeper
+//! calls `cron::schedules::pause`, `resume`, `run` and `delete` make. A
+//! saved schedule is in the project of the call that made it.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use iii_activity::{
-    ActivityRecord, DesiredState, ExecutionContext, Handlers, Health, KindManifest, ObservedState,
-    ProviderManifest, ProviderRuntime, SnapshotPage, now_ms,
+    ActivityRecord, CommandRequest, CommandResponse, DesiredState, ExecutionContext, Handlers,
+    Health, KindManifest, ObservedState, ProviderManifest, ProviderRuntime, SnapshotPage, now_ms,
 };
 use iii_sdk::IIIClient;
 use serde_json::json;
+
+use crate::keeper::Keeper;
 
 pub const PROVIDER: &str = "cron";
 pub const KIND: &str = "schedule";
@@ -55,6 +61,12 @@ const STOPPED_KEPT: usize = 200;
 /// The records of saved schedules are kept under their id with this prefix,
 /// apart from the observers' (whose fires name them by expression).
 const SAVED: &str = "saved:";
+
+/// The actions a saved schedule takes, in the order the manifest lists them.
+pub const ACTIONS: [&str; 4] = ["pause", "resume", "run", "stop"];
+
+/// The answer to an action nothing here takes.
+const NOT_SUPPORTED: &str = "not_supported";
 
 /// What a saved schedule is now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +92,8 @@ pub struct Saved {
     /// The next fire that will run, ms since the epoch; `None` when it fires
     /// more often than every [`MIN_INTERVAL_SECS`].
     pub next_run_at: Option<i64>,
+    /// The project of the call that made it.
+    pub project_id: Option<String>,
 }
 
 impl Saved {
@@ -90,6 +104,7 @@ impl Saved {
             target: String::new(),
             is,
             next_run_at: None,
+            project_id: None,
         }
     }
 }
@@ -132,6 +147,16 @@ pub fn saved_record(
     if let (SavedIs::Waiting, Some(next)) = (saved.is, saved.next_run_at) {
         record.attributes.insert("next_run_at".into(), json!(next));
     }
+    let actions: &[&str] = match saved.is {
+        SavedIs::Waiting => &["pause", "run", "stop"],
+        SavedIs::Paused => &["resume", "run", "stop"],
+        SavedIs::Ended | SavedIs::CannotRun | SavedIs::Deleted => &[],
+    };
+    record.capabilities = actions.iter().map(|a| a.to_string()).collect();
+    record.context.project_id = saved
+        .project_id
+        .clone()
+        .or_else(|| previous.and_then(|p| p.context.project_id.clone()));
     if let Some(previous) = previous {
         record.created_at = previous.created_at;
         record.started_at = previous.started_at;
@@ -147,13 +172,25 @@ pub fn saved_record(
 
 /// Whether two records of a saved schedule say the same thing.
 fn same_saved(a: &ActivityRecord, b: &ActivityRecord) -> bool {
-    (&a.name, a.observed_state, &a.reason, &a.attributes)
-        == (&b.name, b.observed_state, &b.reason, &b.attributes)
+    let said = |r: &ActivityRecord| {
+        (
+            r.name.clone(),
+            r.observed_state,
+            r.reason.clone(),
+            r.attributes.clone(),
+            r.capabilities.clone(),
+            r.context.project_id.clone(),
+        )
+    };
+    said(a) == said(b)
 }
 
 pub fn manifest() -> ProviderManifest {
-    ProviderManifest::new(PROVIDER, env!("CARGO_PKG_VERSION"))
-        .kind(KindManifest::new(KIND, LABEL).attributes(["target", "next_run_at"]))
+    ProviderManifest::new(PROVIDER, env!("CARGO_PKG_VERSION")).kind(
+        KindManifest::new(KIND, LABEL)
+            .capabilities(ACTIONS)
+            .attributes(["target", "next_run_at"]),
+    )
 }
 
 /// The next fire of `expression` after `after`, in ms since the epoch, from
@@ -217,6 +254,8 @@ pub struct Provider {
     /// Held while a record is built and sent, so events leave in the order
     /// the schedules changed.
     records: Arc<tokio::sync::Mutex<Records>>,
+    /// What carries out an action on a saved schedule, once the worker made it.
+    keeper: Arc<std::sync::OnceLock<Arc<Keeper>>>,
 }
 
 impl Provider {
@@ -337,6 +376,23 @@ impl Provider {
         }
     }
 
+    /// Actions on the saved schedules are carried out by `keeper`.
+    pub fn control(&self, keeper: Arc<Keeper>) {
+        let _ = self.keeper.set(keeper);
+    }
+
+    /// The record of the saved schedule `id`, when nothing holds the records.
+    #[cfg(test)]
+    pub(crate) fn saved_now(&self, id: &str) -> Option<ActivityRecord> {
+        let records = self.records.try_lock().ok()?;
+        records.get(&format!("{SAVED}{id}")).cloned()
+    }
+
+    /// `cron::activities::command`, as the control plane calls it.
+    pub async fn command(&self, request: CommandRequest) -> CommandResponse {
+        command(&self.records, self.keeper.get(), request).await
+    }
+
     /// The Execution Context a run of the saved schedule `id` is made in:
     /// what it starts came from that schedule.
     pub fn context_of(&self, id: &str) -> ExecutionContext {
@@ -405,11 +461,51 @@ fn prune(records: &mut Records) {
     }
 }
 
+/// What a saved schedule takes: the keeper call `cron::schedules::pause`,
+/// `resume`, `run` or `delete` makes, as the person makes it (the control
+/// plane decided who may). An observer of `cron::on-tick` takes nothing.
+async fn command(
+    records: &tokio::sync::Mutex<Records>,
+    keeper: Option<&Arc<Keeper>>,
+    request: CommandRequest,
+) -> CommandResponse {
+    let id = request.external_id.as_str();
+    if !records.lock().await.contains_key(&format!("{SAVED}{id}")) {
+        return CommandResponse::refused(
+            NOT_SUPPORTED,
+            "only a saved schedule takes an action: an observer of cron::on-tick belongs to \
+             whoever registered it",
+        );
+    }
+    let Some(keeper) = keeper else {
+        return CommandResponse::failed("not_ready", "the saved schedules are not read yet");
+    };
+    let done = match request.action.as_str() {
+        "pause" => keeper.pause(id).await.map(drop),
+        "resume" => keeper.resume(id, None).await.map(drop),
+        "run" => keeper.run_now(id, None).await.map(drop),
+        "stop" => keeper.delete(id).await,
+        other => {
+            return CommandResponse::refused(
+                NOT_SUPPORTED,
+                &format!("a saved schedule takes pause, resume, run and stop, not {other}"),
+            );
+        }
+    };
+    match done {
+        Ok(()) => CommandResponse::completed(),
+        Err(refusal) => CommandResponse::refused(refusal.code, &refusal.message),
+    }
+}
+
 /// Registers `cron::activities::*`. The provider starts empty: observers
-/// arrive through `on_tick`'s hooks, which call [`Provider::scheduled`].
+/// arrive through `on_tick`'s hooks, which call [`Provider::scheduled`], and
+/// saved schedules through the keeper's [`Provider::watch`].
 pub fn register(iii: &IIIClient) -> Arc<Provider> {
     let namespace = iii.namespace().unwrap_or_else(|| "default".to_string());
     let records: Arc<tokio::sync::Mutex<Records>> = Arc::default();
+    let keeper: Arc<std::sync::OnceLock<Arc<Keeper>>> = Arc::default();
+    let (commanded, controls) = (records.clone(), keeper.clone());
     let shown = records.clone();
     let instance = Arc::new(std::sync::OnceLock::<String>::new());
     let stamp = instance.clone();
@@ -437,6 +533,10 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
                 cursor: None,
             })
         }
+    })
+    .command(move |request: CommandRequest| {
+        let (records, keeper) = (commanded.clone(), controls.clone());
+        async move { Ok(command(&records, keeper.get(), request).await) }
     });
     let runtime = ProviderRuntime::register(iii, manifest(), handlers);
     let _ = instance.set(runtime.instance_id().to_string());
@@ -444,6 +544,7 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
         runtime,
         namespace,
         records,
+        keeper,
     })
 }
 
@@ -457,12 +558,13 @@ mod tests {
     }
 
     #[test]
-    fn the_manifest_has_one_kind_without_actions() {
+    fn the_manifest_has_one_kind_whose_saved_schedules_take_four_actions() {
         let m = manifest();
         assert_eq!((m.provider.as_str(), m.kinds.len()), ("cron", 1));
         assert_eq!(m.kinds[0].kind, "schedule");
         assert_eq!(m.kinds[0].label, "Scheduled task");
-        assert!(m.kinds[0].capabilities.is_empty() && !m.kinds[0].process);
+        assert_eq!(m.kinds[0].capabilities, ["pause", "resume", "run", "stop"]);
+        assert!(!m.kinds[0].process);
         assert_eq!(m.kinds[0].attributes, ["target", "next_run_at"]);
     }
 
@@ -536,9 +638,13 @@ mod tests {
         let provider = provider();
         provider.scheduled("o1", "0 0 9 * * *", "app::a").await;
         let seq = provider.runtime.seq();
-        let fired = at("2026-12-21T09:00:00+00:00");
+        // The fire it waits for, whatever today is: the next one is a day on.
+        let waits = provider.records.lock().await["o1"].attributes["next_run_at"]
+            .as_i64()
+            .unwrap();
+        let fired = DateTime::from_timestamp_millis(waits).unwrap();
         provider.fired("0 0 9 * * *", fired).await;
-        let next = at("2026-12-22T09:00:00+00:00").timestamp_millis();
+        let next = (fired + chrono::TimeDelta::days(1)).timestamp_millis();
         assert_eq!(
             provider.records.lock().await["o1"].attributes["next_run_at"],
             next
@@ -571,6 +677,7 @@ mod tests {
             target: "backup::snapshot".into(),
             is,
             next_run_at: Some(1_900_000_000_000),
+            project_id: Some("p1".into()),
         }
     }
 
@@ -592,18 +699,26 @@ mod tests {
         for key in waiting.attributes.keys() {
             assert!(manifest().kinds[0].attributes.contains(key), "{key}");
         }
+        // What it takes now, in the project it was made in (A20).
+        assert_eq!(waiting.capabilities, ["pause", "run", "stop"]);
+        assert_eq!(waiting.context.project_id.as_deref(), Some("p1"));
         let paused = saved_record("default", &nightly(SavedIs::Paused), Some(&waiting)).unwrap();
         assert_eq!(
             (paused.observed_state, paused.reason.as_deref()),
             (ObservedState::Paused, Some("paused"))
         );
         assert!(!paused.attributes.contains_key("next_run_at"));
+        assert_eq!(paused.capabilities, ["resume", "run", "stop"]);
         let ended = saved_record("default", &nightly(SavedIs::Ended), Some(&waiting)).unwrap();
         assert_eq!(
             (ended.observed_state, ended.reason.as_deref()),
             (ObservedState::Completed, Some("ended"))
         );
         assert!(ended.finished_at.is_some());
+        assert!(
+            ended.capabilities.is_empty(),
+            "nothing to come, nothing to take"
+        );
         // Deleted: the keeper no longer has its name or target, the record keeps them.
         let id = &nightly(SavedIs::Waiting).id;
         let deleted = saved_record(
@@ -618,6 +733,8 @@ mod tests {
         );
         assert_eq!(deleted.name, "Back up Postgres");
         assert_eq!(deleted.attributes["target"], "backup::snapshot");
+        assert_eq!(deleted.context.project_id.as_deref(), Some("p1"));
+        assert!(deleted.capabilities.is_empty());
         let broken = saved_record(
             "default",
             &Saved::gone(id, SavedIs::CannotRun),
@@ -661,6 +778,32 @@ mod tests {
             ObservedState::Paused
         );
         assert_eq!(records["o1"].observed_state, ObservedState::Waiting);
+    }
+
+    #[tokio::test]
+    async fn an_observer_and_an_unread_keeper_take_no_action() {
+        let provider = provider();
+        provider.scheduled("o1", "0 0 9 * * *", "app::a").await;
+        provider.saved(nightly(SavedIs::Waiting)).await;
+        let asked = |external_id: &str, action: &str| CommandRequest {
+            command_id: "c1".into(),
+            activity_id: format!("default:cron:schedule:{external_id}"),
+            external_id: external_id.into(),
+            kind: KIND.into(),
+            action: action.into(),
+            args: serde_json::Value::Null,
+            keep_external_ids: Vec::new(),
+            lease_id: None,
+            authority: iii_activity::Authority::local_user(),
+        };
+        let observer = provider.command(asked("o1", "pause")).await;
+        assert_eq!(
+            (observer.status, observer.reason.as_deref()),
+            (iii_activity::CommandStatus::Refused, Some(NOT_SUPPORTED))
+        );
+        let saved = nightly(SavedIs::Waiting).id;
+        let unread = provider.command(asked(&saved, "pause")).await;
+        assert_eq!(unread.status, iii_activity::CommandStatus::Failed);
     }
 
     #[tokio::test]

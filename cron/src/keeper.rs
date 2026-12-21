@@ -115,6 +115,7 @@ fn seen(entry: &Entry) -> Saved {
         target,
         is,
         next_run_at,
+        project_id: definition.project_id.clone(),
     }
 }
 

@@ -484,6 +484,16 @@ same kind:
 - Each of its runs carries `iii.started_from = cron` and the schedule's
   activity id as `iii.started_from.ref`, so what a run starts, an agent's
   chat included, says it came from that schedule.
+- The person controls it from the company view (the Work list and detail,
+  the machine's chat, iii cloud's chat): a waiting one takes `pause`, `run`
+  and `stop`, a paused one `resume`, `run` and `stop`, and one that ended or
+  was deleted takes nothing. The control plane asks
+  `cron::activities::command`, which makes the calls `cron::schedules::pause`,
+  `resume`, `run` and `delete` make; `stop` deletes it. An observer of
+  `cron::on-tick` takes no action.
+- It is in the project of the call that made it (`iii.project_id`, which an
+  agent's chat sends): only a schedule in a project the person shares reaches
+  iii cloud.
 
 ## Configuration
 

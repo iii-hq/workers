@@ -72,6 +72,8 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
     let keeper = Keeper::start(Arc::new(EngineBus::new(iii.clone())));
     // The saved schedules are scheduled tasks too, and their runs say so.
     keeper.tell_to(activities.watch());
+    // And the person controls them from there (A20).
+    activities.control(keeper.clone());
     let changed = keeper.clone();
     let on_tick = on_tick::register(
         &iii,

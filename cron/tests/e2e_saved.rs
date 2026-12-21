@@ -1345,3 +1345,105 @@ async fn a_saved_schedule_is_a_scheduled_task_and_its_runs_say_so() {
     })
     .await;
 }
+
+/// The person controls a saved schedule from the company view: the control
+/// plane asks `cron::activities::command`, each action is the one of
+/// `cron::schedules::*`, and the schedule is in the project it was made in
+/// (ARCHITECTURE-empresa A20).
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_control_plane_pauses_resumes_runs_and_stops_a_saved_schedule() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    // The stand-in for the control plane: only the worker that registers
+    // `control-plane::status` may ask for an action.
+    let plane = live.connect("control-plane-stand-in").await;
+    plane.register_function(
+        "control-plane::status",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "ok": true }))),
+    );
+    let synced = serve(&plane, SYNC, Duration::ZERO, json!({ "synced": 1 }));
+    ready(&live, &plane).await;
+    let in_p1 = iii_activity::ExecutionContext {
+        project_id: Some("p1".into()),
+        ..iii_activity::ExecutionContext::default()
+    };
+    let made = iii_activity::with_context(
+        &in_p1,
+        call(
+            &plane,
+            "cron::schedules::create",
+            schedule("0 0 9 * * Mon-Fri"),
+        ),
+    )
+    .await
+    .expect("create");
+    let id = made["schedule"]["id"].as_str().unwrap().to_string();
+    let takes = |actions: Value| {
+        let (plane, id) = (plane.clone(), id.clone());
+        move || {
+            let (plane, id, actions) = (plane.clone(), id.clone(), actions.clone());
+            async move {
+                activity(&plane, &id).await.is_some_and(|r| {
+                    r["capabilities"] == actions && r["context"]["project_id"] == "p1"
+                })
+            }
+        }
+    };
+    live.until("it waits, in p1", takes(json!(["pause", "run", "stop"])))
+        .await;
+    let record = activity(&plane, &id).await.unwrap();
+    let command = |action: &str| {
+        let request = iii_activity::CommandRequest {
+            command_id: format!("c-{action}"),
+            activity_id: record["id"].as_str().unwrap().to_string(),
+            external_id: id.clone(),
+            kind: "schedule".into(),
+            action: action.into(),
+            args: Value::Null,
+            keep_external_ids: Vec::new(),
+            lease_id: None,
+            authority: iii_activity::Authority::local_user(),
+        };
+        let plane = plane.clone();
+        async move {
+            call(
+                &plane,
+                "cron::activities::command",
+                serde_json::to_value(request).unwrap(),
+            )
+            .await
+            .expect("an answer")
+        }
+    };
+    let enabled = || async {
+        call(&plane, "cron::schedules::get", json!({ "id": id }))
+            .await
+            .map(|got| got["schedule"]["enabled"].clone())
+    };
+
+    assert_eq!(command("pause").await["status"], "completed");
+    assert_eq!(enabled().await.unwrap(), false);
+    live.until("it is paused", takes(json!(["resume", "run", "stop"])))
+        .await;
+
+    assert_eq!(command("resume").await["status"], "completed");
+    assert_eq!(enabled().await.unwrap(), true);
+    live.until("it waits again", takes(json!(["pause", "run", "stop"])))
+        .await;
+
+    assert_eq!(command("run").await["status"], "completed");
+    live.until("it ran", || async { count(&synced) == 1 }).await;
+
+    assert_eq!(command("stop").await["status"], "completed");
+    refused_with(
+        call(&plane, "cron::schedules::get", json!({ "id": id })).await,
+        "SCHEDULE_NOT_FOUND",
+    );
+    live.until("it is gone", || async {
+        activity(&plane, &id)
+            .await
+            .is_some_and(|r| r["reason"] == "deleted" && r["capabilities"] == json!([]))
+    })
+    .await;
+}

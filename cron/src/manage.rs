@@ -190,6 +190,7 @@ impl CreateRequest {
             max_fires: Some(self.max_fires),
             expires_at: Some(self.expires_at),
             authority: Some(self.authority.map(|by| by.of_session(session))),
+            project_id: None,
         };
         (wanted, created_by)
     }
@@ -221,6 +222,8 @@ impl UpdateRequest {
             authority: self
                 .authority
                 .map(|sent| sent.map(|by| by.of_session(session))),
+            // A change keeps the project it was made in.
+            project_id: None,
         }
     }
 }
@@ -593,7 +596,9 @@ impl Manager {
         refuse_unknown(&request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
         let id = request.id.clone();
-        let (wanted, created_by) = request.wanted(session, caller);
+        let (mut wanted, created_by) = request.wanted(session, caller);
+        // The project it was made in: an agent's chat sends its own.
+        wanted.project_id = iii_activity::ExecutionContext::current().project_id;
         let written = self.keeper.create(id, wanted, created_by).await?;
         self.answer(written, viewer)
     }
