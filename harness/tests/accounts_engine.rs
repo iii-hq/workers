@@ -1370,16 +1370,17 @@ async fn a_sign_in_nobody_can_place_changes_no_default() {
         let payload = json!({ "harness": "claude-code", "account": "default",
             "browser": "host", "make_default": true });
         let login = stack.ok(facade::SIGN_IN_START_ID, payload).await;
-        let mut world = stack.tmux.world();
-        for (nth, (from, to, reason)) in switches.iter().enumerate() {
-            let at_ms = now_ms() + nth as u64;
-            world.claude["global"] = json!(to);
-            world.claude["last_switch"] = switch(from, to, reason, at_ms);
-            let history = world.claude["global_history"].as_array_mut().unwrap();
-            history.push(json!({ "account": to, "at_ms": at_ms }));
+        {
+            let mut world = stack.tmux.world();
+            for (nth, (from, to, reason)) in switches.iter().enumerate() {
+                let at_ms = now_ms() + nth as u64;
+                world.claude["global"] = json!(to);
+                world.claude["last_switch"] = switch(from, to, reason, at_ms);
+                let history = world.claude["global_history"].as_array_mut().unwrap();
+                history.push(json!({ "account": to, "at_ms": at_ms }));
+            }
+            world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
         }
-        world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
-        drop(world);
         stack.ended(&login).await
     };
     let by_login = ("default", "personal", "login");

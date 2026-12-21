@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use iii_sdk::protocol::Capture;
 use iii_sdk::{IIIClient, Observer, Source};
@@ -248,8 +249,9 @@ async fn tell(deps: &Deps, family: &str) {
 
 /// How a sign-in of `family` stands now, as its owner lists it.
 async fn sign_in_state(deps: &Deps, family: &str, login_id: &str) -> Option<SignInState> {
+    let since = Instant::now();
     let owned = owners::find(deps, family).await?;
-    let listed = match owners::read(deps, &owned).await {
+    let listed = match owners::read(deps, &owned, since).await {
         Ok(family) => family.sign_ins,
         Err(error) => {
             tracing::debug!(%error, "a sign-in's state could not be read; told without it");
@@ -491,8 +493,13 @@ pub(super) async fn on_tmux_changed(
             }
         });
     }
+    let owned = deps.accounts_facade.owners().known().unwrap_or_default();
+    // Codex's is what tmux reads only while no worker holds it.
+    let elsewhere = |family: &str| owned.iter().any(|owned| owned.info.id == family);
     for (family, kind, subject) in changes {
-        changed(deps, family, kind, subject);
+        if !elsewhere(family) {
+            changed(deps, family, kind, subject);
+        }
     }
     drop(in_order);
     Ok(Ack { ok: true })

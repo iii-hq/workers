@@ -457,6 +457,37 @@ async fn codex_is_its_workers_and_tmuxs_only_without_one() {
     assert_eq!(family["error"], busy);
     assert_eq!(family["multi"], true);
     assert!(started.elapsed() < Duration::from_secs(8));
+    // Nor how they stand: the others wait 10 s for it, and no longer.
+    owner.hang("list");
+    stack.events.lock().unwrap().clear();
+    owner.tell(event).await;
+    stack
+        .event("for its usage", |event| event["harness"] == "codex")
+        .await;
+    let started = Instant::now();
+    let family = codex().await;
+    assert_eq!(family["error"]["code"], "owner_unavailable");
+    let waited = started.elapsed();
+    assert!(waited < Duration::from_secs(11), "waited {waited:?}");
+
+    // What tmux reads of Codex is no news of the worker's accounts.
+    stack.tmux.tell().await;
+    stack.events.lock().unwrap().clear();
+    let read = std::mem::take(&mut stack.tmux.world().codex);
+    stack.tmux.tell().await;
+    {
+        let mut world = stack.tmux.world();
+        world.codex = read;
+        world.claude["accounts"][0]["name"] = json!("Office");
+    }
+    stack.tmux.tell().await;
+    let told = stack.event("for the name", |event| event["change"] == "accounts");
+    assert_eq!(told.await["harness"], "claude-code");
+    let events = stack.events.lock().unwrap().clone();
+    assert!(
+        events.iter().all(|event| event["harness"] != "codex"),
+        "{events:#?}"
+    );
 
     // It holds them no more, and says so only when asked.
     owner.owns(false);

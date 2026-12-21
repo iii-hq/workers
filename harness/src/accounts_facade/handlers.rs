@@ -86,6 +86,7 @@ async fn others(deps: &Deps, harness: Option<&str>) -> Result<Vec<Family>, Harne
     if harness == Some(tmux::CLAUDE_CODE) {
         return Ok(Vec::new());
     }
+    let since = Instant::now();
     let owned = owners::owned(deps).await;
     let wanted: Vec<&owners::Owned> = owned
         .iter()
@@ -99,7 +100,7 @@ async fn others(deps: &Deps, harness: Option<&str>) -> Result<Vec<Family>, Harne
         }
     };
     let held = wanted.iter().any(|owned| owned.info.id == tmux::CODEX);
-    let read = wanted.iter().map(|owned| owned_family(deps, owned));
+    let read = wanted.iter().map(|owned| owned_family(deps, owned, since));
     let (codex, read) = tokio::join!(
         async { if held { Ok(None) } else { unowned().await } },
         futures_util::future::join_all(read)
@@ -116,9 +117,9 @@ async fn others(deps: &Deps, harness: Option<&str>) -> Result<Vec<Family>, Harne
 
 /// A family as the worker that holds it lists it, with what the harness
 /// knows of it; `None` when no worker holds it any more.
-async fn owned_family(deps: &Deps, owned: &owners::Owned) -> Option<Family> {
+async fn owned_family(deps: &Deps, owned: &owners::Owned, since: Instant) -> Option<Family> {
     let (read, runs, conversations) = tokio::join!(
-        owners::read(deps, owned),
+        owners::read(deps, owned, since),
         runs(deps, &owned.info.id),
         conversations::counts(deps)
     );

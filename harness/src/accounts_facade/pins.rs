@@ -3,6 +3,8 @@
 //! family's are its entry in the `accounts` of both. Those are the harness's
 //! own, whoever holds the family; a window's is tmux's mark on the pane.
 
+use std::time::Instant;
+
 use serde_json::{Map, Value, json};
 
 use super::feed::{Subject, changed};
@@ -73,7 +75,7 @@ pub(super) async fn pin(deps: &Deps, request: PinRequest) -> Result<PinResponse,
     let (family, read) = match &served {
         Served::Tmux => (tmux::CLAUDE_CODE, tmux_accounts(deps).await),
         Served::Owner(owned) => {
-            let read = owners::read(deps, owned).await;
+            let read = owners::read(deps, owned, Instant::now()).await;
             let can = match &read {
                 Ok(family) => &family.can,
                 Err(_) => &owned.info.can,

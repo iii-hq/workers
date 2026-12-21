@@ -29,6 +29,8 @@ use crate::error::HarnessError;
 const DESCRIBE_SUFFIX: &str = "::accounts::describe";
 /// As the catalogue gives `harness::describe`.
 const DESCRIBE_MS: u64 = 3_000;
+/// What a worker is given at least to list its accounts.
+const LEAST_MS: u64 = 1_000;
 /// What an owner refuses with once another worker holds the family.
 const NOT_OWNER: &str = "not_owner";
 
@@ -395,10 +397,18 @@ fn not_supported_by(owned: &Owned, function_id: &str) -> HarnessError {
     )
 }
 
-/// The family as its worker lists it.
-pub(super) async fn read(deps: &Deps, owned: &Owned) -> Result<Family, HarnessError> {
+/// The family as its worker lists it, asked for at `since`: finding out who
+/// holds it counts against the time the worker has, as a client's own wait
+/// goes on meanwhile (§1.3).
+pub(super) async fn read(
+    deps: &Deps,
+    owned: &Owned,
+    since: Instant,
+) -> Result<Family, HarnessError> {
     let id = &owned.info.id;
-    let value = ask(deps, owned, "list", json!({ "harness": id }), OWNER_MS).await?;
+    let spent = since.elapsed().as_millis() as u64;
+    let left = OWNER_MS.saturating_sub(spent).max(LEAST_MS);
+    let value = ask(deps, owned, "list", json!({ "harness": id }), left).await?;
     let function_id = owned.function("list");
     let list: ListResponse = parse(&function_id, value)?;
     let mut families = list.harnesses.into_iter();
