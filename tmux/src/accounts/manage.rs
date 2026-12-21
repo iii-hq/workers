@@ -20,7 +20,7 @@ pub const SIGNING_IN_THERE: &str = "A sign-in runs on it: cancel it (tmux::accou
 
 /// `remove_if_signed_out`'s refusals ([`Accounts::remove_if_signed_out`]).
 pub const SIGNED_IN: &str = "It is signed in, so it was not removed.";
-pub const SIGNING_IN: &str = "A sign-in runs on it, so it was not removed.";
+pub const SIGNING_IN: &str = "A sign-in that may be for it is under way, so it was not removed.";
 pub const MAY_HOLD_A_SIGN_IN: &str =
     "Its sign-in can't be read, so nothing tells whether it holds one: it was not removed.";
 
@@ -193,7 +193,8 @@ impl Accounts {
             .transpose()
             .map_err(|error| unreadable(error.sentence()))?;
         self.remove_unless(id, delete_files, running, || {
-            if self.logins.signing_in(id) {
+            // One on ~/.claude is for whoever signs in there.
+            if self.logins.under_way_on(&[id]).is_some() {
                 return Err(stays("signing_in", SIGNING_IN));
             }
             let Some(raw) = stores.read(&place).map_err(unreadable)? else {
@@ -564,7 +565,15 @@ mod tests {
             // Read as it is now, not as it was last loaded.
             home.sign_in(&dir, "at-personal", u64::MAX);
             refused("signed_in");
-            for odd in ["{", "[]", r#"{"claudeAiOauth":"at-personal"}"#] {
+            for odd in [
+                "{",
+                "[]",
+                r#"{"claudeAiOauth":"at-personal"}"#,
+                // Kept in a way of some other version.
+                r#"{"claudeAiOauth":{"vault":"at-personal"}}"#,
+                r#"{"claudeAiOauth":null,"signIn":{"tokens":["at-personal"]}}"#,
+                r#"{"claudeAiOauthV2":{"accessToken":"at-personal"},"mcpOAuth":{}}"#,
+            ] {
                 std::fs::write(&store, odd).unwrap();
                 refused("unreadable");
             }
@@ -573,6 +582,10 @@ mod tests {
             let starting = accounts.logins.reserve("l1", &id, false);
             refused("signing_in");
             drop(starting);
+            // One on ~/.claude may turn out to be for any account.
+            let on_slot = accounts.logins.reserve("l2", "default", true);
+            refused("signing_in");
+            drop(on_slot);
         }
         // A Claude Code saving its sign-in there: waited for, then seen.
         let saving = accounts
@@ -603,13 +616,23 @@ mod tests {
         accounts.remove_if_signed_out(&other, true, 0).unwrap();
         assert!(!accounts.registry().has(&other));
         assert!(!home.paths.account_dir(&other).exists());
-        let cleared = accounts.add("Cleared", "blue", Some(vec![])).unwrap();
-        std::fs::write(
-            home.paths.account_dir(&cleared).join(".credentials.json"),
+        for cleared in [
             r#"{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0},"mcpOAuth":{}}"#,
-        )
-        .unwrap();
-        accounts.remove_if_signed_out(&cleared, false, 0).unwrap();
+            r#"{"claudeAiOauth":{"accessToken":"","scopes":["user:inference"],"subscriptionType":"max"}}"#,
+            "{}",
+            r#"{"claudeAiOauth":{},"mcpOAuth":{}}"#,
+            r#"{"claudeAiOauth":null,"version":2}"#,
+        ] {
+            let id = accounts.add("Cleared", "blue", Some(vec![])).unwrap();
+            let store = home.paths.account_dir(&id).join(".credentials.json");
+            std::fs::write(store, cleared).unwrap();
+            accounts.remove_if_signed_out(&id, true, 0).unwrap();
+        }
+        // A sign-in in another account's own folder is that one's.
+        let elsewhere = accounts.add("Elsewhere", "blue", Some(vec![])).unwrap();
+        let signing = accounts.logins.reserve("l3", "someone", false);
+        accounts.remove_if_signed_out(&elsewhere, true, 0).unwrap();
+        drop(signing);
         let gone = accounts.add("Gone", "blue", Some(vec![])).unwrap();
         std::fs::remove_dir_all(home.paths.account_dir(&gone)).unwrap();
         accounts.remove_if_signed_out(&gone, true, 0).unwrap();
