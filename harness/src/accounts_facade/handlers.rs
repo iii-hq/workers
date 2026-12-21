@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use iii_sdk::IIIClient;
-use iii_sdk::runtime::IIIConnectionState;
 use serde_json::{Map, Value, json};
 
 use super::calls::{self, CallError};
@@ -528,18 +527,12 @@ pub(super) async fn remove_with_files(
 /// one.
 ///
 /// With no tmux to answer, the account stays held until there is one, and a
-/// turn on it is told so ([`conversations::Removal::Unanswered`]). It ends with
-/// the connection to the engine: nobody is given an account here after that.
+/// turn on it is told so ([`conversations::Removal::Unanswered`]). The wait ends
+/// with the connection to the engine: as a handler's, its task runs on the
+/// client's own runtime, which goes with it.
 async fn through(deps: Deps) {
     loop {
         tokio::time::sleep(deps.accounts_facade.timings().watch_poll).await;
-        // While the client tries to connect again it is `Reconnecting`.
-        if matches!(
-            deps.iii.get_connection_state(),
-            IIIConnectionState::Disconnected | IIIConnectionState::Failed
-        ) {
-            return;
-        }
         let payload = json!({ "account": "", "delete_files": false });
         match calls::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await {
             Ok(_) | Err(CallError::Refused(_) | CallError::Sentence(_)) => return,

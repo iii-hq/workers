@@ -23,11 +23,15 @@
   `antigravity` (provider-antigravity); a later one needs no change here. Families are read at the
   same time, and one whose worker fails stays, `unavailable`, with its error. `codex` shows tmux's
   reading only while no worker holds it. `claude-code`, `codex` and `antigravity` are their own
-  workers', whoever else claims them. `on-changed` tells their changes, and that a family came or
-  went. Conversations and projects are pinned to accounts of these families in their `accounts`,
+  workers', whoever else claims them; another family that two workers claim as well is neither's.
+  `on-changed` tells their changes, and that a family came or went. Conversations and projects are pinned to accounts of these families in their `accounts`,
   by family id; `harness::projects::update` takes `accounts` for it.
 - A `client_ref` answers its sign-in while `sign_in::status` does, also one that ended; with
   another account or shape it is `invalid_input`.
+- A sign-in with `make_default` whose account didn't become the default ends `done` with the
+  problem `default_unchanged` and why; `result.default` is what tmux says, or said last.
+- `harness::accounts::resolve` answers the default account for a pin whose account is gone.
+- A turn on an account whose removal tmux never answered says that tmux isn't answering.
 - Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
   and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat

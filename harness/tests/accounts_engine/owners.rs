@@ -59,6 +59,12 @@ struct Owner {
 
 impl Owner {
     async fn join(stack: &Stack, prefix: &'static str, info: Value, accounts: Value) -> Self {
+        let owner = Self::new(stack, prefix, info, accounts);
+        owner.register().await;
+        owner
+    }
+
+    fn new(stack: &Stack, prefix: &'static str, info: Value, accounts: Value) -> Self {
         let owner = Self {
             prefix,
             says: Arc::default(),
@@ -68,6 +74,11 @@ impl Owner {
         };
         owner.owns(true);
         owner.lists(accounts, json!([]));
+        owner
+    }
+
+    async fn register(&self) {
+        let (owner, prefix) = (self, self.prefix);
         for name in [
             "describe",
             "list",
@@ -100,7 +111,6 @@ impl Owner {
         );
         let ready = owner.iii.wait_until_registered(Duration::from_secs(10));
         ready.await.expect("the owner registered");
-        owner
     }
 
     fn say(&self, name: &'static str, answer: Result<Value, Value>) {
@@ -537,12 +547,27 @@ async fn codex_is_its_workers_and_tmuxs_only_without_one() {
         (&json!("owner_unavailable"), &json!(true))
     );
 
-    owner.owns(true);
-    owner
-        .tell(json!({ "family": "codex", "change": "accounts" }))
-        .await;
+    // It speaks a later contract: Codex is still its worker's, not tmux's.
+    owner.say("describe", Ok(json!({ "contract": 2, "families": "all" })));
+    if let Some(list) = owner.says.lock().unwrap().get_mut("list") {
+        *list = Ok(json!({ "contract": 2 }));
+    }
+    let event = json!({ "family": "codex", "change": "accounts" });
+    owner.tell(event.clone()).await;
     let deadline = Instant::now() + Duration::from_secs(10);
     while codex().await["owner"] != "provider-openai-codex" {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let family = codex().await;
+    assert_eq!(family["name"], "Codex");
+    assert_eq!(family["error"]["code"], "not_supported");
+
+    owner.owns(true);
+    owner.lists(json!([account("studio", "Studio")]), json!([]));
+    owner.tell(event).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while codex().await["state"] != "ready" {
         assert!(Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -825,12 +850,25 @@ async fn however_much_an_owner_says_it_is_looked_at_once_at_a_time() {
         .await;
     team.hang("describe");
     let asked = team.calls("describe").len();
-    let tasks = || {
-        tokio::runtime::Handle::current()
-            .metrics()
-            .num_alive_tasks()
+    // The harness runs on its client's runtime.
+    let count = || async {
+        let tasks = tokio::runtime::Handle::current().metrics();
+        json!(tasks.num_alive_tasks())
     };
-    let before = tasks();
+    stack.harness.iii.register_function(
+        "harness::test::tasks",
+        RegisterFunction::new_async(move |_: Value| async move { Ok::<_, Error>(count().await) }),
+    );
+    let ready = stack
+        .harness
+        .iii
+        .wait_until_registered(Duration::from_secs(10));
+    ready.await.unwrap();
+    let tasks = async || {
+        let tasks = stack.ok("harness::test::tasks", json!({})).await;
+        tasks.as_u64().unwrap() as usize
+    };
+    let before = tasks().await;
     const EVENTS: usize = 200;
     for _ in 0..EVENTS {
         // As the engine delivers it, and answered: it was heard.
@@ -840,7 +878,7 @@ async fn however_much_an_owner_says_it_is_looked_at_once_at_a_time() {
             "output": { "family": "team", "change": "usage" } });
         stack.ok(facade::ON_OWNER_CHANGED_ID, event).await;
     }
-    let more = tasks().saturating_sub(before);
+    let more = tasks().await.saturating_sub(before);
     assert!(more < EVENTS / 4, "{more} more tasks");
     stack
         .tmux
@@ -855,5 +893,39 @@ async fn however_much_an_owner_says_it_is_looked_at_once_at_a_time() {
         })
         .await;
     assert!(team.calls("describe").len() <= asked + 3);
+    stack.finish();
+}
+
+// Prevents: a worker's families missing until the registry changes, because
+// whoever asked first went away before it answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_asked_for_somebody_who_gave_up_is_asked_again() {
+    let Some(stack) = registry_stack().await else {
+        return;
+    };
+    let folder = json!({ "name": "Acme", "color": "blue", "folders": ["/srv/acme"] });
+    let project = stack.ok("harness::projects::create", folder).await["project"]["id"].clone();
+    let codex = info("codex", "Codex", true, json!(["project"]));
+    let codex = Owner::join(&stack, "provider::openai-codex", codex, json!([])).await;
+    codex.lists(json!([account("studio", "Studio")]), json!([]));
+    let deps = &stack.harness;
+    harness::discovery::refresh(&deps.iii, &deps.functions, 5_000).await;
+    let pin = json!({ "harness": "codex", "target": { "project": project }, "account": "studio" });
+    stack.ok(facade::PIN_ID, pin).await;
+
+    let team = info("team", "Team", false, json!([]));
+    let team = Owner::new(&stack, "team", team, json!([account("default", "Team")]));
+    team.hang("describe");
+    team.register().await;
+    harness::discovery::refresh(&deps.iii, &deps.functions, 5_000).await;
+    // A window opens, and waits less than the worker is given.
+    let folder = json!({ "harness": "codex", "folder": "/srv/acme" });
+    let answer = stack.ok(facade::RESOLVE_ID, folder).await;
+    assert_eq!(answer["account"], "studio");
+    assert_eq!(team.calls("describe").len(), 1);
+    team.owns(true);
+    let families = stack.families().await;
+    let ids: Vec<&str> = families.iter().map(|f| f["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["claude-code", "codex", "team"]);
     stack.finish();
 }

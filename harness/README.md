@@ -1894,8 +1894,11 @@ A worker says itself what it holds, so its word is checked. It has to answer
 `contract: 1` and `owner: true`. `claude-code` is tmux's, and `codex` and
 `antigravity` belong to the prefixes above, whoever else claims them; any
 other family belongs to the worker that has its name
-(`provider::acme` for `acme`), else to the one that holds it already, else to
-the first by prefix. The rest is ignored, and logged once. Workers are asked
+(`provider::acme` for `acme`), else to the one that holds it already. Two that
+claim it as well (both have its name, or neither has) and hold it not yet get
+nothing, until one of them is left. What is ignored is logged once. One of the
+two known workers that speaks another contract is listed all the same, as
+`unavailable` with `not_supported`: update it. Workers are asked
 what they hold when the engine's functions change, when one of them says
 that something changed, and when one refuses with `not_owner`.
 
@@ -1935,7 +1938,9 @@ Outside Claude Code a turn doesn't record its account yet, so conversations
 are counted only in a family that has one account (`multi: false`). The
 families are read at the same time. One that fails answers
 `state: "unavailable"` and an `error` (`owner_unavailable` when its worker
-doesn't answer within 10 s); the others still answer. That is so for Codex too, whether it was asked for by name or
+doesn't answer within 10 s, finding out who holds it included, as in
+`usage::read`; `not_supported` when its `list` is of another contract); the
+others still answer. That is so for Codex too, whether it was asked for by name or
 not: it is left out only where nobody holds it and tmux has no reading of it. The reads change no
 account. With no tmux worker
 Claude Code's state is `install`, and `list` of `codex` alone fails with
@@ -1976,7 +1981,14 @@ ends `cancelled`, and the account works either way. A sign-in given up is
 never made the default account.
 
 A sign-in on `~/.claude` as another account lands on that account, which
-becomes the default: `result.account` names it. When nothing tells which
+becomes the default: `result.account` names it. `result.default` is whether
+that account is the default one now, as tmux says, or said last when it can't
+be asked: a client that sent `make_default` compares the two. When tmux
+refused the switch, or somebody chose another account while the default one
+signed in, `done` also has a `problem` with the code `default_unchanged`, what
+tmux said, and `retry: "none"`: the sign-in is good, and `set_default` is the
+way to try again. A switch that waits has none: `switch.pending` in `list`
+shows it. When nothing tells which
 account it landed on (the default changed again meanwhile), it is `done` with
 no `result`, a `problem` with the code `unreadable`, and no switch of the
 default account. One finished in the browser of
@@ -1997,7 +2009,8 @@ same: nothing is removed, as one with that name may be somebody else's.
 
 What a sign-in was started with is kept in memory. A harness that restarts
 takes the sign-ins still under way up from tmux, without their `client_ref`
-and `make_default`, answers `created: false` for an account it made before,
+and `make_default` (`result.default` still says how it is; that it was asked
+for, only the client knows), answers `created: false` for an account it made before,
 and leaves that account when its sign-in ends without `done`.
 
 **Removing.** `remove` keeps the account's folder unless `delete_files`. With
@@ -2007,7 +2020,8 @@ Code runs in that folder. The account is held until tmux is through with the
 folder, also when its answer is lost: only tmux's answer to a later call, or a
 restart of the harness, lets it go. A turn that starts there meanwhile is not
 run on it: one of iii's asks for its account again, another harness's fails
-as `harness.accounts_unavailable`, to be retried. A turn whose stored record
+as `harness.accounts_unavailable`, to be retried. Its detail says when it is
+tmux that isn't answering. A turn whose stored record
 this harness can't read (another version wrote it) may run there too: `failed`,
 and the folder stays until that conversation goes on or is deleted. tmux refuses
 for its own panes and sign-ins, in plain words (`failed`). `remove` of an
@@ -2030,7 +2044,9 @@ targets it takes, never a window. Their turns don't follow a pin yet. `pin` and
 `update` with what is already there change nothing. A project
 has no level to inherit from, so `"global"` and `null` are one there and
 answer `null`. `resolve` gives the account of the project whose folder holds
-a folder: the deepest folder, the oldest project on a tie, else `global`.
+a folder: the deepest folder, the oldest project on a tie, else `global`. A pin
+to an account its owner no longer has is `global` too (`source: "default"`);
+when the owner doesn't say within 1.5 s, the pin stands.
 
 **`harness::accounts::on-changed`** is a private event for clients to
 observe: `{ revision, harness, change: "accounts" | "default" | "sign_in" |
