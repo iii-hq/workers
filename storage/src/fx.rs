@@ -3,15 +3,18 @@
 //! A function names these types on the line of each operation, as
 //! `.fx::<Write<LocalObjects>>()`. A host or a file of a cloud bucket comes
 //! from the entry of that bucket; the key says it as `buckets.*.<field>`, `*`
-//! for the name of the bucket. A default is given only where the code has a
-//! fixed one. fx has no key for each entry: the check cannot read a key with
-//! `*` and no default, so each function that reaches such a type is `unknown`.
+//! for the name of the bucket. The check cannot read a key with `*`, so such
+//! a type needs a default, and a default is only the place that the code uses
+//! without the value: the fixed host of the provider. A host that is a whole
+//! value of an entry (a custom `endpoint_url`) has no default of its own.
 //!
 //! The HTTP methods: `Get` for GET and HEAD, `Post` for each request that
 //! changes the provider (PUT, POST, DELETE).
 //!
 //! Not typed: the reads of the libraries' own credential sources (the AWS
-//! credential chain, the file of Google's application default credentials).
+//! credential chain, the file of Google's application default credentials),
+//! and the endpoints that the libraries take from their own env or profile
+//! (`AWS_ENDPOINT_URL*`, `GCE_METADATA_HOST`).
 //! A bucket served by another worker calls `<worker>::storage::<op>`: the
 //! worker is a value of the bucket entry, so the call has no type.
 
@@ -30,26 +33,30 @@ impl Resource for LocalObjects {
     };
 }
 
-/// The endpoint of an `s3` bucket: its `endpoint_url`, else the AWS
-/// endpoint of its `region`. No fixed default.
+/// The endpoint of an `s3` bucket: its `endpoint_url` (an S3-compatible
+/// store; no default of its own), else the AWS endpoint of its `region`,
+/// `<bucket>.s3.<region>.amazonaws.com` or `s3.<region>.amazonaws.com`.
+/// The default is that AWS host; the regions of the other AWS partitions
+/// (`amazonaws.com.cn`, ...) are not in it.
 pub struct S3;
 
 impl Host for S3 {
     const ADDRESS: Address = Address::Config {
         key: "buckets.*.endpoint_url",
-        default: None,
+        default: Some("https://*.amazonaws.com"),
     };
 }
 
-/// The endpoint of an `r2` bucket: its `endpoint_url`, else
-/// `<account_id>.r2.cloudflarestorage.com`. R2 buckets run on the S3 client,
+/// The endpoint of an `r2` bucket: its `endpoint_url` (no default of its
+/// own), else `<account_id>.r2.cloudflarestorage.com`; the code refuses an
+/// `account_id` that is not 32 hex digits. R2 buckets run on the S3 client,
 /// so each S3 line has this type too.
 pub struct R2;
 
 impl Host for R2 {
     const ADDRESS: Address = Address::Config {
-        key: "buckets.*.account_id",
-        default: None,
+        key: "buckets.*.endpoint_url",
+        default: Some("https://*.r2.cloudflarestorage.com"),
     };
 }
 
@@ -63,21 +70,19 @@ impl Host for Gcs {
     };
 }
 
-/// The JSON key file of a `gcs` bucket (`credentials_file`), on the engine
-/// host. No default.
+/// The JSON key file of a `gcs` bucket (`buckets.*.credentials_file`): any
+/// path of the engine host, with no default. A key with `*` and no default
+/// is not readable, so the place is the whole file system.
 pub struct GcsKeyFile;
 
 impl Resource for GcsKeyFile {
-    const PLACE: Place = Place::File {
-        path: Location::Config {
-            key: "buckets.*.credentials_file",
-            default: None,
-        },
+    const PLACE: Place = Place::Folder {
+        path: Location::Fixed { path: "/" },
     };
 }
 
-/// The token endpoint of a `credentials_file` key: the code accepts only
-/// Google's.
+/// Google's token endpoint: of a `credentials_file` key (the code accepts
+/// only Google's), and of a user's ADC file (no `token_uri` in it).
 pub struct GoogleOauth;
 
 impl Host for GoogleOauth {
@@ -88,25 +93,26 @@ impl Host for GoogleOauth {
 }
 
 /// The token endpoint of a `credentials_json` key: the `token_uri` in that
-/// JSON. No default.
+/// JSON, else Google's (the default of the auth library). The code does not
+/// check this `token_uri`.
 pub struct GcsJsonToken;
 
 impl Host for GcsJsonToken {
     const ADDRESS: Address = Address::Config {
         key: "buckets.*.credentials_json",
-        default: None,
+        default: Some("https://oauth2.googleapis.com"),
     };
 }
 
 /// The token endpoint of Google's application default credentials: the
 /// `token_uri` of the file this env names, else the metadata server of the
-/// machine. No default.
+/// machine. A user's ADC file with no env goes to [`GoogleOauth`].
 pub struct GoogleAdc;
 
 impl Host for GoogleAdc {
     const ADDRESS: Address = Address::Env {
         key: "GOOGLE_APPLICATION_CREDENTIALS",
-        default: None,
+        default: Some("http://metadata.google.internal"),
     };
 }
 
@@ -120,13 +126,15 @@ impl Host for GoogleIam {
     };
 }
 
-/// The SQS queue of the object events of an `s3` bucket. No default.
+/// SQS, for the queue of the object events of an `s3` bucket: the client
+/// goes to the endpoint of the bucket's `region`, `sqs.<region>.amazonaws.com`
+/// (the queue URL is a parameter, not the host).
 pub struct Sqs;
 
 impl Host for Sqs {
-    const ADDRESS: Address = Address::Config {
-        key: "buckets.*.notifications.sqs_queue_url",
-        default: None,
+    const ADDRESS: Address = Address::Fixed {
+        host: "*.amazonaws.com",
+        port: 443,
     };
 }
 

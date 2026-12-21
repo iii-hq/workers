@@ -96,6 +96,7 @@ impl GcsBackend {
             ClientConfig::default()
                 .with_auth()
                 .fx::<Post<GoogleAdc>>()
+                .fx::<Post<GoogleOauth>>()
                 .await
                 .map_err(|e| BackendError::AuthFailed(format!("gcs auth (ADC): {e}")))?
         };
