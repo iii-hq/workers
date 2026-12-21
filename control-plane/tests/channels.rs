@@ -152,8 +152,16 @@ async fn world() -> Option<World> {
         }
     })
     .respond(move |request: RespondRequest| {
+        // Like the harness, it takes an answer as text, and not this one.
+        let takes = request.input != Some(json!("not that"));
         on_respond.lock().unwrap().push(request);
-        async { Ok::<_, Error>(RespondResponse::completed()) }
+        async move {
+            Ok::<_, Error>(if takes {
+                RespondResponse::completed()
+            } else {
+                RespondResponse::refused("missing_answer", "That is not an answer.")
+            })
+        }
     });
     let runtime = ProviderRuntime::register(&provider, manifest, handlers);
     let (slack, slack_seen) = channel_worker(&engine, "slack", "dm", true).await;
@@ -809,6 +817,23 @@ async fn anybody_in_the_channel_answers_an_item_it_was_sent_and_only_what_fits()
             .await;
         assert_eq!(reason(&refused), "invalid_input");
     }
+    // The worker refuses the answer: the channel hears so, the item stays open.
+    let not_taken = w
+        .reply(
+            "slack",
+            &asked.item_ref,
+            "answer",
+            Some(ReplyInput {
+                option: None,
+                option_index: None,
+                text: Some("not that".into()),
+            }),
+            "U1",
+            true,
+        )
+        .await;
+    assert_eq!(reason(&not_taken), "missing_answer", "{not_taken}");
+    assert_eq!(w.item("q2").await["state"], "open");
     let applied = w
         .reply("slack", &asked.item_ref, "answer", Some(answer), "U1", true)
         .await;
@@ -820,7 +845,8 @@ async fn anybody_in_the_channel_answers_an_item_it_was_sent_and_only_what_fits()
             last.action_id, "reply",
             "the item's own action that takes the answer"
         );
-        assert_eq!(last.input.as_ref().unwrap()["option"], "dev");
+        // The option's label, as the Console sends it; the harness takes no other form.
+        assert_eq!(last.input, Some(json!("dev")));
     }
     // The provider reports it closed by the channel: the item says which, the channel is told.
     let mut closed = item("q2", "question", "a");
@@ -1160,15 +1186,9 @@ async fn the_answer_names_who_gave_it_and_only_that_channel_hears_it() {
         .await;
     assert_eq!(applied["result"], "applied", "{applied}");
     assert_eq!(
-        w.responds
-            .lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .input
-            .as_ref()
-            .unwrap()["option"],
-        "dev"
+        w.responds.lock().unwrap().last().unwrap().input.clone(),
+        Some(json!("dev")),
+        "the option by its place, as its label"
     );
     let mut closed = item("q", "question", "a");
     closed.state = AttentionState::Resolved;

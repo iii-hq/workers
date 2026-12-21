@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use iii_activity::channel::{
     ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest,
-    DeliverResponse, DeliverTo, PairRequest, PairResponse, ReplyInput, ReplyResponse,
-    StatusRequest, StatusResponse, WithdrawRequest,
+    DeliverResponse, DeliverTo, PairRequest, PairResponse, ReplyResponse, StatusRequest,
+    StatusResponse, WithdrawRequest,
 };
 use iii_activity::{Actor, AttentionAction, Authority, CallerCheck, Origin, now_ms};
 use iii_sdk::{CallRequest, Error, IIIClient};
@@ -603,24 +603,17 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
             if !fits {
                 return Ok(refused("invalid_input"));
             }
-            if let Some(said) = option.clone().or_else(|| text.clone()) {
-                ctx.channels
-                    .answers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(item_id.clone(), (request.channel.clone(), said));
-            }
-            (
-                item::answer_action(&row.actions),
-                Some(
-                    serde_json::to_value(ReplyInput {
-                        option,
-                        option_index: None,
-                        text,
-                    })
-                    .unwrap_or_default(),
-                ),
-            )
+            // The provider takes an answer as the Console sends it: the
+            // option's label, or the person's own words.
+            let Some(said) = option.or(text) else {
+                return Ok(refused("invalid_input"));
+            };
+            ctx.channels
+                .answers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(item_id.clone(), (request.channel.clone(), said.clone()));
+            (item::answer_action(&row.actions), Some(Value::String(said)))
         }
         _ => return Ok(refused("action_not_allowed")),
     };
@@ -645,20 +638,35 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
         true,
     )
     .await;
-    if answered.is_err() {
+    // A worker that would not take the answer says so in its status and
+    // leaves the item open: the channel hears it was refused, not applied.
+    // (The control plane's own approval answers `refused` for a deny, but
+    // the item closed: that one was applied.)
+    let refusal = match &answered {
+        Ok(answer) => match answer["status"].as_str() {
+            Some("refused" | "failed")
+                if read_item(ctx, &item_id).is_some_and(|row| row.state == "open") =>
+            {
+                Some(answer["reason"].as_str().unwrap_or("failed").to_owned())
+            }
+            _ => None,
+        },
+        Err(Error::Remote { code, .. }) => Some(code.clone()),
+        Err(_) => Some("failed".to_owned()),
+    };
+    if refusal.is_some() {
         ctx.channels
             .answers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&item_id);
     }
-    Ok(match answered {
-        Ok(_) => ReplyResponse {
+    Ok(match refusal {
+        None => ReplyResponse {
             result: "applied".into(),
             reason: None,
         },
-        Err(Error::Remote { code, .. }) => refused(&code),
-        Err(_) => refused("failed"),
+        Some(reason) => refused(&reason),
     })
 }
 
