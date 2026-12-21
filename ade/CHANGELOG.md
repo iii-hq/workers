@@ -48,6 +48,14 @@
 
 ### Fixed
 
+- **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
+  rejects a key by answering with no models; when its `refresh_models` fails instead
+  (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
+  all the same, and sent the person to paste a key that was fine. With no HTTP answer
+  (`models fetch failed: …`: no network, a proxy, TLS) it now says "Could not reach <provider> to list
+  its models: <the provider's error>" and to check the machine's connection; when the API answered with
+  an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
+  again in a moment.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted
