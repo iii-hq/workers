@@ -6,7 +6,9 @@
 //! another and writing it down loses the sign-in. With a token that ran out it
 //! asks as it starts, before it is told anything. So from its start on it is
 //! told to go by the end of its input, on which it finishes what it began and
-//! leaves, and gets a signal only when it still hasn't.
+//! leaves, and gets a signal only when it still hasn't. Never once this worker
+//! stops: it is left to finish then, and whoever comes next waits for it as
+//! for any Codex on the account.
 
 use std::time::{Duration, Instant};
 
@@ -33,7 +35,8 @@ pub const WITHIN: Duration = Duration::from_secs(2 * 60);
 const GRACE: Duration = Duration::from_secs(5);
 const LAST: Duration = Duration::from_secs(30);
 /// And once this worker is told to stop, which has 30 s for all of it and waits
-/// 20 s for this (`STOP_WITHIN` in `main.rs`, [`Clocks::act`]).
+/// 20 s for this (`STOP_WITHIN` in `main.rs`, [`Clocks::act`]), at whatever
+/// step it is. Then it is left to finish by itself.
 ///
 /// [`Clocks::act`]: iii_harness_accounts::Clocks::act
 pub const LAST_ON_STOP: Duration = Duration::from_secs(18);
@@ -91,7 +94,7 @@ pub async fn renew(
 }
 
 /// While nothing else touches the account. What it says is for the log.
-async fn ask_the_cli(
+pub(super) async fn ask_the_cli(
     accounts: &Accounts<Codex>,
     place: &Place,
     token: Option<String>,
@@ -117,6 +120,10 @@ async fn ask_the_cli(
     let Some(command) = codex.cli(place, &["app-server"]) else {
         return "Codex isn't installed";
     };
+    // What it would begin then may outlast the worker, killed or not.
+    if timeout(Duration::ZERO, accounts.closed()).await.is_ok() {
+        return "this worker stops";
+    }
     codex.notes.asking_to_renew(&place.account).await;
     let Some(mut cli) = command.pipe() else {
         return "Codex didn't start";
@@ -148,9 +155,17 @@ async fn ask_the_cli(
             Ok(false) => (LAST, "Codex stopped before it renewed it"),
             Err(_) => (LAST, "Codex took too long to renew it"),
         },
-        () = accounts.closed() => (LAST_ON_STOP, "this worker stopped before Codex renewed it"),
+        () = accounts.closed() => (LAST, "this worker stopped before Codex renewed it"),
     };
-    cli.stop(grace).await;
+    let stops = async {
+        accounts.closed().await;
+        tokio::time::sleep(codex.on_stop).await;
+    };
+    tokio::select! {
+        () = cli.stop(grace) => {}
+        // Killed, it would lose the sign-in.
+        () = stops => {}
+    }
     match now(home).await != token {
         true => "Codex renewed it",
         false => came,

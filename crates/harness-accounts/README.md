@@ -184,9 +184,11 @@ came after the person's last value.
   no more than an id for it. Nobody is told that id.
 - `Command::pipe` runs a CLI without a terminal, spoken to in lines, for one
   with a protocol for programs (`codex app-server`). It has a sign-in's
-  environment and a process group that goes with it. One that says a line of
-  more than 4 MB, or takes none for 10 s, is ended. It isn't written down: when
-  the worker is killed, its input ends, and that must be what makes it go.
+  environment and a process group that goes with it, unless it was told to go
+  (`stop`): then it is left to, as it may still write something. One that says
+  a line of more than 4 MB, or takes none for 10 s, is ended. It isn't written
+  down: when the worker is killed, its input ends, and that must be what makes
+  it go.
 
 ## What it guarantees
 
