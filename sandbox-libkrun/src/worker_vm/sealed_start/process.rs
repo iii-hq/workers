@@ -597,10 +597,13 @@ pub(super) fn supervise_child(
             process.lost_end.send_replace(true);
         }
         let _ = reaped.send(end_order(lost, stopped, escalated, status));
-        // A run that ended by itself: its typed end record (the memory
-        // watchdog's) is read before the exit is published, so the first
-        // `worker::status` that reads it ended holds its reason too.
-        if own_end && let Some(ending) = process.ending.get() {
+        // A run that ended by itself with the code of a typed end (the memory
+        // watchdog's): its end record is read before the exit is published,
+        // so the first `worker::status` that reads it ended holds its reason.
+        if own_end
+            && status.code() == Some(crate::sealed::control::MEMORY_OVER_EXIT.into())
+            && let Some(ending) = process.ending.get()
+        {
             ending.settled(FINAL_PAGE_WAIT).await;
         }
         vm.publish_exit(Some(status));

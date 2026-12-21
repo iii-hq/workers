@@ -497,7 +497,9 @@ pub struct WorkerStatus {
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     /// Why the adapter ended the VM, when its exit alone does not say it, such as
-    /// [`FX_SEAL_MEMORY_LIMIT`]. Added in contract 1.8; an older adapter sends none.
+    /// [`FX_SEAL_MEMORY_LIMIT`]. A VM with an end reason did not end cleanly,
+    /// whatever its exit code. Added in contract 1.8 before its release; an
+    /// older adapter sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<WorkerEndReason>,
 }
