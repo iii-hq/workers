@@ -4,6 +4,7 @@
 //! window that is open (D17).
 
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -100,20 +101,36 @@ impl Projects {
         }))
     }
 
-    /// The pin of the project that holds `folder` (absolute, as it was
-    /// asked for), `None` for the default account. The harness gets two
-    /// seconds, then five more; `Err` when it is there and doesn't say.
+    /// The pin of the project that holds `folder` (absolute), `None` for
+    /// the default account; `Err` when the harness is there and doesn't
+    /// say. Asked for as it was given and, when no project has that, by its
+    /// real path (a link into a project; `/tmp` on macOS).
     pub async fn pin_of(&self, folder: &str) -> Result<Option<ProjectPin>, String> {
+        let found = self.resolve(folder).await?;
+        if found.pin.is_some() || found.in_project {
+            return Ok(found.pin);
+        }
+        match tokio::fs::canonicalize(folder).await {
+            Ok(real) if real != Path::new(folder) => match real.to_str() {
+                Some(real) => Ok(self.resolve(real).await?.pin),
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// One folder's answer. The harness gets two seconds, then five more.
+    async fn resolve(&self, folder: &str) -> Result<Found, String> {
         let payload = json!({ "harness": HARNESS, "folder": folder });
         let mut last = String::new();
         for wait in self.waits {
             let answer = tokio::time::timeout(wait, (self.ask)(payload.clone(), wait)).await;
             last = match answer {
                 Ok(Ok(value)) => match serde_json::from_value::<Resolved>(value) {
-                    Ok(resolved) => return Ok(resolved.pin()),
+                    Ok(resolved) => return Ok(resolved.found()),
                     Err(error) => format!("an answer of an unknown shape: {error}"),
                 },
-                Ok(Err(AskError::NotListed)) => return Ok(None),
+                Ok(Err(AskError::NotListed)) => return Ok(Found::default()),
                 Ok(Err(AskError::Failed(error))) => error,
                 Err(_) => "no answer in time".to_string(),
             };
@@ -123,16 +140,25 @@ impl Projects {
     }
 }
 
+/// What the harness said of a folder.
+#[derive(Default)]
+struct Found {
+    pin: Option<ProjectPin>,
+    /// A project has it, pinned or not.
+    in_project: bool,
+}
+
 impl Resolved {
-    fn pin(self) -> Option<ProjectPin> {
+    fn found(self) -> Found {
         let account = self.account.trim();
-        if self.source != "project" || account.is_empty() || account == GLOBAL {
-            return None;
+        let pinned = self.source == "project" && !account.is_empty() && account != GLOBAL;
+        Found {
+            in_project: self.project_id.is_some(),
+            pin: pinned.then(|| ProjectPin {
+                account: account.to_string(),
+                project_id: self.project_id.unwrap_or_default(),
+            }),
         }
-        Some(ProjectPin {
-            account: account.to_string(),
-            project_id: self.project_id.unwrap_or_default(),
-        })
     }
 }
 
@@ -251,6 +277,48 @@ mod tests {
         let (projects, calls) = asked(|_| Some(Ok(json!({"id": "client"}))));
         assert!(projects.pin_of("/w").await.is_err(), "an unknown shape");
         assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_link_is_asked_for_by_its_real_path_too() {
+        let dir =
+            std::env::temp_dir().join(format!("tmux-project-{}", uuid::Uuid::new_v4().simple()));
+        let (real, link) = (dir.join("acme"), dir.join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        let (real, link) = (real.to_str().unwrap(), link.to_str().unwrap());
+        let folders = |calls: &Calls| -> Vec<String> {
+            let calls = calls.lock().unwrap();
+            let folder = |call: &(Value, Duration)| call.0["folder"].as_str().unwrap().to_string();
+            calls.iter().map(folder).collect()
+        };
+        let nobody = || Some(Ok(json!({"account": "global", "source": "default"})));
+        let (projects, calls) = asked(move |nth| match nth {
+            0 => nobody(),
+            _ => Some(Ok(pinned())),
+        });
+        assert_eq!(projects.pin_of(link).await, Ok(client()));
+        assert_eq!(folders(&calls), [link, real]);
+        // Once more only: not for a folder that is no link, nor when a
+        // project has the link, pinned or not.
+        let (projects, calls) = asked(move |_| nobody());
+        assert_eq!(projects.pin_of(real).await, Ok(None));
+        assert_eq!(folders(&calls), [real]);
+        let (projects, calls) = asked(|_| {
+            Some(Ok(
+                json!({"account": "global", "source": "default", "project_id": "acme-web"}),
+            ))
+        });
+        assert_eq!(projects.pin_of(link).await, Ok(None));
+        assert_eq!(folders(&calls), [link]);
+        // No answer to the second is no answer.
+        let (projects, _) = asked(move |nth| match nth {
+            0 => nobody(),
+            _ => Some(Err(AskError::Failed("busy".into()))),
+        });
+        assert!(projects.pin_of(link).await.is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
