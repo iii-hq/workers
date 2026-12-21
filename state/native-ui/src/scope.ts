@@ -281,6 +281,8 @@ export function createScope(channel: Channel, scope: string): ScopeData {
         if (!byKey.has(entry.key)) names.push(entry.key)
         byKey.set(entry.key, entry)
         places.set(entry.key, order ?? -1)
+        // An answer about it that was asked for before this may be older.
+        asked.delete(entry.key)
       }
       fields = spent
       setFull(at !== null && room(held, spent) <= 0)

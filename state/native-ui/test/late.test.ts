@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { acme, FakeState, type Json, start, words } from './fake'
+import { acme, FakeState, type Json, start, WIDE, words } from './fake'
 
 type Any = Record<string, any>
 type Host = Awaited<ReturnType<typeof start>>['host']
@@ -291,6 +291,36 @@ describe('a change whose place is not known', () => {
     await host.tick(3000)
     expect(shown(host)).toBe('A')
   })
+})
+
+it('an answer asked for before the page that brought the key does not take it away', async () => {
+  // Read the greatest first: the first of them is on the last page.
+  const fake = new FakeState().put('s', {
+    a: null,
+    ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`k${i}`, { n: i }])),
+  })
+  const { host } = await start({ fake, page: 'scope', params: { scope: 's' }, env: WIDE })
+  const own = (p: Any) => fake.own('entries', p)
+  let answer = () => {}
+  fake.overrides.entries = (p) => {
+    if (!p.keys) return own(p)
+    const then = own(p)
+    return new Promise((resolve) => {
+      answer = () => resolve(then)
+    })
+  }
+  // Nothing before it: a null, or nothing there.
+  await fake.write('s', 'a', undefined)
+  await host.tick(1000)
+  fake.change('s', 'a', { n: 5 }, null)
+  for (let i = 0; i < 3; i++) await host.emit('table', 'endReached')
+  await host.tick(100)
+  expect(host.keys('table')).toContain('a')
+  answer()
+  for (let t = 0; t < 2000; t += 100) {
+    await host.tick(100)
+    expect(host.keys('table')).toContain('a')
+  }
 })
 
 it('a key in doubt for as long as a slow save says so once the save is over', async () => {

@@ -2,7 +2,7 @@
 
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { expect, it } from 'vitest'
-import { type Json, start } from './fake'
+import { acme, type Json, order, start } from './fake'
 
 type Any = Record<string, any>
 const PINNED = { pins: [{ scope: 'counters', key: 'signups-today', n: 4 }], last: 4 }
@@ -64,6 +64,27 @@ it('a view chosen before the storage answered shows at once and stays, beside th
   await go()
   expect(host.findAll('keys')).toHaveLength(1)
   expect(host.storage.get('views')).toEqual([...VIEWS, { scope: 'orders', as: 'list' }])
+})
+
+it('views chosen before the storage answered keep what it had of them, also past the most it keeps', async () => {
+  // The one changed longest ago of as many as are kept.
+  const views = [
+    { scope: 'orders', as: 'table', hidden: ['total'] },
+    ...Array.from({ length: 99 }, (_, i) => ({ scope: `s${i}`, as: 'list' })),
+  ]
+  const fake = acme().put('carts', { a: order(1), b: order(2) })
+  const { host, go } = await opened({ fake, ui: { actionMenu: menu('Show as a list') }, storage: { views } }, 'scope', {
+    scope: 'carts',
+  })
+  await host.mount('scope', { scope: 'orders' })
+  for (const { id } of host.findAll('scope-menu')) await host.press(id)
+  await go()
+  const kept = host.storage.get('views') as Any[]
+  expect(kept).toHaveLength(100)
+  expect(kept.slice(-2)).toEqual([
+    { scope: 'carts', as: 'list' },
+    { scope: 'orders', as: 'list', hidden: ['total'] },
+  ])
 })
 
 it('a storage that fails is not an empty one: nothing is written, and it is read again', async () => {

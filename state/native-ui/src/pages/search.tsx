@@ -2,6 +2,7 @@
 
 import {
   type Bound,
+  batch,
   Column,
   createEffect,
   createList,
@@ -9,6 +10,7 @@ import {
   createSignal,
   List,
   ListRow,
+  on,
   onCleanup,
   Page,
   Show,
@@ -19,8 +21,9 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { state } from '../api'
+import { idOf } from '../doubts'
 import type { Scope } from '../families'
-import type { StateEvent } from '../feed'
+import { precedes } from '../feed'
 import { clip, count, listed, plural } from '../format'
 import { loadScopes, pages, scopes, scopesError, useLive } from '../live'
 import { Failed } from '../ui'
@@ -29,13 +32,17 @@ import { Failed } from '../ui'
 const MAX_KEYS = 50_000
 const MAX_SCOPES = 300
 const MAX_FOUND = 200
-/** Of the scopes not read, the largest are asked which of their keys begin with the text, a few of each. */
+/** Of the scopes not read, the last ones (the largest) are asked which of their keys begin with the text, a few of each. */
 const MAX_ASKED = 8
 const ASKED_KEYS = 10
 /** Typing goes on: not a call for each letter. */
 const WAIT = 300
 /** Keys that came and went are put in the names together. */
 const GATHER = 1000
+/** Names are read again for them a tenth of the time at most; never a pause longer than this. */
+const MAX_PAUSE = 30_000
+/** Keys whose last change is remembered, to know a late one. */
+const MAX_TOLD = 10_000
 
 interface Names {
   scope: string
@@ -111,66 +118,118 @@ export function SearchPage() {
   const [further, setFurther] = createSignal<{ names: readonly Names[]; all: boolean } | null>(null)
   const rows = createList<Hit>({ key: 'id' })
 
+  /** Says that the names of a scope with so many keys are not all here: it is asked for what is typed. */
+  const leaveOut = (scope: string, keys: number) =>
+    setSkipped((all) => [...all.filter(({ name }) => name !== scope), { name: scope, keys }])
+  /** Puts the names of a scope among the ones there are; it is left out when they are too many by now. */
+  const keep = (scope: string, keys: string[]) => {
+    const others = names().filter((one) => one.scope !== scope)
+    const size = others.reduce((sum, one) => sum + one.keys.length, keys.length)
+    batch(() => {
+      if (others.length >= MAX_SCOPES || size > MAX_KEYS) {
+        setNames(others)
+        return leaveOut(scope, keys.length)
+      }
+      const mine = { scope, keys }
+      const there = others.length < names().length
+      setNames(there ? names().map((one) => (one.scope === scope ? mine : one)) : [...others, mine])
+      if (skipped().some(({ name }) => name === scope)) setSkipped((all) => all.filter(({ name }) => name !== scope))
+    })
+  }
+
   /** The scopes whose names are on their way. */
   let coming = new Set<string>()
-  /** Keys heard coming or going, by scope, the last change of each: names on their way may be from before them. */
-  const moved = new Map<string, Map<string, StateEvent>>()
+  /**
+   * Keys heard coming (true) or going since the names of their scope were
+   * asked for, by scope; null: what was heard does not say what there is, and
+   * the names are read again.
+   */
+  const moved = new Map<string, Map<string, boolean> | null>()
+  /** The place of the last change heard of each key: one heard later may be older. */
+  const told = new Map<string, number | null>()
   let gather: number | undefined
+  /** No names are read again before this, epoch ms. */
+  let rested = 0
   const patchSoon = () => {
     gather ??= setTimeout(patch, GATHER)
   }
   let run = 0
-  /** Reads the names of a scope; whether they came. */
-  const readNames = async (scope: string): Promise<boolean> => {
+  /** Reads the names of a scope; one whose names do not come is left out, with the ones it had. */
+  const readNames = async (scope: string): Promise<void> => {
     const mine = run
-    coming.add(scope)
+    // What was heard until now is in the answer.
+    moved.delete(scope)
+    let keys: string[] | null = null
     try {
-      const keys = await state.keys(scope)
-      if (mine === run) setNames((all) => [...all.filter((one) => one.scope !== scope), { scope, keys }])
-      return true
-    } catch {
-      return false
-    } finally {
-      if (mine === run) {
-        coming.delete(scope)
-        if (moved.has(scope)) patchSoon()
-      }
-    }
+      keys = await state.keys(scope)
+    } catch {}
+    if (mine !== run) return
+    coming.delete(scope)
+    keys ? keep(scope, keys) : leaveOut(scope, names().find((one) => one.scope === scope)?.keys.length ?? 0)
+    if (moved.has(scope)) patchSoon()
   }
   /** Puts what was heard in the names; a scope that is new since they were read is read. */
   const patch = () => {
     gather = undefined
-    const had = new Set(names().map(({ scope }) => scope))
+    const had = new Map(names().map(({ scope, keys }) => [scope, keys]))
     const left = new Set(skipped().map(({ name }) => name))
-    const heard = new Map([...moved].filter(([scope]) => !coming.has(scope)))
-    for (const scope of heard.keys()) moved.delete(scope)
-    if ([...heard.keys()].some((scope) => had.has(scope))) {
-      setNames((all) =>
-        all.map((one) => {
-          const changes = heard.get(one.scope)
-          if (!changes) return one
-          const keys = new Set(one.keys)
-          for (const [key, { type }] of changes) type === 'deleted' ? keys.delete(key) : keys.add(key)
-          return { scope: one.scope, keys: [...keys] }
-        }),
-      )
-    }
-    const fresh = [...heard.keys()].filter((scope) => !had.has(scope) && !left.has(scope))
+    const again: string[] = []
+    batch(() => {
+      for (const [scope, changes] of [...moved]) {
+        if (coming.has(scope)) continue
+        const was = had.get(scope)
+        const enough = was && changes && !left.has(scope)
+        const asks = !enough && (was || (!left.has(scope) && had.size < MAX_SCOPES))
+        if (asks && Date.now() < rested) {
+          patchSoon()
+          continue
+        }
+        moved.delete(scope)
+        if (enough) {
+          const keys = new Set(was)
+          for (const [key, came] of changes) came ? keys.add(key) : keys.delete(key)
+          keep(scope, [...keys])
+        } else if (asks) again.push(scope)
+        else if (!left.has(scope)) leaveOut(scope, 0)
+      }
+    })
+    if (!again.length) return
+    for (const scope of again) coming.add(scope)
+    const began = Date.now()
     const mine = run
-    void inTurns(fresh.slice(0, Math.max(0, MAX_SCOPES - had.size)), async (scope) => {
-      if (!(await readNames(scope)) && mine === run) setSkipped((all) => [{ name: scope, keys: 0 }, ...all])
+    void inTurns(again, async (scope) => {
+      if (mine === run) await readNames(scope)
+    }).then(() => {
+      // A tenth of the time, however many come and go.
+      rested = Date.now() + Math.min(MAX_PAUSE, 10 * (Date.now() - began))
     })
   }
   onCleanup(
-    pages.listen((event) => {
-      if (event.type === 'updated') return
-      const keys = moved.get(event.scope) ?? new Map<string, StateEvent>()
-      moved.set(event.scope, keys)
-      const last = keys.get(event.key)
-      if (last && last.order !== null && event.order !== null && event.order < last.order) return
-      keys.set(event.key, event)
+    pages.listen(({ type, scope, key, order }) => {
+      if (type === 'updated') return
+      const id = idOf(scope, key)
+      const last = told.get(id)
+      const sure = last === undefined || (last !== null && order !== null)
+      if (last != null && order !== null && precedes(order, last)) return
+      told.delete(id)
+      told.set(id, order)
+      if (told.size > MAX_TOLD) told.delete(told.keys().next().value as string)
+      const keys = moved.has(scope) ? moved.get(scope) : new Map<string, boolean>()
+      if (sure && keys) moved.set(scope, keys.set(key, type === 'created'))
+      else moved.set(scope, null)
       patchSoon()
     }),
+  )
+  // What was heard before a time unheard says nothing of now.
+  createEffect(
+    on(
+      pages.epoch,
+      () => {
+        moved.clear()
+        told.clear()
+      },
+      { defer: true },
+    ),
   )
   onCleanup(() => {
     run++
@@ -180,18 +239,17 @@ export function SearchPage() {
   const read = async (list: readonly Scope[]) => {
     const mine = ++run
     const { read, left } = chosen(list)
-    const there = new Set(list.map(({ name }) => name))
     coming = new Set(read.map(({ name }) => name))
-    // Read again, the names from before stay until the new ones come, but for the scopes that are gone.
-    setNames((all) => all.filter(({ scope }) => there.has(scope)))
-    setSkipped(left)
-    setReading(true)
-    await inTurns(read, async (scope) => {
-      if (mine === run && !(await readNames(scope.name))) left.push(scope)
+    batch(() => {
+      // Read again, the names from before stay until the new ones come.
+      setNames((all) => all.filter(({ scope }) => coming.has(scope)))
+      setSkipped(left)
+      setReading(true)
     })
-    if (mine !== run) return
-    setSkipped([...left])
-    setReading(false)
+    await inTurns(read, async ({ name }) => {
+      if (mine === run) await readNames(name)
+    })
+    if (mine === run) setReading(false)
   }
   // Once each time changes begin to be heard: what comes after is heard.
   let began = -1
@@ -239,8 +297,13 @@ export function SearchPage() {
     for (const scope of scopes() ?? []) {
       if (scope.name.toLowerCase().includes(wanted) && ++total <= MAX_FOUND) hits.push(scopeHit(scope))
     }
-    // What they were asked for begins with it.
-    for (const { scope, keys } of [...(further()?.names ?? []), ...names()]) {
+    // What they were asked for begins with it. One read before may have its names here too.
+    const had = new Map(names().map(({ scope, keys }) => [scope, keys]))
+    const asked = (further()?.names ?? []).map(({ scope, keys }) => {
+      const mine = had.get(scope)
+      return { scope, keys: mine ? keys.filter((key) => !mine.includes(key)) : keys }
+    })
+    for (const { scope, keys } of [...asked, ...names()]) {
       for (const key of keys)
         if (key.toLowerCase().includes(wanted) && ++total <= MAX_FOUND) hits.push(keyHit(scope, key))
     }

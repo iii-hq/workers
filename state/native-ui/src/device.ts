@@ -42,7 +42,7 @@ export function loadDevice(): Promise<void> {
       const chosen = Object.entries(untrack(views))
       batch(() => {
         setBoard(readPins(storedPins))
-        setViews(chosen.reduce((all, [scope, view]) => withView(all, scope, view), readViews(storedViews)))
+        setViews(withViews(readViews(storedViews), chosen))
         setReady(true)
       })
       if (chosen.length) storeViews()
@@ -76,10 +76,18 @@ async function store(key: string, value: Json): Promise<void> {
   }
 }
 
-function withView(all: Readonly<Record<string, View>>, scope: string, change: View): Record<string, View> {
-  const { [scope]: was, ...others } = all
-  const entries = [...Object.entries(others), [scope, { ...was, ...change }] as const].slice(-MAX_VIEWS)
-  return Object.assign(Object.create(null), Object.fromEntries(entries))
+/** The views with every change over them: only then the ones changed longest ago go, when they are too many. */
+function withViews(
+  all: Readonly<Record<string, View>>,
+  changes: readonly (readonly [scope: string, change: View])[],
+): Record<string, View> {
+  const kept = new Map(Object.entries(all))
+  for (const [scope, change] of changes) {
+    const view = { ...kept.get(scope), ...change }
+    kept.delete(scope)
+    kept.set(scope, view)
+  }
+  return Object.assign(Object.create(null), Object.fromEntries([...kept].slice(-MAX_VIEWS)))
 }
 
 const storeViews = () =>
@@ -89,7 +97,7 @@ const storeViews = () =>
   )
 
 export function setView(scope: string, change: View): void {
-  setViews(withView(views(), scope, change))
+  setViews(withViews(views(), [[scope, change]]))
   if (ready()) storeViews()
 }
 
