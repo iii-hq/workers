@@ -78,6 +78,14 @@ pub trait StateAdapter: Send + Sync + 'static {
         expected: Option<&Value>,
         value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome>;
+    /// Write `scope/key` atomically, only when the scope has no such key. One
+    /// that holds `null` is there, which `compare_and_set` takes for absent.
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<CompareAndSetOutcome>;
     /// Remove the keys of `scope` that hold `null`, and say how many they were.
     async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize>;
 
@@ -181,6 +189,17 @@ impl StateAdapter for KvStoreAdapter {
         Ok(self
             .storage
             .compare_and_set(scope.to_string(), key.to_string(), expected, value)
+            .await)
+    }
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<CompareAndSetOutcome> {
+        Ok(self
+            .storage
+            .create(scope.to_string(), key.to_string(), value)
             .await)
     }
     async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize> {
@@ -779,6 +798,18 @@ static SET: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
+/// The value that is there, or nothing and the place of the new one.
+static CREATE: LazyLock<redis::Script> = LazyLock::new(|| {
+    write_script(
+        r#"
+        if redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2]) == 0 then
+            return {redis.call('HGET', KEYS[1], ARGV[1]), ''}
+        end
+        return {false, place()}
+        "#,
+    )
+});
+
 static DELETE: LazyLock<redis::Script> = LazyLock::new(|| {
     write_script(
         r#"
@@ -1024,6 +1055,32 @@ impl StateAdapter for RedisAdapter {
         anyhow::bail!(
             "Failed to compare-and-set value in Redis after {REDIS_CAS_MAX_ATTEMPTS} attempts"
         )
+    }
+
+    async fn create(
+        &self,
+        scope: &str,
+        key: &str,
+        value: Value,
+    ) -> anyhow::Result<CompareAndSetOutcome> {
+        let encoded = serde_json::to_string(&value)
+            .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
+        let mut conn = self.publisher.lock().await;
+        ready(&mut conn).await?;
+        let (there, clock): (Option<String>, String) = CREATE
+            .key(format!("state:{scope}"))
+            .arg(key)
+            .arg(encoded)
+            .invoke_async(&mut *conn)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to create value in Redis: {}", e))?;
+        Ok(match old_value(there) {
+            Some(current) => CompareAndSetOutcome::NotSwapped { current },
+            None => CompareAndSetOutcome::Swapped {
+                old_value: None,
+                order: place(&clock),
+            },
+        })
     }
 
     /// Checked and removed in one script, so a key written in between stays;

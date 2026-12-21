@@ -953,6 +953,34 @@ impl KvStore {
         }
     }
 
+    /// Write a key the scope does not have. A stored `null` is there, unlike
+    /// for [`KvStore::compare_and_set`].
+    pub async fn create(
+        &self,
+        index: String,
+        key: String,
+        value: Value,
+    ) -> crate::adapters::CompareAndSetOutcome {
+        let mut store = self.store.write().await;
+        if let Some(current) = store.get(&index).and_then(|index_map| index_map.get(&key)) {
+            return crate::adapters::CompareAndSetOutcome::NotSwapped {
+                current: current.as_ref().clone(),
+            };
+        }
+        store
+            .entry(index.clone())
+            .or_default()
+            .insert(key, Arc::new(value));
+        let order = self.order.of_change(clock());
+        drop(store);
+
+        self.mark_dirty(index, Some(DirtyOp::Upsert)).await;
+        crate::adapters::CompareAndSetOutcome::Swapped {
+            old_value: None,
+            order: Some(order),
+        }
+    }
+
     /// Apply one barrier arrival under the SAME write lock `update` uses.
     ///
     /// Atomicity is the whole point: a barrier is a read-modify-write on one
@@ -1544,6 +1572,31 @@ mod cas_tests {
     use super::*;
     use crate::adapters::CompareAndSetOutcome::{NotSwapped, Swapped};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_key_is_created_once_and_a_null_is_one() {
+        let store = in_memory_store();
+        let create = |value| store.create("s".into(), "k".into(), value);
+        assert!(matches!(
+            create(Value::Null).await,
+            Swapped {
+                old_value: None,
+                order: Some(_)
+            }
+        ));
+        assert_eq!(
+            create(json!(1)).await,
+            NotSwapped {
+                current: Value::Null
+            }
+        );
+        // The set-if-absent form still takes it for absent.
+        let set = store
+            .compare_and_set("s".into(), "k".into(), None, Some(json!(2)))
+            .await;
+        assert!(matches!(set, Swapped { .. }));
+        assert_eq!(create(json!(3)).await, NotSwapped { current: json!(2) });
+    }
 
     #[tokio::test]
     async fn a_swap_happens_only_when_the_expectation_holds() {

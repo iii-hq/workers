@@ -11,11 +11,43 @@ use common::redis::{connect, redis_url};
 use iii_helpers::stream::UpdateOp;
 use iii_state::adapters::{CompareAndSetOutcome, ORDER_KEY, RedisAdapter, StateAdapter};
 use iii_state::entries::EntriesPage;
-use serde_json::json;
+use serde_json::{Value, json};
 use serial_test::serial;
 use uuid::Uuid;
 
 // Serial: the dropped-connection test kills every client connection.
+#[tokio::test]
+#[serial]
+async fn redis_creates_a_key_once_and_a_null_is_one() {
+    let Some(adapter) = connect().await else {
+        return;
+    };
+    let scope = format!("e2e-redis-create-{}", Uuid::new_v4());
+    let create = |value| adapter.create(&scope, "k", value);
+
+    assert!(matches!(
+        create(Value::Null).await.expect("create"),
+        CompareAndSetOutcome::Swapped {
+            old_value: None,
+            order: Some(_)
+        }
+    ));
+    assert_eq!(
+        create(json!(1)).await.expect("a key that holds null"),
+        CompareAndSetOutcome::NotSwapped {
+            current: Value::Null
+        }
+    );
+    adapter.set(&scope, "k", json!({"n": 2})).await.unwrap();
+    assert_eq!(
+        create(json!(3)).await.expect("a key that is there"),
+        CompareAndSetOutcome::NotSwapped {
+            current: json!({"n": 2})
+        }
+    );
+    adapter.delete(&scope, "k").await.expect("cleanup");
+}
+
 #[tokio::test]
 #[serial]
 async fn redis_cas_swaps_only_on_match() {
