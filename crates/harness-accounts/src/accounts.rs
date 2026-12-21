@@ -233,8 +233,15 @@ impl<H: Harness> Accounts<H> {
         };
         let until = tokio::time::Instant::now() + wait;
         inner.watch();
-        inner.sweep().await;
-        let book = inner.read_book().await?;
+        let book = timeout_at(until, async {
+            inner.sweep().await;
+            inner.read_book().await
+        });
+        let book = book.await.unwrap_or_else(|_| {
+            Err(Refusal::busy(
+                "The accounts could not be read in time: try again.",
+            ))
+        })?;
         let mut accounts: Vec<Entry> = book.accounts().cloned().collect();
         if let Some(wanted) = given(&request.account) {
             accounts.retain(|entry| entry.id == wanted);
@@ -446,8 +453,9 @@ impl<H: Harness> Accounts<H> {
     }
 
     /// Renewed by one at a time, and not while a sign-in's CLI may write the
-    /// same files, here or on another engine. That one may be open for
-    /// minutes: a token that still works is answered all the same.
+    /// same files, here or on another engine (which nobody knows of where there
+    /// is only one account). That one may be open for minutes: a token that
+    /// still works is answered all the same.
     pub async fn credential(
         &self,
         request: CredentialRequest,

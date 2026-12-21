@@ -5,6 +5,7 @@
 #[path = "../examples/demo-owner/acme.rs"]
 mod acme;
 
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2073,6 +2074,34 @@ async fn usages_are_read_a_few_at_once_and_not_waited_for_without_end() {
     assert_eq!(read().await, every);
     assert!(began.elapsed() < SOON);
     assert_eq!(accounts.harness().asked.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_holds_no_usage_up() {
+    let clocks = Clocks {
+        act: Duration::from_millis(300),
+        ..clocks()
+    };
+    let demo = demo_with(clocks, "");
+    demo.accounts.add(named("Client")).await.unwrap();
+    // Reading this waits until somebody writes to it.
+    let book = demo.root.path().join("accounts/accounts.json");
+    let text = std::fs::read(&book).unwrap();
+    std::fs::remove_file(&book).unwrap();
+    let path = std::ffi::CString::new(book.to_str().unwrap()).unwrap();
+    // SAFETY: a string that ends in a zero and outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let read = demo.accounts.usage_read(UsageReadRequest::default());
+    let read = tokio::time::timeout(SOON, read).await;
+    // Whatever came of it: the thread that reads must not stay, and there may
+    // be none yet, for which opening it to write alone would wait.
+    let mut opened = std::fs::OpenOptions::new();
+    let mut writer = opened.read(true).write(true).open(&book).unwrap();
+    writer.write_all(&text).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    std::fs::rename(&book, book.with_extension("pipe")).unwrap();
+    drop(writer);
+    assert_eq!(read.expect("no end").unwrap_err().code, "busy");
 }
 
 #[tokio::test]
