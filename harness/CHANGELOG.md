@@ -25,7 +25,9 @@
   Families are read at the same time, and one whose worker fails stays, `unavailable`, with its
   error. `codex` shows tmux's reading only while no worker holds it. `claude-code`, `codex` and
   `antigravity` are their own workers', whoever else claims them; another family that two workers
-  claim as well is neither's. `on-changed` tells their changes, and that a family came or went.
+  claim as well is neither's. A worker of another contract keeps its families listed,
+  `unavailable`. A request about an account or a sign-in goes to no other worker than the one they
+  came from. `on-changed` tells their changes, and that a family came or went.
   Conversations and projects are pinned to accounts of these families in their `accounts`, by
   family id; `harness::projects::update` takes `accounts` for it.
 - A `client_ref` answers its sign-in while `sign_in::status` does, also one that ended; with

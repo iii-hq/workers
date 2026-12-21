@@ -84,8 +84,12 @@ impl Owner {
             "list",
             "usage::read",
             "set_default",
+            "update",
             "remove",
+            "sign_in::start",
             "sign_in::status",
+            "sign_in::input",
+            "sign_in::cancel",
         ] {
             let fake = owner.clone();
             owner.iii.register_function(
@@ -746,6 +750,143 @@ async fn a_worker_s_own_words_reach_the_client() {
     stack.finish();
 }
 
+// Prevents: an account removed, or a sign-in's code given, at the worker that
+// took the family over from the one they came from.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_about_an_account_goes_to_no_other_worker() {
+    let Some(stack) = registry_stack().await else {
+        return;
+    };
+    let accounts = json!([account("default", "Team")]);
+    let team = || info("team", "Team", true, json!([]));
+    // The family is `team`'s by its name whenever it says so, else `other`'s.
+    let one = Owner::join(&stack, "team", team(), accounts.clone()).await;
+    let other = Owner::join(&stack, "other", team(), accounts).await;
+    let _observing = stack.observe().await;
+    stack
+        .tmux
+        .wait("the worker observed", |_| one.observed())
+        .await;
+    let held_by = async |owner: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stack.one("team").await["owner"] != owner {
+            assert!(Instant::now() < deadline, "never {owner}'s");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    held_by("team").await;
+    let not_owner = json!({ "code": "not_owner", "message": "Another worker holds them." });
+    let sign_in = json!({ "login_id": "l_1", "harness": "team", "account": "default",
+        "new": true, "state": "waiting", "shape": "device_code", "expires_at_ms": 2,
+        "version": 1 });
+    let usage = json!({ "harnesses": [{ "id": "team",
+        "accounts": [{ "id": "default", "usage": null }] }] });
+    let of = |more: Value| {
+        let mut request = json!({ "harness": "team" });
+        let more = more.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(more);
+        request
+    };
+    let start = json!({ "client_ref": "phone-1", "name": "New" });
+    for (function, name, request, answer) in [
+        (
+            facade::REMOVE_ID,
+            "remove",
+            json!({ "account": "default", "delete_files": true }),
+            None,
+        ),
+        (
+            facade::SIGN_IN_INPUT_ID,
+            "sign_in::input",
+            json!({ "login_id": "l_1", "secret_value": "demo-ok" }),
+            None,
+        ),
+        (
+            facade::SET_DEFAULT_ID,
+            "set_default",
+            json!({ "account": "default" }),
+            None,
+        ),
+        (
+            facade::UPDATE_ID,
+            "update",
+            json!({ "account": "default", "name": "Mine" }),
+            None,
+        ),
+        (
+            facade::SIGN_IN_STATUS_ID,
+            "sign_in::status",
+            json!({ "login_id": "l_1" }),
+            None,
+        ),
+        (
+            facade::SIGN_IN_CANCEL_ID,
+            "sign_in::cancel",
+            json!({ "login_id": "l_1" }),
+            None,
+        ),
+        (
+            facade::SIGN_IN_START_ID,
+            "sign_in::start",
+            json!({ "account": "default", "client_ref": "phone-1" }),
+            None,
+        ),
+        // Of no account that `team` knows.
+        (
+            facade::SIGN_IN_START_ID,
+            "sign_in::start",
+            start,
+            Some(&sign_in),
+        ),
+        (
+            facade::USAGE_READ_ID,
+            "usage::read",
+            json!({}),
+            Some(&usage),
+        ),
+    ] {
+        one.say(name, Err(not_owner.clone()));
+        // Lost since it was last asked who holds what.
+        one.owns(false);
+        other.say(
+            name,
+            Ok(answer.unwrap_or(&json!({ "removed": true })).clone()),
+        );
+        let read = stack.call(function, of(request)).await;
+        if let Some(answer) = answer {
+            let read = read.unwrap();
+            assert_eq!(
+                read.get("login_id"),
+                answer.get("login_id"),
+                "{name}: {read}"
+            );
+            assert_eq!(other.calls(name).len(), 1);
+        } else {
+            let error = read.unwrap_err();
+            assert_eq!(error["code"], "owner_unavailable", "{name}: {error}");
+            assert_eq!(error["retry"], true);
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains("read the list again"), "{message}");
+            assert!(other.calls(name).is_empty(), "{name}");
+        }
+        assert!(!one.calls(name).is_empty());
+        held_by("other").await;
+        one.owns(true);
+        one.tell(json!({ "family": "team", "change": "accounts" }))
+            .await;
+        held_by("team").await;
+    }
+
+    // It holds them after all: the same worker is asked once more.
+    let asked = one.calls("remove").len();
+    let remove = json!({ "account": "default", "delete_files": true });
+    let error = stack.err(facade::REMOVE_ID, of(remove)).await;
+    assert_eq!(error["code"], "owner_unavailable");
+    assert_eq!(one.calls("remove").len(), asked + 2);
+    assert!(other.calls("remove").is_empty());
+    stack.finish();
+}
+
 // Prevents: a slow or lying worker holding up, or speaking for, another
 // one's family.
 #[tokio::test(flavor = "multi_thread")]
@@ -774,9 +915,18 @@ async fn a_worker_speaks_only_for_its_own_family() {
     next.say("describe", Ok(json!({ "contract": 2, "families": "all" })));
     let team = info("team", "Team", false, json!([]));
     let team = Owner::join(&stack, "team", team, mine).await;
-    let families = stack.once_listed(&["claude-code", "codex", "team"]).await;
+    let families = stack
+        .once_listed(&["claude-code", "codex", "next", "team"])
+        .await;
     assert_eq!(families[0]["owner"], "tmux");
     assert_eq!(families[1]["owner"], "tmux");
+    // It has the name of its family, and is asked for nothing.
+    assert_eq!(families[2]["state"], "unavailable");
+    assert_eq!(families[2]["error"]["code"], "not_supported");
+    let remove = json!({ "harness": "next", "account": "default", "delete_files": true });
+    let error = stack.err(facade::REMOVE_ID, remove).await;
+    assert_eq!(error["code"], "not_supported");
+    assert!(next.calls("remove").is_empty());
     for ignored in [&thief, &other, &next] {
         assert!(ignored.calls("list").is_empty(), "{}", ignored.prefix);
         assert!(!ignored.calls("describe").is_empty());
@@ -836,7 +986,7 @@ async fn a_worker_speaks_only_for_its_own_family() {
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(families.len(), 3);
+    assert_eq!(families.len(), 4);
     assert_eq!(families[2]["state"], "unavailable");
     let started = Instant::now();
     assert_eq!(stack.family().await["state"], "ready");

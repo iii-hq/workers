@@ -1896,11 +1896,16 @@ A worker says itself what it holds, so its word is checked. It has to answer
 other family belongs to the worker that has its name
 (`provider::acme` for `acme`), else to the one that holds it already. Two that
 claim it as well (both have its name, or neither has) and hold it not yet get
-nothing, until one of them is left. What is ignored is logged once. One of the
-two known workers that speaks another contract is listed all the same, as
-`unavailable` with `not_supported`: update it. Workers are asked
-what they hold when the engine's functions change, when one of them says
-that something changed, and when one refuses with `not_owner`.
+nothing, until one of them is left. What is ignored is logged once. A worker
+that speaks another contract is asked for nothing, and its families stay
+listed, as `unavailable` with `not_supported` (update it): the ones it held,
+else the one it has the name of while no other worker holds that. Workers are
+asked what they hold when the engine's functions change, when one of them says
+that something changed, and when one refuses with `not_owner`. A family that
+another worker holds by then is read there, and a new account made there; a
+request that names an account or a sign-in is not sent on, since those are of
+the worker they came from: it is `owner_unavailable`, and the client reads
+`list` again.
 
 | Function | Request | Response |
 |---|---|---|

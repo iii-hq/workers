@@ -19,7 +19,7 @@ fn says(owner: bool, families: &[&str]) -> Said {
 }
 
 fn fails(mut said: Said) -> Said {
-    said.failing = Some("no answer in time".into());
+    said.failing = Some(Failing::Unheard);
     said
 }
 
@@ -174,6 +174,103 @@ fn a_worker_that_fails_keeps_what_it_said_last() {
     assert!(settle(&said, &[]).0.is_empty());
     let said = all([("provider::openai-codex", Said::default())]);
     assert!(settle(&said, &[]).0.is_empty());
+}
+
+// Prevents: a person's accounts gone from the list because their worker was
+// updated before the harness; or a family taken from the worker that serves
+// it by one that nobody can read.
+#[test]
+fn a_worker_of_another_contract_keeps_its_families_listed() {
+    let speaks = |contract| Said {
+        failing: Some(Failing::Foreign(contract)),
+        ..Said::default()
+    };
+    let shown = |owned: &[Owned]| -> Vec<(String, String, bool)> {
+        let one = |of: &Owned| {
+            assert_eq!(
+                of.failing.is_some(),
+                of.failing == Some(Failing::Foreign(Some(2)))
+            );
+            (of.info.id.clone(), of.prefix.clone(), of.failing.is_some())
+        };
+        owned.iter().map(one).collect()
+    };
+    let is = |id: &str, prefix: &str, failing| (id.to_string(), prefix.to_string(), failing);
+
+    // It held one that hasn't its name, and has it still, as it said it.
+    let (before, _) = settle(&all([("one", says(true, &["team"]))]), &[]);
+    let later = all([("one", speaks(Some(2))), ("two", says(true, &["team"]))]);
+    let (owned, ignored) = settle(&later, &before);
+    assert_eq!(shown(&owned), [is("team", "one", true)]);
+    assert!(owned[0].info.multi);
+    assert_eq!(ignored.len(), 1, "{ignored:?}");
+    assert_eq!(settle(&later, &owned).0, owned);
+
+    // Never heard before: the one it has the name of.
+    let named = all([("provider::acme", speaks(Some(2)))]);
+    let (owned, ignored) = settle(&named, &[]);
+    assert_eq!(shown(&owned), [is("acme", "provider::acme", true)]);
+    assert!(ignored.is_empty());
+    // Only while nobody says that it holds that one, now or later.
+    let served = all([
+        ("one", says(true, &["acme"])),
+        ("provider::acme", speaks(Some(2))),
+    ]);
+    for before in [&[][..], &owned[..]] {
+        let (owned, ignored) = settle(&served, before);
+        assert_eq!(shown(&owned), [is("acme", "one", false)]);
+        assert!(ignored.is_empty(), "{ignored:?}");
+    }
+    // Two of that name are neither, no name is another's, and a worker whose
+    // answer has no contract has accounts of another kind.
+    let nobody = all([
+        ("aaa::acme", speaks(Some(2))),
+        ("bank", speaks(None)),
+        ("bbb::acme", speaks(Some(2))),
+        ("ccc::claude-code", speaks(Some(2))),
+        ("ccc::codex", speaks(Some(2))),
+        ("ddd::Bad id", speaks(Some(2))),
+    ]);
+    assert_eq!(settle(&nobody, &[]).0, []);
+    // The known ones are listed whatever they answer.
+    let known = all([("provider::antigravity", speaks(None))]);
+    let (owned, _) = settle(&known, &[]);
+    assert_eq!(holders(&owned), [("antigravity", "provider::antigravity")]);
+    assert_eq!(owned[0].info.name, "Antigravity");
+}
+
+// Prevents: what a worker answered (an e-mail, a link) in the log, quoted by
+// serde.
+#[test]
+fn a_describe_that_cannot_be_read_tells_its_field_only() {
+    let with = |path: &str, value: Value| {
+        let mut answer = json!({ "contract": 1, "families": [family("acme"), family("team")],
+            "owner": true, "can_own": true });
+        *answer.pointer_mut(path).unwrap() = value;
+        assert!(DescribeResponse::deserialize(&answer).is_err(), "{path}");
+        misread(&answer)
+    };
+    let secret = || json!("sam@acme.test");
+    for (path, field) in [
+        ("/families", "families"),
+        ("/owner", "owner"),
+        ("/can_own", "can_own"),
+        ("/families/0/multi", "families[0].multi"),
+        ("/families/1/sign_in", "families[1].sign_in"),
+        ("/families/1/sign_in/0", "families[1].sign_in"),
+        ("/families/1/can", "families[1].can"),
+        ("/families/1/can/pin", "families[1].can"),
+        ("/families/0/runs", "families[0].runs"),
+    ] {
+        assert_eq!(with(path, secret()), field);
+    }
+    for (path, field) in [
+        ("/families/1/id", "families[1].id"),
+        ("/families/1/name", "families[1].name"),
+        ("/families/1", "families[1].id"),
+    ] {
+        assert_eq!(with(path, json!([])), field);
+    }
 }
 
 #[test]

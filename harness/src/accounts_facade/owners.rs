@@ -10,6 +10,10 @@
 //! gets it: any order between them would be a guess about whose accounts a
 //! person signs in to. What is left out is logged once.
 //!
+//! A worker that speaks another contract is asked for nothing, but its
+//! families stay in the list, with why: those it held, else the one it has
+//! the name of while nobody else holds that.
+//!
 //! Each is asked once per registry snapshot, and again when it says that
 //! something changed, refuses because it holds the family no more, or did not
 //! answer.
@@ -18,10 +22,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use super::calls::{self, CallError};
-use super::wire::{CONTRACT, Can, DescribeResponse, Family, FamilyInfo, ListResponse};
+use super::wire::{CONTRACT, Can, DescribeResponse, Family, FamilyInfo, ListResponse, Shape};
 use super::{OWNER_MS, call_failed, owner_unavailable, parse, refused, tmux, unreadable};
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
@@ -46,14 +51,25 @@ const KNOWN: [(&str, &str, &str); 2] = [
     ("antigravity", "Antigravity", "provider::antigravity"),
 ];
 
+/// Why there is no newer word of a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Failing {
+    /// It didn't say, or nothing that could be read.
+    Unheard,
+    /// It speaks another contract, this one when it is a number.
+    Foreign(Option<u64>),
+}
+
 /// A family and the worker that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Owned {
     pub info: FamilyInfo,
     pub prefix: String,
-    /// Why the worker could not say how it stands: `info` is what it said
-    /// before that, or only the name when it never said.
-    pub failing: Option<String>,
+    /// `info` is what the worker said before that, or only the name when it
+    /// never said.
+    pub failing: Option<Failing>,
+    /// Only the worker's name says that it is its.
+    pub by_name: bool,
 }
 
 impl Owned {
@@ -102,7 +118,7 @@ struct Said {
     /// The last answer that could be read.
     answer: Option<DescribeResponse>,
     /// Why there is no newer one.
-    failing: Option<String>,
+    failing: Option<Failing>,
     /// When it is asked again; `None`: once the registry changes.
     again: Option<Instant>,
 }
@@ -226,7 +242,7 @@ pub(super) async fn owned(deps: &Deps) -> Arc<Vec<Owned>> {
     }
     for (prefix, answer) in asked.into_iter().zip(answers) {
         let mut said = seen.said.remove(&prefix).unwrap_or_default();
-        let was_failing = said.failing.take().is_some();
+        let was = said.failing.take();
         said.again = doubted.then_some(now);
         match answer {
             Ok(answer) => said.answer = Some(answer),
@@ -236,18 +252,18 @@ pub(super) async fn owned(deps: &Deps) -> Arc<Vec<Owned>> {
             }
             Err(Unsaid::Foreign(contract)) => {
                 said.answer = None;
+                said.failing = Some(Failing::Foreign(contract.as_u64()));
                 let contract = quoted(&contract.to_string());
                 let why = format!("it speaks contract {contract}, not {CONTRACT}");
-                // A known family's worker still has it: `list` says why
-                // nothing comes of it.
-                said.failing = Some(why.clone());
                 ignored.insert((prefix.clone(), why));
             }
             Err(Unsaid::Failing(why)) => {
-                if !was_failing {
+                if was.is_none() {
+                    let why = quoted(&why);
                     tracing::warn!(%prefix, %why, "an accounts owner could not say what it holds");
                 }
-                said.failing = Some(why);
+                // What it said last stands, its contract too.
+                said.failing = Some(was.unwrap_or(Failing::Unheard));
                 said.again = Some(if doubted { now } else { later });
             }
         }
@@ -292,33 +308,97 @@ async fn describe(deps: &Deps, prefix: &str) -> Result<DescribeResponse, Unsaid>
     if value["contract"] != CONTRACT {
         return Err(Unsaid::Foreign(value["contract"].clone()));
     }
-    serde_json::from_value(value).map_err(|error| Unsaid::Failing(format!("unreadable: {error}")))
+    // serde's message may quote a value.
+    DescribeResponse::deserialize(&value)
+        .map_err(|_| Unsaid::Failing(format!("{} is unreadable", misread(&value))))
+}
+
+/// The first field of a `describe` that can't be read.
+fn misread(answer: &Value) -> String {
+    type Reads = fn(&Value) -> bool;
+    fn is<T: serde::de::DeserializeOwned>(value: &Value) -> bool {
+        T::deserialize(value).is_ok()
+    }
+    let of_family: [(&str, Reads); 6] = [
+        ("id", is::<String>),
+        ("name", is::<String>),
+        ("multi", is::<bool>),
+        ("sign_in", is::<Vec<Shape>>),
+        ("can", is::<Can>),
+        ("runs", is::<Vec<String>>),
+    ];
+    let of_answer: [(&str, Reads); 4] = [
+        ("families", Value::is_array),
+        ("owner", is::<bool>),
+        ("can_own", is::<bool>),
+        ("via", is::<Option<String>>),
+    ];
+    let first = |fields: &[(&'static str, Reads)], value: &Value| {
+        let mut fields = fields.iter();
+        fields
+            .find(|(field, reads)| !reads(&value[*field]))
+            .map(|(field, _)| *field)
+    };
+    if let Some(field) = first(&of_answer, answer) {
+        return field.into();
+    }
+    let families = answer["families"].as_array().into_iter().flatten();
+    let mut families = families.enumerate();
+    families
+        .find_map(|(n, family)| Some(format!("families[{n}].{}", first(&of_family, family)?)))
+        .unwrap_or_else(|| "its answer".into())
+}
+
+/// The families a worker is listed for though its word can't be read.
+fn unread(prefix: &str, failing: Failing, before: &[Owned]) -> Vec<Owned> {
+    let held = before
+        .iter()
+        .filter(|of| of.prefix == prefix && !of.by_name);
+    let held: Vec<Owned> = held
+        .map(|of| Owned {
+            failing: Some(failing),
+            ..of.clone()
+        })
+        .collect();
+    if !held.is_empty() {
+        return held;
+    }
+    let named_only = |id: &str, name: &str, by_name| Owned {
+        info: FamilyInfo {
+            id: id.into(),
+            name: name.into(),
+            multi: false,
+            sign_in: Vec::new(),
+            can: Can::default(),
+            runs: Vec::new(),
+        },
+        prefix: prefix.into(),
+        failing: Some(failing),
+        by_name,
+    };
+    if let Some((id, name, _)) = KNOWN.iter().find(|known| known.2 == prefix) {
+        return vec![named_only(id, name, false)];
+    }
+    let id = prefix.rsplit("::").next().unwrap_or_default();
+    match failing {
+        // With no contract's number it is likely no owner at all, but a worker
+        // with accounts of another kind.
+        Failing::Foreign(Some(_)) if named(id) && !is_known(id) && id != tmux::CLAUDE_CODE => {
+            vec![named_only(id, id, true)]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Who holds each family, from what the workers said, and whose word isn't
 /// taken. `before` is who held them until now.
 fn settle(said: &BTreeMap<String, Said>, before: &[Owned]) -> (Vec<Owned>, Ignored) {
     let mut ignored = Ignored::new();
-    let mut claims: BTreeMap<&str, Vec<Owned>> = BTreeMap::new();
+    let mut claims: BTreeMap<String, Vec<Owned>> = BTreeMap::new();
     for (prefix, said) in said {
         let Some(answer) = &said.answer else {
-            // Not understood, or never heard; but it can only be about its own
-            // family.
-            if let (Some(failing), Some((id, name, _))) =
-                (&said.failing, KNOWN.iter().find(|known| known.2 == prefix))
-            {
-                claims.entry(*id).or_default().push(Owned {
-                    info: FamilyInfo {
-                        id: id.to_string(),
-                        name: name.to_string(),
-                        multi: false,
-                        sign_in: Vec::new(),
-                        can: Can::default(),
-                        runs: Vec::new(),
-                    },
-                    prefix: prefix.clone(),
-                    failing: Some(failing.clone()),
-                });
+            for of in said.failing.iter().flat_map(|f| unread(prefix, *f, before)) {
+                claims.entry(of.info.id.clone()).or_default().push(of);
             }
             continue;
         };
@@ -339,22 +419,23 @@ fn settle(said: &BTreeMap<String, Said>, before: &[Owned]) -> (Vec<Owned>, Ignor
                 let why = format!("\"{}\" is no family's name", quoted(id));
                 ignored.insert((prefix.clone(), why));
             } else {
-                claims.entry(id).or_default().push(Owned {
+                claims.entry(id.into()).or_default().push(Owned {
                     info: info.clone(),
                     prefix: prefix.clone(),
-                    failing: said.failing.clone(),
+                    failing: said.failing,
+                    by_name: false,
                 });
             }
         }
     }
     let mut owned = Vec::new();
     for (id, claims) in claims {
-        let namesake = |of: &Owned| of.prefix.rsplit("::").next() == Some(id);
+        let namesake = |of: &Owned| of.prefix.rsplit("::").next() == Some(id.as_str());
         let holder = |of: &Owned| {
             let mut before = before.iter();
             before.any(|before| before.info.id == id && before.prefix == of.prefix)
         };
-        let rank = |of: &Owned| (!namesake(of), !holder(of));
+        let rank = |of: &Owned| (of.by_name, !namesake(of), !holder(of));
         let Some(first) = claims.iter().map(rank).min() else {
             continue;
         };
@@ -364,7 +445,8 @@ fn settle(said: &BTreeMap<String, Said>, before: &[Owned]) -> (Vec<Owned>, Ignor
             .map(|of| (of.prefix.as_str(), of))
             .collect();
         let holders: Vec<&str> = best.keys().copied().collect();
-        for of in &claims {
+        // One by its name only claims nothing, and is logged for its contract.
+        for of in claims.iter().filter(|of| !of.by_name) {
             let prefix = of.prefix.as_str();
             let why = if let [holder] = holders[..] {
                 if holder == prefix {
@@ -399,7 +481,8 @@ pub(super) fn is_known(id: &str) -> bool {
 }
 
 /// Ask the worker that holds a family. One that left, or holds it no more,
-/// did nothing: whoever holds it now is asked instead.
+/// did nothing: it is asked once more when it is back. Another worker that
+/// holds the family by then is asked only what [`any_holder_can`] answer.
 pub(super) async fn ask(
     deps: &Deps,
     owned: &Owned,
@@ -407,10 +490,19 @@ pub(super) async fn ask(
     payload: Value,
     timeout_ms: u64,
 ) -> Result<Value, HarnessError> {
+    let since = Instant::now();
     let mut owned = owned.clone();
     for last in [false, true] {
+        if let Some(Failing::Foreign(_)) = owned.failing {
+            return Err(another_version(&owned));
+        }
         let function_id = owned.function(function);
-        let error = match calls::call(&deps.iii, &function_id, payload.clone(), timeout_ms).await {
+        let left = if last {
+            left(timeout_ms, since)
+        } else {
+            timeout_ms
+        };
+        let error = match calls::call(&deps.iii, &function_id, payload.clone(), left).await {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
@@ -419,18 +511,48 @@ pub(super) async fn ask(
             return Err(owned.failed(&function_id, error));
         }
         deps.accounts_facade.owners().doubt(&owned.prefix);
-        match find(deps, &owned.info.id).await {
-            Some(now) if now.prefix != owned.prefix && !last => owned = now,
-            Some(now) if now.prefix == owned.prefix && !moved && now.failing.is_none() => {
-                return Err(not_supported_by(&owned, &function_id));
-            }
-            _ => break,
+        let Some(now) = find(deps, &owned.info.id).await else {
+            break;
+        };
+        if now.prefix != owned.prefix && !any_holder_can(function, &payload) {
+            return Err(owner_unavailable(
+                "The worker that keeps these accounts changed: read the list again.",
+            ));
         }
+        let back = now.prefix == owned.prefix;
+        if last && back && !moved && now.failing.is_none() {
+            return Err(not_supported_by(&owned, &function_id));
+        }
+        if last || (back && now.failing == Some(Failing::Unheard)) {
+            break;
+        }
+        owned = now;
     }
     Err(owner_unavailable(format!(
         "No worker holds {}'s accounts right now: try again.",
         owned.info.name
     )))
+}
+
+/// Whether a request is for whoever holds the family. An account and a
+/// sign-in are of the worker they came from: another one may have others by
+/// the same ids, and would remove, or be given the code of, the wrong one.
+fn any_holder_can(function: &str, payload: &Value) -> bool {
+    match function {
+        "list" | "usage::read" => true,
+        "sign_in::start" => payload["account"].is_null(),
+        _ => false,
+    }
+}
+
+fn another_version(owned: &Owned) -> HarnessError {
+    refused(
+        "not_supported",
+        format!(
+            "The {} worker speaks another version of the accounts than this harness: update them.",
+            owned.worker()
+        ),
+    )
 }
 
 fn not_supported_by(owned: &Owned, function_id: &str) -> HarnessError {
@@ -457,14 +579,7 @@ pub(super) async fn read(
     let function_id = owned.function("list");
     if value["contract"] != CONTRACT {
         // What its fields mean there is anybody's guess.
-        return Err(refused(
-            "not_supported",
-            format!(
-                "The {} worker speaks another version of the accounts than this harness: update \
-                 them.",
-                owned.worker()
-            ),
-        ));
+        return Err(another_version(owned));
     }
     let list: ListResponse = parse(&function_id, value)?;
     let mut families = list.harnesses.into_iter();
