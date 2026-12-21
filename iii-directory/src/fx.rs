@@ -8,51 +8,101 @@
 
 use iii_sdk::fx::{Address, Function, Host, Location, Place, Resource};
 
-macro_rules! folder {
-    ($(#[$doc:meta])* $name:ident, $key:literal, $default:literal) => {
-        $(#[$doc])*
-        pub struct $name;
+/// `skills_folder`: skills and system prompts, the target of downloads.
+pub struct SkillsFolder;
 
-        impl Resource for $name {
-            const PLACE: Place = Place::Folder {
-                path: Location::Config { key: $key, default: Some($default) },
-            };
-        }
+impl Resource for SkillsFolder {
+    const PLACE: Place = Place::Folder {
+        path: Location::Config {
+            key: "skills_folder",
+            default: Some("skills"),
+        },
     };
 }
 
-folder!(
-    /// `skills_folder`: skills and system prompts, the target of downloads.
-    SkillsFolder, "skills_folder", "skills"
-);
-folder!(
-    /// `local_skills_folder`: skills and system prompts that shadow the global ones.
-    LocalSkillsFolder, "local_skills_folder", "skills/iii"
-);
-folder!(
-    /// `agents_folder`: the read-write agent profiles.
-    AgentsFolder, "agents_folder", "agents"
-);
-folder!(
-    /// `global_agents_folder`: the user-global agent profiles, edited in place.
-    GlobalAgentsFolder, "global_agents_folder", "~/.iii/agents"
-);
-folder!(
-    /// `agents_skills_folder`: skills of other agent tools. The worker only reads it.
-    AgentsSkillsFolder, "agents_skills_folder", ".agents/skills"
-);
-folder!(
-    /// `global_agents_skills_folder`: the user-global side of the above. Read only.
-    GlobalAgentsSkillsFolder, "global_agents_skills_folder", "~/.agents/skills"
-);
-folder!(
-    /// `claude_skills_folder`: where a kit puts its Claude Code skills.
-    ClaudeSkillsFolder, "claude_skills_folder", "~/.claude/skills"
-);
-folder!(
-    /// `function_search_model_path`: the local search model bundle.
-    SearchModel, "function_search_model_path", "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
-);
+/// `local_skills_folder`: skills and system prompts that shadow the global ones.
+pub struct LocalSkillsFolder;
+
+impl Resource for LocalSkillsFolder {
+    const PLACE: Place = Place::Folder {
+        path: Location::Config {
+            key: "local_skills_folder",
+            default: Some("skills/iii"),
+        },
+    };
+}
+
+/// `agents_folder`: the read-write agent profiles.
+pub struct AgentsFolder;
+
+impl Resource for AgentsFolder {
+    const PLACE: Place = Place::Folder {
+        path: Location::Config {
+            key: "agents_folder",
+            default: Some("agents"),
+        },
+    };
+}
+
+/// `global_agents_folder`: the user-global agent profiles, edited in place.
+pub struct GlobalAgentsFolder;
+
+impl Resource for GlobalAgentsFolder {
+    const PLACE: Place = Place::Folder {
+        path: Location::Config {
+            key: "global_agents_folder",
+            default: Some("~/.iii/agents"),
+        },
+    };
+}
+
+/// `agents_skills_folder`: skills of other agent tools. The worker only reads it.
+pub struct AgentsSkillsFolder;
+
+impl Resource for AgentsSkillsFolder {
+    const PLACE: Place = Place::Folder {
+        path: Location::Config {
+            key: "agents_skills_folder",
+            default: Some(".agents/skills"),
+        },
+    };
+}
+
+/// `global_agents_skills_folder`: the user-global side of the above. Read only.
+pub struct GlobalAgentsSkillsFolder;
+
+impl Resource for GlobalAgentsSkillsFolder {
+    const PLACE: Place = Place::Folder {
+        path: Location::Config {
+            key: "global_agents_skills_folder",
+            default: Some("~/.agents/skills"),
+        },
+    };
+}
+
+/// `claude_skills_folder`: where a kit puts its Claude Code skills.
+pub struct ClaudeSkillsFolder;
+
+impl Resource for ClaudeSkillsFolder {
+    const PLACE: Place = Place::Folder {
+        path: Location::Config {
+            key: "claude_skills_folder",
+            default: Some("~/.claude/skills"),
+        },
+    };
+}
+
+/// `function_search_model_path`: the local search model bundle.
+pub struct SearchModel;
+
+impl Resource for SearchModel {
+    const PLACE: Place = Place::Folder {
+        path: Location::Config {
+            key: "function_search_model_path",
+            default: Some("~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"),
+        },
+    };
+}
 
 /// The project folder: `kits.lock`, the pending kit plans, the update check
 /// cache and the backups sit in it (`III_COMPOSE_DIR`, else the working folder).
