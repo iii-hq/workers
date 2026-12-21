@@ -6,6 +6,7 @@
 
 mod support;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use acp_client::config::RawConfig;
@@ -1026,4 +1027,146 @@ async fn a_request_between_turns_in_a_chat_that_asks_is_cancelled_with_a_notice(
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(entry(&s, "e_t1_after_declined_1").is_none());
+}
+
+/// A request about `kind` at `paths`, with `options`.
+fn change(kind: &str, paths: &[&Path], options: Value) -> Value {
+    let locations: Vec<Value> = paths.iter().map(|p| json!({"path": p})).collect();
+    json!({"toolCall": {"toolCallId": "t1", "title": "Edit a.txt", "kind": kind, "locations": locations}, "options": options})
+}
+
+/// A file in the chat's folder.
+fn inside(s: &Started) -> PathBuf {
+    s.folder.path().join("a.txt")
+}
+
+/// Boots with `auto_allow` set to `level`; the first prompt then asks
+/// `ask(&s)`. The script is written after the boot, since the request names
+/// the chat's folder.
+async fn asks_at(level: Value, ask: impl FnOnce(&Started) -> Value) -> Started {
+    let top = json!({"auto_allow": level});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    s.agent
+        .rewrite(json!({"prompts": [{"permission": ask(&s)}]}));
+    ask_open_echo(&s.host);
+    s
+}
+
+/// The turn's request is answered `option` with no card.
+async fn allowed(s: &Started, option: &str) {
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(permission_answer(s).await, selected(option));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    assert!(calls_to(s, OPEN).is_empty());
+    assert!(entry(s, "e_t1_q_t1_1").is_none());
+}
+
+/// The turn's request opens a card.
+async fn gets_the_card(s: &Started) {
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(s).await;
+    assert_eq!(calls_to(s, OPEN).len(), 1);
+}
+
+#[tokio::test]
+async fn at_edits_a_change_in_the_chats_folder_is_allowed_without_a_card() {
+    let s = asks_at(json!("edits"), |s| {
+        change("edit", &[&inside(s)], allow_reject())
+    })
+    .await;
+    allowed(&s, "allow").await;
+}
+
+#[tokio::test]
+async fn at_edits_a_read_is_allowed_without_a_card() {
+    let s = asks_at(json!("edits"), |_| {
+        change("read", &[Path::new("/etc/hosts")], allow_reject())
+    })
+    .await;
+    allowed(&s, "allow").await;
+}
+
+#[tokio::test]
+async fn at_edits_a_command_gets_the_card() {
+    let s = asks_at(json!("edits"), |s| {
+        change("execute", &[&inside(s)], allow_reject())
+    })
+    .await;
+    gets_the_card(&s).await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(permission_answer(&s).await, selected("allow"));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+#[tokio::test]
+async fn at_edits_a_change_outside_the_chats_folder_gets_the_card() {
+    let s = asks_at(json!("edits"), |s| {
+        let outside = s.uploads.path().join("a.txt");
+        change("edit", &[&inside(s), &outside], allow_reject())
+    })
+    .await;
+    gets_the_card(&s).await;
+}
+
+#[tokio::test]
+async fn only_true_answers_with_allow_always() {
+    let always = || {
+        json!([
+            {"optionId": "always", "name": "Always", "kind": "allow_always"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ])
+    };
+    let s = asks_at(json!("edits"), |s| change("edit", &[&inside(s)], always())).await;
+    gets_the_card(&s).await;
+
+    let s = asks_at(json!(true), |s| change("edit", &[&inside(s)], always())).await;
+    allowed(&s, "always").await;
+}
+
+#[tokio::test]
+async fn at_edits_a_picked_mode_shows_the_card() {
+    let s = asks_at(json!("edits"), |s| {
+        change("edit", &[&inside(s)], allow_reject())
+    })
+    .await;
+    pick_mode(&s, "s1").await;
+    gets_the_card(&s).await;
+}
+
+#[tokio::test]
+async fn at_edits_a_failed_reload_asks_for_everything() {
+    let s = asks_at(json!("edits"), |s| {
+        change("edit", &[&inside(s)], allow_reject())
+    })
+    .await;
+    reload(&s.manager, Err("timeout".into())).await;
+    gets_the_card(&s).await;
+}
+
+#[tokio::test]
+async fn at_edits_a_request_between_turns_follows_the_level() {
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let file = inside(&s);
+    let later = |n: u32, kind: &str| {
+        let mut params = change(kind, &[&file], allow_reject());
+        params["sessionId"] = json!("fake-1");
+        json!({"jsonrpc": "2.0", "id": format!("bg-{n}"), "method": "session/request_permission", "params": params})
+    };
+    let later = json!([later(1, "edit"), later(2, "execute")]);
+    s.agent
+        .rewrite(json!({"prompts": [{"later_delay_ms": 50, "later": later}]}));
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+
+    assert_eq!(answer_to(&s, "bg-1").await, selected("allow"));
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    assert_eq!(answer_to(&s, "bg-2").await, cancelled);
+    eventually("the notice of the cancelled request is written", || async {
+        entry(&s, "e_t1_after_declined_1").is_some()
+    })
+    .await;
+    assert!(entry(&s, "e_t1_after_declined_2").is_none());
+    assert!(calls_to(&s, OPEN).is_empty());
 }

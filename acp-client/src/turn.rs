@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+use crate::allow;
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
-use crate::config::{AgentEntry, AutoAllow};
+use crate::config::AgentEntry;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
@@ -1715,9 +1716,10 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
-    /// The agent asks before a tool call. With `auto_allow` on, a request
-    /// with an allow option is allowed at once, with no card. Otherwise the
-    /// person answers on a card; a request that cannot be one, or that comes
+    /// The agent asks before a tool call. A request the chat's `auto_allow`
+    /// level allows (`"edits"`: a read, or a file change in the chat's
+    /// folder) is answered with its allow option at once, with no card.
+    /// Otherwise the person answers on a card; a request that cannot be one, or that comes
     /// while a card is open, is declined, never allowed on the person's behalf.
     async fn permission(&mut self, rpc: &RpcClient, mut id: Value, mut params: Value) {
         // On v1 the keys the v2 normalizer sets are the agent's own: they never count.
@@ -1735,9 +1737,9 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        if (self.manager).allows_alone(&self.req.session_id, &self.entry.key) == AutoAllow::All
-            && let Some(allow) = permission::allow_option(&params)
-        {
+        let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
+        let folder = (!self.row.cwd.is_empty()).then(|| Path::new(&self.row.cwd));
+        if let Some(allow) = allow::answer(level, &params, folder) {
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));
             return;
         }

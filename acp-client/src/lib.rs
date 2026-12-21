@@ -1,6 +1,4 @@
 pub mod agent_path;
-// Until the turn calls it.
-#[allow(dead_code)]
 mod allow;
 mod between;
 pub mod builtin;

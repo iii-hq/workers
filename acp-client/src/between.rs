@@ -7,6 +7,7 @@
 //! stops the process once it has been idle for the idle timeout with no
 //! sub-agent working.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,7 +17,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::config::AutoAllow;
+use crate::allow;
 use crate::elicitation;
 use crate::manager::Manager;
 use crate::permission;
@@ -404,17 +405,15 @@ pub(crate) async fn handle(
     }
 }
 
-/// A request while no turn runs, a background sub-agent's say: `auto_allow`
-/// allows a permission request as in a turn, unless the chat asks; anything
+/// A request while no turn runs, a background sub-agent's say: the chat's
+/// `auto_allow` level allows a permission request as in a turn; anything
 /// that needs the person is answered as unseen, as during a replay, since no
 /// card can open. A permission request answered so is told in the chat.
 async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, params: &Value) {
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
-    if permission
-        && manager.allows_alone(&live.session_id, &live.key) == AutoAllow::All
-        && let Some(allow) = permission::allow_option(params)
-    {
+    let level = manager.allows_alone(&live.session_id, &live.key);
+    if permission && let Some(allow) = allow::answer(level, params, Some(Path::new(&live.cwd))) {
         let _ = rpc.respond(id, Ok(permission::selected(&allow)));
         return;
     }
