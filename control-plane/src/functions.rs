@@ -127,8 +127,14 @@ fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "work::start",
-        "Starts new work in a project, or delegates a ticket. People only.",
-        |ctx, req: crate::work::WorkStartRequest| async move { crate::work::start(&ctx, req).await },
+        "Starts new work in a project, or delegates a ticket. The person and their conversations.",
+        |ctx, req: crate::work::WorkStartRequest| async move {
+            let by = authority::current_in(&ctx);
+            let out = crate::work::start(&ctx, req).await;
+            let started = out.as_ref().ok().and_then(|o| o.activity_id.as_deref());
+            crate::acted::started(&ctx, &by, started, out.as_ref().map(|_| ()));
+            out
+        },
     );
     register_async(
         iii,
@@ -399,7 +405,12 @@ fn control(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "commands::execute",
         "Runs a previewed action.",
-        |ctx, req: ExecuteRequest| async move { commands::execute(&ctx, req).await.map(Json) },
+        |ctx, req: ExecuteRequest| async move {
+            let by = authority::current_in(&ctx);
+            let out = commands::execute(&ctx, req).await;
+            crate::acted::executed(&ctx, &by, &out);
+            out.map(Json)
+        },
     );
     register(
         iii,
@@ -531,9 +542,13 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "attention::respond",
-        "Answers an attention item. People only.",
+        "Answers an attention item. The person, their conversations and channels.",
         |ctx, req: AttentionRespondRequest| async move {
-            crate::attention::respond(&ctx, req).await.map(Json)
+            let by = authority::current_in(&ctx);
+            let (item_id, action_id) = (req.item_id.clone(), req.action_id.clone());
+            let out = crate::attention::respond(&ctx, req).await;
+            crate::acted::responded(&ctx, &by, &item_id, &action_id, &out);
+            out.map(Json)
         },
     );
 }
@@ -616,8 +631,13 @@ fn federation(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "federation::set",
-        "Changes what is shared with iii cloud. People only.",
-        |ctx, req: FederationSetRequest| async move { crate::federation::set(&ctx, req).await },
+        "Changes what is shared with iii cloud. The person and their conversations.",
+        |ctx, req: FederationSetRequest| async move {
+            let by = authority::current_in(&ctx);
+            let out = crate::federation::set(&ctx, req).await;
+            crate::acted::shared(&ctx, &by, out.as_ref().map(|_| ()));
+            out
+        },
     );
     register(
         iii,

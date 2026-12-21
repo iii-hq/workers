@@ -1097,7 +1097,13 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "channels::set",
         "Turns a channel on or off and chooses the kinds it receives.",
-        |ctx, req: ChannelsSetRequest| async move { set(&ctx, req).await },
+        |ctx, req: ChannelsSetRequest| async move {
+            let by = crate::authority::current_in(&ctx);
+            let (channel, enabled) = (req.channel.clone(), req.enabled);
+            let out = set(&ctx, req).await;
+            crate::acted::channel_set(&ctx, &by, &channel, enabled, out.as_ref().map(|_| ()));
+            out
+        },
     );
     register_async(
         iii,

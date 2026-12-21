@@ -523,6 +523,45 @@ async fn the_persons_conversation_starts_and_messages_work_itself() {
     assert_eq!(through_gateway["status"], "accepted", "{through_gateway}");
     assert_eq!(w.starts.lock().unwrap().len(), 2);
 
+    // Each action is kept for iii cloud's chat in words and with where it shows (§3.3 `results`).
+    let chat_activity =
+        iii_activity::activity_id("default", "harness", "agent.session", &chat_session);
+    let results: Vec<(String, bool, String, Option<String>)> = {
+        let db = rusqlite::Connection::open_with_flags(
+            w._data.path().join("control-plane.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut statement = db
+            .prepare("SELECT function_id, ok, text, target FROM chat_results WHERE conversation = ?1 ORDER BY at, rowid")
+            .unwrap();
+        statement
+            .query_map([&chat_activity], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let functions: Vec<&str> = results.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(
+        functions,
+        [
+            "control-plane::commands::execute",
+            "control-plane::work::start",
+            "control-plane::commands::execute"
+        ],
+        "{results:?}"
+    );
+    assert!(results.iter().all(|r| r.1), "{results:?}");
+    assert_eq!(results[0].2, "Sent the message to s-busy.");
+    let target: Value = serde_json::from_str(results[0].3.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        target,
+        json!({ "type": "activity", "id": busy_id, "project": "p1" })
+    );
+    assert_eq!(results[2].2, "Started the work.");
+
     // A preview runs only for whoever made it.
     let other = call(
         &w.person,

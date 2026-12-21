@@ -995,7 +995,9 @@ async fn transcript(
         })
         .await
         .map_err(|_| ())?;
-    let messages = answer["messages"].as_array().cloned().unwrap_or_default();
+    let mut messages = answer["messages"].as_array().cloned().unwrap_or_default();
+    // What the conversation's actions did goes with the message that called them (§3.3).
+    crate::acted::for_messages(&ctx.store, &conversation.activity_id, &mut messages);
     // A provider that gives no cursor is read on from the id of the last message.
     let cursor = answer["cursor"].as_str().map(str::to_owned).or_else(|| {
         messages
