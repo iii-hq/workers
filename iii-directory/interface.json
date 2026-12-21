@@ -19,7 +19,7 @@
     "Cargo.lock": "sha256:4cbb8264b5bf23d85fce64707c7a8c5a52accbcc284c1c1b066e0e01c18080ec",
     "Cargo.toml": "sha256:e8a803eeb8fdc3c2ad37142761da551b1d8b8bc4c3a8943537af6896abdf6aae",
     "build.rs": "sha256:0aa59a64c21757a75e2295e1f1b266794bb65f726a09313a8ae7f8c93b137b91",
-    "cases.json": "sha256:54c826025aa0ceb5e5d9f7cf8c01bf8a3f7a112220427905f38dc01c801c95d2",
+    "cases.json": "sha256:e1fc7545087fbe699964bf4e2408aac24015b124f54bcaf09a7c69e66f8cf328",
     "iii.worker.yaml": "sha256:c771c671c9afdae978db69b1ed5e1c2d0c7933aabbdff4610fb1d82c4fda78f6",
     "src/bundled.rs": "sha256:a9dd7ddfa32bbf961743a4f9c09ccda20931fb81dc21b73a25ddf6d991a97eff",
     "src/config.rs": "sha256:d8e71feb037ed06ffe8e6e6eabcd8e2abc7ff45a96d38c49cac42b174ae14603",
@@ -31,36 +31,36 @@
     "src/functions/embed_provider.rs": "sha256:195f2c6e07e09cf6117f7a80206a6e0ee11ffffb372c85105e9cb6663721663f",
     "src/functions/engine_fn.rs": "sha256:fff478fa51a0e23664ba97e4c20a9cb06f3a9f4390fe005753d90bddb32abe45",
     "src/functions/error.rs": "sha256:e53c484725c60a8f0fb86ab21a42ee5b823bf6a6b887849fe4b8a3a18c61c34f",
-    "src/functions/kits.rs": "sha256:3f141b118b3016d33ac75767eaade3dba39c946335cb38e43c6feb32f9078252",
+    "src/functions/kits.rs": "sha256:8ba755ea16af8737a6da92b0474040f69aa59f95c96a41c7650c7cd40ce261ae",
     "src/functions/mod.rs": "sha256:005b4033a6db5e39690ca0caf05b4b688e73f69880c76cbadacc00a9c9659e30",
     "src/functions/prompts.rs": "sha256:38762af92b3e0ede8c4492d4ce3c6a88aa47fff56fc953e2c5af9de792631d90",
     "src/functions/registry/catalog/tests.rs": "sha256:94d42aff42171ed3c99a22ccef3707c23891f1f31e01dedfa62bfc07e9cefbf4",
     "src/functions/registry/catalog.rs": "sha256:4a64ebaba769d6a9e98c723806d9a027e4393c44f0c6ed0985fa64fa6d8791c8",
     "src/functions/registry.rs": "sha256:dfceaa5e840c90360a95d76136935abec1908dd60fad38414e4f334214772575",
-    "src/functions/search.rs": "sha256:764d109a7cba74cec35ae33424ea6fee505de7a552e7cbcd285ee3d3c3073b2e",
+    "src/functions/search.rs": "sha256:84f439fd18251fccc308ca00c05c60a4a69d8aedb49f812c9ffa1e4c20f55f31",
     "src/functions/search_index.rs": "sha256:d9c579a8441ece68c05c810b44674d624d551b5d8fe2bc055582860604d795e9",
     "src/functions/search_judge.rs": "sha256:b59fdeafd822b390831b2db384fc058bbb5f7be9386e59058dce8f58ab9d5d4c",
     "src/functions/search_judge_integration.rs": "sha256:915383be9069e5784b1c780f8872131964a4eec11b9f0a835ab1c7fcd1ca2b3d",
     "src/functions/search_relevance.rs": "sha256:c0d6ce3995340b4599f2c6ac69fc74108e50b73bdc9d6a8b09f61c2ca4588755",
-    "src/functions/search_semantic.rs": "sha256:0027b36d8fcc0cc4c74fd936ffe03276ff343aeaf493c31fdb3d75f4a1b276a3",
+    "src/functions/search_semantic.rs": "sha256:17c76d15391a5b7ac21cd0f8d33702a14eed1d65b78856fdb6bcefd7871d333e",
     "src/functions/skills.rs": "sha256:6f6de259d477d7c94b964bd77e6e6dc6e964ff27b1e04581e486deb7a9f82003",
     "src/functions/update.rs": "sha256:23bee07052986d10843f1676e78a37bff662867eda7b9d7fb3a04f9f99f7c3cb",
-    "src/fx.rs": "sha256:4eb16ce12aec676a6c37095e86eb8d0ae911c09737e8ddc506b4f4133380e1c4",
+    "src/fx.rs": "sha256:c3e47e0dca35dac3f35b2d4cf5ca5f83a235742f243a8d75b8d837ed45e659c0",
     "src/hook.rs": "sha256:f163a63f4e2f03ee0880ba5708e41b92e1dd9f15625002f429e68a4e9d30cc8b",
-    "src/kits/apply.rs": "sha256:7bc499b487899b84c4ce2ff54c3f40e50a82bfd15061987380f7927b8439cf42",
-    "src/kits/claude.rs": "sha256:13579347e6b875583662fd3effc6e67019902e279cd8487d4f6a5cc5cec2d3bb",
-    "src/kits/compose.rs": "sha256:e7f5e8ac9ac0b4e587ce804043493730f2e9fb4db1a190679fe5d3c892c8ed36",
+    "src/kits/apply.rs": "sha256:90e5ec929824d177d463f7b3f686f02162fdff3c11caa0991b3864b3c7e67c2f",
+    "src/kits/claude.rs": "sha256:6a51fe49cb58677528a0bd5efb7d99404b49a658c5ff00335252b0c697ef929c",
+    "src/kits/compose.rs": "sha256:ed8c451dfb1b746f6fabfe1bf12d75607fc061c97f45cbc5c829686b8b8779e4",
     "src/kits/kitref.rs": "sha256:218c77594475bd709e1357102dd4a262fbb2a241e6acac19828659af5a502ca4",
-    "src/kits/lock.rs": "sha256:30746ea054f80689f25e298abf06b9fa305898d37f67761c46a5b4475b63bce4",
+    "src/kits/lock.rs": "sha256:87a52fa866abbfff0cc124792e188adb9fa398c50948996a0ffda3dc10f962e2",
     "src/kits/merge.rs": "sha256:b5823f81c3d04a80a82c57088d35f34177e009008a9165ca8ddd5d7167325eb6",
     "src/kits/mod.rs": "sha256:14b408e5ef138539819636cc4b025db84324652c93c9905840ab579ee3a34614",
     "src/kits/origin.rs": "sha256:87834584ef6e5b0188ede6b5e997f100ded6973aa87f7239b51411444fa62e2a",
     "src/kits/paths.rs": "sha256:b0e5295f2a2e2a44b5ba24615d4b128f99f9c8954afe5a2c7690732fe05e976f",
     "src/kits/plan.rs": "sha256:f8f7f9a0196ea8cd12825c307918b6f8f3b3bd550bf2360ffb8091d9ddf8a36a",
-    "src/kits/registry.rs": "sha256:805e7b41fab78d5d1ab74b49bf6db411f4bf2d1d018f30b811b76186a500a003",
-    "src/kits/service.rs": "sha256:216fef6c32f10ce2669816da08eeb7cdb63734243bece21f05c0e6739f3e9093",
-    "src/kits/store.rs": "sha256:ac9a917c3d7ac8def99ff3b45ef1b1d7a1e586fd1fe94970ba38f1861bce28c9",
-    "src/kits/tests.rs": "sha256:7f94be170a22c54b79aab66a05264e81cc1735451aab08d50cce4204ea168a06",
+    "src/kits/registry.rs": "sha256:f02e75cf1722f696e07d9ebbc27c18d8f5616294a20f57f872cdffc2d617a33a",
+    "src/kits/service.rs": "sha256:4fc20197280c507cdb4e89c93c4ab61573a299c8305b45823d103dbf4acefc54",
+    "src/kits/store.rs": "sha256:de03484793495c5ecdb45bc755ffc6ff1402f90bceb9fe1a1c42cb7ce6f27efb",
+    "src/kits/tests.rs": "sha256:5b81ee8107d1082c50e62a40e11e498ef0f165f4a46e0ae5dee8864c058c3257",
     "src/lib.rs": "sha256:8d47b7088e906f0dcc8989c42b02e1c7c810f89523744020c74585457ae93f48",
     "src/main.rs": "sha256:6ad10ebf200fcfec441b5c8c9f2a44e0ea4480c54d7b22132ff41b37991681e2",
     "src/manifest.rs": "sha256:df3253f167a40daec76a6d3b1b0bafd3873c0fec2e87df2fafb04aebf3535416",
@@ -171,26 +171,6 @@
             "folder": "agents",
             "config": "agents_folder",
             "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
           },
           "grade": "in code"
         },
@@ -389,58 +369,9 @@
           "grade": "in code"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "unknown",
           "function": "an id not known",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -556,58 +487,9 @@
           "grade": "in code"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "unknown",
           "function": "an id not known",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -925,17 +807,7 @@
           "grade": "ran"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -953,11 +825,6 @@
             "host": "api.workers.iii.dev",
             "port": 443
           },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "grade": "in code"
         },
         {
@@ -980,19 +847,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -1157,17 +1011,7 @@
           "grade": "ran"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -1188,27 +1032,9 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -1384,26 +1210,6 @@
             "folder": "agents",
             "config": "agents_folder",
             "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
           },
           "grade": "in code"
         },
@@ -2630,6 +2436,16 @@
           "grade": "seen"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:SearchModel",
+          "place": {
+            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            "config": "function_search_model_path",
+            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:AgentsFolder",
           "place": {
@@ -2660,6 +2476,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "delete",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
@@ -2681,6 +2507,16 @@
         },
         {
           "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -2855,17 +2691,7 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -2886,11 +2712,6 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::functions::info",
           "grade": "in code"
@@ -2899,19 +2720,6 @@
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -2938,7 +2746,7 @@
         "title": "HintPreviewResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -4226,6 +4034,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:SearchModel",
+          "place": {
+            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            "config": "function_search_model_path",
+            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:AgentsFolder",
           "place": {
@@ -4256,6 +4074,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "delete",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
@@ -4277,6 +4105,16 @@
         },
         {
           "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -4486,12 +4324,23 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
             "env": "III_COMPOSE_DIR",
             "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "iii-directory:registry_url",
+          "place": {
+            "config": "registry_url",
+            "default": "https://api.workers.iii.dev",
+            "host": "api.workers.iii.dev",
+            "port": 443
           },
           "grade": "in code"
         },
@@ -4517,17 +4366,6 @@
           "grade": "in code"
         },
         {
-          "kind": "post",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "unknown",
           "function": "an id not known",
           "grade": "in code"
@@ -4536,19 +4374,6 @@
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -4617,17 +4442,17 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
           },
           "grade": "in code"
         },
         {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -4648,27 +4473,9 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -4712,6 +4519,16 @@
             "default": "~/.claude/skills"
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
         },
         {
           "kind": "delete",
@@ -5371,17 +5188,17 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
           },
           "grade": "in code"
         },
         {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -5402,27 +5219,19 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "delete",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -5482,6 +5291,16 @@
           "grade": "ran"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
           "kind": "delete",
           "name": "iii-directory:ProjectFolder",
           "place": {
@@ -5492,38 +5311,9 @@
           "grade": "in code"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "unknown",
           "function": "an id not known",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -5760,17 +5550,17 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
           },
           "grade": "in code"
         },
         {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -5791,27 +5581,19 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "delete",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -6973,24 +6755,14 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
+          "grade": "ran"
         }
       ]
     },
@@ -8179,6 +7951,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:ProjectFolder",
           "place": {
@@ -8186,17 +7968,17 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
-          "kind": "delete",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "get",
@@ -8217,6 +7999,16 @@
             "default": "https://api.workers.iii.dev",
             "host": "api.workers.iii.dev",
             "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
           },
           "grade": "in code"
         },
@@ -8250,19 +8042,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -9448,6 +9227,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:ProjectFolder",
           "place": {
@@ -9455,7 +9244,28 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
           "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "iii-directory:registry_url",
+          "place": {
+            "config": "registry_url",
+            "default": "https://api.workers.iii.dev",
+            "host": "api.workers.iii.dev",
+            "port": 443
+          },
+          "grade": "in code"
         },
         {
           "kind": "delete",
@@ -9469,17 +9279,6 @@
         },
         {
           "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
           "name": "iii-directory:registry_url",
           "place": {
             "config": "registry_url",
@@ -9519,19 +9318,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -9592,6 +9378,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:SearchModel",
+          "place": {
+            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            "config": "function_search_model_path",
+            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:SkillsFolder",
           "place": {
@@ -9632,6 +9428,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "delete",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
@@ -9653,6 +9459,16 @@
         },
         {
           "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -9790,7 +9606,7 @@
         "title": "AckResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -10008,7 +9824,7 @@
         "title": "PreGenerateHookResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -10390,17 +10206,7 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -10421,27 +10227,9 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -10586,17 +10374,17 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
           },
           "grade": "in code"
         },
         {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -10617,27 +10405,19 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "delete",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -10860,47 +10640,19 @@
           "grade": "seen"
         },
         {
-          "kind": "delete",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -11079,47 +10831,19 @@
           "grade": "seen"
         },
         {
-          "kind": "delete",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "grade": "in code"
         },
         {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -11338,7 +11062,7 @@
         "title": "SearchFunctionsResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -11449,17 +11173,7 @@
           "grade": "seen"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -11499,19 +11213,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -11608,17 +11309,7 @@
           "grade": "seen"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -11658,19 +11349,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -11821,6 +11499,16 @@
           "grade": "seen"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:SearchModel",
+          "place": {
+            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            "config": "function_search_model_path",
+            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:AgentsFolder",
           "place": {
@@ -11851,6 +11539,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "delete",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
@@ -11872,6 +11570,16 @@
         },
         {
           "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -12111,6 +11819,16 @@
           "grade": "seen"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:SearchModel",
+          "place": {
+            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            "config": "function_search_model_path",
+            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:AgentsFolder",
           "place": {
@@ -12141,6 +11859,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "delete",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
@@ -12162,6 +11890,16 @@
         },
         {
           "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -12400,6 +12138,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:SearchModel",
+          "place": {
+            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            "config": "function_search_model_path",
+            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:AgentsFolder",
           "place": {
@@ -12430,6 +12178,16 @@
           "grade": "in code"
         },
         {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "delete",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
@@ -12451,6 +12209,16 @@
         },
         {
           "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -12666,17 +12434,7 @@
           "grade": "ran"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -12697,11 +12455,6 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
@@ -12716,19 +12469,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -12804,17 +12544,7 @@
           "grade": "ran"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -12835,11 +12565,6 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
@@ -12854,19 +12579,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -13000,17 +12712,7 @@
           "grade": "ran"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -13031,11 +12733,6 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
@@ -13050,19 +12747,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -13267,17 +12951,7 @@
           "grade": "seen"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -13317,19 +12991,6 @@
           "function": "compose::status",
           "from": {
             "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
             "grade": "unknown"
           }
         }
@@ -13392,26 +13053,6 @@
             "default": "skills"
           },
           "grade": "seen"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
         },
         {
           "kind": "unknown",
@@ -13547,17 +13188,7 @@
           "grade": "ran"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -13578,27 +13209,9 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -13669,17 +13282,7 @@
           "grade": "ran"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -13700,27 +13303,9 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -13875,17 +13460,7 @@
           "grade": "ran"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -13914,19 +13489,6 @@
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -14017,17 +13579,17 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
+          "kind": "read",
+          "name": "iii-directory:SearchModel",
           "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
+            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            "config": "function_search_model_path",
+            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
           },
           "grade": "in code"
         },
         {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -14048,27 +13610,9 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
         }
       ]
     }
