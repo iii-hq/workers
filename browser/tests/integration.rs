@@ -21,6 +21,8 @@ use tokio::time::{sleep, timeout};
 
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "support/required.rs"]
+mod required;
 
 struct Harness {
     iii: Child,
@@ -70,7 +72,11 @@ async fn await_active(observer: &ObserverHandle) {
 /// hard-code, plus the managed download and Playwright/Puppeteer copies), so
 /// a lane skips exactly when sessions could not start.
 fn chromium_present() -> bool {
-    browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()).is_some()
+    required::required(
+        browser::chromium::resolve_executable(&browser::config::WorkerConfig::default()),
+        "a Chromium",
+    )
+    .is_some()
 }
 
 /// Which engine a lane boots the worker on. `Lightpanda` needs the binary
@@ -137,7 +143,7 @@ async fn boot_lane(lane: Lane) -> Option<Harness> {
 }
 
 async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness> {
-    let iii_bin = which::which("iii").ok()?;
+    let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
     // The worker seeds its configuration from `--config` when no
     // configuration worker is around (the case here): the Lightpanda lane
     // points `engine`/`executable` at the binary through it.

@@ -434,6 +434,31 @@ def test_the_console_ui_assets_get_empty_stand_ins(tmp_path: Path) -> None:
     assert fx_check.stub_console_ui(tmp_path / "ui") == []  # no build.rs
 
 
+def test_the_assets_of_another_frontend_get_stand_ins_that_are_not_empty(tmp_path: Path) -> None:
+    (tmp_path / "build.rs").write_text(
+        "fn main() {\n"
+        '    ui_build::ensure_console_ui(&["dist/page.js"]);\n'
+        "    ui_build::ensure_built(&ui_build::Frontend {\n"
+        '        dir: "native-ui",\n'
+        '        assets: &["dist/native.js", "dist/native.widgets.json"],\n'
+        '        packages: &["packages/native-ui"],\n'
+        "        extra: &[],\n"
+        '        skip_env: "SKIP_UI_BUILD",\n'
+        "    });\n"
+        "}\n"
+    )
+    native = tmp_path / "native-ui" / "dist"
+    assert fx_check.stub_console_ui(tmp_path) == [
+        tmp_path / "ui" / "dist" / "page.js",
+        native / "native.js",
+        native / "native.widgets.json",
+    ]
+    assert (tmp_path / "ui" / "dist" / "page.js").read_text() == ""
+    assert (native / "native.js").read_text().strip()
+    assert (native / "native.widgets.json").read_text() == "[]\n"
+    assert fx_check.stub_console_ui(tmp_path) == []  # all there now
+
+
 def test_run_with_nothing_to_check_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert fx_check.main(["--work", str(tmp_path)]) == 0

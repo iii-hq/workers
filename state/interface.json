@@ -5,34 +5,63 @@
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
     "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
+    "../crates/native-ui/Cargo.toml": "sha256:9935ec235b4f3dcaa3af2dc8beec84fa3b521288ce5fecb687225aff2cd11e63",
+    "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:f7594abe5f14390e9865807a7aa8a9df7e7e8d1bc99265359bd70da166391f99",
-    "Cargo.toml": "sha256:564ec94525e160bac9a30eefba0d3a110ed64d7a92ff5f2b8513fcd8f3f9c01a",
-    "build.rs": "sha256:b4740f1cb15388419a26f68787049f8ee4e1c529a816372fcae8da250f522778",
-    "cases.json": "sha256:af75c7c22339fcb98a3a59a91e16af9a6052ff2e1521d054778e63650808dc02",
-    "iii.worker.yaml": "sha256:cd03eeaceeac09cedfd3577dd78ebb37a8c10358413949c1f2efb05d24d2247f",
-    "src/adapters.rs": "sha256:ae2f91d2a781a3efe173000269975ebf9fbc49735300e1a1fae632b5fca319f5",
+    "Cargo.lock": "sha256:a62f0170f3814f851a94305e8aa8433cbed875cea614896f332bd2d68a0bdc7d",
+    "Cargo.toml": "sha256:653f21a306286d075dc8b98c793324bcffffba79af4460535873781cd9305ef8",
+    "build.rs": "sha256:26e51f9a29e35390c355f7c37a1c0051e4cc475e5fe5bf314051ea36ae59afe9",
+    "cases.json": "sha256:68b7a2dc0a29b888f7c77d89c10bc0907ceadedae0c1a338e17f2808e327e633",
+    "iii.worker.yaml": "sha256:e55d427369b7e5fc711f5d0743b99175dd93f6d911f876f5c0a9657963911a8a",
+    "native-ui/build.mjs": "sha256:e7fce09c43f53ae9bc3e88f45aaff1f631c93dfe3e1adeae9c9a42a21768fa79",
+    "native-ui/src/api.ts": "sha256:92f79a5517d13cc4ac482fecb7deca872eea565e21c927f659f708f5f70f7f66",
+    "native-ui/src/device.ts": "sha256:afb703905570ac554948dd318cb47e7384bf730374a7c810e2adca594a6bb99b",
+    "native-ui/src/doubts.ts": "sha256:d26d0ff41e690f8af55c2ecc16daf0bd25def1af1d2c2db94d6a35fd290e9b1e",
+    "native-ui/src/editor.ts": "sha256:15a80e68005d2947bc5bae26037a8bbd76eb78379c6117ebe30e0ebbf0d92998",
+    "native-ui/src/export.ts": "sha256:8062c61893a3750b19c08ac827c13ccd710c7d1dd09a3128d30ae0d242a207d6",
+    "native-ui/src/families.ts": "sha256:f8dcbe2c02501a63ce49959053812277a707c49b2e9b60f62bc279b4fd3c98e2",
+    "native-ui/src/feed.ts": "sha256:f943190d198e9509b6735083672aa15583a7f4fed41fc876d4842b3800fee03a",
+    "native-ui/src/find.ts": "sha256:62a7f69549ea6889835697a30f0ca3c05cb4aeedf1d60525985e56b1ac30ae87",
+    "native-ui/src/format.ts": "sha256:fd054bc0b90b50d28b91c836c569429e427b9fbf95c64ce74c9f9ea9f1dde545",
+    "native-ui/src/json.ts": "sha256:ca7fc5d5c42d7bccd4765a2dca5723f5faac75d8a9dbc11aba1bdd8ec7e7249b",
+    "native-ui/src/kinds.ts": "sha256:77c435a6e652214ba6170d9275ddd74e822ce643440db2f4c576caf3644ebaaa",
+    "native-ui/src/live.ts": "sha256:3fef86482b6abe92706bada5cd5a0f2c270071936d9a8c301b56fded37fda315",
+    "native-ui/src/nav.ts": "sha256:ce66d8d66d0c02dd95e8cc05b48f3d372da5514921ab6b18f1856786cb543b74",
+    "native-ui/src/number.ts": "sha256:1b5b8cbda9877b44750c2655ef36275776678b9f504ed41d05cf69468889d12f",
+    "native-ui/src/pins.ts": "sha256:0da68a542a3ee58b5ce542d833362224efd47bbd4336678faf326bbf1592bae5",
+    "native-ui/src/rows.ts": "sha256:12801d5db4d3674447e9a1adb9da150583498ac84da550cf2c3fb11d00dd77f3",
+    "native-ui/src/save.ts": "sha256:12dfd41d810ed96e80c0c2878da5e32e095ad3861957923d8fb4cb62fca8e469",
+    "native-ui/src/scope.ts": "sha256:b6645984b3c2f7ccbfa46930f8aa602048b5a411d755d4a3b96af465cdf5b445",
+    "native-ui/src/shape.ts": "sha256:f1cf6879d12ed9eb73e289fe4c6fa7c210da963d61068b8821f38eae1df41073",
+    "native-ui/src/values.ts": "sha256:5cd7cce8d98b643213ec7b37bc5302d1d5d8f67205b5345728354b1b2d9178cb",
+    "native-ui/src/watchers.ts": "sha256:7a472de56637515d5e1e529bec19205d417203244ac7385b2946dc6081b8cc9d",
+    "native-ui/vitest.config.mjs": "sha256:e92f03cbb65b7d985e92d14249748e2eb767b0d892b9462f1ba4e6a00e4e1973",
+    "src/adapters.rs": "sha256:8d348fb3a88715fb9475521866b3497247d787391139c667e476ba411e9bcd53",
     "src/barrier.rs": "sha256:0d06180cee1e2c8e5f7c7f48084fd7192339baf75248db2ac1ae612b30e9a2de",
-    "src/boot.rs": "sha256:14e62ef7dffbb82a5c23b30cad6923a094039bb5c7b5cdfbf9960121e981e890",
+    "src/boot.rs": "sha256:3977ec2e77f92190d4689cc3b3a762461ba1bab36c2a159f75446aaa6dc13b3a",
     "src/config.rs": "sha256:733da1d3127446ae3843a67827dd5750e9a314d460171bb0d0f1aa96cc105e31",
-    "src/configuration.rs": "sha256:746335d7becfd71ca7552bf2b11bc52c7cc3e7e1756e5557820e5030cf8aa4ae",
+    "src/configuration.rs": "sha256:d955d5ec2f3b2e828d1220f2d9cc54c09921ef66744f255cd83b5553886600c9",
     "src/disk_format.rs": "sha256:f97da4425bdaf3a5da5b2654fd4e5e9d3fc19181730170b4869b9f1295f6b556",
-    "src/functions.rs": "sha256:dd17ddebc1a0af46c409f9a7ad909e3493161c782f9428c016ffa61e9a9369f8",
+    "src/entries.rs": "sha256:185eadbf66c16ec8bd6e42e8335a187a15eb8d47e74e2bdb43825b96908ae682",
+    "src/functions.rs": "sha256:5e037cff2d394b1f6a86ee6f0e65718f158ecbf4600011b647002c1a1623e5ca",
     "src/fx.rs": "sha256:ad3c2110a42cb1e7d60cb393339f46e82f206e57d69d6311b403be0b6f80fd66",
     "src/json_budget.rs": "sha256:5a949f015371d6b635cdc105ecf0f0d2fa3a66fca4c5f6843b87aef44e6c9839",
-    "src/lib.rs": "sha256:a6090e102f7d593f555e9163a6ecdd367d6eaf2e633e0dc7cfcd0b809b471511",
+    "src/lib.rs": "sha256:e4f2072b42bc82f03d206adfdebe79d51cc0122a29215b63a26d45a1bf955df5",
     "src/main.rs": "sha256:0879d2c7b4d7eee923c92cd55f1196e868fa75fb844db8ae1f6aba773d9a7135",
     "src/manifest.rs": "sha256:066e4bf2e7147fdfe2dfc4c365de0ffc342484559084f8f4b04a1626f50abe19",
-    "src/on_changed.rs": "sha256:7678cd5328cb66042cdc05344980b2e5e8464b1b2f5a5922c44394c1bf2fc4db",
-    "src/store.rs": "sha256:9386e7f2650ab1b6690fe8a55e065e760b02a27c6990eeb7d92cc6459835722c",
-    "src/structs.rs": "sha256:5f53dd99abe84d09fee6f2bb496f84044de499f1483c11286962eed495e68e90",
+    "src/native_ui.rs": "sha256:0df75f6d30295804d1824415e1ca99769d9341644caea3813a275b0045f04ca8",
+    "src/on_changed.rs": "sha256:8bbe36a5375b2c916028487e550a2718dd0cfae4e65717eb3204411014590641",
+    "src/order.rs": "sha256:35a7fe794338da77fbc50e8927e3630d73396be92e828af9e6451c7b193980a1",
+    "src/store.rs": "sha256:3fddf3d6233f11341c308121c1a2aadd977644d779f20149778f03e79ccb132d",
+    "src/structs.rs": "sha256:634a592fb1d17ae4aa74c2d26e7d026abc58c3a83658316237bd2bab8fa47f00",
     "src/ui.rs": "sha256:5309f6477a29f8d914d666f58e5aa8160268f43d6e376a05987901a30f0e6be2",
     "src/update_ops.rs": "sha256:390aa5405a8655dc3d3004529e959c85d819632e88268a16ca0ce9fb99d995eb",
+    "src/watchers.rs": "sha256:e68d7cace401786e09fa27246aff7fa82cc5566dd61b7cddecf6f92aabbc7089",
     "ui/build.mjs": "sha256:e52c7916ef726ca7cafa9704989d20b683e75cfd5d166c94c90d643af85950bd",
     "ui/src/configuration/model.ts": "sha256:ae402881ee6321fbb529d2becfe40bec50c1b0b17fba49e1dc1516a777b4e0e0",
     "ui/src/lib/events.ts": "sha256:4c6709fb777e25d42f9035cb49e460c9d7ca823e63cdf804ebd3cc4d8a9545d0",
-    "ui/src/page/entries.ts": "sha256:ff4e87519ac68ed444e9c43d3435f081bcf13ce435eb8ed5f7d11dc8cc7674dd",
+    "ui/src/page/entries.ts": "sha256:26ab36243233be9a5f751801556bbfa10750e66c1e299a6746efa18fa3c85332",
     "ui/src/page/panel-context.ts": "sha256:66fdc0d5bbc22ceb3562d39610c7dbe68c733d20a9d252e9d5de71fc155c7f47",
     "ui/src/palette.ts": "sha256:04388fdac70de91f38bbbc192615b562219c0a8e54986205badfc7073c817a99"
   },
@@ -228,6 +257,16 @@
       "laws": ["idempotent"],
       "effects": [
         {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "write",
           "name": "state:Entry",
           "place": {
@@ -248,16 +287,6 @@
           "grade": "in code"
         },
         {
-          "kind": "delete",
-          "name": "state:Entry",
-          "place": {
-            "folder": "data/state",
-            "config": "adapter.config.file_path",
-            "default": "data/state"
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::workers::list",
           "grade": "in code"
@@ -266,14 +295,19 @@
     },
     {
       "id": "state::compare-and-set",
-      "description": "Atomically set a value only if it currently equals `expected` (omit `expected` to mean 'only if absent'). Returns { swapped, current }; on a miss `current` is the stored value, so the caller can recompute and retry.",
+      "description": "Atomically set a value only if it currently equals `expected` (omit `expected` to mean 'only if absent', which a stored `null` counts as; `create: true` writes only when the key is not there at all). Returns { swapped, current }; on a miss `current` is the stored value, so the caller can recompute and retry.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "description": "Everything a function handler needs; one Arc cloned per registration.",
         "properties": {
+          "create": {
+            "default": false,
+            "description": "Write only when the scope has no such key. Unlike without `expected`, one that holds `null` is there and stays. Not with `expected`.",
+            "type": "boolean"
+          },
           "expected": {
             "default": null,
-            "description": "The value the caller believes is there. Omit to mean \"expect absent\" \u2014 the set-if-absent form."
+            "description": "The value the caller believes is there. Omit to mean \"expect absent\" \u2014 the set-if-absent form. A stored `null` counts as absent."
           },
           "key": {
             "type": "string"
@@ -393,6 +427,123 @@
           "kind": "call",
           "function": "state::on-changed",
           "grade": "in code"
+        }
+      ]
+    },
+    {
+      "id": "state::entries",
+      "description": "Read the keys of a state scope with their values, one page at a time in key order. Pass `next_cursor` back as `cursor` until it is absent: a key that stays in the scope comes exactly once, whatever is written meanwhile. A page also ends at about 1 MB; `prefix` selects keys by how they start, `keys` reads only the ones it names, and `reverse` gives the greatest keys first.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "cursor": {
+            "description": "The previous page's `next_cursor`, passed back as it came. Omit it for the first page.",
+            "type": ["string", "null"]
+          },
+          "keys": {
+            "description": "Read only these keys, at most 500, without going over the others. The ones that are not there are left out; `prefix` and `limit` do not count.",
+            "items": {
+              "type": "string"
+            },
+            "type": ["array", "null"]
+          },
+          "limit": {
+            "description": "Entries per page: 100 when omitted, at most 500 (more is read as 500).",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "prefix": {
+            "description": "Read only the keys that start with this text.",
+            "type": ["string", "null"]
+          },
+          "reverse": {
+            "description": "The greatest keys first; the cursor goes on below the last key given.",
+            "type": "boolean"
+          },
+          "scope": {
+            "description": "Namespace whose entries to read.",
+            "type": "string"
+          }
+        },
+        "required": ["scope"],
+        "title": "StateEntriesInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "StateEntry": {
+            "description": "One key of a scope with its value.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "omitted_bytes": {
+                "description": "Set only when the value is too large to send (over 8 MB): its size in bytes of JSON. `value` is `null` then, and is not what is stored.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "value": {
+                "description": "The stored value, whole."
+              }
+            },
+            "required": ["key", "value"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "entries": {
+            "description": "The page, in byte order of the keys, or the reverse with `reverse`.",
+            "items": {
+              "$ref": "#/definitions/StateEntry"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass it as `cursor` for the next page. Absent on the last one.",
+            "type": ["string", "null"]
+          },
+          "order": {
+            "description": "The last change that is surely in this page, as the `order` of its event: one with a greater `order` may be newer than what is here. Absent where the events have none.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "total": {
+            "description": "Keys in the scope now, or those that match `prefix`, on every page.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["entries", "total"],
+        "title": "StateEntriesResult",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "ran"
         }
       ]
     },
@@ -555,15 +706,72 @@
       ]
     },
     {
+      "id": "state::native-ui",
+      "description": "Serve the state worker's native app bundle for the iii app.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Input of `<ns>::native-ui`: the app asks for the bundle by its path. Transport fields the engine adds (`_caller_worker_id`) are ignored.",
+        "properties": {
+          "path": {
+            "description": "The descriptor's `bundle.path` (e.g. `browser/native.js`).",
+            "type": "string"
+          }
+        },
+        "required": ["path"],
+        "title": "NativeUiInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Output of `<ns>::native-ui`.",
+        "properties": {
+          "content": {
+            "description": "The bundle's JavaScript source, verbatim.",
+            "type": "string"
+          },
+          "hash": {
+            "description": "sha256 of the UTF-8 bytes of `content`, lower-case hex.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Size of `content` in UTF-8 bytes.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["content", "hash", "size"],
+        "title": "NativeUiContent",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": []
+    },
+    {
       "id": "state::on-changed",
       "private": true,
-      "description": "One call per committed state change (state::set, state::update, state::delete, a swapped state::compare-and-set). The handler returns the change event it is called with, { type, event_type, scope, key, old_value, new_value }, so observers observe it as input and output. Observe it with no args and filter on input.scope / input.key / input.event_type; caller.function_id is the state function that wrote, and caller.parent the worker that called it. Private: only the state worker calls it. Private namespaces never emit, and `events_enabled: false` silences it.",
+      "description": "One call per committed state change (state::set, state::update, state::delete, a swapped state::compare-and-set). The handler returns the change event it is called with, { type, event_type, scope, key, old_value, new_value, writer, order }, so observers observe it as input and output. Observe it with no args and filter on input.scope / input.key / input.event_type; caller.function_id is the state function that wrote, and caller.parent the worker that called it. Private: only the state worker calls it. Private namespaces never emit, and `events_enabled: false` silences it.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
           "StateEventType": {
             "enum": ["state:created", "state:updated", "state:deleted"],
             "type": "string"
+          },
+          "StateWriter": {
+            "description": "Who called the state function that made a change. Either field may be missing: a call made outside any function (a script, the iii app, `iii call`) has only its worker's name.",
+            "properties": {
+              "function_id": {
+                "description": "The function the write was made from.",
+                "type": ["string", "null"]
+              },
+              "worker_name": {
+                "description": "The worker that function runs in, as the engine knows it.",
+                "type": ["string", "null"]
+              }
+            },
+            "type": "object"
           }
         },
         "description": "One committed state change: the input and output of `state::on-changed`.",
@@ -586,6 +794,12 @@
           "old_value": {
             "description": "The value before the change; `null` for a created key."
           },
+          "order": {
+            "description": "The place of the change among all of the store's: a later one has a greater number, whatever order their events arrive in, and whatever the clock does: the store keeps the last one. Microseconds since the epoch, or one more than the last. Not kept past what a store loses: a kv store that died before a save, a Redis that failed over to a replica that missed writes. Absent when the store could not tell (a Redis user that may not run `TIME`, or not touch the key `iii-state:order`).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
           "scope": {
             "description": "Scope of the changed key.",
             "type": "string"
@@ -593,6 +807,17 @@
           "type": {
             "description": "Always `state`.",
             "type": "string"
+          },
+          "writer": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/StateWriter"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who wrote. Absent when the engine did not say."
           }
         },
         "required": ["event_type", "key", "new_value", "scope", "type"],
@@ -605,6 +830,20 @@
           "StateEventType": {
             "enum": ["state:created", "state:updated", "state:deleted"],
             "type": "string"
+          },
+          "StateWriter": {
+            "description": "Who called the state function that made a change. Either field may be missing: a call made outside any function (a script, the iii app, `iii call`) has only its worker's name.",
+            "properties": {
+              "function_id": {
+                "description": "The function the write was made from.",
+                "type": ["string", "null"]
+              },
+              "worker_name": {
+                "description": "The worker that function runs in, as the engine knows it.",
+                "type": ["string", "null"]
+              }
+            },
+            "type": "object"
           }
         },
         "description": "One committed state change: the input and output of `state::on-changed`.",
@@ -627,6 +866,12 @@
           "old_value": {
             "description": "The value before the change; `null` for a created key."
           },
+          "order": {
+            "description": "The place of the change among all of the store's: a later one has a greater number, whatever order their events arrive in, and whatever the clock does: the store keeps the last one. Microseconds since the epoch, or one more than the last. Not kept past what a store loses: a kv store that died before a save, a Redis that failed over to a replica that missed writes. Absent when the store could not tell (a Redis user that may not run `TIME`, or not touch the key `iii-state:order`).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
           "scope": {
             "description": "Scope of the changed key.",
             "type": "string"
@@ -634,6 +879,17 @@
           "type": {
             "description": "Always `state`.",
             "type": "string"
+          },
+          "writer": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/StateWriter"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who wrote. Absent when the engine did not say."
           }
         },
         "required": ["event_type", "key", "new_value", "scope", "type"],
@@ -690,6 +946,117 @@
           "kind": "call",
           "function": "configuration::get",
           "grade": "in code"
+        }
+      ]
+    },
+    {
+      "id": "state::scope-options",
+      "description": "The scopes with the most keys, as the options of a widget's parameter: { options: [{ value, label, detail }] }",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "StateScopesInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "StateScopeOption": {
+            "properties": {
+              "detail": {
+                "description": "How many keys it holds, in words.",
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "description": "The scope's name.",
+                "type": "string"
+              }
+            },
+            "required": ["detail", "label", "value"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "options": {
+            "items": {
+              "$ref": "#/definitions/StateScopeOption"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["options"],
+        "title": "StateScopeOptionsResult",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "ran"
+        }
+      ]
+    },
+    {
+      "id": "state::scopes",
+      "description": "List every state scope with how many keys it holds, in one call",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "StateScopesInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "StateScope": {
+            "description": "A scope and how many keys it holds.",
+            "properties": {
+              "keys": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": ["keys", "name"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "scopes": {
+            "description": "Sorted by name. Private scopes are left out.",
+            "items": {
+              "$ref": "#/definitions/StateScope"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["scopes"],
+        "title": "StateScopesResult",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "grade": "ran"
         }
       ]
     },
@@ -1028,6 +1395,81 @@
         {
           "kind": "call",
           "function": "state::on-changed",
+          "grade": "in code"
+        }
+      ]
+    },
+    {
+      "id": "state::watchers",
+      "description": "Who reacts when a key changes: the functions that observe state::on-changed, or a function that writes (state::set, state::update, state::delete, state::compare-and-set), with filters that a write of this key meets (of any key of the scope, without `key`). `exact` is false for one that only may react, because that depends on how or by whom it is written, on what, or on a condition it checks itself. Leaves out open screens and observers that are not delivering, and does not see who polls the key.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "key": {
+            "description": "The key. Omit it for whoever listens to any key of the scope.",
+            "type": ["string", "null"]
+          },
+          "scope": {
+            "description": "Namespace of the key.",
+            "type": "string"
+          }
+        },
+        "required": ["scope"],
+        "title": "StateWatchersInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "StateWatcher": {
+            "description": "A function that observes the changes of a key, or the functions that write.",
+            "properties": {
+              "exact": {
+                "description": "Whether every write of the key reaches it. False when that depends on what is written, how or by whom, or on conditions only the harness knows.",
+                "type": "boolean"
+              },
+              "label": {
+                "description": "What to call it where `target` says nothing to a person: an agent's observer. Absent otherwise.",
+                "type": ["string", "null"]
+              },
+              "target": {
+                "description": "The function its observer calls. For an agent's observer (`harness::observe`) this is always `harness::observer::deliver`.",
+                "type": "string"
+              },
+              "worker": {
+                "description": "The worker that observes.",
+                "type": ["string", "null"]
+              }
+            },
+            "required": ["exact", "target"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "total": {
+            "description": "How many there are, those past the 100 included.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "watchers": {
+            "description": "One per function, the ones every write reaches first: at most 100.",
+            "items": {
+              "$ref": "#/definitions/StateWatcher"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["total", "watchers"],
+        "title": "StateWatchersResult",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "engine::observers::list",
           "grade": "in code"
         }
       ]
