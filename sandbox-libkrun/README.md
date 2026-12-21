@@ -295,15 +295,30 @@ process starts.
   grow the file. `fsync` and `fdatasync` sync the host file and return its
   error. One mediator serves all exact files of a worker, one request at a
   time: during a sync, its other exact-file calls wait.
-- **A live database as an exact file.** File locks do not cross between the
-  guest and the host. **Do not grant a live database read-write:** when a
-  guest and a host process write it at the same time, they corrupt it.
-  Nothing stops the guest's write: SQLite's default journal fails (it needs
-  a new file beside the database), but `journal_mode=MEMORY` or `OFF` needs
-  none. Reads of a live database can also be wrong, with no error: a part of
-  a host process's write; after a host writer crashed, its uncommitted rows,
+- **An SQLite database as an exact file.** To write, a worker needs two
+  read-write files that exist before the start: the database and its
+  `<database>-journal`. It must set `journal_mode=PERSIST` or `TRUNCATE` on
+  each connection: the default (`DELETE`) and `WAL` fail, because they delete
+  or make files. After a crash, the first connection must set
+  `locking_mode=EXCLUSIVE` before its first read, or the recovery fails. A
+  host program that uses the database between two starts deletes the journal:
+  make it again, empty. With `journal_mode=MEMORY` or `OFF` no journal is
+  needed, and a crash can corrupt the database.
+- **The host lock of a database.** File locks do not cross between the guest
+  and the host. So the adapter holds SQLite's own lock on the host file for
+  the life of the grant. Read-write: every other SQLite program gets "database
+  is locked", for reads too. Read-only: the others can read; a commit gets
+  "database is locked", except in a WAL database. A database in use refuses
+  the start (S501): for a read-write grant, any open transaction or WAL
+  connection; for a read-only one, a commit or a live read-write grant. A
+  file is a database when it starts with SQLite's header, or is empty and has
+  its `-journal` granted read-write. No other file is locked. A program that
+  ignores file locks is not stopped.
+- **Reads of a live database.** With a read-only grant they can still be
+  wrong, with no error: after a host writer crashed, its uncommitted rows,
   until a host process recovers the file; and in a WAL database, which opens
-  only with `immutable=1`, no row that is still in the `-wal` file.
+  only with `immutable=1`, a part of a checkpoint, and no row that is still in
+  the `-wal` file.
 
 The current sealed network supports unicast IPv4 peers. A trusted resolver pins
 one address per declared name at setup; an unsupported or unresolved peer fails
@@ -1012,7 +1027,8 @@ Sealed exact files:
 
 - `fcntl(F_SETFL, O_APPEND)` on an open file succeeds; a write then goes to
   the end that the guest last saw, over what a host process appended since.
-- `pwritev2(RWF_DSYNC)` succeeds in the VM and is not durable, as `fsync`.
+- `pwritev2(RWF_DSYNC)` succeeds in the VM but does not sync the host file:
+  use `fsync` or `fdatasync`.
 
 Sealed workers on macOS (the guest is the Linux one; the VMM's confinement
 on the host is weaker):

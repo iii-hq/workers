@@ -252,16 +252,28 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   (`nodev,nosuid,noexec`, and `ro` for a read-only file). No host file
   descriptor reaches the jail; the direct bind of a pinned file is gone. The
   export caches nothing (direct IO, zero entry and attribute timeouts). A
-  read-write file has the VM's semantics: positional reads and writes only
-  (no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or time change, or
-  shared writable `mmap`); a write clears set-user-ID on the host file, and
-  set-group-ID when it is group-executable, and can grow the file.
-  **`fsync` is not durable on the host, on either boundary:** it succeeds,
-  and the host-side mediator never syncs the host file. The same
+  read-write file has the VM's semantics: positional reads and writes,
+  `ftruncate` and `fsync` (no `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
+  time change, or shared writable `mmap`); a write or a truncate clears
+  set-user-ID on the host file, and set-group-ID when it is
+  group-executable, and can grow the file. The same
   confinement applies, with a wait on the held lanes in
   place of the issuer socket. A stop revokes the files only after the
   launcher's unmount receipt, and the end of the lanes after the boot
   owner's drain proof is no provider loss.
+
+- **SQLite can write through exact files.** On both boundaries, a worker with
+  its database and the `-journal` beside it as read-write exact files can
+  write, roll back and recover, with `journal_mode=PERSIST` or `TRUNCATE`
+  (README, "An SQLite database as an exact file"):
+  - `truncate` and `ftruncate` change the size of a read-write file; before,
+    they failed. A read-only file refuses them (EROFS).
+  - `fsync` and `fdatasync` sync the host file and return its error; before,
+    they succeeded and did nothing.
+  - The adapter holds SQLite's lock on the host file for the life of a grant,
+    so a host program gets "database is locked" and cannot corrupt it. A
+    start whose database is in use is S501 and names the file. Only a file
+    that is an SQLite database is locked.
 
 ### Security
 
@@ -661,10 +673,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   and both are now accepted. `O_APPEND`, `O_TRUNC`, `O_SYNC`, `O_DSYNC`,
   `O_DIRECT` and every other flag that reaches the mediator stay refused. A
   SQLite write with the default journal, and a read of a database in WAL
-  mode, still fail: they need new files beside the database. With
-  `journal_mode=MEMORY` or `OFF` a write succeeds. File locks do not cross
-  to the host, so do not grant a live database read-write (README, "A live
-  database as an exact file").
+  mode, still fail: they need new files beside the database.
 
 ## 0.5.3
 

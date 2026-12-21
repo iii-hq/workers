@@ -186,9 +186,12 @@ fn closed(err: io::Error) -> bool {
     )
 }
 
+/// One raw request (op, slot, handle, offset, size, flags) and its answer
+/// (status, value).
+type Call = Box<dyn FnMut([u64; 6]) -> (u64, u64)>;
 /// Two read-only and two read-write slots of four files, and a raw peer: it
 /// sends what the client and the guest's kernel never would.
-fn raw_owner() -> io::Result<(Owner, [File; 4], impl FnMut([u64; 6]) -> (u64, u64))> {
+fn raw_owner() -> io::Result<(Owner, [File; 4], Call)> {
     use GrantMode::{ReadOnly, ReadWrite};
     let files = std::array::from_fn(|_| {
         let file = tempfile::tempfile().unwrap();
@@ -212,7 +215,7 @@ fn raw_owner() -> io::Result<(Owner, [File; 4], impl FnMut([u64; 6]) -> (u64, u6
         assert_eq!(got, seq);
         (status, value)
     };
-    Ok((owner, files, call))
+    Ok((owner, files, Box::new(call)))
 }
 
 /// The owner alone decides a truncate (op 6, `offset` is the new size): only
