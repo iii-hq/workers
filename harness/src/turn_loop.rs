@@ -578,7 +578,7 @@ struct GeneratedStep {
     durable_abort: bool,
     guard: crate::locks::LockGuard,
     /// The stored reply of a redelivered step, not a new generation: it was
-    /// counted when it generated.
+    /// counted when it generated, or by [`restore_checkpoints`].
     replayed: bool,
 }
 
@@ -633,7 +633,7 @@ async fn redeliver_finished(
 
 async fn generate_step(
     deps: &Deps,
-    payload: TurnStepPayload,
+    mut payload: TurnStepPayload,
 ) -> Result<PreparedStep, HarnessError> {
     // Serialize against off-queue resolves/sweeps on the same session.
     let _guard = deps.locks.guard(&payload.session_id).await;
@@ -657,7 +657,11 @@ async fn generate_step(
         None => return Ok(PreparedStep::Finished(skipped(&payload.session_id))),
     };
 
-    // Stale guards: wrong turn or any non-current step is acked and dropped.
+    // Enqueued only after its advancing write was acked: ahead means the state worker lost it.
+    if payload.turn_id == record.turn_id && payload.step > record.step {
+        payload.step = record.step;
+    }
+    // Stale guards: a wrong turn or an older step is acked and dropped.
     if !turn_step_matches(&record.turn_id, record.step, &payload.turn_id, payload.step) {
         return Ok(PreparedStep::Finished(skipped(&payload.session_id)));
     }
@@ -691,27 +695,11 @@ async fn generate_step(
     // generation names its calls anew, so the `Dispatched` checkpoint would
     // never match and the target would run again, and the step would be billed
     // twice. The call closes with `interrupted_result` (at most once).
-    if let Some(message) = dispatched_reply(&session, &record, payload.step).await? {
-        let strategy = crate::contract::OutputStrategy::resolve(deps, &record).await;
-        return Ok(PreparedStep::Generated(Box::new(GeneratedStep {
-            payload,
-            cfg,
-            session,
-            record,
-            strategy,
-            outcome: crate::clients::router::ChatOutcome {
-                generation_id: None,
-                stop_reason: Some(message.stop_reason),
-                message,
-                ok: true,
-                error: None,
-                streamed: false,
-                retried_usage: None,
-            },
-            durable_abort: false,
-            guard: _guard,
-            replayed: true,
-        })));
+    if let Some(message) = dispatched_reply(&session, &mut record, payload.step).await? {
+        return Ok(Box::pin(replay_step(
+            deps, payload, cfg, session, record, message, _guard,
+        ))
+        .await);
     }
 
     // Deliver messages queued while the previous step streamed: append them in
@@ -742,8 +730,17 @@ async fn generate_step(
         // The Claude Code account, resolved once and frozen on the turn
         // (chat-projects D139): its first step is where every way a turn
         // starts (a send, a reseed, an observer's notification, `harness::retry`) meets.
-        let resolution =
+        let mut resolution =
             Box::pin(crate::accounts::resolve_turn(deps, &session, &mut record)).await?;
+        if matches!(
+            resolution,
+            crate::accounts::TurnResolution::Changed | crate::accounts::TurnResolution::Unknown
+        ) {
+            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+        }
+        if let Some(gone) = crate::accounts::leave_removed(&deps.iii, &mut record, &resolution) {
+            resolution = gone;
+        }
         if let crate::accounts::TurnResolution::Unavailable(detail) = &resolution
             && transient_resume_allowed(
                 true,
@@ -761,12 +758,6 @@ async fn generate_step(
             ))
             .await
             .map(PreparedStep::Finished);
-        }
-        if matches!(
-            resolution,
-            crate::accounts::TurnResolution::Changed | crate::accounts::TurnResolution::Unknown
-        ) {
-            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
         }
         deps.events
             .emit_started(
@@ -847,6 +838,18 @@ async fn generate_step(
 
     // max_turns guard: cap runaway loops with a synthetic notice.
     if record.turn_count >= record.options.max_turns {
+        // At the cap too, a reply whose calls already ran replays: a replay is no new generation.
+        let entries = session.messages(&record.session_id, false).await?;
+        if crate::window::dispatched(
+            &entries,
+            &ids::assistant_entry_id(&record.turn_id, payload.step),
+        ) && let Some(message) = restore_checkpoints(&mut record, &entries)
+        {
+            return Ok(Box::pin(replay_step(
+                deps, payload, cfg, session, record, message, _guard,
+            ))
+            .await);
+        }
         let notice = format!(
             "max_turns ({}) reached; ending the turn.",
             record.options.max_turns
@@ -932,6 +935,17 @@ async fn generate_step(
     };
     let partial_path = context.partial;
     let entries = context.entries;
+    // A reply whose calls already ran replays: regenerating would orphan their logged results.
+    if crate::window::dispatched(
+        &entries,
+        &ids::assistant_entry_id(&record.turn_id, payload.step),
+    ) && let Some(message) = restore_checkpoints(&mut record, &entries)
+    {
+        return Ok(Box::pin(replay_step(
+            deps, payload, cfg, session, record, message, _guard,
+        ))
+        .await);
+    }
     record.recall_context = if calls_memory {
         crate::hooks::recall::resolve(deps, &record, &entries).await
     } else {
@@ -1384,9 +1398,10 @@ async fn generate_step(
         gen_messages.extend(new_notices.iter().map(|(_, m)| m.clone()));
 
         // Post-assembly invariant guard: providers reject a context where an
-        // assistant function_call has no function_result. Compaction can cut a
-        // pair (result summarized away, call kept) even when the TRANSCRIPT is
-        // fully paired — patch the assembled copy only.
+        // assistant function_call has no function_result, or a function_result
+        // has no earlier call. Compaction can cut a pair (result summarized
+        // away, call kept) even when the TRANSCRIPT is fully paired — patch the
+        // assembled copy only.
         let patched = patch_orphaned_calls(&mut gen_messages);
         if patched > 0 {
             source_hints.slots.clear();
@@ -1395,7 +1410,7 @@ async fn generate_step(
                 session_id = %record.session_id,
                 turn_id = %record.turn_id,
                 patched,
-                "assembled context contained orphaned function_calls; injected synthetic results (compaction cut a pair, or a call was interrupted before its result was recorded)"
+                "assembled context held unpaired function calls or results; dropped results with no earlier call and injected synthetic results for calls without one (compaction cut a pair, a call was interrupted before its result was recorded, or a reply was regenerated over calls that ran)"
             );
         }
 
@@ -2087,36 +2102,165 @@ fn superseded_generation(entries: &[LoadedEntry], turn_id: &str, step: u64) -> O
 /// This step's stored reply when one of its calls was dispatched and never
 /// returned (checkpoint still `Dispatched`). Calls are dispatched only after
 /// the final reply is written, so a partially streamed reply never matches:
-/// nothing of it ran, and the step regenerates as before.
+/// nothing of it ran, and the step regenerates as before. The checkpoints a
+/// rolled-back record lost come back first ([`restore_checkpoints`]).
 async fn dispatched_reply(
     session: &SessionClient,
-    record: &TurnRecord,
+    record: &mut TurnRecord,
     step: u64,
 ) -> Result<Option<AssistantMessage>, HarnessError> {
-    let dispatched = |id: &str| {
+    let dispatched = |record: &TurnRecord, id: &str| {
         record
             .calls
             .get(id)
             .is_some_and(|c| c.state == CallState::Dispatched)
     };
     // Spares every ordinary step the transcript read.
-    if !record.calls.keys().any(|id| dispatched(id)) {
+    if !record.calls.keys().any(|id| dispatched(record, id)) {
         return Ok(None);
     }
     let own = ids::assistant_entry_id(&record.turn_id, step);
     let entries = session.messages(&record.session_id, false).await?;
-    Ok(entries
-        .into_iter()
-        .find(|entry| entry.entry_id == own)
-        .and_then(|entry| match entry.message {
-            Some(AgentMessage::Assistant(message)) => Some(message),
-            _ => None,
+    let ran = entries.iter().any(|entry| {
+        entry.entry_id == own
+            && matches!(&entry.message, Some(AgentMessage::Assistant(message))
+                if message.content.iter().any(|block| matches!(block,
+                    ContentBlock::FunctionCall { id, .. } if dispatched(record, id))))
+    });
+    Ok(if ran {
+        restore_checkpoints(record, &entries)
+    } else {
+        None
+    })
+}
+
+/// Finish the step with its stored `message` instead of a new generation: it
+/// was counted when it generated, or by [`restore_checkpoints`] when a rolled-back
+/// record lost that count.
+async fn replay_step(
+    deps: &Deps,
+    payload: TurnStepPayload,
+    cfg: std::sync::Arc<crate::config::WorkerConfig>,
+    session: SessionClient,
+    record: TurnRecord,
+    message: AssistantMessage,
+    guard: crate::locks::LockGuard,
+) -> PreparedStep {
+    let strategy = crate::contract::OutputStrategy::resolve(deps, &record).await;
+    PreparedStep::Generated(Box::new(GeneratedStep {
+        payload,
+        cfg,
+        session,
+        record,
+        strategy,
+        outcome: crate::clients::router::ChatOutcome {
+            generation_id: None,
+            stop_reason: Some(message.stop_reason),
+            message,
+            ok: true,
+            error: None,
+            streamed: false,
+            retried_usage: None,
+        },
+        durable_abort: false,
+        guard,
+        replayed: true,
+    }))
+}
+
+/// Rebuild the checkpoints of this step's calls a rolled-back turn record lost
+/// from their logged results, count its generation when the record lost that
+/// too, and return the step's stored reply. A call with
+/// neither a result nor a checkpoint closes as interrupted (it may have been
+/// in flight), unless every result was `Done` and another call is `Dispatched`:
+/// calls run one at a time in content order, so then it never started.
+fn restore_checkpoints(
+    record: &mut TurnRecord,
+    entries: &[LoadedEntry],
+) -> Option<AssistantMessage> {
+    let own = ids::assistant_entry_id(&record.turn_id, record.step);
+    let (at, reply, results) = crate::window::logged_results(entries, &own)?;
+    // submit_result never gets a checkpoint: its absence proves nothing.
+    let checkpointed = |id: &str| {
+        reply.content.iter().any(|block| {
+            matches!(block, ContentBlock::FunctionCall { id: call, function_id, .. }
+                if call == id && function_id != policy::SUBMIT_RESULT_NAME)
         })
-        .filter(|message| {
-            message.content.iter().any(
-                |block| matches!(block, ContentBlock::FunctionCall { id, .. } if dispatched(id)),
-            )
-        }))
+    };
+    let logged = |id: &str| results.iter().any(|(_, r)| r.function_call_id == id);
+    // A generation's count is first stored with its first call checkpoint (with the write that
+    // ends the step when its only call is submit_result): a reply with no checkpoint in the
+    // record lost that write, so its generation is counted here.
+    // shortcut: agent::extend stores the record before its checkpoint, so a kill between those
+    // two writes counts the generation twice; exact needs a durable turn record.
+    let counted = reply.content.iter().any(|block| {
+        matches!(block, ContentBlock::FunctionCall { id, .. } if record.calls.contains_key(id))
+    });
+    if !counted {
+        record.turn_count += 1;
+    }
+    let in_flight = reply.content.iter().any(|block| {
+        matches!(block, ContentBlock::FunctionCall { id, .. } if !logged(id)
+            && record.calls.get(id).is_some_and(|c| c.state == CallState::Dispatched))
+    });
+    let (mut stale, mut behind) = (false, false);
+    for (entry_id, result) in results
+        .iter()
+        .filter(|(_, r)| checkpointed(&r.function_call_id))
+    {
+        let id = result.function_call_id.as_str();
+        let state = record.calls.get(id).map(|c| c.state);
+        stale |= state.is_none();
+        if state == Some(CallState::Done) {
+            continue;
+        }
+        behind = true;
+        mark_done(record, id, entry_id);
+        let done = record.calls.get_mut(id).expect("marked done above");
+        done.function_id
+            .get_or_insert_with(|| result.function_id.clone());
+        if result.function_id == crate::functions::SPAWN_ID {
+            let child = &result.details;
+            done.child_session_id = child["child_session_id"].as_str().map(str::to_string);
+            done.child_turn_id = child["child_turn_id"].as_str().map(str::to_string);
+            done.child_session_reused = child["reused"].as_bool() == Some(true);
+        }
+        if result.function_id == crate::functions::ASK_ID
+            && result.details["status"] == "awaiting_answer"
+        {
+            record.ask_step = Some(record.step);
+            record.ask_seen_step = Some(record.step);
+        }
+    }
+    // shortcut: a call a post_call hook held, whose Pending write was lost, still reads as in
+    // flight, so the call after it can run twice; closing that needs a durable checkpoint write.
+    if behind || !in_flight {
+        for block in &reply.content {
+            let ContentBlock::FunctionCall { id, .. } = block else {
+                continue;
+            };
+            if checkpointed(id) && !logged(id) {
+                record.calls.entry(id.clone()).or_insert(CallCheckpoint {
+                    state: CallState::Dispatched,
+                    function_id: None,
+                    entry_id: None,
+                    child_session_id: None,
+                    child_turn_id: None,
+                    child_session_reused: false,
+                    held_by: None,
+                    held_arguments: None,
+                    reconciled: None,
+                    pending_timeout_ms: None,
+                    pending_at: None,
+                    namespace: None,
+                });
+            }
+        }
+    }
+    if stale && let Some(before) = at.checked_sub(1) {
+        record.watermark_entry_id = Some(entries[before].entry_id.clone());
+    }
+    Some(reply.clone())
 }
 
 /// Finish a generated step while the caller holds the session lock.
@@ -6220,7 +6364,37 @@ fn elided_function_result(
     serde_json::to_value(message).expect("typed message serializes")
 }
 
+/// Pair every function call of `messages` with a result: drop each top-level
+/// result no earlier assistant message calls, then insert a synthetic result
+/// after each call left without one. Returns the drops plus the insertions.
 fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
+    let mut called: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let before = messages.len();
+    // A provider rejects a result whose call it was not sent before it.
+    messages.retain(|m| match m.get("role").and_then(Value::as_str) {
+        Some("assistant") => {
+            for b in m
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if b.get("type").and_then(Value::as_str) == Some("function_call")
+                    && let Some(id) = b.get("id").and_then(Value::as_str)
+                {
+                    called.insert(id.to_string());
+                }
+            }
+            true
+        }
+        Some("function_result") => m
+            .get("function_call_id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| called.contains(id)),
+        _ => true,
+    });
+    let dropped = before - messages.len();
+
     let mut resolved: std::collections::HashSet<String> = std::collections::HashSet::new();
     for m in messages.iter() {
         if let Some(id) = m.get("function_call_id").and_then(Value::as_str) {
@@ -6237,7 +6411,7 @@ fn patch_orphaned_calls(messages: &mut Vec<Value>) -> usize {
         }
     }
 
-    let mut patched = 0usize;
+    let mut patched = dropped;
     let mut i = 0;
     while i < messages.len() {
         let mut missing: Vec<(String, String, Option<String>)> = Vec::new();
@@ -9356,6 +9530,38 @@ mod tests {
         // Fully paired context is untouched.
         assert_eq!(super::patch_orphaned_calls(&mut msgs), 0);
         assert_eq!(msgs.len(), 5);
+    }
+
+    /// Prevents: a session whose step regenerated over calls that ran kept
+    /// their results without a call, and the Responses API rejected every
+    /// later request. A result with no earlier call is dropped; a call whose
+    /// only result came before it gets the synthetic one.
+    #[test]
+    fn patch_orphaned_calls_drops_results_without_an_earlier_call() {
+        use serde_json::json;
+        let user = json!({"role": "user", "content": [{"type": "text", "text": "hi"}]});
+        let call = json!({"role": "assistant", "content": [
+            {"type": "function_call", "id": "a", "function_id": "a::b", "arguments": {}}]});
+        let result = |id: &str| {
+            json!({"role": "function_result", "function_call_id": id, "function_id": "a::b",
+                "content": [{"type": "text", "text": "ok"}], "details": {}, "is_error": false,
+                "timestamp": 1})
+        };
+        let mut msgs = vec![user.clone(), call.clone(), result("b"), result("a")];
+        assert_eq!(super::patch_orphaned_calls(&mut msgs), 1);
+        assert_eq!(msgs, vec![user.clone(), call.clone(), result("a")]);
+
+        let mut msgs = vec![user.clone(), result("a"), call.clone()];
+        assert_eq!(super::patch_orphaned_calls(&mut msgs), 2);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[..2], [user.clone(), call.clone()]);
+        assert_eq!(msgs[2]["function_call_id"], "a");
+        assert_eq!(msgs[2]["details"]["error"], "interrupted");
+
+        let paired = vec![user, call, result("a")];
+        let mut msgs = paired.clone();
+        assert_eq!(super::patch_orphaned_calls(&mut msgs), 0);
+        assert_eq!(msgs, paired);
     }
 
     /// Prevents: the bricked session — a synthetic result that is not a valid

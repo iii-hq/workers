@@ -387,11 +387,14 @@ jobs:
           echo "III_REDIS_URL=redis://localhost:6379" >> "$GITHUB_ENV"
 
       # iii-cloud: its real-engine tests (delivery, traces: a secret value is
-      # not recorded) need III_ENGINE_BIN. Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud)
-        if: matrix.worker == 'iii-cloud'
+      # not recorded) need III_ENGINE_BIN. harness: so do its *_engine tests
+      # (observers, accounts, the ask relay), two of them an iii 0.28 or later
+      # (tests/support/engine.rs). Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh

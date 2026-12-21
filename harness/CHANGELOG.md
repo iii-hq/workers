@@ -21,6 +21,21 @@
 
 ### Added
 
+- One contract for the accounts of every harness, `harness::accounts::*` (harness-hub W1):
+  `list`, `usage::read` and `pins` (public; agents may read them), `sign_in::start`, `status`,
+  `input` and `cancel`, `set_default`, `pin`, `update`, `remove`, `rules`, `dismiss` and
+  `resolve` (internal), and the private event `harness::accounts::on-changed`. Accounts come by
+  family: `claude-code`, still held by the tmux worker, whose `tmux::accounts::*` stay as they
+  are, and `codex` (its usage) where tmux reads it. `start` without an account makes one and
+  signs it in; it goes away again when the sign-in ends without `done`, unless it holds a sign-in
+  all the same. `input` takes the code as `secret_value`, which iii's traces mask. `cancel` answers
+  `checking` while Claude Code may still save the sign-in. `remove` with `delete_files` is refused
+  (`in_use`) while a Chat turn runs on the account, and a turn that starts there meanwhile doesn't
+  run on it. Errors are one JSON object with a `code`. The event is a hint to read again, carries no link or code, and has the
+  harness observe `tmux::on-changed` only while something observes it. A row of
+  `harness::harnesses::list` names its family in `account_family`.
+- Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
+  and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
@@ -112,6 +127,17 @@
 
 ### Fixed
 
+- A whole-stack kill no longer breaks a session for good. The state worker saves the turn
+  record on a timer, so a kill could roll it back a step while the transcript kept the step's
+  reply and the results of its calls. The redelivered step then generated again over that reply
+  and left the results without their call, which the OpenAI Responses backend rejects on every
+  later request. Now a step whose reply already has a logged call result replays that reply and
+  rebuilds the lost call checkpoints from the transcript, without generating or running anything
+  again, at the `max_turns` cap too. A generation whose count the kill lost is counted then, so
+  the cap still holds. A call that may have been running at the kill closes as interrupted. A delivery ahead of
+  the record runs the record's step at once instead of waiting about two minutes for the orphan
+  redrive. A request never carries a function result without an earlier call, so a session
+  already broken this way continues.
 - A message with only a picture or a file no longer breaks the conversation. The clients send
   it with an empty text block, the harness stored that block, and Anthropic refused every
   later turn of the session ("text content blocks must be non-empty"). The harness now drops

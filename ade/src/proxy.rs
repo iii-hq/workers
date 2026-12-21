@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use axum::extract::ws::{CloseFrame as AxumCloseFrame, Message as AxumMessage, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode, header, uri::Authority};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::sink::SinkExt;
 use futures_util::stream::StreamExt;
@@ -67,8 +67,8 @@ pub async fn ws_proxy(
     ws: WebSocketUpgrade,
     State(config): State<ProxyConfig>,
 ) -> Response {
-    if !browser_origin_allowed(&headers) {
-        tracing::warn!("rejected cross-origin browser WebSocket upgrade");
+    if !crate::origin::socket_admitted(&headers) {
+        tracing::warn!(origin = ?headers.get(header::ORIGIN), host = ?headers.get(header::HOST), "rejected a browser WebSocket upgrade from an origin that is not this ADE's own page or a listed origin");
         return (StatusCode::FORBIDDEN, "cross-origin WebSocket denied").into_response();
     }
     ws.max_message_size(usize::MAX)
@@ -95,8 +95,8 @@ pub async fn channel_proxy(
     ws: WebSocketUpgrade,
     State(config): State<ProxyConfig>,
 ) -> Response {
-    if !browser_origin_allowed(&headers) {
-        tracing::warn!("rejected cross-origin browser stream WebSocket upgrade");
+    if !crate::origin::socket_admitted(&headers) {
+        tracing::warn!(origin = ?headers.get(header::ORIGIN), host = ?headers.get(header::HOST), "rejected a browser stream WebSocket upgrade from an origin that is not this ADE's own page or a listed origin");
         return (StatusCode::FORBIDDEN, "cross-origin WebSocket denied").into_response();
     }
     let Some(url) = channel_url(&config.engine_url, &channel_id, &query.key, query.dir) else {
@@ -138,47 +138,6 @@ fn channel_url(
         .append_pair("key", key)
         .append_pair("dir", dir);
     Some(url.into())
-}
-
-/// Browsers always send `Origin` on a WebSocket handshake. Require its
-/// authority to match the request `Host`, preventing an unrelated page from
-/// using this unauthenticated proxy as an engine client. Non-browser clients
-/// that omit `Origin` remain compatible.
-fn browser_origin_allowed(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN) else {
-        return true;
-    };
-    let Some(host) = headers.get(header::HOST) else {
-        return false;
-    };
-    let (Ok(origin), Ok(host)) = (origin.to_str(), host.to_str()) else {
-        return false;
-    };
-    origin_matches_host(origin, host)
-}
-
-fn origin_matches_host(origin: &str, host: &str) -> bool {
-    let Ok(origin) = url::Url::parse(origin) else {
-        return false;
-    };
-    if !matches!(origin.scheme(), "http" | "https") {
-        return false;
-    }
-    let Some(origin_host) = origin.host_str() else {
-        return false;
-    };
-    let Ok(authority) = host.parse::<Authority>() else {
-        return false;
-    };
-    let origin_host = origin_host.trim_matches(['[', ']']);
-    let request_host = authority.host().trim_matches(['[', ']']);
-    let origin_port = origin.port_or_known_default();
-    let request_port = authority.port_u16().or_else(|| match origin.scheme() {
-        "http" => Some(80),
-        "https" => Some(443),
-        _ => None,
-    });
-    origin_host.eq_ignore_ascii_case(request_host) && origin_port == request_port
 }
 
 /// What a browser socket is relayed to.
@@ -495,43 +454,6 @@ mod tests {
         assert!(matches!(&tung, TungMessage::Text(s) if s.as_str() == "hello"));
         let back = tungstenite_to_axum(tung).unwrap();
         assert!(matches!(&back, AxumMessage::Text(s) if s.as_str() == "hello"));
-    }
-
-    #[test]
-    fn browser_websocket_origin_must_match_the_request_host() {
-        assert!(origin_matches_host(
-            "http://127.0.0.1:3113",
-            "127.0.0.1:3113"
-        ));
-        assert!(origin_matches_host(
-            "https://console.example",
-            "console.example"
-        ));
-        assert!(origin_matches_host("http://[::1]:3113", "[::1]:3113"));
-        assert!(!origin_matches_host(
-            "http://127.0.0.1:8766",
-            "127.0.0.1:3113"
-        ));
-        assert!(!origin_matches_host(
-            "https://hostile.invalid",
-            "console.example"
-        ));
-        assert!(!origin_matches_host("null", "127.0.0.1:3113"));
-        assert!(!origin_matches_host(
-            "file:///tmp/attack.html",
-            "127.0.0.1:3113"
-        ));
-    }
-
-    #[test]
-    fn non_browser_clients_may_omit_origin_but_browser_requests_need_host() {
-        assert!(browser_origin_allowed(&HeaderMap::new()));
-
-        let mut headers = HeaderMap::new();
-        headers.insert(header::ORIGIN, "http://127.0.0.1:3113".parse().unwrap());
-        assert!(!browser_origin_allowed(&headers));
-        headers.insert(header::HOST, "127.0.0.1:3113".parse().unwrap());
-        assert!(browser_origin_allowed(&headers));
     }
 
     #[test]

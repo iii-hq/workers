@@ -24,6 +24,5 @@ dependencies:
   provider-anthropic: "latest"
   provider-openai: "latest"
   ide: "latest"
-  ade: "latest"
   fp: "latest"
   document: "latest"

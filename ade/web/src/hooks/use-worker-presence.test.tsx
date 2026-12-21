@@ -20,6 +20,8 @@ const client = vi.hoisted(() => {
     compose: { projects: [] } as ComposeList,
     // What `compose::up` answers.
     up: { status: 'ok' } as { status: 'ok' | 'failed' },
+    // Answer the install preflight immediately, then defer its failure re-check.
+    beforeAdd: false,
   }
   return {
     handlers,
@@ -31,20 +33,28 @@ const client = vi.hoisted(() => {
       return () => handlers.delete(id)
     },
     observe: vi.fn(() => vi.fn()),
-    // Every `engine::workers::list` read stays pending until the test
-    // resolves it, so replies can be delivered in any order. An add fails;
-    // compose answers at once.
     call: vi.fn((fn: string) => {
-      if (fn === 'compose::add') return Promise.reject(new Error('timed out'))
+      if (fn === 'engine::functions::list') {
+        return Promise.resolve({ functions: [{ function_id: 'compose::add' }] })
+      }
+      if (fn === 'compose::add') {
+        state.beforeAdd = false
+        return Promise.reject(new Error('timed out'))
+      }
       if (fn === 'compose::list') return Promise.resolve(state.compose)
       if (fn === 'compose::up') return Promise.resolve(state.up)
+      if (fn !== 'engine::workers::list') {
+        return Promise.reject(new Error(`function_not_found: ${fn}`))
+      }
+      if (state.beforeAdd) return Promise.resolve({ workers: [] })
+      // Pending presence reads can be delivered in any order.
       return new Promise<Reply>((resolve) => reads.push(resolve))
     }),
   }
 })
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => client }))
 
-import { useHarnessStatus } from './use-harness-status'
+import { isChatBlockedByHarness, useHarnessStatus } from './use-harness-status'
 import { useWorkerPresence } from './use-worker-presence'
 
 ;(
@@ -62,6 +72,7 @@ const reset = () => {
   client.handlers.clear()
   client.reads.length = 0
   client.call.mockClear()
+  client.state.beforeAdd = false
   client.state.compose = { projects: [] }
   client.state.up = { status: 'ok' }
 }
@@ -117,9 +128,9 @@ describe('presence re-reads', () => {
     expect(seen.at(-1)).toBe(true)
   })
 
-  it('useHarnessStatus lets a re-read issued during the install re-check win', async () => {
+  async function failedInstall() {
     reset()
-    let status: ReturnType<typeof useHarnessStatus> | undefined
+    let status: ReturnType<typeof useHarnessStatus>
     function Probe() {
       status = useHarnessStatus(true)
       return null
@@ -129,10 +140,14 @@ describe('presence re-reads', () => {
     await flush()
     await act(async () => client.reads.shift()?.(listed()))
 
-    // The add fails, so install re-checks presence; an engine::on-workers-changed
-    // event starts a newer read before that re-check answers.
-    await act(async () => status?.install())
-    await flush()
+    client.state.beforeAdd = true
+    await act(async () => status.install())
+    expect(client.reads).toHaveLength(1)
+    return { root, status: () => status }
+  }
+
+  it('useHarnessStatus lets a re-read issued during the install re-check win', async () => {
+    const { root, status } = await failedInstall()
     const handler = workersHandler()
     handler?.({ event: 'worker_disconnected', worker_id: 'w-1' })
     await flush()
@@ -141,7 +156,35 @@ describe('presence re-reads', () => {
     await act(async () => recheck?.(listed('harness')))
     await act(async () => newer?.(listed()))
 
-    expect(status?.present).toBe(false)
+    expect(status().present).toBe(false)
+    act(() => root.unmount())
+  })
+
+  it('clears the failed install and unlocks send when harness joins externally', async () => {
+    const { root, status } = await failedInstall()
+    await act(async () => client.reads.shift()?.(listed()))
+    expect(status().error).toContain('timed out')
+    expect(isChatBlockedByHarness(status())).toBe(true)
+
+    workersHandler()?.({ event: 'worker_metadata_updated', worker_id: 'w-1' })
+    await flush()
+    await act(async () => client.reads.shift()?.(listed('harness')))
+    expect(status().error).toBeNull()
+    expect(status().action).toBeNull()
+    expect(isChatBlockedByHarness(status())).toBe(false)
+    act(() => root.unmount())
+  })
+
+  it('does not restore a stale failure after a newer read confirmed harness', async () => {
+    const { root, status } = await failedInstall()
+    workersHandler()?.({ event: 'worker_connected', worker_id: 'w-1' })
+    await flush()
+    const [recheck, newer] = client.reads.splice(0)
+    await act(async () => newer?.(listed('harness')))
+    await act(async () => recheck?.(listed()))
+    expect(status().present).toBe(true)
+    expect(status().error).toBeNull()
+    expect(isChatBlockedByHarness(status())).toBe(false)
     act(() => root.unmount())
   })
 })

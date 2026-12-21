@@ -7,6 +7,8 @@ rules:
   - '!provider::antigravity::on_router_ready'
   # Spawns `agy models` and re-registers the catalog: a person presses Check again, not an agent.
   - '!provider::antigravity::refresh_models'
+  # agy's account, its sign-in and sign-out: only the harness worker calls these, for harness::accounts::*.
+  - '!provider::antigravity::accounts::*'
   # Console and configuration plumbing. provider::antigravity::status stays callable: no secrets.
   - '!provider-antigravity::ui-content'
   - '!provider-antigravity::on-config-change'

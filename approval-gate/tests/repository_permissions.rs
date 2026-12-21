@@ -627,3 +627,60 @@ fn an_agent_waits_for_a_person_to_raise_an_objectives_budget() {
         Decision::NeedsApproval
     );
 }
+
+/// Agents read the harnesses' accounts; a sign-in, the default account and
+/// every other change wait for the person, on the harness's functions as on
+/// tmux's. A token is never theirs, whatever the person would approve
+/// (harness-hub D105).
+#[test]
+fn agents_read_accounts_and_ask_the_person_to_change_them() {
+    let permissions = repository_permissions();
+    let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    for id in [
+        "harness::accounts::list",
+        "harness::accounts::usage::read",
+        "harness::accounts::pins",
+    ] {
+        assert!(
+            matches!(check(id), Decision::Allow { .. }),
+            "{id} should be allowed"
+        );
+    }
+    for id in [
+        "harness::accounts::resolve",
+        "harness::accounts::on-changed",
+        "harness::accounts::on-tmux-changed",
+        "claude-code::accounts::credential",
+        "provider::openai-codex::accounts::list",
+        "provider::antigravity::accounts::list",
+        "tmux::accounts::credential",
+    ] {
+        assert!(
+            matches!(check(id), Decision::Deny { .. }),
+            "{id} should be denied"
+        );
+    }
+    for id in [
+        "harness::accounts::sign_in::start",
+        "harness::accounts::sign_in::status",
+        "harness::accounts::sign_in::input",
+        "harness::accounts::sign_in::cancel",
+        "harness::accounts::set_default",
+        "harness::accounts::pin",
+        "harness::accounts::update",
+        "harness::accounts::remove",
+        "harness::accounts::rules",
+        "harness::accounts::dismiss",
+        "tmux::accounts::login_start",
+        "tmux::accounts::login_code",
+        "tmux::accounts::login_cancel",
+        "tmux::accounts::global",
+        "tmux::accounts::switch",
+    ] {
+        assert_eq!(
+            check(id),
+            Decision::NeedsApproval,
+            "{id} should wait for a person"
+        );
+    }
+}

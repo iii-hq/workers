@@ -317,9 +317,9 @@ pub enum TurnResolution {
 
 /// The pin a session's metadata and its project make, and the project.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Pin {
-    account: Option<(String, AccountSource)>,
-    project_id: Option<String>,
+pub(crate) struct Pin {
+    pub(crate) account: Option<(String, AccountSource)>,
+    pub(crate) project_id: Option<String>,
 }
 
 fn project_id_of(metadata: &Map<String, Value>) -> Option<&str> {
@@ -350,7 +350,7 @@ fn session_choice(metadata: &Map<String, Value>) -> Option<&str> {
 /// The order of D139: the session's own account, else its project's pin.
 /// `"global"` in the session follows the global even in a pinned project.
 /// The project the tokens count under is the session's `project_id`.
-fn pin_of(metadata: &Map<String, Value>, projects: &[Project]) -> Pin {
+pub(crate) fn pin_of(metadata: &Map<String, Value>, projects: &[Project]) -> Pin {
     let project_id = project_id_of(metadata).map(str::to_string);
     let account = match session_choice(metadata) {
         Some(GLOBAL) => None,
@@ -572,6 +572,28 @@ pub async fn resolve_turn(
             Ok(TurnResolution::Unknown)
         }
     }
+}
+
+/// Why a turn has to ask for its account again: the one it got is going,
+/// with its folder.
+pub(crate) const BEING_REMOVED: &str = "the account is being removed";
+
+/// Take the turn, already written with its account, off one whose folder is
+/// being deleted: it is resolved again once the account is gone, or back.
+/// `None` when it stays.
+pub(crate) fn leave_removed(
+    iii: &iii_sdk::IIIClient,
+    record: &mut TurnRecord,
+    resolution: &TurnResolution,
+) -> Option<TurnResolution> {
+    let account = record.account.as_ref()?;
+    if *resolution == TurnResolution::Unknown
+        || !crate::accounts_facade::conversations::being_removed(iii, &account.id)
+    {
+        return None;
+    }
+    record.account = None;
+    Some(TurnResolution::Unavailable(BEING_REMOVED.into()))
 }
 
 // ── foreign harnesses (chat-harnesses H22) ──

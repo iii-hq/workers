@@ -33,7 +33,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Monitor, Plus } from '@iii-workers/icons'
+import { ChevronLeft, Keyboard, Monitor, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ActPayload,
@@ -48,12 +48,13 @@ import {
   stopSession,
 } from '../lib/computer'
 import { describeEndpoint, formatAge } from '../lib/format'
+import { createActQueue } from '../lib/actQueue'
 import { claimOnPage } from '../overlay/store'
 import { explainError } from '../lib/explain-error'
 import { Launcher, type LauncherHandle } from './Launcher'
 import { SessionRail } from './SessionRail'
 import { useLiveFrames } from './useLiveFrames'
-import { Viewport } from './Viewport'
+import { Viewport, type ViewportHandle } from './Viewport'
 
 const NO_SESSIONS: ComputerSessionInfo[] = []
 
@@ -158,12 +159,25 @@ export function ComputerPage({
       return claimOnPage(selectedId)
   }, [stageVisible, showLauncher, selectedId])
 
+  const viewportRef = useRef<ViewportHandle>(null)
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
+
+  // One queue per desktop: acts go out in order, one at a time (see
+  // lib/actQueue), and a desktop that stops answering holds up only itself.
+  const actQueuesRef = useRef(new Map<string, (payload: ActPayload) => void>())
   const runAct = useCallback(
     (payload: ActPayload) => {
       if (!selectedId) return
-      void act(host.iii, selectedId, payload).catch((err) => {
-        setActionError(errorMessage(err))
-      })
+      const sessionId = selectedId
+      let queue = actQueuesRef.current.get(sessionId)
+      if (!queue) {
+        queue = createActQueue(
+          (next) => act(host.iii, sessionId, next),
+          (err) => setActionError(errorMessage(err)),
+        )
+        actQueuesRef.current.set(sessionId, queue)
+      }
+      queue(payload)
     },
     [host, selectedId],
   )
@@ -372,6 +386,7 @@ export function ComputerPage({
                 </header>
                 <div className="cp-ui-stage-body">
                   <Viewport
+                    ref={viewportRef}
                     frame={frame}
                     loading={frameLoading}
                     error={frameError}
@@ -389,8 +404,18 @@ export function ComputerPage({
                     onScrollAt={(x, y, notches) =>
                       runAct({ action: 'scroll', x, y, scroll_y: notches })
                     }
+                    onDrag={(from, to) =>
+                      runAct({
+                        action: 'drag',
+                        x: from.x,
+                        y: from.y,
+                        to_x: to.x,
+                        to_y: to.y,
+                      })
+                    }
                     onTextInput={(text) => runAct({ action: 'type', text })}
                     onPressKeys={(keys) => runAct({ action: 'press', keys })}
+                    onKeyboardChange={setKeyboardOpen}
                   />
                 </div>
                 <StatusBar
@@ -398,10 +423,27 @@ export function ComputerPage({
                   className="cp-ui-status"
                   end={
                     <>
-                      <span className="cp-ui-hint">
+                      <span className="cp-ui-hint cp-ui-hint-mouse">
                         Click the desktop to control it
                       </span>
-                      <span className="cp-ui-hint">Shift+Esc releases it</span>
+                      <span className="cp-ui-hint cp-ui-hint-mouse">
+                        Shift+Esc releases it
+                      </span>
+                      <span className="cp-ui-hint cp-ui-hint-touch">
+                        Hold to right-click · two fingers scroll
+                      </span>
+                      <IconButton
+                        className="cp-ui-keyboard"
+                        size="sm"
+                        label={keyboardOpen ? 'Hide keyboard' : 'Show keyboard'}
+                        aria-pressed={keyboardOpen}
+                        // Keeps focus in the hidden field, so a tap here
+                        // closes the keyboard instead of reopening it.
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => viewportRef.current?.toggleKeyboard()}
+                      >
+                        <Keyboard size={16} aria-hidden />
+                      </IconButton>
                     </>
                   }
                 >
