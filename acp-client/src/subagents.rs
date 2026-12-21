@@ -5,6 +5,8 @@
 //! traffic there with the conversation's mapper and writer code. The
 //! parent's transcript gets one `agent::subagent` call per child, whose
 //! result is the child's reply: the agent hides its own Agent tool call.
+//! An agent without the capability shows a sub-agent only as a tool call,
+//! which [`crate::launch`] turns into the same updates.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::host::Host;
+use crate::launch::{Launches, Read};
 use crate::permission::single_line;
 use crate::transcript::{End, Mapper, StopReason, Write, sanitize, stop_reason};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -22,7 +25,7 @@ pub const SUBAGENT: &str = "agent::subagent";
 /// A session title is one line of this many characters at most.
 const TITLE_CHARS: usize = 60;
 /// The sidebar's sub-agent name.
-const NAME_CHARS: usize = 48;
+pub(crate) const NAME_CHARS: usize = 48;
 const REASON_CHARS: usize = 200;
 /// A status nobody writes again leaves a child `working` for good.
 const STATUS_ATTEMPTS: u32 = 3;
@@ -180,6 +183,8 @@ pub struct Subagents {
     /// yet, with the ACP parent whose transcript holds the card: a caller
     /// cut off before it wrote them leaves them to `lose`.
     unsettled: Vec<(Option<String>, Write)>,
+    /// The tool calls that stand for a child, of an agent without the capability.
+    launches: Launches,
 }
 
 impl Subagents {
@@ -195,7 +200,47 @@ impl Subagents {
             seen: 0,
             unannounced: HashMap::new(),
             unsettled: Vec::new(),
+            launches: Launches::default(),
         }
+    }
+
+    /// An update on the conversation's own session, before anything else
+    /// reads it: `None` when it was a tool call that stands for a child, whose
+    /// writes for the conversation's transcript are in `writes`. `mapper`
+    /// and `turn` are as in `conversation`; `written` is a call that already
+    /// has an ordinary card, and `cancelled` a turn being stopped.
+    pub async fn launched(
+        &mut self,
+        update: Value,
+        (written, cancelled): (bool, bool),
+        turn: Option<&str>,
+        mapper: &mut Mapper,
+        writes: &mut Vec<Write>,
+    ) -> Option<Value> {
+        let scope = mapper.id().to_string();
+        let updates = match self.launches.read(update, written, &scope, cancelled) {
+            Read::Other(update) => return Some(update),
+            Read::Nothing => return None,
+            Read::Subagent(updates) => updates,
+        };
+        for update in updates {
+            writes.extend(self.conversation(&update, turn, mapper).await);
+        }
+        None
+    }
+
+    /// The turn `turn` is over: the writes for the children its stop ended.
+    pub async fn turn_over(
+        &mut self,
+        cancelled: bool,
+        turn: &str,
+        mapper: &mut Mapper,
+    ) -> Vec<Write> {
+        let mut writes = Vec::new();
+        for update in self.launches.end_turn(cancelled) {
+            writes.extend(self.conversation(&update, Some(turn), mapper).await);
+        }
+        writes
     }
 
     /// The children's writers too: a child can outlive the turn it began in.

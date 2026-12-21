@@ -333,6 +333,89 @@ async fn ends_with(end: Value) -> (Vec<(String, Option<String>)>, Value, String)
     (statuses(&s, &id), card, said(&s, &id))
 }
 
+/// What OpenCode 1.19 sends for one call of its `task` tool, up to its end.
+fn launch(id: &str) -> [Value; 3] {
+    let known = json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "in_progress",
+        "kind": "think", "title": "List the folder", "locations": [],
+        "rawInput": {"description": "List the folder", "prompt": "List every file.", "subagent_type": "explore"}});
+    [
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "task", "kind": "think",
+               "status": "pending", "locations": [], "rawInput": {}}),
+        known.clone(),
+        known,
+    ]
+}
+
+/// An agent without the capability: its call is the sub-agent.
+#[tokio::test]
+async fn a_task_call_is_a_child_named_by_its_description() {
+    let [first, known, again] = launch("c1");
+    let output = "<task id=\"ses_1\" state=\"completed\">\n<task_result>\nTwo files.\n</task_result>\n</task>";
+    let ended_call = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+        "title": "List the folder", "content": [{"type": "content", "content": {"type": "text", "text": output}}],
+        "rawOutput": {"output": output}});
+    let script = json!({"prompts": [
+        {"updates": [msg("Delegating."), first, known, again, ended_call, msg("Done.")]}
+    ]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let id = child("call:t1:c1");
+    ended(&s, &id).await;
+
+    let ensured = calls_to(&s, "session::ensure");
+    assert_eq!(ensured.len(), 1, "{ensured:?}");
+    assert_eq!(ensured[0]["session_id"], id);
+    assert_eq!(ensured[0]["title"], "List the folder");
+    let metadata = &ensured[0]["metadata"];
+    assert_eq!(metadata["parent_session_id"], "s1");
+    assert_eq!(metadata["subagent_display"]["name"], "List the folder");
+    assert_eq!(statuses(&s, &id), [working(), done()]);
+    let entries = s.host.transcript(&id);
+    assert_eq!(entries[0]["message"]["role"], "user");
+    assert_eq!(
+        entries[0]["message"]["content"],
+        json!([{"type": "text", "text": "List every file."}])
+    );
+    assert_eq!(said(&s, &id), "Two files.");
+
+    // One card in the conversation, and not the call as well.
+    assert_eq!(said(&s, "s1"), "Delegating.Done.");
+    let arguments = json!({"title": "List the folder", "description": "explore", "session_id": id});
+    let cards = cards(&s, "s1");
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["arguments"], arguments);
+    let card = result_text(&s, "s1", &card_id("call:t1:c1"));
+    assert_eq!(card.as_deref(), Some("Two files."));
+    assert!(result(&s, "s1", "c1").is_none());
+}
+
+/// Nothing tells how the call a stop cut off ended, and the agent runs on.
+#[tokio::test]
+async fn a_stopped_turn_stops_the_child_of_its_call() {
+    let script = json!({"prompts": [{"updates": launch("c1"), "then": "stall"}]});
+    let s = start(script, fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    let id = child("call:t1:c1");
+    eventually("the child works", || async {
+        statuses(&s, &id) == [working()]
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    s.host
+        .invoke("acp-fake::harness::cancel", stop)
+        .await
+        .unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert_eq!(
+        statuses(&s, &id),
+        [working(), ("done".into(), Some("stopped".into()))]
+    );
+    let card = result(&s, "s1", &card_id("call:t1:c1")).unwrap();
+    assert_eq!(card["content"][0]["text"], "The sub-agent was stopped.");
+    assert_eq!(card["is_error"], false);
+}
+
 #[tokio::test]
 async fn a_failed_child_is_an_error_and_its_card_failed() {
     let error = json!({"state": "idle", "stopReason": "error", "error": {"code": -32603, "message": "boom"}});
