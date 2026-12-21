@@ -261,22 +261,52 @@ export function changeCount(plan: Plan): number {
     .reduce((n, g) => n + g.items.length, 0)
 }
 
-/** Skill rows grouped by their first directory, for the contents column. */
-export function skillFolders(files: readonly PlanFile[]): { folder: string; files: PlanFile[] }[] {
+const DEFAULT_CLAUDE_SKILLS = '~/.claude/skills'
+
+/** Where the plan copies native Claude Code skills, as the person reads it (`~/.claude/skills`). */
+export function claudeSkillsFolder(plan: Pick<Plan, 'claude_code'>): string {
+  const folder = plan.claude_code?.display || plan.claude_code?.folder || DEFAULT_CLAUDE_SKILLS
+  // `/` is a folder too: only the slashes after a name go.
+  return folder.replace(/\/+$/, '') || '/'
+}
+
+/** A folder as the start of a path inside it: `claude-code/`, `~/.claude/skills/`, `/`. */
+export function folderPrefix(folder: string): string {
+  return folder.endsWith('/') ? folder : `${folder}/`
+}
+
+/**
+ * Skill rows grouped by their first directory, for the contents column. A
+ * native Claude Code copy comes from the same kit file as the skill's iii copy,
+ * so it is grouped by the folder it is copied to, last.
+ */
+export function skillFolders(
+  files: readonly PlanFile[],
+  claudeFolder: string = DEFAULT_CLAUDE_SKILLS,
+): { folder: string; files: PlanFile[] }[] {
   const groups = new Map<string, PlanFile[]>()
   for (const f of files) {
     if (f.kind !== 'skill') continue
     const rest = f.source.replace(/^skills\//, '')
-    const folder = rest.includes('/') ? rest.slice(0, rest.indexOf('/')) : ''
+    const folder =
+      f.target === 'claude_code' ? claudeFolder : rest.includes('/') ? rest.slice(0, rest.indexOf('/')) : ''
     groups.set(folder, [...(groups.get(folder) ?? []), f])
   }
+  const rank = (folder: string) => (folder === '' ? 0 : folder === claudeFolder ? 2 : 1)
   return [...groups.entries()]
     .map(([folder, list]) => ({ folder, files: list }))
-    .sort((a, b) => (a.folder === '' ? -1 : b.folder === '' ? 1 : a.folder.localeCompare(b.folder)))
+    .sort((a, b) => rank(a.folder) - rank(b.folder) || a.folder.localeCompare(b.folder))
 }
 
-/** The skill's path inside the kit, without `skills/` and `.md`. */
-export function skillLabel(file: PlanFile): string {
+/**
+ * The skill's path inside the kit, without `skills/` and `.md`; a native
+ * Claude Code copy is named by where it lands (`~/.claude/skills/<name>/SKILL`),
+ * so it never reads as the skill's iii copy.
+ */
+export function skillLabel(file: PlanFile, claudeFolder: string = DEFAULT_CLAUDE_SKILLS): string {
+  if (file.target === 'claude_code') {
+    return `${folderPrefix(claudeFolder)}${file.path.replace(/^claude-skills\//, '').replace(/\.md$/, '')}`
+  }
   return file.source.replace(/^skills\//, '').replace(/\.md$/, '')
 }
 

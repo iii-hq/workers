@@ -14,8 +14,10 @@ import { TokenIcon } from '../page/agent-fields'
 import type { PlanRecord } from './api'
 import {
   type Choices,
+  claudeSkillsFolder,
   decisionsPayload,
   effectiveDecision,
+  folderPrefix,
   primaryLabel,
   skillFolders,
   skillLabel,
@@ -77,7 +79,8 @@ export function InstallReview({
   const { phase, run, reset } = useApplyRun(host, plan, onReplanned)
   const blocked = plan.blocking.length > 0
   const agents = plan.files.filter((f) => f.kind === 'agent')
-  const folders = useMemo(() => skillFolders(plan.files), [plan.files])
+  const claudeFolder = claudeSkillsFolder(plan)
+  const folders = useMemo(() => skillFolders(plan.files, claudeFolder), [plan.files, claudeFolder])
   const skillCount = plan.files.length - agents.length
   const workers = plan.workers.filter((w) => w.range)
 
@@ -167,7 +170,7 @@ export function InstallReview({
                 <div key={group.folder || 'root'} className="dir-ui-kit-folder">
                   {group.folder ? (
                     <div className="dir-ui-kit-folder-head">
-                      {group.folder}/ <span className="dir-ui-kit-fine">({group.files.length})</span>
+                      {folderPrefix(group.folder)} <span className="dir-ui-kit-fine">({group.files.length})</span>
                     </div>
                   ) : null}
                   {group.files.map((f) => (
@@ -176,7 +179,11 @@ export function InstallReview({
                       selected={selected?.type === 'file' && selected.path === f.path}
                       onClick={() => setSelected({ type: 'file', path: f.path })}
                       icon={<FileText />}
-                      label={group.folder ? skillLabel(f).slice(group.folder.length + 1) : skillLabel(f)}
+                      label={
+                        group.folder
+                          ? skillLabel(f, claudeFolder).slice(folderPrefix(group.folder).length)
+                          : skillLabel(f, claudeFolder)
+                      }
                       warn={!!f.collision}
                     />
                   ))}
