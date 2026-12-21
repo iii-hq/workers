@@ -438,7 +438,8 @@ fn forbidden_unprefixed_step(
     // snapshot lists every project's activities, and command / respond /
     // inspect / start / message act for the person; a transcript reads a
     // conversation. New work, scoped conversations, the channels and the chat
-    // keys are the person's too.
+    // keys are the person's too, and so are the received messages: a channel
+    // reports them, the control plane alone sends the person's answer.
     if matches!(
         function_id,
         "control-plane::attention::respond"
@@ -451,8 +452,11 @@ fn forbidden_unprefixed_step(
             | "control-plane::federation::chat_keys"
             | "control-plane::federation::others"
             | "control-plane::summary::seen"
+            | "control-plane::messages::received"
+            | "control-plane::messages::send"
             | "system::processes::stop"
     ) || function_id.starts_with("control-plane::channels::")
+        || function_id.ends_with("::inbound::reply")
         || ACTIVITY_PROVIDER_LEAVES
             .iter()
             .any(|leaf| function_id.ends_with(leaf))
@@ -1328,6 +1332,9 @@ mod tests {
             ("harness::activities::command", "control-plane"),
             ("shell::activities::snapshot", "control-plane"),
             ("system::processes::stop", "control-plane"),
+            ("control-plane::messages::received", "control-plane"),
+            ("control-plane::messages::send", "control-plane"),
+            ("slack::inbound::reply", "control-plane"),
             ("shell::kill-session-jobs", "control-plane"),
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
