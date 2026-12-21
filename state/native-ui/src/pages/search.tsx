@@ -217,8 +217,8 @@ export function SearchPage() {
         if (coming.has(scope)) continue
         const was = had.get(scope)
         const enough = was && changes && !left.has(scope)
-        // The last places are of ones on their way, which may not come: it waits for them.
-        if (!was && !left.has(scope) && free <= 0 && coming.size && had.size < MAX_SCOPES) continue
+        // The last places are of ones on their way, or asked for just now, which may not come: it waits for them.
+        if (!was && !left.has(scope) && free <= 0 && (coming.size || again.length) && had.size < MAX_SCOPES) continue
         const asks = !enough && (was || (!left.has(scope) && free-- > 0))
         if (asks && now < rested) {
           patchSoon()

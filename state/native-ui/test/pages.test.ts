@@ -311,6 +311,22 @@ describe('go to any key', () => {
     expect(fake.calls('list_keys').filter((p) => p.scope === 'new-c')).toHaveLength(1)
   })
 
+  it('a scope heard with the ones that take the last places gets the place of one that is not read', async () => {
+    const fake = new FakeState()
+    for (let i = 0; i < 298; i++) fake.put(`s${i}`, { k: 1 })
+    const { host } = await start({ fake, page: 'search' })
+    fake.overrides.list_keys = (p) => {
+      if (p.scope === 'new-a') throw new HostError('timeout', 'state::list_keys')
+      return fake.own('list_keys', p)
+    }
+    for (const scope of ['new-a', 'new-b', 'new-c']) await fake.write(scope, 'fresh', 1)
+    await host.tick(35_000)
+    expect(host.prop('searched', 'text')).toBe(
+      'Searched 300 keys in 300 scopes. 1 scope not searched: open one to search it.',
+    )
+    expect(fake.calls('list_keys').filter((p) => p.scope === 'new-c')).toHaveLength(1)
+  })
+
   it('reads as many as fit of the scopes that come at once, and leaves out the rest', async () => {
     const { host, fake } = await start({ fake: new FakeState().put('first', { k: 1 }), page: 'search' })
     const asked = fake.calls('list_keys').length
