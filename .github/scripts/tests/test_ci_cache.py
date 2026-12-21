@@ -77,7 +77,7 @@ def repository(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathl
         "pnpm-lock.yaml": LOCK,
         "README.md": "docs\n",
         "alpha/Cargo.toml": '[package]\nname = "alpha"\n[dependencies]\nlib = { path = "../crates/lib" }\n',
-        "alpha/src/main.rs": '#[path = "../../beta/src/borrowed.rs"]\nmod borrowed;\nfn main() {}\n'
+        "alpha/src/main.rs": '//! Like [`harness`](../../harness).\n#[path = "../../beta/src/borrowed.rs"]\nmod borrowed;\nfn main() {}\n'
                              'const S: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../gamma/schema.json"));\n',
         "gamma/schema.json": "{}",
         "alpha/tests/e2e.rs": 'const X: &str = include_str!("../../gamma/fixture.txt");\n',

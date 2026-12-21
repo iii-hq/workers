@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the binaries of the harness stack that the cache did not have.
+# Build the worker binaries the cache did not have: the harness stack's, or any
+# others named.
 #
 #   harness_stack_build.sh --profile ci|release --bin-dir DIR BINARY...
 #
@@ -29,18 +30,15 @@ cd "$(git rev-parse --show-toplevel)"
 mkdir -p "$bin_dir"
 bin_dir=$(realpath "$bin_dir")
 
-uis=()
-for binary in "${build[@]}"; do
-  worker=${binary%-integration}
-  for ui in web ui native-ui; do
-    if [[ -f "$worker/$ui/package.json" && " ${uis[*]-} " != *" $worker/$ui "* ]]; then
-      uis+=("$worker/$ui")
-    fi
-  done
-done
+# The frontends each binary embeds, its own and those of the workers it is
+# built on (fp embeds harness/ui), are already among the inputs of its key.
+mapfile -t needs < <(
+  python3 .github/scripts/ci_cache.py key --profile "$profile" "${build[@]}" \
+    | jq -r '.worker as $binary | .inputs | keys[] | select(test("^(?!crates/|packages/)[^/]+/(web|ui|native-ui)$")) | "\($binary):\(.)"'
+)
 # The whole workspace: ade/web also type-checks sources of other workers' UIs,
 # which no filter by dependency installs.
-if ((${#uis[@]})); then
+if ((${#needs[@]})); then
   pnpm install --frozen-lockfile
 fi
 
@@ -51,5 +49,5 @@ shared=1
 [[ "${RUSTC_WRAPPER:-}" != sccache ]] || shared=''
 make --no-print-directory --jobs "$(nproc)" --output-sync=target \
   --file .github/scripts/harness_stack.mk \
-  BUILD="${build[*]}" UIS="${uis[*]-}" BIN_DIR="$bin_dir" SHARED="$shared" \
+  BUILD="${build[*]}" NEEDS="${needs[*]-}" BIN_DIR="$bin_dir" SHARED="$shared" \
   TARGET="$PWD/target/integration-build"

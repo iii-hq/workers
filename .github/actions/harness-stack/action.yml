@@ -1,10 +1,14 @@
-name: Harness stack binaries
+name: Worker binaries
 description: >-
-  Puts the harness stack's worker binaries in a directory: each one from the
+  Puts worker binaries, the harness stack's by default, in a directory: each one from the
   CI cache when a build of the same content exists, compiled otherwise.
   Expects the repository checked out at the workspace root.
 
 inputs:
+  binaries:
+    description: Space-separated workers to have (default, the harness stack)
+    required: false
+    default: ''
   profile:
     description: "`ci` (no LTO, fast to compile) or `release` (what ships)"
     required: true
@@ -49,6 +53,7 @@ runs:
       shell: bash
       env:
         BIN_DIR: ${{ inputs.bin-dir }}
+        BINARIES: ${{ inputs.binaries }}
         PROFILE: ${{ inputs.profile }}
         RUSTFLAGS: ${{ inputs.rustflags }}
         CI_CACHE_ENDPOINT: ${{ inputs.endpoint }}
@@ -57,11 +62,11 @@ runs:
         CI_CACHE_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
       run: |
         set -euo pipefail
-        stack=$(.github/scripts/harness_stack_bundle.sh list)
+        stack=${BINARIES:-$(.github/scripts/harness_stack_bundle.sh list)}
         missing=$(python3 .github/scripts/ci_cache.py fetch --profile "$PROFILE" --bin-dir "$BIN_DIR" $stack | xargs)
         echo "missing=$missing" >> "$GITHUB_OUTPUT"
         {
-          echo "### Harness stack ($PROFILE)"
+          echo "### Worker binaries ($PROFILE)"
           echo
           echo "| Binary | Source |"
           echo "| --- | --- |"

@@ -70,6 +70,10 @@ NOT_BUILT = re.compile(r"(^|/)(tests?|e2e|__tests__|benches|examples|stories)/|\
 ESCAPES = re.compile(r"""["'`(]/?((?:\.\./)+[^"'`)\n?]+)""")
 
 
+# A whole line: a doc link to another worker is not an input.
+COMMENT = re.compile(r"^\s*//.*$", re.M)
+
+
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
@@ -169,7 +173,7 @@ def outside_references(tree: Tree, folder: str) -> set[str]:
                if path.endswith(SOURCES) and not NOT_BUILT.search(path[len(folder) :])]
     found: set[str] = set()
     for path, text in tree.read(sources).items():
-        for match in ESCAPES.findall(text):
+        for match in ESCAPES.findall(COMMENT.sub("", text)):
             literal = match.split("*", 1)[0].rstrip("/")
             for base in {posixpath.dirname(path), folder}:
                 target = posixpath.normpath(posixpath.join(base, literal))
