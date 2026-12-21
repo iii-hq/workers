@@ -25,7 +25,8 @@ open the ADE from).
    `agy install` sets up `PATH` and the shell afterwards. Installed elsewhere:
    set the agy path in **Settings > Antigravity**, or `AGY_BIN`.
    [Install docs](https://antigravity.google/docs/getting-started?tab=cli).
-2. **Sign in** with your Google account, in a terminal:
+2. **Sign in** with your Google account, in a terminal, or from a client of
+   `harness::accounts::*` (see [Account](#account)):
 
    ```sh
    agy acp --login
@@ -33,8 +34,10 @@ open the ADE from).
 
    Over SSH (no browser on that machine), it prints a URL: open it in your own
    browser, sign in, and paste the code it gives you back into the terminal.
-   The credentials go to the OS keyring. To sign out, run `/logout` inside
-   `agy`. [Sign-in docs](https://antigravity.google/docs/install?tab=cli).
+   The credentials go to the OS keyring, or to a file where there is none. If
+   `agy acp --login` says that a unified Google session is active, sign in with
+   `agy login`. To sign out, run `agy logout`.
+   [Sign-in docs](https://antigravity.google/docs/install?tab=cli).
 
    Instead of an account:
    - **Gemini API key**: set `"modelProvider": "gemini"` in
@@ -165,6 +168,43 @@ and the reset time (none while the window is idle).
   `gemini`, or is `default` (agy's default is a Gemini model). Otherwise the
   Claude and GPT group.
 
+## Account
+
+The worker holds the account family `antigravity` for the harness worker's
+`harness::accounts::*`: the functions `provider::antigravity::accounts::*`,
+internal and denied to agents, built with
+[`crates/harness-accounts`](../crates/harness-accounts). agy has one sign-in
+per user of the computer, so there is one account, `default`: it can't be
+added, renamed or made the default, and removing it signs agy out.
+
+| Need | agy command (checked with 1.6.1) |
+|---|---|
+| Sign in | `agy login --no-browser`, in a hidden terminal |
+| Who is signed in | `agy login --status` |
+| Sign out | `agy logout` |
+| Usage | `agy usage --json`: the [quota](#quota) reading, at most every 5 minutes |
+
+- **Signing in** is `paste_code`: agy prints a page of Google's, the person
+  signs in there in their own browser and pastes back the code it shows, or
+  that page's whole address. agy waits 5 minutes for it, and ends on a code
+  Google refuses: both need a new link. What can't be a code never reaches it.
+- **Plans.** agy then asks for the account's plan. A single one is chosen for
+  the person. With several, the sign-in fails and says to run `agy login` in a
+  terminal.
+- **Where the sign-in is.** Linux: the keyring (Secret Service). Where there
+  is none, or it is locked or doesn't answer (a server, a container), agy uses
+  `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` by itself. macOS:
+  the Keychain. The worker never reads either. When agy couldn't open the
+  keyring, or Google couldn't be reached, the account keeps what was last
+  known: it isn't told as signed out.
+- **Who is signed in** is asked again after 5 minutes (25 s when signed out),
+  after a sign-in or a sign-out here, and after a turn or a model listing that
+  says otherwise. After a change the models are listed again.
+- **Another sign-in mode.** With a Gemini API key the account is `ready`, with
+  no usage, and agy refuses to sign out.
+- **agy older than 1.5.28** has no `agy login`: signing in says to run
+  `agy update`, and turns work as before.
+
 ## Run
 
 Requires an installed, signed-in `agy` ([Setup](#setup)) on the same machine.
@@ -258,7 +298,7 @@ left as a bar, the reset time and when it was read, or why the read failed.
   with a link to the Settings entry. It replaces the router's generic API
   endpoint form.
 
-The screen never runs a command or signs in for you: it shows the commands to
+This screen never runs a command or signs in for you: it shows the commands to
 run in a terminal on the worker's host, then **Check again** re-lists the
 models. Copy needs a secure origin; over plain http the command stays
 selectable.
@@ -306,9 +346,10 @@ describe how agy may be signed in; `signed_in` is the truth.
 - `src/frames.rs`: router stream frames.
 - `src/provider.rs`: llm-router plumbing, `status`, `refresh_models` and the
   quota reading.
+- `src/accounts.rs`: agy's account, its sign-in and its usage.
 - `src/configuration.rs`, `src/ui.rs`, `assets/`: the setting and the ADE
   screens.
-- `tests/fixtures/`: `fake-agy.mjs` and `fake-agy-signed-out.mjs`, test doubles
-  of agy, `agy-usage.json`, a real `agy usage --json` answer (agy 1.5.22), and
-  `render-page.mjs`, which renders the served page for `tests/ui.rs` (the
-  scripts need Node).
+- `tests/fixtures/`: `fake-agy.mjs`, `fake-agy-signed-out.mjs` and
+  `fake-agy-account.mjs` (its sign-in), test doubles of agy, `agy-usage.json`,
+  a real `agy usage --json` answer (agy 1.5.22), and `render-page.mjs`, which
+  renders the served page for `tests/ui.rs` (the scripts need Node).
