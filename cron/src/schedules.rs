@@ -49,7 +49,7 @@ pub const LIST_DESCRIPTION: &str = "Every schedule this worker runs: { store, du
      filtered, broken? }] }, the next to run first. A saved one (cron::schedules::create) also has last?, \
      skipped_at? (the next time, when somebody asked to skip it; next_at is the one after) and \
      skipped_by? ({ name, session_id? }), \
-     last_failed?, fired, running, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
+     last_failed?, fired, running, running_ids?, missed, overlap, timeout_ms, max_fires?, expires_at?, authority?, revision, \
      created_by, created_at and updated_at. store is 'ready', 'starting' or 'none' (no state \
      worker, nothing can be saved). Times are epoch ms. description is structured ({ kind: 'every' | 'daily' | \
      'weekdays' | 'weekly' | 'once' | 'custom', … }), on the clock of viewer_timezone (an IANA \
@@ -278,6 +278,10 @@ pub struct SavedRow {
     pub last_failed: Option<Run>,
     /// Runs in progress.
     pub running: u64,
+    /// Their ids: whoever hears of a run by its event knows whether it is one
+    /// of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running_ids: Vec<String>,
     /// The next time, when somebody asked to skip it
     /// (`cron::schedules::skip`). `next_at` is after it. Epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,6 +312,7 @@ impl SavedRow {
             last: log.latest.clone(),
             last_failed: log.latest_wrong.clone(),
             running: log.active.len() as u64,
+            running_ids: log.active.iter().map(|run| run.id.clone()).collect(),
             skipped_at,
             skipped_by,
         }
@@ -1732,6 +1737,7 @@ mod tests {
                 "updated_at": definition.updated_at,
                 "last": failed,
                 "running": 1,
+                "running_ids": ["r3"],
             })
         );
         // Read back by whoever calls it, as any other row.

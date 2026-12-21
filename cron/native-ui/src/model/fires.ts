@@ -103,7 +103,7 @@ export const momentOf = (run: Run): number => run.scheduledAt ?? run.startedAt ?
 /**
  * `schedule` after what a `cron::on-run` event says, or itself. What was read
  * of it may be from after the event: what it knows already is not counted
- * twice. One runs at a time.
+ * twice.
  */
 export function withRun(schedule: Schedule, event: RunEvent): Schedule {
   const { saved } = schedule
@@ -112,42 +112,38 @@ export function withRun(schedule: Schedule, event: RunEvent): Schedule {
   if (saved.last?.id === run.id) return schedule
   const ran = run.startedAt !== null
   if (run.status === 'running') {
-    if (saved.running) return schedule
+    if (saved.running.includes(run.id)) return schedule
     // A run by hand is not one of its fires.
     const fired = saved.fired + (run.scheduledAt === null ? 0 : 1)
-    return { ...schedule, fires: schedule.fires + 1, saved: { ...saved, fired, running: 1 } }
+    return { ...schedule, fires: schedule.fires + 1, saved: { ...saved, fired, running: [...saved.running, run.id] } }
   }
   // One that fails every few seconds keeps the reason that was read until the next is.
   const error = isDense(schedule) && isUntold(run) && saved.last && isBad(saved.last.status) ? saved.last.error : null
   return {
     ...schedule,
     failed: schedule.failed + (isBad(run.status) ? 1 : 0),
-    dropped: schedule.dropped + (ran ? 0 : run.count),
     saved: {
       ...saved,
       // The last one that ran: a fire that started nothing says nothing about how it goes.
       last: ran ? (error ? { ...run, error } : run) : saved.last,
       lastFailed: isBad(run.status) ? (error ? { ...run, error } : run) : saved.lastFailed,
       skip: run.onRequest ? null : saved.skip,
-      running: ran ? 0 : saved.running,
+      running: saved.running.filter((id) => id !== run.id),
     },
   }
 }
 
 /**
  * The listing that was `read`, after the events `heard` since it was asked
- * for: it may be from before any of them. `known` is the one on screen.
+ * for: it may be from before any of them.
  */
-export function withHeard(read: Listing, heard: readonly RunEvent[], known: Listing | null): Listing {
+export function withHeard(read: Listing, heard: readonly RunEvent[]): Listing {
   if (!heard.length) return read
+  // A fire that started nothing changes no count here, and a skip that was asked for goes with its time.
   const ran = heard.filter((e) => e.run.startedAt !== null)
-  const had = new Map(known?.schedules.map((s) => [s.id, s]))
   const schedules = read.schedules.map((s) => {
-    // Nothing tells which of the fires that started none the answer counted, and they only add up.
-    const dropped = Math.max(s.dropped, had.get(s.id)?.dropped ?? 0)
     const until = ran.map((e) => e.run.id).lastIndexOf(s.saved?.last?.id ?? '')
-    const after = ran.slice(until + 1).reduce(withRun, s)
-    return dropped === after.dropped ? after : { ...after, dropped }
+    return ran.slice(until + 1).reduce(withRun, s)
   })
   return { ...read, schedules }
 }

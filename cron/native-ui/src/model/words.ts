@@ -33,7 +33,7 @@ export function nameOf(s: Schedule): string {
 export function stateOf(s: Schedule): string {
   if (s.broken) return 'Can’t run'
   if (!s.enabled) return s.origin === 'saved' ? 'Paused' : 'Its worker is away'
-  if (s.saved?.running) return 'Running'
+  if (s.saved?.running.length) return 'Running'
   return s.nextAt === null && !s.saved?.skip ? 'Ended' : 'Active'
 }
 

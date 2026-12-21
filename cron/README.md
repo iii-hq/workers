@@ -314,7 +314,7 @@ fields, changes included, which answer with the schedule:
 
 | Of | What stays |
 |---|---|
-| A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `fired`, `failed`, `dropped`, `filtered`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`, `last_failed`; of a `broken` one only that it is |
+| A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `running_ids`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `fired`, `failed`, `dropped`, `filtered`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`, `last_failed`; of a `broken` one only that it is |
 | A run | `id`, `status`, `scheduled_at`, `started_at`, `took_ms`, `late`, `count`, `until` |
 | Its fires | `fires`, `band`, `known_from`, and of each mark `id`, `at`, `status`, `count`, `until` |
 
@@ -365,9 +365,9 @@ schedules, durable? }`, the next to fire first:
 | `broken` | Why a saved one cannot run. Absent for any other. |
 
 A saved one also has `last?` (its latest run), `last_failed?` (the latest that
-went wrong, however many went well since), `fired`, `running`, `skipped_at?` (the
-time `skip` keeps from running: `next_at` is the one after it), `skipped_by?`
-(who asked, `{ name, session_id? }`, an agent's with its chat), `revision`,
+went wrong, however many went well since), `fired`, `running` (how many are in
+progress) and their `running_ids?`, `skipped_at?` (the time `skip` keeps from
+running: `next_at` is the one after it), `skipped_by?` (who asked, `{ name, session_id? }`, an agent's with its chat), `revision`,
 `missed`, `overlap`, `timeout_ms`, `max_fires?`, `expires_at?`, `authority?`,
 `created_by`, `created_at` and `updated_at`.
 

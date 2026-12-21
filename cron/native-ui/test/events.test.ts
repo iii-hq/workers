@@ -1,7 +1,7 @@
 /** What happens while an answer is on its way: the answer may be from before it, or after. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { SECOND } from '../src/model/time'
+import { MINUTE, SECOND } from '../src/model/time'
 import { at, NOW } from './data'
 import { app, type Cron, called, cron, Held, read, runs } from './fake'
 
@@ -43,7 +43,7 @@ describe('a run that ends while an answer is on its way', () => {
     // The answer is from before it started.
     await list.letGo(host)
     expect(said()).toBe('Made by hand · Running')
-    world.over.inventory = { ...world.over.inventory, running: 1 }
+    world.over.inventory = { ...world.over.inventory, running: 1, running_ids: [failed.id] }
     await again()
     await runs(host, world, 'inventory', failed)
     // The answer is from before it ended.
@@ -113,5 +113,25 @@ describe('one that fires every few seconds', () => {
     await host.tick(12 * SECOND)
     expect(host.prop('hours', 'series')).toEqual([103])
     expect(called(host, 'cron::runs::list')).toHaveLength(2)
+  })
+  it('does not keep the hour from passing', async () => {
+    const hour = (h: number, ok: number) => ({ from: at(0, h), ok, failed: 0, skipped: 0, took_ms: 500 })
+    const dense = { expression: '*/10 * * * * *', per_day: 8640, description: { kind: 'custom' } }
+    const world = cron({
+      ids: ['inventory'],
+      over: { inventory: dense },
+      runs: { inventory: { totals: {}, runs: [], hours: [hour(14, 100)] } },
+    })
+    host = await app(world)
+    await host.mount('schedule', { id: 'inventory' })
+    await host.tick(250)
+    for (let i = 1; i <= 100; i++) {
+      await host.tick(MINUTE)
+      const when = NOW + i * MINUTE
+      const run = { id: id(`h${i}`), status: 'ok', scheduled_at: when, started_at: when, took_ms: 5 }
+      await host.emitObserved('cron::on-run', { schedule_id: 'inventory', run } as never)
+    }
+    // 14:26 was an hour and forty minutes ago: this is the third hour.
+    expect(host.prop('hours', 'series')).toHaveLength(3)
   })
 })

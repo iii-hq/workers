@@ -8,13 +8,18 @@ import { at, JOBS, listing, savedRow } from './data'
 import { app, type Cron, called, cron, read } from './fake'
 
 let host: TestHost
+/** Whether the test opened the app: one of the model alone does not. */
+let opened = false
 afterEach(() => {
+  if (!opened) return
+  opened = false
   const { exceptions, violations } = host
   host.dispose()
   expect([exceptions, violations]).toEqual([[], []])
 })
 async function week(world: Cron = cron(), options: Parameters<typeof app>[1] = {}) {
   host = await app(world, options)
+  opened = true
   await host.mount('week')
 }
 const visible = (tag: string) => host.findAll(tag).length > 0 && host.find(tag).props?.visible !== false
@@ -119,6 +124,8 @@ it('only what has a switch starts off', async () => {
   }
 })
 
+const other = [{ id: 'sweep', origin: 'code', owner: { kind: 'worker' }, at: at(1, 3, 10) }]
+
 describe('two that start together', () => {
   const clash = async (world = cron(), options: Parameters<typeof app>[1] = {}) => {
     await week(world, options)
@@ -149,8 +156,30 @@ describe('two that start together', () => {
     expect(host.toasts.at(-1)?.text).toBe('Nightly cleanup is back at its time')
   })
 
+  it('is not moved to a time that another one took meanwhile', async () => {
+    let taken: typeof other = []
+    await clash(cron({ clashes: () => taken }))
+    expect(visible('move')).toBe(true)
+    taken = other
+    await host.press('move')
+    expect(called(host, 'cron::schedules::update')).toHaveLength(0)
+    expect(visible('move')).toBe(false)
+    expect(read(host, 'clash')[1]).toMatch(/^That time is not free any more/)
+  })
+
+  it('stays where it is when nobody can say whether the time is free, and can be moved again', async () => {
+    const world = cron()
+    await clash(world)
+    world.broken['cron::schedules::preview'] = new HostError('TIMEOUT', 'no answer')
+    await host.press('move')
+    expect(called(host, 'cron::schedules::update')).toHaveLength(0)
+    expect(host.toasts.at(-1)?.text).toMatch(/^Couldn’t move Nightly cleanup: /)
+    world.broken = {}
+    await host.press('move')
+    expect(called(host, 'cron::schedules::update')).toHaveLength(1)
+  })
+
   it('is offered a time when nothing else starts, or none', async () => {
-    const other = [{ id: 'sweep', origin: 'code', owner: { kind: 'worker' }, at: at(1, 3, 10) }]
     await clash(cron({ clashes: (expression) => (expression.startsWith('0 10 ') ? other : []) }))
     expect(read(host, 'clash')).toContain('Move it by 20 min')
     await host.press('move')

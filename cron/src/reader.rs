@@ -258,6 +258,7 @@ fn saved_of_others(saved: SavedRow) -> SavedRow {
         last,
         last_failed,
         running,
+        running_ids,
         skipped_at,
         skipped_by: _,
     } = saved;
@@ -276,6 +277,7 @@ fn saved_of_others(saved: SavedRow) -> SavedRow {
         last: last.map(run_of_others),
         last_failed: last_failed.map(run_of_others),
         running,
+        running_ids,
         skipped_at,
         skipped_by: None,
     }
@@ -620,6 +622,7 @@ mod tests {
                 last: Some(run()),
                 last_failed: Some(run()),
                 running: 18,
+                running_ids: vec!["r1".into()],
                 skipped_at: Some(19),
                 skipped_by: Some(asker()),
             }),
@@ -671,7 +674,7 @@ mod tests {
             &told,
             "id origin name owner target expression timezone description per_day enabled next_at \
              since ends_at fires failed dropped filtered broken redacted revision missed overlap \
-             timeout_ms fired last last_failed running skipped_at",
+             timeout_ms fired last last_failed running running_ids skipped_at",
             "max_fires expires_at authority created_by created_at updated_at skipped_by",
         );
         classified(

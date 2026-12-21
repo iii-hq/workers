@@ -148,7 +148,7 @@ export async function load(): Promise<void> {
     const answer = readListing(raw)
     if (mine !== generation) return
     setNow(Date.now())
-    setListing(withHeard(answer, heard ?? [], untrack(listing)))
+    setListing(withHeard(answer, heard ?? []))
     heard = null
     setVersion((v) => v + 1)
     setLoadError('')
@@ -236,27 +236,32 @@ function follow(): () => void {
       wasOnline = online
     })
 
-    createEffect(() => {
+    /** Whether only the worker knows when one of them fires next: it is no plain interval, and its time came. */
+    const isAnySpent = () => listing()?.schedules.some((s) => !isDense(s) && isSpent(s, undefined, now())) ?? false
+    // Until when what is on screen holds. A run that comes or goes seldom changes it, and then nothing waits anew.
+    const until = createMemo(() => {
       const l = listing()
       const from = now()
-      if (!l) return
-      let until = midnight(l.clock, from, 1)
-      let spent = false
+      if (!l) return null
+      let first = midnight(l.clock, from, 1)
       for (const s of l.schedules) {
-        if (isDense(s)) continue
-        const at = nextOf(s, undefined, from)
-        if (at !== null) until = Math.min(until, at)
-        else spent ||= isSpent(s, undefined, from)
-        until = Math.min(until, skipOf(s, from)?.at ?? until)
+        // Its runs are told by the hour.
+        if (isDense(s)) first = Math.min(first, (Math.floor(from / HOUR) + 1) * HOUR)
+        else first = Math.min(first, nextOf(s, undefined, from) ?? first, skipOf(s, from)?.at ?? first)
       }
+      return first
+    })
+    createEffect(() => {
+      const at = until()
+      now()
+      if (at === null) return
       const timer = setTimeout(
         () => {
           setNow(Date.now())
-          // Only the worker knows when one that is no plain interval fires next.
-          if (spent || untrack(() => l.schedules.some((s) => !isDense(s) && isSpent(s, undefined, now())))) void load()
+          if (untrack(isAnySpent)) void load()
         },
         // A little after, so the fire is past. A long wait is cut: the device may have slept.
-        Math.min(HOUR, Math.max(SECOND, until - Date.now() + 20)),
+        Math.min(HOUR, Math.max(SECOND, at - Date.now() + 20)),
       )
       onCleanup(() => clearTimeout(timer))
     })

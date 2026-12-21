@@ -206,12 +206,12 @@ it('a limit of runs that is used up leaves no next one', () => {
 })
 
 it('while its last run goes on it is running, and ended after that', () => {
-  const said = (running: number) => {
+  const said = (running_ids: string[]) => {
     const [row] = rows(['cleanup'])
-    const over = { ...row, next_at: undefined, running }
+    const over = { ...row, next_at: undefined, running: running_ids.length, running_ids }
     return stateOf(readListing({ store: 'ready', clock: clockOf(), schedules: [over] }).schedules[0])
   }
-  expect([said(1), said(0)]).toEqual(['Running', 'Ended'])
+  expect([said(['a']), said([])]).toEqual(['Running', 'Ended'])
 })
 
 describe('a run as it happens', () => {
@@ -234,14 +234,14 @@ describe('a run as it happens', () => {
   it('starts and ends on the listing', () => {
     const s = listing(['inventory']).schedules[0]
     const began = withRun(s, { scheduleId: 'inventory', run: run('running', { tookMs: null }) })
-    expect([began.fires, began.saved?.running, began.saved?.last]).toEqual([49, 1, null])
+    expect([began.fires, began.saved?.running, began.saved?.last]).toEqual([49, ['a'.repeat(32)], null])
     const ended = withRun(began, { scheduleId: 'inventory', run: run('failed') })
-    expect([ended.fires, ended.failed, ended.saved?.running, ended.saved?.last?.status]).toEqual([49, 2, 0, 'failed'])
+    expect([ended.fires, ended.failed, ended.saved?.running, ended.saved?.last?.status]).toEqual([49, 2, [], 'failed'])
     const missed = withRun(ended, {
       scheduleId: 'inventory',
       run: run('missed', { id: 'b'.repeat(32), startedAt: null, count: 12 }),
     })
-    expect([missed.dropped, missed.fires, missed.saved?.running]).toEqual([12, 49, 0])
+    expect([missed.fires, missed.failed, missed.saved?.running]).toEqual([49, 2, []])
     // How it goes is said by the last one that ran.
     expect(missed.saved?.last?.status).toBe('failed')
     expect(withRun(s, { scheduleId: 'other', run: run('ok') })).toBe(s)
@@ -260,21 +260,35 @@ describe('a run as it happens', () => {
       event('running', 'b'),
       event('failed', 'b'),
       event('running', 'c'),
+      // Queued: it starts before the end of the one before it is written.
+      event('running', 'd'),
+      event('ok', 'd'),
+      event('running', 'e'),
     ]
     const told = (from: number) => {
-      const known = { ...l, schedules: heard.reduce((all, e) => all.map((s) => withRun(s, e)), l.schedules) }
       const read = {
         ...l,
         schedules: heard.slice(0, from).reduce((all, e) => all.map((s) => withRun(s, e)), l.schedules),
       }
-      const [s] = withHeard(read, heard, known).schedules
-      return [s.fires, s.failed, s.dropped, s.saved?.fired, s.saved?.running, s.saved?.last?.id[0]]
+      const [s] = withHeard(read, heard).schedules
+      const running = s.saved?.running.map((id) => id[0]).join()
+      return [s.fires, s.failed, s.saved?.fired, running, s.saved?.last?.id[0]]
     }
     const all = heard.map((_, from) => told(from))
     expect(all).toEqual(heard.map(() => told(heard.length)))
-    expect(all[0]).toEqual([51, 2, 1, 51, 1, 'b'])
+    expect(all[0]).toEqual([53, 2, 53, 'c,e', 'd'])
     // Nothing happened meanwhile: as it was read.
-    expect(withHeard(l, [], l)).toBe(l)
+    expect(withHeard(l, [])).toBe(l)
+  })
+
+  it('that waited for the one before it starts, though that one has not ended here yet', () => {
+    const [s] = listing(['inventory']).schedules
+    const event = (status: string, id: string) => ({ scheduleId: 'inventory', run: run(status, { id: id.repeat(32) }) })
+    const both = [event('running', 'a'), event('running', 'b')].reduce(withRun, s)
+    expect([both.fires, both.saved?.fired]).toEqual([s.fires + 2, (s.saved?.fired ?? 0) + 2])
+    const ended = withRun(both, event('ok', 'a'))
+    expect(ended.saved?.running).toEqual(['b'.repeat(32)])
+    expect(withRun(ended, event('ok', 'b')).saved?.running).toEqual([])
   })
 
   it('its mark changes state and goes when it passed', () => {

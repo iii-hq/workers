@@ -110,7 +110,8 @@ export interface Saved {
   last: Run | null
   /** The latest run that went wrong, kept until another one does. */
   lastFailed: Run | null
-  running: number
+  /** The ids of the runs in progress: with `overlap: 'queue'` one may start before the end of another is written. */
+  running: readonly string[]
   /** Before `nextAt`, which is the next one that runs. */
   skip: Skip | null
 }
@@ -132,7 +133,6 @@ export interface Schedule {
   endsAt: number | null
   fires: number
   failed: number
-  dropped: number
   filtered: boolean
   /** Why a saved one cannot run. Nothing else of it counts: it can only be deleted. */
   broken: string | null
@@ -264,7 +264,6 @@ export function readSchedule(v: unknown): Schedule | null {
     endsAt: num(o.ends_at),
     fires: num(o.fires) ?? 0,
     failed: num(o.failed) ?? 0,
-    dropped: num(o.dropped) ?? 0,
     filtered: o.filtered === true,
     broken,
     saved:
@@ -282,7 +281,7 @@ export function readSchedule(v: unknown): Schedule | null {
             createdBy: str(o.created_by),
             last: readRun(o.last),
             lastFailed: readRun(o.last_failed),
-            running: num(o.running) ?? 0,
+            running: list(o.running_ids).filter((id): id is string => typeof id === 'string'),
             skip: skippedAt === null ? null : { at: skippedAt, by: readAsker(o.skipped_by) },
           },
   }

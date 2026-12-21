@@ -33,8 +33,8 @@ import { readPreview, type Schedule } from '../model/api'
 import { expressionOf, moved, whenOf } from '../model/sentence'
 import { WEEKDAYS } from '../model/time'
 import { type Cell, cellOf, HOURS, offAtFirst, week, weekWindow } from '../model/week'
-import { isFrequent, nameOf } from '../model/words'
-import { canSave, clock, FN, hues, listing, now, read, useWindow } from '../store'
+import { isFrequent, nameOf, why } from '../model/words'
+import { canSave, clock, FN, hues, listing, now, read, toast, useWindow } from '../store'
 import { isWide, Waiting, zoneLine } from '../ui'
 
 /** Switches for this many schedules, those that start off among them; the ones past it stay on. */
@@ -226,6 +226,13 @@ export function WeekPage() {
   )
 }
 
+/** Whether nothing else starts with `schedule` at the times of `expression`; it fails when the worker does not say. */
+async function isFree(one: { schedule: Schedule; expression: string; timezone: string }): Promise<boolean> {
+  const { expression, timezone, schedule } = one
+  const answer = readPreview(await read(FN.preview, { expression, timezone, count: 1, except: schedule.id }))
+  return !!answer?.fires.length && !answer.clashes.length
+}
+
 /** Two that start in the same second, and the one that can be moved away. */
 function Together(props: { cell: Cell }) {
   /** The other times to ask about, the rarest one's first. */
@@ -258,15 +265,11 @@ function Together(props: { cell: Cell }) {
     )
     const look = async () => {
       for (const one of all) {
-        const { expression, timezone, schedule } = one
-        const p = await read(FN.preview, { expression, timezone, count: 1, except: schedule.id }).then(
-          readPreview,
-          () => null,
-        )
+        const free = await isFree(one).catch(() => false)
         if (!live) return
-        if (!p?.fires.length || p.clashes.length) continue
+        if (!free) continue
         setMovable(one)
-        return setSaid(`Starting ${nameOf(schedule)} ${one.minutes} minutes later parts them, every time it runs.`)
+        return setSaid(`Starting ${nameOf(one.schedule)} ${one.minutes} minutes later parts them, every time it runs.`)
       }
       if (all.length)
         setSaid('A few minutes later they would start with another one. Open one of them to choose its time.')
@@ -279,7 +282,18 @@ function Together(props: { cell: Cell }) {
     if (!m || busy()) return
     setBusy(true)
     try {
+      // Another one may start then by now.
+      const free = await isFree(m)
+      // They changed while it was asked: what to offer is being looked for again.
+      if (movable() !== m) return
+      if (!free) {
+        setMovable(null)
+        setSaid('That time is not free any more. Open one of them to choose its time.')
+        return
+      }
       await reschedule(m.schedule, m.form, m.timezone, `${nameOf(m.schedule)} starts ${m.minutes} minutes later`)
+    } catch (e) {
+      toast(`Couldn’t move ${nameOf(m.schedule)}: ${why(e)}`, 'error')
     } finally {
       setBusy(false)
     }
