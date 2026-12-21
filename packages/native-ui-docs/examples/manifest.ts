@@ -63,6 +63,12 @@ export const EXAMPLES: ExampleMeta[] = [
     component: 'Divider',
     description: 'Hairlines across a Column, inset past icons, and vertical in a Row.',
   },
+  {
+    id: 'divider-now',
+    title: 'The line of now',
+    component: 'Divider',
+    description: 'Catalogue 5: the present between the rows of a schedule, with its time.',
+  },
 
   // ── Content ───────────────────────────────────────────────────────────────
   {
@@ -213,6 +219,13 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 520,
   },
   {
+    id: 'list-row-time',
+    title: 'Rows with a time',
+    component: 'ListRow',
+    description: 'Catalogue 5: a time column written by the host, a hue dot, and a tree of rows that opens.',
+    height: 480,
+  },
+  {
     id: 'card',
     title: 'Card',
     component: 'Card',
@@ -266,6 +279,12 @@ export const EXAMPLES: ExampleMeta[] = [
     widget: { id: 'load', sizes: ['S', 'M', 'L'] },
   },
   {
+    id: 'stat-control',
+    title: 'Stat with a control',
+    component: 'Stat',
+    description: 'Catalogue 5: a Switch in the control slot and a Slider or a Meter in the footer.',
+  },
+  {
     id: 'chart',
     title: 'Chart',
     component: 'Chart',
@@ -287,6 +306,13 @@ export const EXAMPLES: ExampleMeta[] = [
     height: 560,
   },
   {
+    id: 'chart-live',
+    title: 'Bar charts, catalogue 5',
+    component: 'Chart',
+    description: 'A tone per bar, a selected bar, an opposed stack and live buckets that move on the host.',
+    height: 560,
+  },
+  {
     id: 'gauge',
     title: 'Gauge',
     component: 'Gauge',
@@ -297,6 +323,12 @@ export const EXAMPLES: ExampleMeta[] = [
     title: 'Meter',
     component: 'Meter',
     description: 'Disk use, test results and a context window, with legends.',
+  },
+  {
+    id: 'meter-select',
+    title: 'A Meter to tap',
+    component: 'Meter',
+    description: 'Catalogue 5: a tap on a segment filters, another takes the filter off.',
   },
   {
     id: 'steps',
@@ -310,6 +342,88 @@ export const EXAMPLES: ExampleMeta[] = [
     title: 'Waveform',
     component: 'Waveform',
     description: 'A recording that plays and seeks, with a marker, and waveforms in hues.',
+  },
+
+  // ── Time and data (catalogue 5) ───────────────────────────────────────────
+  {
+    id: 'slider',
+    title: 'Slider',
+    component: 'Slider',
+    description:
+      'A rollout that shows while it moves and saves when it stops, versions as marks, and two that take no touch.',
+  },
+  {
+    id: 'time-picker',
+    title: 'TimePicker',
+    component: 'TimePicker',
+    description: 'A time every 5 minutes, a date in a range, and a date and time with nothing chosen yet.',
+  },
+  {
+    id: 'sentence',
+    title: 'Sentence',
+    component: 'Sentence',
+    description: 'A schedule as words: a tap on a gap opens chips or a TimePicker under it.',
+  },
+  {
+    id: 'data-grid',
+    title: 'DataGrid',
+    component: 'DataGrid',
+    description: 'Orders sorted by a title and filtered by a column summary, with an empty state.',
+    height: 560,
+  },
+  {
+    id: 'countdown',
+    title: 'Countdown',
+    component: 'Countdown',
+    description: 'A ring, digits, words and a bar to the same moment, and one that ends every few seconds.',
+  },
+  {
+    id: 'timeline',
+    title: 'Timeline',
+    component: 'Timeline',
+    description: "Today's schedules: a band with a failure, runs past and to come, a highlight and a note.",
+    height: 480,
+  },
+  {
+    id: 'dial',
+    title: 'Dial',
+    component: 'Dial',
+    description: "A day's marks with a hand to turn, the clock's hand, and an empty face.",
+    height: 520,
+  },
+  {
+    id: 'heat-grid',
+    title: 'HeatGrid',
+    component: 'HeatGrid',
+    description: 'What starts when, by day and hour, and a load by level.',
+    height: 520,
+  },
+  {
+    id: 'value-view',
+    title: 'ValueView',
+    component: 'ValueView',
+    description: 'An order edited against what is saved: a choice, a time, decimals, a nested object.',
+    height: 560,
+  },
+  {
+    id: 'diff',
+    title: 'Diff',
+    component: 'Diff',
+    description: 'Five changes inline and as a block, one path only, a key created and one deleted.',
+    height: 520,
+  },
+  {
+    id: 'treemap',
+    title: 'Treemap',
+    component: 'Treemap',
+    description: 'Storage by scope: a tap selects a tile, another goes inside.',
+  },
+  {
+    id: 'flow',
+    title: 'Flow',
+    component: 'Flow',
+    description: 'Who writes to which scope, and who listens to it, with a node selected.',
+    height: 480,
   },
 
   // ── Page chrome and high level ────────────────────────────────────────────
