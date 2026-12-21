@@ -947,6 +947,107 @@ async fn an_agents_schedule_never_runs_without_the_harness() {
     assert_eq!(count(&calls), 1);
 }
 
+/// D-38: the harness here does not check agents' schedules, so a call of the
+/// person's conversation (the machine's chat, iii cloud's) makes, resumes and
+/// runs a schedule as the person when the control plane says the session is
+/// one; any other agent stays refused, and so does every one while no control
+/// plane answers.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_persons_conversation_makes_resumes_and_runs_a_schedule_as_the_person() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let harness = live.connect("harness").await;
+    ready(&live, &harness).await;
+    let calls = serve(&harness, SYNC, Duration::ZERO, json!({ "synced": 1 }));
+    let chat = json!({ "__harness_session": "s-chat" });
+    let other = json!({ "__harness_session": "s-other" });
+    let make = |stamps: &Value| {
+        call_stamped(
+            &harness,
+            "cron::schedules::create",
+            schedule("0 0 9 * * *"),
+            stamps.clone(),
+        )
+    };
+    refused_with(make(&chat).await, "HARNESS_OUTDATED");
+
+    let plane = live.connect("control-plane-stand-in").await;
+    plane.register_function(
+        "control-plane::authority::of",
+        RegisterFunction::new(|request: Value| {
+            let acts_as = if request["session_id"] == "s-chat" {
+                "person"
+            } else {
+                "agent"
+            };
+            Ok::<_, Error>(json!({ "acts_as": acts_as }))
+        }),
+    );
+    let mut made = make(&chat).await;
+    for _ in 0..50 {
+        if made.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        made = make(&chat).await;
+    }
+    let made = made.expect("the person's chat makes a schedule");
+    assert_eq!(made["schedule"]["owner"], json!({ "kind": "person" }));
+    let id = made["schedule"]["id"].as_str().unwrap().to_owned();
+    refused_with(make(&other).await, "HARNESS_OUTDATED");
+
+    let by_id = json!({ "id": id });
+    call_stamped(
+        &harness,
+        "cron::schedules::pause",
+        by_id.clone(),
+        chat.clone(),
+    )
+    .await
+    .expect("pause");
+    for stamps in [&other] {
+        let refused = call_stamped(
+            &harness,
+            "cron::schedules::resume",
+            by_id.clone(),
+            stamps.clone(),
+        )
+        .await;
+        refused_with(refused, "HARNESS_OUTDATED");
+    }
+    call_stamped(
+        &harness,
+        "cron::schedules::resume",
+        by_id.clone(),
+        chat.clone(),
+    )
+    .await
+    .expect("resume");
+    call_stamped(
+        &harness,
+        "cron::schedules::run",
+        by_id.clone(),
+        chat.clone(),
+    )
+    .await
+    .expect("run");
+    live.until("it ran", || async { count(&calls) == 1 }).await;
+    refused_with(
+        call_stamped(
+            &harness,
+            "cron::schedules::run",
+            by_id.clone(),
+            other.clone(),
+        )
+        .await,
+        "HARNESS_OUTDATED",
+    );
+    call_stamped(&harness, "cron::schedules::delete", by_id, chat)
+        .await
+        .expect("delete");
+}
+
 /// What an agent asks for counts with the harness's word that it checked it,
 /// and changes nothing without.
 #[tokio::test(flavor = "multi_thread")]

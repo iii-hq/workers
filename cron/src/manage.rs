@@ -10,8 +10,10 @@ use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::time::Duration;
 
+use crate::bus::Outgoing;
 use crate::definition::{self, Authority, Missed, Overlap, Refusal, Wanted, Work};
 use crate::keeper;
 use crate::keeper::{
@@ -529,9 +531,13 @@ fn refuse_unanswered(agent: Option<&str>, answers: bool) -> Result<(), Error> {
     }
 }
 
-fn calling_agent() -> Result<Option<String>, Error> {
-    let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
-    checked_agent(metadata.as_ref())
+/// Asks the local control plane whether a harness session acts as the
+/// person (ARCHITECTURE-empresa A22 a).
+const ACTS_AS_FN: &str = "control-plane::authority::of";
+
+/// Whether the control plane's answer says the session acts as the person.
+fn acts_as_person(answer: &Value) -> bool {
+    answer["acts_as"] == "person"
 }
 
 /// Whose call this is, for a person to read: an agent of a chat, or the
@@ -570,6 +576,40 @@ struct Manager {
 }
 
 impl Manager {
+    /// The chat of the agent whose call this is, as [`checked_agent`] says.
+    /// A call the harness did not check is the person's when the control
+    /// plane says its session is one of the person's conversations (the
+    /// machine's chat, the terminal, iii cloud's chat): they act as the
+    /// person ("liberar tudo", D-38, L21). Any other stays refused, and so
+    /// does every one without a control plane to ask.
+    async fn agent(&self) -> Result<Option<String>, Error> {
+        let metadata = iii_sdk::current_invocation().and_then(|call| call.metadata);
+        let refusal = match checked_agent(metadata.as_ref()) {
+            Err(refusal) => refusal,
+            agent => return agent,
+        };
+        let session = metadata
+            .as_ref()
+            .and_then(|metadata| metadata[SESSION_STAMP].as_str());
+        match session {
+            Some(session) if self.acts_as_person(session).await => Ok(None),
+            _ => Err(refusal),
+        }
+    }
+
+    async fn acts_as_person(&self, session: &str) -> bool {
+        let ask = Outgoing::new(
+            ACTS_AS_FN,
+            json!({ "session_id": session }),
+            Duration::from_secs(5),
+        );
+        self.keeper
+            .bus()
+            .call(ask)
+            .await
+            .is_ok_and(|answer| acts_as_person(&answer))
+    }
+
     /// What was written, as `viewer` reads it. After a write nothing is
     /// refused: a row that cannot be made, which a checked definition never
     /// gives, is `OUTCOME_UNKNOWN`.
@@ -591,7 +631,7 @@ impl Manager {
     }
 
     async fn create(&self, request: CreateRequest) -> Result<ScheduleResponse, Error> {
-        let session = calling_agent()?;
+        let session = self.agent().await?;
         refuse_unanswered(session.as_deref(), request.authority.is_some())?;
         refuse_unknown(&request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
@@ -605,7 +645,7 @@ impl Manager {
     }
 
     async fn update(&self, request: UpdateRequest) -> Result<ScheduleResponse, Error> {
-        let session = calling_agent()?;
+        let session = self.agent().await?;
         refuse_unanswered(session.as_deref(), request.answers())?;
         refuse_unknown(&request.unknown)?;
         let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
@@ -734,7 +774,7 @@ pub fn register(
             RESUME_FN,
             RESUME_DESCRIPTION,
             |manager, request: ResumeRequest| {
-                calling_agent()?;
+                manager.agent().await?;
                 refuse_unknown_but_authority(request.unknown)?;
                 let viewer = schedules::viewer(request.viewer_timezone.as_deref())?;
                 let written = manager.keeper.resume(&request.id, request.revision).await?;
@@ -759,7 +799,7 @@ pub fn register(
             }
         ),
         serve!(RUN_FN, RUN_DESCRIPTION, |manager, request: RunRequest| {
-            let agent = calling_agent()?;
+            let agent = manager.agent().await?;
             refuse_unanswered(agent.as_deref(), request.authority.is_some())?;
             refuse_unknown(&request.unknown)?;
             let started = manager
@@ -866,6 +906,13 @@ mod tests {
         assert!(refuse_unanswered(Some("s-1"), true).is_ok());
         assert!(refuse_unanswered(Some("s-1"), false).is_err());
         assert!(refuse_unanswered(None, false).is_ok(), "a person's");
+    }
+
+    #[test]
+    fn only_the_control_planes_person_makes_an_unchecked_call_the_persons() {
+        assert!(acts_as_person(&json!({ "acts_as": "person" })));
+        assert!(!acts_as_person(&json!({ "acts_as": "agent" })));
+        assert!(!acts_as_person(&json!({})));
     }
 
     #[test]

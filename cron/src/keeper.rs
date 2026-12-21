@@ -614,6 +614,11 @@ pub struct Written {
 }
 
 impl Keeper {
+    /// What it calls the engine with, for a question of the manager's.
+    pub fn bus(&self) -> &Arc<dyn Bus> {
+        &self.bus
+    }
+
     /// Starts to look for State, and to keep what it has. Returns at once.
     pub fn start(bus: Arc<dyn Bus>) -> Arc<Self> {
         Self::start_with(bus, Patience::default())
