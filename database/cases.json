@@ -1,15 +1,15 @@
 {
   "config": {
     "databases": {
-      "primary": {
-        "driver": "sqlite",
-        "database": "/tmp/fx-database.db",
-        "tls": {
-          "ca_cert": "/tmp/fx-ca.pem",
-          "client_cert": "/tmp/fx-client.pem",
-          "client_key": "/tmp/fx-client.key"
-        }
-      }
+      "primary": { "driver": "sqlite", "database": "/tmp/fx-database.db", "tls": { "ca_cert": "/tmp/fx-ca.pem", "client_cert": "/tmp/fx-client.pem", "client_key": "/tmp/fx-client.key" } },
+      "lite": { "url": "sqlite:/tmp/fx-database.db", "display": { "color": "#00FFCC" } },
+      "pgurl": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#FF0000" }, "folder": "/tmp/fx-queries" },
+      "pghost": { "driver": "postgres", "host": "pg.fx.invalid", "port": 5433, "user": "fx", "database": "fx", "tls": { "mode": "disable" }, "display": { "color": "#FFAA00" } },
+      "my": { "url": "mysql://fx@my.fx.invalid:3306", "tls": { "mode": "disable" }, "display": { "color": "#00FF00" } },
+      "pgssh": { "driver": "postgres", "host": "db.internal", "user": "fx", "database": "fx", "tls": { "mode": "disable" }, "ssh": { "host": "ssh.fx.invalid", "user": "fx", "password": "fx" }, "display": { "color": "#0000FF" } },
+      "violet": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#FF00FF" } },
+      "grey": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#808080" } },
+      "pink": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#FF0080" } }
     },
     "history_max_entries": 20
   },
@@ -186,11 +186,78 @@
     },
     {
       "function": "database::mention::search",
+      "name": "every connection",
+      "payload": { "query": "" }
+    },
+    {
+      "function": "database::mention::search",
+      "name": "a name that starts with the query",
       "payload": { "query": "pri" }
     },
     {
+      "function": "database::mention::search",
+      "name": "a name that has the query",
+      "payload": { "query": "ssh" }
+    },
+    {
+      "function": "database::mention::search",
+      "name": "the driver or the server has the query",
+      "payload": { "query": "invalid" }
+    },
+    {
+      "function": "database::mention::search",
+      "name": "nothing has the query",
+      "payload": { "query": "fx-none" }
+    },
+    {
       "function": "database::mention::get",
+      "name": "the connection primary",
       "payload": { "id": "primary" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection lite",
+      "payload": { "id": "lite" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection pgurl",
+      "payload": { "id": "pgurl" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection pghost",
+      "payload": { "id": "pghost" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection my",
+      "payload": { "id": "my" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection pgssh",
+      "payload": { "id": "pgssh" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection violet",
+      "payload": { "id": "violet" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection grey",
+      "payload": { "id": "grey" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "the connection pink",
+      "payload": { "id": "pink" }
+    },
+    {
+      "function": "database::mention::get",
+      "name": "a connection that does not exist",
+      "payload": { "id": "fx-none" }
     },
     {
       "function": "database::on-row-changed",
@@ -202,14 +269,7 @@
     },
     {
       "function": "database::on-secret-change",
-      "payload": {
-        "observer_id": "fx",
-        "activation_id": "fx",
-        "function_id": "secrets::on-changed",
-        "invocation_id": "fx",
-        "status": "success",
-        "output": { "name": "FX_NONE", "ref": "secret://FX_NONE" }
-      }
+      "payload": { "observer_id": "fx", "activation_id": "fx", "function_id": "secrets::on-changed", "invocation_id": "fx", "status": "success", "output": { "name": "FX_NONE", "ref": "secret://FX_NONE" } }
     },
     {
       "function": "database::ui-content",

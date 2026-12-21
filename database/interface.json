@@ -12,22 +12,22 @@
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:9233885009eb642f29807180c61c1d8967c3d89691ea4ca0d35f607a8303e317",
-    "Cargo.toml": "sha256:5d32981379e5fa1cc2e5afb5f9c3bc22d604e62dd41cd0ef200a4e42b50ce47b",
+    "Cargo.lock": "sha256:946d667936dbc693329b3c43994b6781832c21cc9234e704d8721076894f235c",
+    "Cargo.toml": "sha256:661b4df72bf42d94e87f1112e4a4420f4a147f6a5cc2a311c76c89813561a024",
     "build.rs": "sha256:42be423ecb8836171fc34b4708d8b0f06456a074940bc64b4a9a99fea414dd08",
-    "cases.json": "sha256:dada8319a84cf55f7b1464bf8204eb1fe2b42e522d20d066272c72c3548dba1f",
+    "cases.json": "sha256:d9d282a2a6082e349a7000e0dae7e211db19c4f1d136f27f041d71aaceecf7c4",
     "iii.worker.yaml": "sha256:b5e015a1d8bac23361e4c9e1dc9fdc1d01a65e5c339b108b1babefed260c3616",
     "src/config.rs": "sha256:e9f68980eb5089e5e7b0747c98f58d98e1b363068a8f3ea003460116e8dc0936",
     "src/configuration.rs": "sha256:1931d1cdeb0f7a206c11ff0f6ebb1768ba24438db1eb2bf6811e0354d6641eea",
-    "src/connector.rs": "sha256:4cfa37657194e312af5302f0a8e336d84db0f2fd3c56a6e79657d3be14880115",
+    "src/connector.rs": "sha256:d91c264017a2ae2713550cfab8b47df595a47df411e82c05604af15cbe03bf1c",
     "src/driver/mod.rs": "sha256:a03cec0d8d9059ca9957f54a6b17f5594618124c47c5e75b068e0143c5b8b302",
     "src/driver/mysql.rs": "sha256:2d09f4cbc33950cc7b3e6874f8ddd81e30a3b1eccd27b5c3ac10612f31452e4d",
     "src/driver/pg_decode.rs": "sha256:dadc5d6e184111cbd36bd6752d6483d1eca764006eb25d82f8fbea16e0f9dcae",
     "src/driver/postgres.rs": "sha256:12d3863209eddcc118bcd2ca9cb87b9c1760567ccd07dd615631c94512390b93",
     "src/driver/sqlite.rs": "sha256:392e015215983123b2abca61cd5e4b822251ae8e9508fe57ddd41935c6854ca4",
     "src/error.rs": "sha256:ec400b2ad2f8e2516c9ad1b029373bda50a209a19a6307025c8f842e700d2c77",
-    "src/fx.rs": "sha256:000b1824741263086cc767a3044b22fcbdf413aedec8639da3687f6fc557cb2a",
-    "src/handle.rs": "sha256:55cbe7c91332957ab12fa06e6250360ff4b791df3e7dceba6da8c33d9f737c7e",
+    "src/fx.rs": "sha256:41b71897428b1ab5bb4f5e70dc2bb2c0e4865340ac3a1d3c316fc7a865f2268b",
+    "src/handle.rs": "sha256:f13548342fa7e4a0759e5ac5423c0a8e864495975de0430cb98b27e43c799f14",
     "src/handlers/begin_transaction.rs": "sha256:3aa7406eeeb336128e61a062c8b47665d54376baaf8b864669eb37eb8700dee1",
     "src/handlers/browse.rs": "sha256:5256dd2aa14a580cc96e9908840cf085aea5e149f1afe446816acfb693e430d3",
     "src/handlers/catalog/mod.rs": "sha256:c01225fbce75651974ce2c9604755718abace33c41164bb010d1d5339d73938f",
@@ -35,7 +35,7 @@
     "src/handlers/catalog/postgres.rs": "sha256:c4fd693563f88db6f1afaf8331c6668a75fe9ea4a9c18e9a6ee1bf8240490f48",
     "src/handlers/catalog/sqlite.rs": "sha256:fc6f8fc846d3d4d971d8593ff8fc0b44dc39238d4638f32ddcdecb4bf5c2ad62",
     "src/handlers/column_stats.rs": "sha256:f2f18957498f0bdd3fcdf9d18d119ddb71269b60f918c2c84371baf25f9bb560",
-    "src/handlers/commit_transaction.rs": "sha256:7b0fcd38dbc771c0194b2a9584339f30a0cb639e7bb6cc06c9c6f296c34702f2",
+    "src/handlers/commit_transaction.rs": "sha256:7834cdaf32315a1105c860f859f071cf77f6f0c6806fff7da58bf15e67524337",
     "src/handlers/connection_check.rs": "sha256:843653a92b99ebbd03b31dbc01c89a61e4b7a6b11b0506b5fc1125f9ee20d4c0",
     "src/handlers/connections.rs": "sha256:d33d844d36160ef83c59a0bd5c2504079155cbccdcc0804cf737ba1fca2bcffd",
     "src/handlers/diagram.rs": "sha256:0f2f01e07375415db5610dc8f0f4f0b59d9a64faa3680ded10144147f1ed10a8",
@@ -43,16 +43,16 @@
     "src/handlers/execute.rs": "sha256:3c0fa21a56e1871aad1aa5a3868a57508296b443c69029fcf4d719f0222ca1c9",
     "src/handlers/execute_batch.rs": "sha256:a6f178bc56b26adcd9c992b5a7d491c119183607f2ed05919615ff954275031a",
     "src/handlers/explain.rs": "sha256:b3385e1818085d1044bc929be9807c81c4439d16c02344472d50872151a4c86b",
-    "src/handlers/filter.rs": "sha256:d14d2893a1f6e285413e083dabc31330d99b71c6be1e63abbd8b0f1b417f5f90",
+    "src/handlers/filter.rs": "sha256:619c0bbfc978d4e329810a065af1db4a67bbe814e79dca6d863ad82a570c69dd",
     "src/handlers/format_sql.rs": "sha256:25c064fef7c323c7d0467f13a55eff2140c599b4e143d941330c735a2dfb93e0",
     "src/handlers/health.rs": "sha256:ef3859fc863c2f711f7bd4774ed399406a037aaec56f206129d3398f90eb2735",
     "src/handlers/insert_row.rs": "sha256:127c016963b80e1e7004faf225ba390d2ff620923eae81d3d7c298abcdd81924",
     "src/handlers/list_databases.rs": "sha256:3577b9407d792c2a3fb538885b7a3443aad133fbaf6bdabdf70dab67368e0197",
     "src/handlers/mentions.rs": "sha256:9d2272663579599401c9f6ce677fa1ad149bc21843d986f36b73f009b3da4c1a",
     "src/handlers/mod.rs": "sha256:3bbc169d92a9d852451d11b1916699adc5314d78ca4cc6acb5093accb6f374c4",
-    "src/handlers/prepare.rs": "sha256:1b0389cb219b6706af9b2f5787f37395ed830eefa608cb439d8d656c18ebc65d",
+    "src/handlers/prepare.rs": "sha256:8db04118dbebf29d3db76fd51a148b4551cf54a3f4214f89c50977459d25641e",
     "src/handlers/query.rs": "sha256:637e2b856eb1cb46a24d3c3b1fd98f0c5830e9406a73782aa2048168d2075f8f",
-    "src/handlers/rollback_transaction.rs": "sha256:96d20b5be57d08e0a2b6ab854c4a6fad79b29f5d22f98efb2574ded2e468cf52",
+    "src/handlers/rollback_transaction.rs": "sha256:a4ddfcffd0d320779ec264a4140ac879fbe4f9c78298fb5b4b4a8b21d71fc7c6",
     "src/handlers/run_statement.rs": "sha256:6d144b605b0e2c198671cc3b1b633dba71a4c3ba196d7388e78b5d8579ec3990",
     "src/handlers/saved.rs": "sha256:8a0773283b6694a6518d94abfc09cd8633681a27c3e44630d33c0e5a8573e21d",
     "src/handlers/schema.rs": "sha256:e7119824f634cbf9b894156d5f1d51d19ac05331a559512d626e8856b9a497dc",
@@ -70,16 +70,16 @@
     "src/pool/tls.rs": "sha256:5ff2d74ff869549bcad015d2a599c2c5b66c2e6c1161c3addc10406410435c4c",
     "src/redaction.rs": "sha256:e3ebb01ec8e84544de24ece44160f2f27d27c91d68acf5b8352b93d22cf04895",
     "src/row_changes/bus.rs": "sha256:102866132b9c39909d5664b2cb54c3880f1aafd488783262c86081d3d6f4bba4",
-    "src/row_changes/capture.rs": "sha256:871270b14c6e5b3a902ea21538ba652027fc8ad0357deec4e5d4b9c2d3f83c41",
+    "src/row_changes/capture.rs": "sha256:b351017abaa784648251f71c4e8ca214ca93c2274ededfaa05a77042a7d8d9d0",
     "src/row_changes/mod.rs": "sha256:1a838531de6cbb619724c31c6f5bd0e9ad4f4874c410d49ea5fa8a14a9c3c116",
     "src/row_changes/mysql_binlog.rs": "sha256:c36c01869943927b5aa22985196a7803f7446ccb48dac1d4fc62ef0e2caa835f",
     "src/row_changes/native.rs": "sha256:a2b0b15fd5c2b2ce5aa972b5d557d4016c118b5d1bb37f94fb39001817034c6a",
     "src/row_changes/sql.rs": "sha256:9864baeebf118730fecb2a08fe7298c33c1152e3bf1f5f2972019723e4476f3e",
     "src/row_changes/sqlite_watch.rs": "sha256:20110798324cdee4af3f2e550fbb4ebefd5cb5f2591dfa8f8bdcbd26a96a88e1",
     "src/runtime.rs": "sha256:2ae832f5155b78ef7b9041660189509abca21321d898d578547a7ecc82e800ba",
-    "src/secrets.rs": "sha256:414b7f19d5ca29fe3b0fa2ddb7545dccd1148bdf16ce63b0d33cb078d13f179b",
+    "src/secrets.rs": "sha256:80d247d2edaec4664def337224dfedfa6fab239fe2950f0351d55258eae372f0",
     "src/ssh.rs": "sha256:b569cd6bb0320c4a40ffe2e3c045d0cca7d5b6213c8ebb95492fdc9dc4a122b2",
-    "src/transaction.rs": "sha256:6fe7caf59f7f90fd9aa2feeae1a8fb4c6bc3a56a0b13b367e157be971d0234d7",
+    "src/transaction.rs": "sha256:32b6d40b194e84c0cfda0f51958f362da05f38463bc161b2274b25b0218f8df7",
     "src/ui.rs": "sha256:e163c74b9036f85a033021176a146a52507d1a56de7d793047fce5596e18b2dd",
     "src/value.rs": "sha256:1d0f494a186377f8712c4b7b7e17007ac8e4dbd081b9b87cac558956ae90fa0f",
     "ui/build.mjs": "sha256:5cbc9a636139609bde06c7f363da1c8b8f80e1300da3d7f47af2b3c47c6fde71",
@@ -872,19 +872,6 @@
         },
         {
           "kind": "call",
-          "function": "secrets::resolve",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "secrets::resolve",
-          "from": {
-            "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
           "function": "configuration::get",
           "grade": "in code"
         },
@@ -897,6 +884,19 @@
           "kind": "call",
           "function": "database::on-row-changed",
           "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "grade": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
         }
       ]
     },
@@ -2121,7 +2121,10 @@
         "title": "FormatSqlResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "database::formatSql: src/handlers/format_sql.rs:57 did not run, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": ["idempotent"],
       "effects": []
     },
@@ -3118,7 +3121,10 @@
         "title": "ListDatabasesResp",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "database::listDatabases: src/config.rs:245 did not run, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": ["idempotent"],
       "effects": []
     },
@@ -3453,7 +3459,7 @@
         },
         "title": "Nullable_MentionView"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["idempotent"],
       "effects": []
     },
@@ -3552,7 +3558,10 @@
         "title": "MentionSearchResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "database::mention::search: src/config.rs:218 did not run, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": ["idempotent"],
       "effects": []
     },
@@ -3669,6 +3678,16 @@
         },
         {
           "kind": "call",
+          "function": "configuration::get",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "database::on-row-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
           "function": "secrets::resolve",
           "grade": "in code"
         },
@@ -3679,16 +3698,6 @@
             "function": "secrets::resolve",
             "grade": "unknown"
           }
-        },
-        {
-          "kind": "call",
-          "function": "configuration::get",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -4086,6 +4095,11 @@
         },
         {
           "kind": "call",
+          "function": "database::on-row-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
           "function": "secrets::resolve",
           "grade": "in code"
         },
@@ -4096,11 +4110,6 @@
             "function": "secrets::resolve",
             "grade": "unknown"
           }
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -4685,19 +4694,6 @@
         },
         {
           "kind": "call",
-          "function": "secrets::resolve",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "secrets::resolve",
-          "from": {
-            "function": "secrets::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
           "function": "configuration::get",
           "grade": "in code"
         },
@@ -4710,6 +4706,19 @@
           "kind": "call",
           "function": "database::on-row-changed",
           "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "grade": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
         }
       ]
     },
@@ -5571,6 +5580,16 @@
         },
         {
           "kind": "call",
+          "function": "configuration::get",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "database::on-row-changed",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
           "function": "secrets::resolve",
           "grade": "in code"
         },
@@ -5581,16 +5600,6 @@
             "function": "secrets::resolve",
             "grade": "unknown"
           }
-        },
-        {
-          "kind": "call",
-          "function": "configuration::get",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -6018,7 +6027,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     }
