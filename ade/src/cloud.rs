@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::origin::socket_admitted as browser_origin_allowed;
-use crate::proxy::relay_cloud;
+use crate::proxy::{ChannelQuery, channel_url, relay_cloud, relay_cloud_channel};
 use crate::server::AppState;
 
 /// The cloud the ADE signs in to unless `III_CLOUD_URL` names another.
@@ -874,6 +874,51 @@ async fn ws_handler(
         .on_upgrade(move |socket| relay_cloud(socket, address.engine, token))
 }
 
+/// One end of an engine pipe on a computer, as the browser SDK opens it
+/// beside the computer's socket (`…/ws/ws/channels/{id}`): the same checks
+/// as [`ws_handler`], then the home engine's channel relay with the session.
+async fn channel_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((team, id, channel_id)): Path<(String, String, String)>,
+    Query(query): Query<ChannelQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !browser_origin_allowed(&headers) {
+        return refuse();
+    }
+    let cloud = match cloud_of(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    ids!(team, id);
+    let token = match cloud.token().await {
+        Ok(t) => t,
+        Err(f) => return f.into_response(),
+    };
+    let address = match cloud.address(&team, &id).await {
+        Ok(a) => a,
+        Err(f) => return f.into_response(),
+    };
+    if !engine_url_allowed(&address.engine, &cloud.api) {
+        return Failure::new(
+            502,
+            "BAD_ADDRESS",
+            "iii Cloud gave an engine address the ADE won't send the session to.",
+        )
+        .into_response();
+    }
+    let Some(url) = channel_url(&address.engine, &channel_id, &query.key, query.dir) else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            "cannot build the engine channel URL",
+        )
+            .into_response();
+    };
+    // Default frame limits: the engine's own channel endpoint limits.
+    ws.on_upgrade(move |socket| relay_cloud_channel(socket, url, token))
+}
+
 /// The session only goes to a secure socket, or to a plain one when the
 /// cloud itself is plain (a cloud run on this machine for development).
 fn engine_url_allowed(engine: &str, api: &str) -> bool {
@@ -989,6 +1034,10 @@ pub fn routes() -> axum::Router<AppState> {
         .route(computer, get(computer_handler).delete(delete_handler))
         .route(&format!("{computer}/power/{{action}}"), post(power_handler))
         .route(&format!("{computer}/ws"), get(ws_handler))
+        .route(
+            &format!("{computer}/ws/ws/channels/{{channel_id}}"),
+            get(channel_handler),
+        )
         .route(
             &format!("{computer}/console/{{*path}}"),
             get(console_handler),

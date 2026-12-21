@@ -401,9 +401,11 @@ function SignedIn({
             sheetTitle="Account"
             onChange={async (next) => {
               try {
-                onSession(await cloud.chooseTeam(next))
+                const chosen = await cloud.chooseTeam(next)
+                // Signed out meanwhile: this panel is gone, and so is the session.
+                if (mounted.current) onSession(chosen)
               } catch (e) {
-                setError(errorText(e))
+                if (mounted.current) setError(errorText(e))
               }
             }}
             options={[...teams]

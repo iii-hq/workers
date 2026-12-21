@@ -118,13 +118,34 @@ export function EngineDisconnectOverlay({
         )
     }
 
+    // `connected` is the socket to the ADE opening, not the engine
+    // answering: the ADE's proxy accepts the browser before it dials. So the
+    // engine counts as reached only once a call through it has answered;
+    // until then an outage is the boot notice's to tell.
+    let confirming = false
+    const confirmReached = () => {
+      if (hasConnected || confirming || !client) return
+      confirming = true
+      void client
+        .call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
+        .then(
+          () => {
+            if (!cancelled) hasConnected = true
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          confirming = false
+        })
+    }
+
     const onState = (next: IIIConnectionState) => {
       state = next
       if (next === 'connected') {
         window.clearTimeout(graceTimer)
         graceTimer = undefined
         if (lost) probe()
-        hasConnected = true
+        else confirmReached()
         return
       }
       // Gone again after it came back: a fresh outage, a fresh recovery.

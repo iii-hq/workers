@@ -58,6 +58,26 @@ async fn fake_cloud() -> String {
             },
         ),
     );
+    let engine = engine.route(
+        "/_iii/ws/ws/channels/{id}",
+        get(
+            |headers: HeaderMap,
+             axum::extract::Path(id): axum::extract::Path<String>,
+             axum::extract::RawQuery(query): axum::extract::RawQuery,
+             ws: axum::extract::WebSocketUpgrade| async move {
+                if bearer(&headers).as_deref() != Some(&format!("Bearer {TOKEN}")) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                let said = format!("{id} {}", query.unwrap_or_default());
+                ws.on_upgrade(move |mut socket| async move {
+                    let _ = socket
+                        .send(axum::extract::ws::Message::Text(said.into()))
+                        .await;
+                })
+                .into_response()
+            },
+        ),
+    );
     let engine_host = serve(engine).await;
 
     let api = axum::Router::new()
@@ -232,6 +252,21 @@ async fn sign_in_list_computers_and_relay_the_engine_socket_with_the_session() {
         .unwrap()
         .unwrap();
     assert_eq!(answer.into_text().unwrap().as_str(), "echo hello");
+
+    // A stream socket beside it reaches the computer's channel, with the session.
+    let mut req =
+        format!("ws://{ade}/cloud/teams/team1/computers/c1/ws/ws/channels/ch1?key=k1&dir=read")
+            .into_client_request()
+            .unwrap();
+    req.headers_mut()
+        .insert("origin", format!("http://{ade}").parse().unwrap());
+    let (mut channel, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let said = tokio::time::timeout(Duration::from_secs(5), channel.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(said.into_text().unwrap().as_str(), "ch1 key=k1&dir=read");
 
     let deleted = http
         .delete(format!("http://{ade}/cloud/teams/team1/computers/c1"))

@@ -84,8 +84,20 @@ describe('engine disconnect overlay', () => {
     await change('connected')
     await advance(ENGINE_LOST_GRACE_MS * 2)
     expect(overlay()).toBeNull()
-    expect(call).not.toHaveBeenCalled()
+    // Only the first-answer check: a drop that heals needs no probe.
+    expect(call).toHaveBeenCalledOnce()
     expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('stays out of the way when the socket opened but the engine never answered', async () => {
+    // The ADE's proxy accepts the socket, then its dial to a stopped engine fails.
+    call.mockRejectedValueOnce(new Error('timed out'))
+    await mount()
+    await change('connected')
+    await change('disconnected')
+    await change('reconnecting')
+    await advance(ENGINE_LOST_GRACE_MS * 3)
+    expect(overlay()).toBeNull()
   })
 
   it('covers the workspace once the engine is lost and reloads when it answers again', async () => {
@@ -124,7 +136,8 @@ describe('engine disconnect overlay', () => {
 
     // Still connected: probe again, and this time the engine answers.
     await advance(ENGINE_PROBE_RETRY_MS)
-    expect(call).toHaveBeenCalledTimes(2)
+    // The first-answer check, the refused probe, then this one.
+    expect(call).toHaveBeenCalledTimes(3)
     await advance(ENGINE_BACK_RELOAD_MS)
     expect(reload).toHaveBeenCalledOnce()
   })
