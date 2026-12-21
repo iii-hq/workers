@@ -260,11 +260,30 @@ export interface BlastTag {
   text: string
 }
 
+/** What an action will do to what it touches: "Will run", "Will pause", "Will stop". */
+export function willWord(verb: string): string {
+  return ['run', 'pause', 'resume', 'restart'].includes(verb) ? `Will ${verb}` : 'Will stop'
+}
+
+/** The first tile's hint: memory only fits what stops running; Run and Resume say what starts. */
+function willHint(verb: string, memory: string | null): string {
+  if (verb === 'run') return 'Starts a run now'
+  if (verb === 'resume') return 'Runs on its schedule again'
+  return memory ?? 'Nothing running'
+}
+
+/** True when the action deletes the item: the Stop of a saved schedule (the machine says `deleted`; an older one does not). */
+export function deletesItem(item: Pick<PreviewItem, 'effect'>, verb: string, kind?: string | null): boolean {
+  return item.effect != null ? item.effect === 'deleted' : verb === 'stop' && kind === 'schedule'
+}
+
+export const DELETES_SCHEDULE = 'Deletes the saved schedule: it will not run again.'
+
 /** The tag a row shows while the preview is open. */
-export function blastTag(effect: BlastEffect, port?: number | null): BlastTag {
+export function blastTag(effect: BlastEffect, port?: number | null, verb = 'stop'): BlastTag {
   switch (effect) {
     case 'stop':
-      return { effect, text: 'Will stop' }
+      return { effect, text: willWord(verb) }
     case 'keep':
       return { effect, text: 'Kept · shared' }
     case 'aff':
@@ -285,9 +304,8 @@ export interface BlastTile {
 
 /** The four tiles of the panel, in the order of the board. */
 export function blastTiles(preview: Preview, verb: string, memory: string | null): BlastTile[] {
-  const will = verb === 'pause' ? 'Will pause' : verb === 'resume' ? 'Will resume' : verb === 'restart' ? 'Will restart' : 'Will stop'
   return [
-    { effect: 'stop', n: preview.will_apply.length, word: will, hint: memory ?? 'Nothing running' },
+    { effect: 'stop', n: preview.will_apply.length, word: willWord(verb), hint: willHint(verb, memory) },
     { effect: 'keep', n: preview.kept_shared.length, word: 'Kept', hint: 'Used by other work' },
     { effect: 'aff', n: preview.impacted.length, word: 'Lose their target', hint: 'Something they use stops' },
     { effect: 'skip', n: preview.skipped.length, word: 'Skipped', hint: "Can't do this" },

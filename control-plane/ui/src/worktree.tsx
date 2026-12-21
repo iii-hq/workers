@@ -274,6 +274,8 @@ function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx) {
     case 'session':
     case 'chat':
       return h.onOpenChat(a)
+    case 'run_now':
+      return h.onPreview(previewFor(a, 'run'))
     case 'pause':
     case 'resume':
     case 'stop':

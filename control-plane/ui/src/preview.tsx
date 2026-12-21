@@ -45,6 +45,9 @@ import {
 import {
   blastLens,
   blastTiles,
+  willWord,
+  deletesItem,
+  DELETES_SCHEDULE,
   bulkNote,
   confirmLabel,
   doneHeadline,
@@ -109,7 +112,7 @@ export function usePreview(host: Host, request: PreviewRequest | null, onSettled
   return { state, includeShared, setIncludeShared, confirm, again: () => setRound((r) => r + 1) }
 }
 
-const ACTION_ICON = { stop: CircleStop, close: CircleStop, pause: Pause, resume: Play } as const
+const ACTION_ICON = { stop: CircleStop, close: CircleStop, pause: Pause, resume: Play, run: Play } as const
 
 function ItemList({ title, items, note }: { title: string; items: PreviewItem[]; note: (item: PreviewItem) => string | null }) {
   if (items.length === 0) return null
@@ -185,6 +188,7 @@ export function PreviewPanel({
   }
 
   const finished = state.phase === 'done'
+  const deletes = preview?.will_apply.some((i) => deletesItem(i, request.action, known.get(i.activity_id)?.kind)) ?? false
   const counts = view?.counts
   const tiles = preview ? blastTiles(preview, request.action, view?.memoryBytes != null ? `${formatBytes(view.memoryBytes)} in use` : null) : []
   const TILE_ICON = { stop: Icon, keep: Link, aff: TriangleAlert, skip: Ban } as const
@@ -203,6 +207,8 @@ export function PreviewPanel({
       {state.phase === 'loading' && (
         <div className="cp-ui-pv-b" role="status" aria-label="Working out what this affects">
           <p className="cp-ui-meta">Working out what this affects…</p>
+          {!finished && deletes && <StatusPanel variant="info" headline="Deletes the saved schedule" detail="It will not run again." />}
+
           <div className="cp-ui-cts is-two">
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} className="cp-ui-sk is-tile" />
@@ -337,7 +343,11 @@ export function PreviewPanel({
 
           {!finished && (
             <div className="cp-ui-lists">
-              <ItemList title="Will stop" items={preview.will_apply} note={(i) => (i.label ? i.name : null)} />
+              <ItemList
+                title={willWord(request.action)}
+                items={preview.will_apply}
+                note={(i) => (deletesItem(i, request.action, known.get(i.activity_id)?.kind) ? DELETES_SCHEDULE : i.label ? i.name : null)}
+              />
               <ItemList
                 title="Kept because shared"
                 items={preview.kept_shared}

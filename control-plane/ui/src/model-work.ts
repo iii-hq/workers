@@ -286,7 +286,7 @@ export function quickActions(a: ActivitySummary, rk: RowKind, opts: { noAgent: b
   if (rk === 'step') return []
   if (opts.orphan) return has('stop') ? q(['stop']) : []
   if (rk === 'browser') return has('close') ? q(['close']) : has('stop') ? q(['stop']) : []
-  if (rk === 'schedule') return q([has('pause') ? 'run_now' : null, has('pause') ? 'pause' : null].filter(Boolean) as QuickId[])
+  if (rk === 'schedule') return q([has('run') ? 'run_now' : null, has('pause') ? 'pause' : null].filter(Boolean) as QuickId[])
   if (rk === 'worker') return has('restart') ? q(['restart']) : []
   if (rk === 'devserver') return q([a.ports?.length ? 'open_port' : null, has('stop') ? 'stop' : null].filter(Boolean) as QuickId[])
   if (rk === 'subagent') return has('stop') ? q(['stop']) : []
@@ -295,6 +295,7 @@ export function quickActions(a: ActivitySummary, rk: RowKind, opts: { noAgent: b
 
 export type MenuId =
   | 'details'
+  | 'run_now'
   | 'session'
   | 'pause'
   | 'resume'
@@ -328,6 +329,7 @@ export interface MenuItem {
 const MENU_LABEL: Record<MenuId, string> = {
   details: 'Open details',
   session: 'Open session',
+  run_now: 'Run now',
   pause: 'Pause',
   resume: 'Resume',
   stop: 'Stop…',
@@ -369,7 +371,7 @@ export function menuItems(a: ActivitySummary, rk: RowKind, opts: { orphan: boole
   }
   out.push(...m(['details']))
   if (rk === 'agent') out.push(...m(['session']))
-  for (const [cap, id] of [['pause', 'pause'], ['resume', 'resume'], ['stop', 'stop'], ['close', 'close'], ['restart', 'restart']] as const) {
+  for (const [cap, id] of [['run', 'run_now'], ['pause', 'pause'], ['resume', 'resume'], ['stop', 'stop'], ['close', 'close'], ['restart', 'restart']] as const) {
     if (managedByIii(a) && caps.includes(cap) && !(rk === 'step')) out.push(...m([id]))
   }
   if (rk === 'shell' || rk === 'devserver') out.push(...m(['copy_command']))
