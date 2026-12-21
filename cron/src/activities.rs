@@ -92,8 +92,10 @@ pub struct Saved {
     /// The next fire that will run, ms since the epoch; `None` when it fires
     /// more often than every [`MIN_INTERVAL_SECS`].
     pub next_run_at: Option<i64>,
-    /// The project of the call that made it.
-    pub project_id: Option<String>,
+    /// The context of the call that made it (A21 e).
+    pub made_in: Option<ExecutionContext>,
+    /// A person saved it: no agent's authority.
+    pub by_person: bool,
 }
 
 impl Saved {
@@ -104,7 +106,8 @@ impl Saved {
             target: String::new(),
             is,
             next_run_at: None,
-            project_id: None,
+            made_in: None,
+            by_person: false,
         }
     }
 }
@@ -153,10 +156,7 @@ pub fn saved_record(
         SavedIs::Ended | SavedIs::CannotRun | SavedIs::Deleted => &[],
     };
     record.capabilities = actions.iter().map(|a| a.to_string()).collect();
-    record.context.project_id = saved
-        .project_id
-        .clone()
-        .or_else(|| previous.and_then(|p| p.context.project_id.clone()));
+    said_who_saved_it(&mut record, saved, previous);
     if let Some(previous) = previous {
         record.created_at = previous.created_at;
         record.started_at = previous.started_at;
@@ -170,6 +170,38 @@ pub fn saved_record(
     Some(record)
 }
 
+/// Where a saved schedule was made, and by whom (A20 c, A21 e): its project,
+/// the tree the call came from (its root, whose origin it shows) and that
+/// origin. No parent: it outlives the turn that saved it, and a parent that
+/// ended would make it an orphan. A person's that came with no tree and no
+/// origin was saved by you (D-31). One that is gone keeps what it said.
+fn said_who_saved_it(
+    record: &mut ActivityRecord,
+    saved: &Saved,
+    previous: Option<&ActivityRecord>,
+) {
+    let Some(made_in) = saved.made_in.as_ref() else {
+        if saved.by_person {
+            record.context.started_from = Some(CONSOLE.into());
+        }
+        if let Some(previous) = previous.filter(|_| !saved.by_person) {
+            record.root_id = previous.root_id.clone();
+            record.context = previous.context.clone();
+        }
+        return;
+    };
+    record.root_id = made_in.root_activity_id.clone();
+    record.context.project_id = made_in.project_id.clone();
+    record.context.session_id = made_in.session_id.clone();
+    record.context.started_from_ref = made_in.started_from_ref.clone();
+    record.context.started_from = made_in.started_from.clone().or_else(|| {
+        (saved.by_person && made_in.root_activity_id.is_none()).then(|| CONSOLE.into())
+    });
+}
+
+/// Where a person's work came from when nothing else says (`started_from`).
+const CONSOLE: &str = "console";
+
 /// Whether two records of a saved schedule say the same thing.
 fn same_saved(a: &ActivityRecord, b: &ActivityRecord) -> bool {
     let said = |r: &ActivityRecord| {
@@ -179,7 +211,8 @@ fn same_saved(a: &ActivityRecord, b: &ActivityRecord) -> bool {
             r.reason.clone(),
             r.attributes.clone(),
             r.capabilities.clone(),
-            r.context.project_id.clone(),
+            r.root_id.clone(),
+            r.context.clone(),
         )
     };
     said(a) == said(b)
@@ -677,8 +710,62 @@ mod tests {
             target: "backup::snapshot".into(),
             is,
             next_run_at: Some(1_900_000_000_000),
-            project_id: Some("p1".into()),
+            made_in: Some(ExecutionContext {
+                project_id: Some("p1".into()),
+                ..ExecutionContext::default()
+            }),
+            by_person: true,
         }
+    }
+
+    /// D-31: a schedule a person saved from the CLI (no tree, no origin) says
+    /// "by you"; one an agent saved in a chat shows under that chat's tree
+    /// (its origin comes from the root), with no parent to end under it; one
+    /// a call made with an origin keeps it.
+    #[test]
+    fn a_saved_schedule_says_who_saved_it() {
+        let by_cli = Saved {
+            made_in: None,
+            ..nightly(SavedIs::Waiting)
+        };
+        let record = saved_record("default", &by_cli, None).unwrap();
+        assert_eq!(record.context.started_from.as_deref(), Some("console"));
+        assert_eq!(
+            (record.parent_id.as_deref(), record.root_id.as_deref()),
+            (None, None)
+        );
+
+        let chat = "default:harness:agent.session:s_1";
+        let by_agent = Saved {
+            made_in: Some(ExecutionContext {
+                activity_id: Some(chat.into()),
+                root_activity_id: Some(chat.into()),
+                project_id: Some("p1".into()),
+                ..ExecutionContext::default()
+            }),
+            by_person: false,
+            ..nightly(SavedIs::Waiting)
+        };
+        let record = saved_record("default", &by_agent, None).unwrap();
+        assert_eq!(record.root_id.as_deref(), Some(chat));
+        assert_eq!(record.parent_id, None, "it outlives the turn that saved it");
+        assert_eq!(
+            record.context.started_from, None,
+            "the root says where it came from"
+        );
+        assert_eq!(record.context.project_id.as_deref(), Some("p1"));
+        // Deleted, it still says it.
+        let gone = Saved::gone(&by_agent.id, SavedIs::Deleted);
+        let deleted = saved_record("default", &gone, Some(&record)).unwrap();
+        assert_eq!(deleted.root_id.as_deref(), Some(chat));
+
+        let from_slack = Saved {
+            made_in: Some(ExecutionContext::default().started_from("slack", Some("t-1"))),
+            ..nightly(SavedIs::Waiting)
+        };
+        let record = saved_record("default", &from_slack, None).unwrap();
+        assert_eq!(record.context.started_from.as_deref(), Some("slack"));
+        assert_eq!(record.context.started_from_ref.as_deref(), Some("t-1"));
     }
 
     #[test]

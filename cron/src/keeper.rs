@@ -115,7 +115,8 @@ fn seen(entry: &Entry) -> Saved {
         target,
         is,
         next_run_at,
-        project_id: definition.project_id.clone(),
+        made_in: definition.activity_context.clone(),
+        by_person: definition.authority.is_none(),
     }
 }
 

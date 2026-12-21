@@ -201,10 +201,12 @@ pub struct Definition {
     /// The revision that gave it the expression and the timezone it has.
     #[serde(default)]
     pub times_revision: u64,
-    /// The project of the call that made it (`iii.project_id`), so the local
-    /// control plane shows it in that project (ARCHITECTURE-empresa A20).
+    /// The context of the call that made it (its `iii.*` baggage): its
+    /// project, the tree it came from and that tree's origin, so the local
+    /// control plane shows it there and says who saved it
+    /// (ARCHITECTURE-empresa A20, A21 e).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_id: Option<String>,
+    pub activity_context: Option<iii_activity::ExecutionContext>,
 }
 
 /// The fields of a schedule as they are asked for, for a new one or over one
@@ -224,8 +226,8 @@ pub struct Wanted {
     pub expires_at: Option<Option<i64>>,
     /// `None` says nothing about it, `Some(None)` drops the one it has.
     pub authority: Option<Option<Authority>>,
-    /// The project of the call that makes it; a change keeps the one it has.
-    pub project_id: Option<String>,
+    /// The context of the call that makes it; a change keeps the one it has.
+    pub activity_context: Option<iii_activity::ExecutionContext>,
 }
 
 impl Definition {
@@ -281,7 +283,7 @@ impl Definition {
             armed_at: now_ms,
             owned_since: None,
             times_revision: 1,
-            project_id: wanted.project_id,
+            activity_context: wanted.activity_context,
         };
         definition.tidy();
         definition.check()?;
@@ -317,7 +319,7 @@ impl Definition {
             armed_at: _,
             owned_since: _,
             times_revision: _,
-            project_id: _,
+            activity_context: _,
         } = self;
         *id == other.id
             && *name == other.name
