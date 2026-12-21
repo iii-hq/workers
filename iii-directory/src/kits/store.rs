@@ -2,6 +2,8 @@
 //! valid for 24 hours. Each record holds the plan, the file bodies it refers
 //! to, and the apply journal that makes a retried apply converge.
 
+use iii_sdk::fx::{Delete, Fx, Write};
+use crate::fx::ProjectFolder;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -73,7 +75,7 @@ pub fn save(dir: &Path, record: &PlanRecord) -> Result<(), String> {
     let path = record_path(dir, &record.plan.plan_id)
         .ok_or_else(|| format!("invalid plan id {:?}", record.plan.plan_id))?;
     let json = serde_json::to_vec(record).map_err(|e| format!("encode plan: {e}"))?;
-    crate::sources::write_file_atomic(&path, &json)
+    crate::sources::write_file_atomic(&path, &json).fx::<Write<ProjectFolder>>()
 }
 
 /// Load a plan; `Ok(None)` when it does not exist.
@@ -94,7 +96,7 @@ pub fn delete(dir: &Path, plan_id: &str) -> Result<bool, String> {
     let Some(path) = record_path(dir, plan_id) else {
         return Ok(false);
     };
-    match std::fs::remove_file(&path) {
+    match std::fs::remove_file(&path).fx::<Delete<ProjectFolder>>() {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("delete {}: {e}", path.display())),
@@ -123,11 +125,11 @@ pub fn list(dir: &Path, now: chrono::DateTime<chrono::Utc>) -> Vec<PlanRecord> {
         };
         match serde_json::from_slice::<PlanRecord>(&bytes) {
             Ok(record) if is_expired(&record.plan, now) => {
-                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(&path).fx::<Delete<ProjectFolder>>();
             }
             Ok(record) => out.push(record),
             Err(_) => {
-                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(&path).fx::<Delete<ProjectFolder>>();
             }
         }
     }

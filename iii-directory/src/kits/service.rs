@@ -2,6 +2,8 @@
 //! against the [`KitRegistry`] and [`ComposeControl`] seams so every flow
 //! runs in tests without an engine or a registry.
 
+use iii_sdk::fx::{Fx, Write};
+use crate::fx::ProjectFolder;
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -597,6 +599,7 @@ pub fn read_updates(env: &KitsEnv) -> UpdatesCache {
 fn write_updates(env: &KitsEnv, cache: &UpdatesCache) {
     if let Ok(bytes) = serde_json::to_vec_pretty(cache)
         && let Err(e) = crate::sources::write_file_atomic(&env.updates_cache, &bytes)
+            .fx::<Write<ProjectFolder>>()
     {
         tracing::warn!(error = %e, "could not cache kit update check");
     }

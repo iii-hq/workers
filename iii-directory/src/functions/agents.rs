@@ -37,6 +37,8 @@
 //! root (`~/.agents/skills`) — that is an external tool's *skills*
 //! convention; agent profiles live in the dedicated `agents_folder`.
 
+use iii_sdk::fx::{Delete, Fx, Read, Write};
+use crate::fx::{AgentsFolder, GlobalAgentsFolder};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -578,7 +580,10 @@ const MAX_EXTENDS_DEPTH: usize = 8;
 /// Filesystem-only scan (both roots). The write verbs resolve FILES through
 /// this; everything served goes through [`catalog`].
 fn scan_profiles(cfg: &SkillsConfig) -> Vec<FsAgent> {
-    fs_source::scan_agents_merged(&cfg.resolved_agents_roots()).0
+    fs_source::scan_agents_merged(&cfg.resolved_agents_roots())
+        .fx::<Read<AgentsFolder>>()
+        .fx::<Read<GlobalAgentsFolder>>()
+        .0
 }
 
 /// The merged view every read serves: the scanned roots plus each bundled
@@ -886,7 +891,7 @@ pub fn create_agent(
         return Err(skipped_file_conflict(&dest));
     }
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
-    write_file_atomic(&dest, req.content.as_bytes())?;
+    write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<AgentsFolder>>()?;
     Ok(write_output(&agent, req.content.len()))
 }
 
@@ -912,7 +917,7 @@ pub fn update_agent(
         existing.abs_path.clone()
     };
     let agent = validate_agent_content(&req.id, &req.content, &dest)?;
-    write_file_atomic(&dest, req.content.as_bytes())?;
+    write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<AgentsFolder>>().fx::<Write<GlobalAgentsFolder>>()?;
     Ok(write_output(&agent, req.content.len()))
 }
 
@@ -940,6 +945,8 @@ pub fn delete_agent(
     // the precise `{ op: "delete" }` fan-out already covers it.
     mark_self_write(&agent.abs_path);
     std::fs::remove_file(&agent.abs_path)
+        .fx::<Delete<AgentsFolder>>()
+        .fx::<Delete<GlobalAgentsFolder>>()
         .map_err(|e| format!("delete {}: {e}", agent.abs_path.display()))?;
     Ok(AgentDeleteOutput { id: req.id.clone() })
 }
@@ -1040,7 +1047,7 @@ fn edit_agent_functions(
     };
     let content = fs_source::set_frontmatter_string_list(&raw, "functions", &next)?;
     let agent = validate_agent_content(&req.id, &content, &dest)?;
-    write_file_atomic(&dest, content.as_bytes())?;
+    write_file_atomic(&dest, content.as_bytes()).fx::<Write<AgentsFolder>>().fx::<Write<GlobalAgentsFolder>>()?;
     Ok(AgentFunctionsOutput {
         id: agent.name.clone(),
         functions: agent.functions,

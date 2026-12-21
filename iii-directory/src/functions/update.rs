@@ -33,6 +33,8 @@
 //! `directory::skills::on-change` / `directory::system-prompts::on-change`
 //! with `{ op: "update", ... }` payloads.
 
+use iii_sdk::fx::{Delete, Fx, Write};
+use crate::fx::{LocalSkillsFolder, SkillsFolder};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -496,7 +498,7 @@ pub fn update_skill_in(
     };
     ensure_writable(&fs, agents_roots)?;
 
-    write_file_atomic(&fs.abs_path, req.content.as_bytes())?;
+    write_file_atomic(&fs.abs_path, req.content.as_bytes()).fx::<Write<SkillsFolder>>().fx::<Write<LocalSkillsFolder>>()?;
 
     let (fm_text, body) = fs_source::split_frontmatter(&req.content);
     let fm: SkillFrontmatter = fm_text
@@ -638,7 +640,7 @@ pub fn create_skill_in(
     }
     validate_skill_content(&req.content)?;
 
-    write_file_atomic(&dest, req.content.as_bytes())?;
+    write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<SkillsFolder>>()?;
 
     let (fm_text, body) = fs_source::split_frontmatter(&req.content);
     let fm: SkillFrontmatter = fm_text
@@ -688,6 +690,8 @@ pub fn delete_skill_in(
     // `{ op: "external" }` on top of the precise `{ op: "delete" }`.
     mark_self_write(&fs.abs_path);
     std::fs::remove_file(&fs.abs_path)
+        .fx::<Delete<SkillsFolder>>()
+        .fx::<Delete<LocalSkillsFolder>>()
         .map_err(|error| format!("delete {}: {error}", fs.abs_path.display()))?;
     remove_empty_parents(
         &fs.abs_path,
@@ -709,7 +713,12 @@ fn remove_empty_parents(path: &Path, roots: &[&Path]) {
             break;
         }
         let inside_a_root = roots.iter().any(|r| dir.starts_with(r));
-        if !inside_a_root || std::fs::remove_dir(dir).is_err() {
+        if !inside_a_root
+            || std::fs::remove_dir(dir)
+                .fx::<Delete<SkillsFolder>>()
+                .fx::<Delete<LocalSkillsFolder>>()
+                .is_err()
+        {
             break;
         }
         cur = dir.parent();
@@ -748,7 +757,7 @@ pub fn update_system_prompt(
                 ));
             }
             let description = validate_new_prompt_content(&req.name, &req.content)?;
-            write_file_atomic(&dest, req.content.as_bytes())?;
+            write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<SkillsFolder>>()?;
             return Ok(SystemPromptUpdateOutput {
                 name: req.name.clone(),
                 description,
@@ -768,7 +777,7 @@ pub fn update_system_prompt(
     };
     let (effective_name, description) = validate_prompt_content(fs, &req.content)?;
 
-    write_file_atomic(&fs.abs_path, req.content.as_bytes())?;
+    write_file_atomic(&fs.abs_path, req.content.as_bytes()).fx::<Write<SkillsFolder>>().fx::<Write<LocalSkillsFolder>>()?;
 
     Ok(SystemPromptUpdateOutput {
         name: effective_name,
@@ -815,7 +824,7 @@ pub fn create_system_prompt(
     }
     let description = validate_new_prompt_content(&req.name, &req.content)?;
 
-    write_file_atomic(&dest, req.content.as_bytes())?;
+    write_file_atomic(&dest, req.content.as_bytes()).fx::<Write<SkillsFolder>>()?;
 
     Ok(SystemPromptCreateOutput {
         name: req.name.clone(),
@@ -851,6 +860,8 @@ pub fn delete_system_prompt(
     // the precise `{ op: "delete" }` fan-out already covers it.
     mark_self_write(&fs.abs_path);
     std::fs::remove_file(&fs.abs_path)
+        .fx::<Delete<SkillsFolder>>()
+        .fx::<Delete<LocalSkillsFolder>>()
         .map_err(|error| format!("delete {}: {error}", fs.abs_path.display()))?;
     Ok(SystemPromptDeleteOutput {
         name: req.name.clone(),

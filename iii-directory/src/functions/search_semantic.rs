@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use iii_sdk::fx::{self as fxt, Fx};
+use crate::fx::{ModelHub, SearchModel};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1021,9 +1023,9 @@ async fn download_bundle_inner(root: &Path) -> Result<(), SemanticUnavailable> {
                 continue;
             }
             if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    unavailable(format!("create {}: {error}", parent.display()))
-                })?;
+                std::fs::create_dir_all(parent)
+                    .fx::<fxt::Write<SearchModel>>()
+                    .map_err(|error| unavailable(format!("create {}: {error}", parent.display())))?;
             }
             let url = bundle_url(repository, revision, name);
             tracing::info!(%url, bytes = expected_size, "downloading search model artifact");
@@ -1031,10 +1033,11 @@ async fn download_bundle_inner(root: &Path) -> Result<(), SemanticUnavailable> {
             let result =
                 stream_verified(&client, &url, &partial, *expected_size, expected_sha256).await;
             if let Err(error) = result {
-                let _ = std::fs::remove_file(&partial);
+                let _ = std::fs::remove_file(&partial).fx::<fxt::Delete<SearchModel>>();
                 return Err(error);
             }
             std::fs::rename(&partial, &target)
+                .fx::<fxt::Write<SearchModel>>()
                 .map_err(|error| unavailable(format!("publish {}: {error}", target.display())))?;
         }
     }
@@ -1069,9 +1072,11 @@ async fn stream_verified(
         .get(url)
         .send()
         .await
+        .fx::<fxt::Get<ModelHub>>()
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| unavailable(format!("fetch {url}: {error}")))?;
     let mut file = std::fs::File::create(partial)
+        .fx::<fxt::Write<SearchModel>>()
         .map_err(|error| unavailable(format!("create {}: {error}", partial.display())))?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;

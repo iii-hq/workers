@@ -24,6 +24,8 @@
 //! 6. `kits.lock`, last; then the Claude Code markers are confirmed or
 //!    released.
 
+use iii_sdk::fx::{Delete, Fx, Write};
+use crate::fx::{AgentsFolder, SkillsFolder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -728,7 +730,9 @@ pub async fn apply_plan(
                             progress.backups.remove(&file.path);
                         }
                     }),
-                None => crate::sources::write_file_atomic(&abs, text.as_bytes()),
+                None => crate::sources::write_file_atomic(&abs, text.as_bytes())
+                    .fx::<Write<AgentsFolder>>()
+                    .fx::<Write<SkillsFolder>>(),
             };
             if let Err(e) = written {
                 set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
@@ -756,7 +760,10 @@ pub async fn apply_plan(
         } else if action.delete {
             if abs.exists() {
                 crate::sources::mark_self_write(&abs);
-                if let Err(e) = std::fs::remove_file(&abs) {
+                if let Err(e) = std::fs::remove_file(&abs)
+                    .fx::<Delete<AgentsFolder>>()
+                    .fx::<Delete<SkillsFolder>>()
+                {
                     let e = format!("delete {}: {e}", abs.display());
                     set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
                     progress.error = Some(e.clone());
@@ -1494,7 +1501,7 @@ fn prune_empty_dirs(file: &std::path::Path, skills_folder: &std::path::Path) {
         if !d.starts_with(skills_folder) || d == skills_folder {
             break;
         }
-        if std::fs::remove_dir(d).is_err() {
+        if std::fs::remove_dir(d).fx::<Delete<SkillsFolder>>().is_err() {
             break;
         }
         dir = d.parent();

@@ -15,6 +15,8 @@
 //! another project still records, and a folder the kit does not own is a
 //! plan decision rather than an overwrite.
 
+use iii_sdk::fx::{self as fxt, Fx};
+use crate::fx::{ClaudeSkillsFolder, ProjectFolder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -356,13 +358,13 @@ pub fn replace_file(
 ) -> Result<bool, String> {
     let tmp = stage(root, dest, bytes)?;
     let discard = |tmp: &Path| {
-        let _ = std::fs::remove_file(tmp);
+        let _ = std::fs::remove_file(tmp).fx::<fxt::Delete<ClaudeSkillsFolder>>();
     };
     match expected {
         None => publish_new(
             &tmp,
             dest,
-            |from, to| std::fs::hard_link(from, to),
+            |from, to| std::fs::hard_link(from, to).fx::<fxt::Write<ClaudeSkillsFolder>>(),
             rename_no_replace,
         ),
         Some(sha) => match read_sha(root, dest) {
@@ -394,7 +396,7 @@ fn publish_new(
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<bool, String> {
     let discard = || {
-        let _ = std::fs::remove_file(tmp);
+        let _ = std::fs::remove_file(tmp).fx::<fxt::Delete<ClaudeSkillsFolder>>();
     };
     let link_error = match link(tmp, dest) {
         Ok(()) => {
@@ -428,7 +430,9 @@ fn publish_new(
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(std::io::Error::from)
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
+        .map_err(std::io::Error::from)
 }
 
 /// No rename that never replaces on this system.
@@ -448,6 +452,7 @@ fn stage(root: &Path, dest: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         .parent()
         .ok_or_else(|| format!("{} has no parent folder", dest.display()))?;
     std::fs::create_dir_all(parent)
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", display_path(parent)))?;
     // A link may have appeared while the folders were created.
     check_below_root(root, dest)?;
@@ -463,16 +468,16 @@ fn stage(root: &Path, dest: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
         f.write_all(bytes)?;
         f.sync_all()
     };
-    if let Err(e) = write() {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = write().fx::<fxt::Write<ClaudeSkillsFolder>>() {
+        let _ = std::fs::remove_file(&tmp).fx::<fxt::Delete<ClaudeSkillsFolder>>();
         return Err(format!("write {}: {e}", display_path(&tmp)));
     }
     Ok(tmp)
 }
 
 fn rename_staged(tmp: &Path, dest: &Path) -> Result<(), String> {
-    std::fs::rename(tmp, dest).map_err(|e| {
-        let _ = std::fs::remove_file(tmp);
+    std::fs::rename(tmp, dest).fx::<fxt::Write<ClaudeSkillsFolder>>().map_err(|e| {
+        let _ = std::fs::remove_file(tmp).fx::<fxt::Delete<ClaudeSkillsFolder>>();
         format!(
             "rename {} -> {}: {e}",
             display_path(tmp),
@@ -485,7 +490,7 @@ fn rename_staged(tmp: &Path, dest: &Path) -> Result<(), String> {
 pub fn remove_file(root: &Path, path: &Path) -> Result<(), String> {
     guard_test_path(path);
     check_below_root(root, path)?;
-    match std::fs::remove_file(path) {
+    match std::fs::remove_file(path).fx::<fxt::Delete<ClaudeSkillsFolder>>() {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("delete {}: {e}", display_path(path))),
@@ -646,6 +651,7 @@ fn with_marker_lock<T>(
             .create(true)
             .truncate(false)
             .open(&lock)
+            .fx::<fxt::Write<ClaudeSkillsFolder>>()
             .map_err(|e| MarkerFail::Io(format!("{}: {e}", display_path(&lock))))?;
         match file.try_lock() {
             Ok(()) if same_file(&file, &lock) => break file,
@@ -664,7 +670,7 @@ fn with_marker_lock<T>(
     let out = f();
     #[cfg(unix)]
     {
-        let _ = std::fs::remove_file(&lock);
+        let _ = std::fs::remove_file(&lock).fx::<fxt::Delete<ClaudeSkillsFolder>>();
     }
     drop(file);
     out
@@ -822,6 +828,7 @@ pub fn register_taking(
     check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
     let created_folder = !folder.exists();
     std::fs::create_dir_all(&folder)
+        .fx::<fxt::Write<ClaudeSkillsFolder>>()
         .map_err(|e| MarkerFail::Io(format!("create_dir_all {}: {e}", display_path(&folder))))?;
     check_below_root(root, &marker).map_err(MarkerFail::Changed)?;
     let me = owner_key(lock_path);
@@ -1353,7 +1360,7 @@ pub fn prune_empty(dir: &Path, root: &Path) {
         if std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink()) {
             break;
         }
-        if std::fs::remove_dir(d).is_err() {
+        if std::fs::remove_dir(d).fx::<fxt::Delete<ClaudeSkillsFolder>>().is_err() {
             break;
         }
         current = d.parent();
@@ -1376,9 +1383,12 @@ pub fn back_up(backup_root: &Path, install_path: &str, bytes: &[u8]) -> Result<P
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
+            .fx::<fxt::Write<ProjectFolder>>()
             .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
     }
-    std::fs::write(&dest, bytes).map_err(|e| format!("write {}: {e}", dest.display()))?;
+    std::fs::write(&dest, bytes)
+        .fx::<fxt::Write<ProjectFolder>>()
+        .map_err(|e| format!("write {}: {e}", dest.display()))?;
     Ok(dest)
 }
 

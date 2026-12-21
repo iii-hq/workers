@@ -6,6 +6,8 @@
 //! `.iii/directory/kit-plans/`), and `apply` executes one. The plan JSON is
 //! the contract the Kits page and the chat cards render.
 
+use iii_sdk::fx::{Fx, Write};
+use crate::fx::ProjectFolder;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -722,7 +724,8 @@ pub fn register(
                         update.available = update.ignored.take();
                     }
                     if let Ok(bytes) = serde_json::to_vec_pretty(&cache) {
-                        let _ = crate::sources::write_file_atomic(&env.updates_cache, &bytes);
+                        let _ = crate::sources::write_file_atomic(&env.updates_cache, &bytes)
+                            .fx::<Write<ProjectFolder>>();
                     }
                 }
                 ctx.emit(json!({ "op": "updates", "kit": req.kit })).await;

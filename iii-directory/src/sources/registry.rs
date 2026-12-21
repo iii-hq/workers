@@ -20,6 +20,8 @@
 //! `agents/<id>.md` entries are routed to the agent profile root. A
 //! structured registry `prompts` field is ignored.
 
+use iii_sdk::fx::{Fx, Get, Write};
+use crate::fx::{AgentsFolder, Registry, SkillsFolder};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -163,7 +165,13 @@ pub async fn fetch(
 
     let client = build_http_client(timeout_ms)?;
 
-    let Ok(response) = client.get(&url).query(&[(key, value)]).send().await else {
+    let Ok(response) = client
+        .get(&url)
+        .query(&[(key, value)])
+        .send()
+        .await
+        .fx::<Get<Registry>>()
+    else {
         return Ok(RegistryFetchOutcome::Unavailable(
             "D320 registry_error: could not reach the registry. Next: retry shortly.".to_string(),
         ));
@@ -239,6 +247,7 @@ pub fn write_response(
 ) -> Result<DownloadResult, String> {
     let dest_root = skills_folder.join(worker);
     std::fs::create_dir_all(&dest_root)
+        .fx::<Write<SkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", dest_root.display()))?;
 
     dedupe_stale_overview(&mut response.skills);
@@ -298,7 +307,7 @@ pub fn write_response(
                 }
             }
             if !same {
-                write_file_atomic(&dest, body)?;
+                write_file_atomic(&dest, body).fx::<Write<AgentsFolder>>()?;
             }
             result.agents_written.push(id.to_string());
             result.agent_shas.insert(id.to_string(), sha256_hex(body));
@@ -318,7 +327,7 @@ pub fn write_response(
             if let Some(current) = &current
                 && recorded != Some(&sha256_hex(current))
             {
-                let backup = back_up(&dest, current)?;
+                let backup = back_up(&dest, current).fx::<Write<SkillsFolder>>()?;
                 tracing::warn!(
                     worker,
                     file = %dest.display(),
@@ -326,7 +335,7 @@ pub fn write_response(
                     "replacing a file that differs from what the last download wrote; kept a copy"
                 );
             }
-            write_file_atomic(&dest, body)?;
+            write_file_atomic(&dest, body).fx::<Write<SkillsFolder>>()?;
         }
         result.file_shas.insert(path.clone(), sha256_hex(body));
 

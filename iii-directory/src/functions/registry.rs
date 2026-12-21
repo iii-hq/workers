@@ -39,6 +39,8 @@
 
 mod catalog;
 
+use iii_sdk::fx::{Fx, Get};
+use crate::fx::Registry;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -492,7 +494,7 @@ pub async fn worker_list(
 
     // Clean errors only — never leak the internal registry URL or the
     // raw response body into a handler error an agent has to read.
-    let response = request.send().await.map_err(|_| {
+    let response = request.send().await.fx::<Get<Registry>>().map_err(|_| {
         "D320 registry_error: could not reach the registry. Next: retry shortly.".to_string()
     })?;
     let status = response.status();
@@ -575,6 +577,7 @@ async fn fetch_json(
         .query(&[("version", version_value)])
         .send()
         .await
+        .fx::<Get<Registry>>()
         .map_err(|_| FetchError::Other("could not reach the registry".into()))?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_FOUND {

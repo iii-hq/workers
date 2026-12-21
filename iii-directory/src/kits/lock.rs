@@ -27,6 +27,8 @@
 //! already there (or that another kit took the path over); the kit never
 //! writes it until that choice is reverted.
 
+use iii_sdk::fx::{Delete, Fx, Write};
+use crate::fx::ProjectFolder;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -124,13 +126,14 @@ impl KitsLock {
     /// Write atomically. An empty lock (no kits) removes the file.
     pub fn write(&self, path: &Path) -> Result<(), String> {
         if self.kits.is_empty() {
-            return match std::fs::remove_file(path) {
+            return match std::fs::remove_file(path).fx::<Delete<ProjectFolder>>() {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(format!("remove {}: {e}", path.display())),
             };
         }
         crate::sources::write_file_atomic(path, self.render()?.as_bytes())
+            .fx::<Write<ProjectFolder>>()
     }
 
     /// Two-segment skill namespaces (`<handle>/<kit>`) of installed kits.

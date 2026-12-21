@@ -8,6 +8,8 @@
 //! success so that its observers (the `mcp` worker today) can forward MCP
 //! `notifications/*_list_changed` to their clients.
 
+use iii_sdk::fx::{Fx, Write};
+use crate::fx::SkillsFolder;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -299,6 +301,7 @@ pub(crate) async fn run_download(
     let folder = cfg.resolved_skills_folder();
     let agents_folder = cfg.resolved_agents_folder();
     std::fs::create_dir_all(&folder)
+        .fx::<Write<SkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", folder.display()))?;
 
     match classified {
@@ -456,7 +459,7 @@ pub(crate) fn write_completion_marker(
     };
     let json = serde_json::to_string_pretty(&marker).map_err(|e| format!("encode marker: {e}"))?;
     let dest = skills_folder.join(worker).join(COMPLETION_MARKER);
-    sources::write_file_atomic(&dest, json.as_bytes())
+    sources::write_file_atomic(&dest, json.as_bytes()).fx::<Write<SkillsFolder>>()
 }
 
 /// Every worker completion marker directly under `skills_folder`
