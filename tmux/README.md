@@ -1034,7 +1034,7 @@ this machine" includes the agents you started by hand in a terminal.
 | `name` | the agent's label and its pane title, `Claude Code · fix the login test`; without a title (none set, or tmux's default) the position, `Claude Code · work:0.1` (local only) |
 | `context.project_id` | the harness project whose folders contain the pane's directory; exactly one, else none |
 | `context.started_from` | `terminal` |
-| state | working is `running`, waiting for you is `waiting` (reason `waiting_in_terminal`), idle is `completed`, the pane or process gone is `stopped` |
+| state | working is `running`, waiting for you is `waiting` (reason `waiting_in_terminal`), idle at its prompt is `running` (reason `idle`: it takes the next message), the pane or process gone is `stopped`; each wait opens its own "needs you" item |
 | attributes | `agent` (the matcher id) and `pane` (the pane id) |
 
 While an agent waits for you, the worker publishes an `action_required` item
