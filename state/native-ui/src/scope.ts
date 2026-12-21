@@ -102,6 +102,8 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   let failures = 0
   /** The last read was of everything. */
   let again = true
+  /** How many times everything was read: what was asked of a key before the last one may be older than it. */
+  let whole = 0
   /** What was heard while a page was out: the page may be older. */
   let meanwhile: StateEvent[] = []
 
@@ -184,6 +186,9 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   }
   const tally = ({ type, key, before, order }: StateEvent) => {
     // Deleting what is not there is told too, with nothing before it; a null says nothing either.
+    // Past the keys read there is no telling which it was: the answer brings how many are left.
+    if (type === 'deleted' && before == null && unread(key) && !(order !== null && order <= countedAt))
+      channel.doubts.doubt(who, key)
     const went = type === 'deleted' && (before != null || byKey.get(key)?.value === null)
     const came = type === 'created' || (order === null && type === 'updated' && !byKey.has(key) && !unread(key))
     const by = came ? 1 : went ? -1 : 0
@@ -269,6 +274,7 @@ export function createScope(channel: Channel, scope: string): ScopeData {
         places = new Map()
         readAt = readFrom = first ?? -1
         sweepAt = 2 * MAX_ENTRIES
+        whole++
       }
       newest = Math.max(newest, first ?? -1)
       for (const { entry, order } of found) {
@@ -315,11 +321,17 @@ export function createScope(channel: Channel, scope: string): ScopeData {
     asked(keys) {
       asked = new Set(keys)
       moved = false
+      const before = whole
       return (page, sent) => {
         const found = new Map(page.entries.map((entry) => [entry.key, entry]))
         for (const key of sent) {
           const last = places.get(key) ?? readAt
           const newer = page.order === null || last < 0 ? null : page.order >= last
+          if (before !== whole && !newer) {
+            // Everything was read since. Or the places went back: a read asked now tells.
+            channel.doubts.doubt(who, key)
+            continue
+          }
           if (!asked.has(key) && !newer) {
             if (newer === null) channel.doubts.doubt(who, key)
             continue
@@ -327,6 +339,7 @@ export function createScope(channel: Channel, scope: string): ScopeData {
           const entry = found.get(key)
           put(key, entry ? kept(entry) : null, page.order)
         }
+        if (before !== whole && (page.order === null || page.order < countedAt)) return showSoon()
         if (page.order !== null || !moved) recount(page.total, page.order)
         else if (sent.length) channel.doubts.doubt(who, sent[0])
         showSoon()

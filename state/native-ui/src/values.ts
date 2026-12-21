@@ -2,7 +2,7 @@
 
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from '@iii-dev/native-ui'
 import { readable, state } from './api'
-import { type Doubter, idOf, writing } from './doubts'
+import { type Doubter, inTurn } from './doubts'
 import { precedes } from './feed'
 import type { Size } from './format'
 import { isOver, type Json, same, sizeOver } from './json'
@@ -74,9 +74,9 @@ const NOTHING: Known = { held: { status: 'loading' }, order: -1, from: null }
 /**
  * Follows one key: read each time changes begin to be heard, then kept by what
  * is heard. Changes made together are heard in any order, so the last one by
- * its place wins. Without places, a change is taken when it begins where the
- * last one ended; else there is more to hear, or it came late, and the store
- * is asked. A change older by its place that begins where the key is says the
+ * its place wins. Without places, a change is shown when it begins where the
+ * last one ended, and the store is asked all the same: there may be more to
+ * hear, or it came late. A change older by its place that begins where the key is says the
  * places went back (a store's clock, a failover): the store is asked, and
  * places are not believed until it answers. null: follows none.
  */
@@ -198,6 +198,8 @@ export function useKey(channel: Channel, which: () => { scope: string; key: stri
           know(heldAfter(event.after), event.order, event.order)
           // One taken as late goes on from this one.
           if (wentBack()) return distrust()
+          // Without its place it may have come late, to a value that is again what it began from: the store tells.
+          if (newer === null) return doubt()
         } else if (event.order === null || order === null || !precedes(event.order, order)) return doubt()
         else late = [...late.slice(-7), { heard, before: heldAfter(event.before), after: heldAfter(event.after) }]
         // Newer than what a read said, not only than other changes heard: until a read answers, the store is asked.
@@ -233,14 +235,9 @@ export type Saved =
 /** Comparing a wide value takes a part of a step: what comes after it begins another. */
 const pause = () => new Promise<void>((go) => setTimeout(go, 0))
 
-/**
- * Saves `mine`, made from `base`, over whatever the key holds now. Never
- * throws. The writes of one key go one after the other: a second tap must not
- * overtake the first.
- */
+/** Saves `mine`, made from `base`, over whatever the key holds now. Never throws. */
 export function save(scope: string, key: string, base: Json, mine: Json): Promise<Saved> {
-  const id = idOf(scope, key)
-  const job = (writing.get(id) ?? Promise.resolve()).then(async (): Promise<Saved> => {
+  return inTurn(scope, key, async (): Promise<Saved> => {
     try {
       const entry = await state.read(scope, key)
       if (entry && heldOf(entry).status === 'large')
@@ -257,9 +254,4 @@ export function save(scope: string, key: string, base: Json, mine: Json): Promis
       return { kind: 'failed', why: readable(err) }
     }
   })
-  writing.set(id, job)
-  void job.then(() => {
-    if (writing.get(id) === job) writing.delete(id)
-  })
-  return job
 }

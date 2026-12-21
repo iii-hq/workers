@@ -46,6 +46,24 @@ export const idOf = (scope: string, key: string) => JSON.stringify([scope, key])
 /** This app's write of a key that is not over: a read before it is would show the value from before. */
 export const writing = new Map<string, Promise<unknown>>()
 
+/**
+ * The writes of one key go one after the other: a second tap must not overtake
+ * the first, nor a save land after the key was deleted and make it again.
+ */
+export function inTurn<T>(scope: string, key: string, write: () => Promise<T>): Promise<T> {
+  const id = idOf(scope, key)
+  const mine = (writing.get(id) ?? Promise.resolve()).then(write)
+  const over = mine.then(
+    () => {},
+    () => {},
+  )
+  writing.set(id, over)
+  void over.then(() => {
+    if (writing.get(id) === over) writing.delete(id)
+  })
+  return mine
+}
+
 interface Doubt {
   since: number
   /** The store is being asked for it, and nothing was heard of it since. */
@@ -131,7 +149,13 @@ export function createDoubts(): Doubts {
     const calls = new Map<string, Map<Doubter, string[]>>()
     each((who, key, _, out) => {
       if (who.busy?.()) return
-      if (out) return void out.then(go)
+      if (out) {
+        // Not in doubt while it was out, so it may be late already.
+        return void out.then(() => {
+          look()
+          go()
+        })
+      }
       const scope = calls.get(who.scope()) ?? new Map<Doubter, string[]>()
       calls.set(who.scope(), scope)
       scope.set(who, [...(scope.get(who) ?? []), key])

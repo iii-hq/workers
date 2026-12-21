@@ -25,6 +25,7 @@ import {
 } from '@iii-dev/native-ui'
 import { readable, state } from './api'
 import { isPinned, togglePin } from './device'
+import { inTurn } from './doubts'
 import type { Editor } from './editor'
 import { jsonText, writeNew } from './editor'
 import { count, plural, sizeText } from './format'
@@ -514,10 +515,14 @@ async function deleteKey(editor: Editor, gone: () => void): Promise<void> {
 /** Deletes the key, and offers to put back what it held when it went, whatever was on screen. */
 async function removeKey(editor: Editor, gone?: () => void): Promise<void> {
   const { scope, key } = editor
-  const held = editor.held()
+  let held = editor.held()
   let old: Json
   try {
-    old = await state.remove(scope, key)
+    old = await inTurn(scope, key, () => {
+      // A save may have been on its way until now.
+      held = editor.held()
+      return state.remove(scope, key)
+    })
   } catch (err) {
     iii.ui.toast(`It was not deleted. ${readable(err)}`, 'error')
     return

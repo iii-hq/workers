@@ -53,6 +53,13 @@ export function hasUnsafeNumber(value: Json | undefined): boolean {
   return isObject(value) && Object.keys(value).some((key) => hasUnsafeNumber(value[key]))
 }
 
+/** Whether some number in it is past what a double holds: a text of digits can say it, JSON cannot. */
+export function hasInfinity(value: Json): boolean {
+  if (typeof value === 'number') return !Number.isFinite(value)
+  if (Array.isArray(value)) return value.some(hasInfinity)
+  return isObject(value) && Object.keys(value).some((key) => hasInfinity(value[key]))
+}
+
 /** The worker's order of keys: by their UTF-8 bytes, which is by code point. */
 export function byteOrder(a: string, b: string): number {
   let i = 0
@@ -74,7 +81,7 @@ export function isOver(value: Json, chars: number, fields: number): boolean {
     else if (isObject(at)) {
       return Object.keys(at).some((key) => {
         text += key.length
-        return walk(at[key])
+        return text > chars || walk(at[key])
       })
     }
     return text > chars

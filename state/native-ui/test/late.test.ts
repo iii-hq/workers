@@ -276,3 +276,41 @@ describe('a value the list does not keep', () => {
     expect(preview('wide')).toBe('Too large to show (over 10,000 fields)')
   })
 })
+
+describe('a change whose place is not known', () => {
+  it('is checked with the store, though it begins where the key is', async () => {
+    const fake = new FakeState().put('s', { k: 'A' })
+    fake.ordered = false
+    const { host } = await start({ fake, page: 'key', params: { scope: 's', key: 'k' } })
+    const there = fake.change('s', 'k', 'B', null)
+    await fake.tell(fake.change('s', 'k', 'A', null))
+    await host.tick(3000)
+    expect(shown(host)).toBe('A')
+    // The first of the two, heard after the store was asked.
+    await fake.tell(there)
+    await host.tick(3000)
+    expect(shown(host)).toBe('A')
+  })
+})
+
+it('a key in doubt for as long as a slow save says so once the save is over', async () => {
+  const fake = acme()
+  fake.ordered = false
+  const { host } = await start({ fake, page: 'key', params: { scope: 'feature-flags', key: 'new-search' } })
+  const subtitle = () => host.prop({ type: 'Page' }, 'subtitle')
+  fake.hold('update')
+  await host.edit('value', ['enabled'], true)
+  await host.press('save')
+  // Heard while the save is out, and it does not go on from what is known: the store is to be asked.
+  const was = flags(fake)
+  fake.change('feature-flags', 'new-search', { ...was, owner: 'ana' }, null)
+  await fake.tell(fake.change('feature-flags', 'new-search', { ...was, owner: 'bia' }, null))
+  await host.tick(5000)
+  fake.hold('entries')
+  await fake.release('update')
+  await host.tick(200)
+  expect([subtitle(), fake.reads('new-search').length > 1]).toEqual(['feature-flags · not live', true])
+  await fake.release('entries')
+  await host.tick(500)
+  expect(subtitle()).toBe('feature-flags')
+})
