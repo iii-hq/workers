@@ -108,7 +108,8 @@ pub(crate) use unsupported::Terminal;
 pub(crate) struct DidNotStart;
 
 #[cfg(unix)]
-mod pty {
+pub(crate) mod pty {
+    use std::collections::BTreeMap;
     use std::ffi::{OsStr, OsString};
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::{AsRawFd, BorrowedFd};
@@ -164,7 +165,7 @@ mod pty {
     }
 
     /// A folder with stand-ins for what opens a browser: they open nothing.
-    fn openers() -> std::io::Result<TempDir> {
+    pub fn openers() -> std::io::Result<TempDir> {
         let folder = tempfile::Builder::new().prefix("iii-sign-in-").tempdir()?;
         for name in OPENERS {
             let path = folder.path().join(name);
@@ -184,29 +185,43 @@ mod pty {
         std::env::join_paths(folders).ok()
     }
 
+    /// All that `command` sees of this worker's environment, and what it sets.
+    pub fn environment(command: &Command, openers: &Path) -> Option<BTreeMap<OsString, OsString>> {
+        let bus = SESSION_BUS.iter().filter(|_| command.keyring);
+        let mut all: BTreeMap<OsString, OsString> = INHERITED
+            .iter()
+            .chain(bus)
+            .filter_map(|name| Some((name.into(), std::env::var_os(name)?)))
+            .collect();
+        all.insert("TERM".into(), "xterm-256color".into());
+        all.extend(std::env::var_os("PATH").map(|path| ("PATH".into(), path)));
+        for (name, value) in &command.env {
+            match value {
+                Some(value) => all.insert(name.into(), value.clone()),
+                None => all.remove(OsStr::new(name)),
+            };
+        }
+        let theirs = all.remove(OsStr::new("PATH")).unwrap_or_default();
+        let path = path(openers, &theirs, &command.program)?;
+        all.insert("PATH".into(), path);
+        all.insert("BROWSER".into(), openers.join(OPENERS[0]).into());
+        Some(all)
+    }
+
+    /// Where it runs.
+    pub fn home() -> OsString {
+        std::env::var_os("HOME").unwrap_or_else(|| "/".into())
+    }
+
     fn build(command: Command, openers: &Path) -> Option<CommandBuilder> {
         let mut built = CommandBuilder::new(&command.program);
         built.args(&command.args);
         // `new` copies the worker's whole environment.
         built.env_clear();
-        let bus = SESSION_BUS.iter().filter(|_| command.keyring);
-        for name in INHERITED.iter().chain(bus) {
-            if let Some(value) = std::env::var_os(name) {
-                built.env(name, value);
-            }
+        for (name, value) in environment(&command, openers)? {
+            built.env(name, value);
         }
-        built.env("TERM", "xterm-256color");
-        built.env("PATH", std::env::var_os("PATH").unwrap_or_default());
-        for (name, value) in command.env {
-            match value {
-                Some(value) => built.env(name, value),
-                None => built.env_remove(name),
-            }
-        }
-        let theirs = built.get_env("PATH").unwrap_or_default().to_os_string();
-        built.env("PATH", path(openers, &theirs, &command.program)?);
-        built.env("BROWSER", openers.join(OPENERS[0]));
-        built.cwd(std::env::var_os("HOME").unwrap_or_else(|| "/".into()));
+        built.cwd(home());
         Some(built)
     }
 

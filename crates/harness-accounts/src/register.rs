@@ -32,7 +32,7 @@ const LIST: FunctionSpec = FunctionSpec {
 };
 const USAGE_READ: FunctionSpec = FunctionSpec {
     name: "usage::read",
-    description: "The usage of the family's accounts, or of one. With refresh it is read now, at most once a minute for each account.",
+    description: "The usage of the family's accounts, or of one. With refresh it is read now, at most once a minute for each account (or as often as this family is read anyway); one that takes too long is answered as it was read last.",
 };
 const START: FunctionSpec = FunctionSpec {
     name: "sign_in::start",

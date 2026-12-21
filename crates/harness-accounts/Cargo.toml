@@ -33,7 +33,7 @@ serde_json = "1"
 schemars = "0.8"
 # The same exact pin as every worker: one iii-sdk per build graph.
 iii-sdk = { version = "=0.27.0", optional = true }
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"], optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"], optional = true }
 tracing = { version = "0.1", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 
@@ -41,7 +41,7 @@ uuid = { version = "1", features = ["v4"], optional = true }
 libc = { version = "0.2", optional = true }
 # The terminal a CLI's sign-in runs in, as in acp-client, ide and tmux.
 portable-pty = { version = "0.9.0", optional = true }
-# Holds the stand-ins for `open` and `xdg-open` while a sign-in runs.
+# Holds the stand-ins for `open` and `xdg-open` while a CLI runs.
 tempfile = { version = "3", optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]

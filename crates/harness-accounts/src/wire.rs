@@ -6,6 +6,9 @@
 //! Types that carry a sign-in link, a code, a key or a token derive no
 //! `Debug` and are never logged (D105). `fixtures/` holds an example of each
 //! message; both sides test against them.
+//!
+//! What a peer answers or tells may have fields a later version added: they are
+//! left out, never a reason to drop the message.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -435,8 +438,9 @@ pub struct UsageReadRequest {
     pub harness: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// Read now: at most once a minute per account, never inside a
-    /// rate-limit back-off.
+    /// Read now: at most once a minute per account (or as often as this family
+    /// is read anyway, where that is more), never inside a rate-limit
+    /// back-off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<bool>,
 }
@@ -646,7 +650,6 @@ pub enum ChangeKind {
 /// `harness::accounts::on-changed`: a hint to read `list` again. Never a
 /// link, a code or a key: every observer gets it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ChangedEvent {
     pub revision: u64,
     pub harness: String,
@@ -727,7 +730,6 @@ pub struct CredentialResponse {
 /// `<prefix>::accounts::on-changed`: the facade reads `list` again and
 /// tells its own observers. Never a link, a code or a key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct OwnerEvent {
     pub family: String,
     pub change: ChangeKind,
