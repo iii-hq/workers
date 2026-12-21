@@ -665,10 +665,17 @@ pub async fn list_turns(iii: &IIIClient, timeout_ms: u64) -> Result<TurnListing,
     let mut listing = TurnListing {
         records: Vec::with_capacity(keys.len()),
         unparsed_refs: BTreeSet::new(),
+        unparsed: Vec::new(),
     };
     for key in keys {
-        let record = read_listed_turn(iii, &key, timeout_ms, &mut listing.unparsed_refs).await?;
-        listing.records.extend(record);
+        match read_listed_turn(iii, &key, timeout_ms).await? {
+            Ok(record) => listing.records.extend(record),
+            Err(raw) => {
+                digests_in(&raw, &mut listing.unparsed_refs);
+                let turn = conversations::Turn::unparsed(conversations::Kind::Iii, &key, &raw);
+                listing.unparsed.push(turn);
+            }
+        }
     }
     Ok(listing)
 }
@@ -682,22 +689,22 @@ pub struct TurnListing {
     /// a newer record shape. That build reads them again, so their bodies are
     /// still in use.
     pub unparsed_refs: BTreeSet<String>,
+    /// Those records, in what tells whether an account's folder may go.
+    pub(crate) unparsed: Vec<conversations::Turn>,
 }
 
 /// One listed key's record. `None` when the key was deleted after it was
-/// listed (null, skipped silently) or the record no longer parses (warned,
-/// its digests added to `unparsed_refs`), as `parse_list` skips it.
+/// listed (null, skipped silently); as stored when it no longer parses
+/// (warned).
 async fn read_listed_turn(
     iii: &IIIClient,
     key: &str,
     timeout_ms: u64,
-    unparsed_refs: &mut BTreeSet<String>,
-) -> Result<Option<TurnRecord>, HarnessError> {
+) -> Result<Result<Option<TurnRecord>, Value>, HarnessError> {
     let mut value = state_get(iii, TURN_SCOPE, key, timeout_ms).await?;
-    Ok(parse_stored_turn(&mut value).unwrap_or_else(|e| {
+    Ok(parse_stored_turn(&mut value).map_err(|e| {
         tracing::warn!(session_id = %key, error = %e, "skipping unparseable turn record");
-        digests_in(&value, unparsed_refs);
-        None
+        value
     }))
 }
 
@@ -736,7 +743,10 @@ pub async fn read_changed_turns(
             if view.get(&key) == Some(&false) && !changed.contains(&key) {
                 continue;
             }
-            let record = read_listed_turn(iii, &key, timeout_ms, &mut BTreeSet::new()).await?;
+            let record = read_listed_turn(iii, &key, timeout_ms)
+                .await?
+                .ok()
+                .flatten();
             view.insert(key, record.as_ref().is_some_and(TurnRecord::awaits_step));
             records.extend(record);
         }

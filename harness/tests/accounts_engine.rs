@@ -2095,6 +2095,30 @@ async fn an_account_a_turn_runs_on_keeps_its_folder() {
     stack.finish();
 }
 
+// Prevents: a folder deleted under a turn whose record this harness can't
+// read, or kept because of one on another account.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_cannot_be_read_keeps_its_account_s_folder() {
+    for scope in ["harness_turn", "harness_ext_turn"] {
+        let Some(stack) = stack().await else { return };
+        let newer = json!({ "session_id": "s_1", "shape": 2, "account": { "id": "client" } });
+        let key = (scope.to_string(), "s_1".to_string());
+        stack.tmux.world().state.insert(key, newer);
+        let remove = |account: &str| {
+            let payload = json!({ "harness": "claude-code", "account": account,
+                "delete_files": true });
+            stack.call(facade::REMOVE_ID, payload)
+        };
+        let error = remove("client").await.unwrap_err();
+        assert_eq!(error["code"], "failed", "{scope}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("another version"), "{message}");
+        assert!(stack.tmux.calls("tmux::accounts::remove").is_empty());
+        assert_eq!(remove("personal").await.unwrap()["removed"], true);
+        stack.finish();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_no_turn_runs_on_goes_with_its_folder() {
     let Some(stack) = stack().await else { return };

@@ -330,8 +330,24 @@ pub async fn get_record(
 pub async fn list_records(deps: &Deps) -> Result<Vec<ExtTurnRecord>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let reading = conversations::reading(&deps.iii);
-    let records = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
-    reading.done(conversations::Kind::Foreign, &records);
+    let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
+    let mut records = Vec::with_capacity(rows.len());
+    let mut turns = Vec::with_capacity(rows.len());
+    for row in rows.iter().filter(|row| !row.is_null()) {
+        match ExtTurnRecord::deserialize(row) {
+            Ok(record) => {
+                turns.push(conversations::Turn::from(&record));
+                records.push(record);
+            }
+            Err(error) => {
+                let session_id = row["session_id"].as_str().unwrap_or_default();
+                tracing::warn!(session_id, %error, "skipping an unparseable {SCOPE} row");
+                let kind = conversations::Kind::Foreign;
+                turns.push(conversations::Turn::unparsed(kind, session_id, row));
+            }
+        }
+    }
+    reading.done(conversations::Kind::Foreign, turns.into_iter());
     Ok(records)
 }
 

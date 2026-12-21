@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use iii_sdk::IIIClient;
+use serde_json::Value;
 
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -35,9 +36,25 @@ pub(crate) struct Turn {
     /// One a person sees. A sub-agent runs on its parent's account: only
     /// the conversation counts.
     conversation: bool,
-    /// Its Claude Code may run, now or when its next step comes.
-    running: bool,
+    /// Its Claude Code may run, now or when its next step comes. `None`:
+    /// the record doesn't parse here (another version of the harness wrote
+    /// it), and Claude Code goes on without the harness.
+    running: Option<bool>,
     at_ms: i64,
+}
+
+impl Turn {
+    /// The turn of a stored `record` that doesn't parse here.
+    pub(crate) fn unparsed(kind: Kind, session_id: &str, record: &Value) -> Self {
+        let account = record.pointer("/account/id").and_then(Value::as_str);
+        Self {
+            key: (kind, session_id.to_string()),
+            account: account.map(str::to_string),
+            conversation: false,
+            running: None,
+            at_ms: 0,
+        }
+    }
 }
 
 impl From<&TurnRecord> for Turn {
@@ -46,7 +63,7 @@ impl From<&TurnRecord> for Turn {
             key: (Kind::Iii, record.session_id.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
             conversation: record.depth == 0,
-            running: !record.status.is_terminal() || record.awaits_step(),
+            running: Some(!record.status.is_terminal() || record.awaits_step()),
             at_ms: record.updated_at,
         }
     }
@@ -59,7 +76,7 @@ impl From<&ExtTurnRecord> for Turn {
             key: (Kind::Foreign, record.session_id.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
             conversation: record.parent_session_id.is_none(),
-            running: !record.status.is_terminal(),
+            running: Some(!record.status.is_terminal()),
             at_ms: last.into_iter().flatten().fold(record.started_at, i64::max),
         }
     }
@@ -142,8 +159,17 @@ impl Book {
     fn running_on(&self, account: &str) -> usize {
         self.turns
             .values()
-            .filter(|turn| turn.running && turn.account.as_deref() == Some(account))
+            .filter(|turn| turn.running == Some(true) && turn.account.as_deref() == Some(account))
             .count()
+    }
+
+    /// Whether a record that doesn't parse here may be a turn on `account`:
+    /// it names that one, or none.
+    fn unknown_on(&self, account: &str) -> bool {
+        self.turns.values().any(|turn| {
+            let named = turn.account.as_deref();
+            turn.running.is_none() && named.is_none_or(|named| named == account)
+        })
     }
 }
 
@@ -196,14 +222,9 @@ pub(crate) fn reading(iii: &IIIClient) -> Reading {
 }
 
 impl Reading {
-    /// It came back with `records`.
-    pub(crate) fn done<'a, R>(self, kind: Kind, records: &'a [R])
-    where
-        Turn: From<&'a R>,
-    {
-        with(&self.engine, |book| {
-            book.fill(kind, records.iter().map(Turn::from), self.doubts)
-        });
+    /// It came back with `turns`: every record, parsed or not.
+    pub(crate) fn done(self, kind: Kind, turns: impl Iterator<Item = Turn>) {
+        with(&self.engine, |book| book.fill(kind, turns, self.doubts));
     }
 }
 
@@ -269,6 +290,9 @@ pub(crate) async fn reserve(deps: &Deps, account: &str) -> Result<Reserved, Take
             return Err(Taken::Unread("a turn was being written".into()));
         }
         match book.running_on(account) {
+            0 if book.unknown_on(account) => Err(Taken::Unread(
+                "another version of the harness wrote the last turn of one".into(),
+            )),
             0 => {
                 *book.removing.entry(account.to_string()).or_insert(0) += 1;
                 Ok(Reserved {
@@ -405,6 +429,29 @@ mod tests {
         assert_eq!(book.running_on("studio"), 4);
         book.note((&foreign("s1", "failed", Some("studio"), 2)).into());
         assert_eq!(book.running_on("studio"), 3);
+    }
+
+    // Prevents: a folder deleted under a turn whose record another version
+    // of the harness wrote, or kept for good once that record is replaced.
+    #[test]
+    fn a_record_that_does_not_parse_may_be_a_turn_on_its_account() {
+        let mut book = Book::default();
+        let unparsed = |session: &str, record: Value| Turn::unparsed(Kind::Iii, session, &record);
+        let read = [
+            Turn::from(&record("s1", 0, Some("studio"))),
+            unparsed("s2", json!({ "account": { "id": "studio" }, "shape": 2 })),
+        ];
+        book.fill(Kind::Iii, read.into_iter(), 0);
+        assert!(book.unknown_on("studio") && !book.unknown_on("personal"));
+        assert_eq!(book.running_on("studio"), 0);
+        assert_eq!(book.counts(), expected(&[("studio", 1)]));
+        // One that names no account may be on any.
+        book.note(unparsed("s3", json!({ "shape": 2 })));
+        assert!(book.unknown_on("personal"));
+        // The next turn there, or the conversation deleted.
+        book.note((&record("s2", 0, None)).into());
+        book.forget(&(Kind::Iii, "s3".into()));
+        assert!(!book.unknown_on("studio") && !book.unknown_on("personal"));
     }
 
     // Prevents: a read that began before a write or a deletion undoing it.

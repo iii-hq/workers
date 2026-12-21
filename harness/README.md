@@ -1977,7 +1977,9 @@ it, it is refused with `in_use` (`retry: true`) while a turn of the Chat runs
 on the account, a sub-agent's and the Claude Code harness's included: Claude
 Code runs in that folder. A turn that starts there while the folder goes is not
 run on it: one of iii's asks for its account again, another harness's fails
-as `harness.accounts_unavailable`, to be retried. tmux refuses
+as `harness.accounts_unavailable`, to be retried. A turn whose stored record
+this harness can't read (another version wrote it) may run there too: `failed`,
+and the folder stays until that conversation goes on or is deleted. tmux refuses
 for its own panes and sign-ins, in plain words (`failed`). `remove` of an
 account already gone answers `{ removed: false }`.
 
