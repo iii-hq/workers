@@ -83,8 +83,11 @@ group listings, and never emit their bookkeeping writes as state events.
 - A value over 8 MB is not sent, because a reply over the engine's 16 MiB
   frame closes the worker's connection. Its entry is
   `{ key, value: null, omitted_bytes }`.
-- `next_cursor` is absent on the last page. `total` counts the scope's keys
-  now, or those that match `prefix`.
+- `next_cursor` is absent on the last page, and only there. A page may have
+  fewer entries than `limit`, or none, and still carry it: the keys it was
+  about to return were deleted meanwhile. So read until there is no cursor,
+  not until a page comes empty.
+- `total` counts the scope's keys now, or those that match `prefix`.
 - `keys` reads the ones it names, without going over the others: the cost is
   theirs, not the scope's. It leaves out the ones that are not there, which
   tells a missing key from one that holds `null` (`state::get` answers `null`
