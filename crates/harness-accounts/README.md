@@ -245,7 +245,11 @@ came after the person's last value.
 - A sign-in that is done is known by its `client_ref` for 60 s and only to the
   engine that ran it: on another one the same start makes a second account.
 - A family of one account keeps no files of its own, so two engines on one
-  computer can each start its sign-in.
+  computer can each start its sign-in, and `Harness::credential` may be told to
+  renew a token while the other one signs in.
+- A CLI that was started in the moment its worker was killed, and that ignores its
+  terminal going, may outlive the time its account is kept from others: nobody
+  knows its number, so nothing but a restart could prove that it is gone.
 - A process that leaves the CLI's group on purpose (`setsid`) outlives a
   cancel, and nobody knows of it. After a worker was killed, one whose CLI is
   gone is left running, until it ends or the computer starts again.
