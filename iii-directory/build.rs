@@ -10,13 +10,7 @@ mod ui_build;
 /// Targets with a pinned static ONNX Runtime in ort-sys' dist.tsv. Mirrors
 /// the `[target.'cfg(...)'.dependencies]` table in Cargo.toml; the code gates
 /// MiniLM on `cfg(minilm)` so the two never drift apart in 18 places.
-const MINILM_TARGETS: [&str; 5] = [
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "aarch64-apple-darwin",
-    "x86_64-pc-windows-msvc",
-    "aarch64-pc-windows-msvc",
-];
+const MINILM_TARGETS: [&str; 0] = [];
 
 fn main() {
     let target = std::env::var("TARGET").unwrap();
