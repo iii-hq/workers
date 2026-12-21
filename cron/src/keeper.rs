@@ -387,6 +387,12 @@ impl Entry {
         Some(due)
     }
 
+    /// Whether the fire at `at` has its turn in another run: the late run
+    /// made for it, which is about to claim it.
+    fn claimed_at(&self, at: i64) -> bool {
+        *lock(&self.claiming) == Some(at)
+    }
+
     /// Whether a fire before `at` has its turn, and is about to be claimed.
     fn claims_before(&self, definition: &Definition, log: &Log, at: i64) -> bool {
         let claiming = *lock(&self.claiming);
@@ -405,7 +411,9 @@ impl Entry {
         {
             return Some(due);
         }
-        *late = Some(instant(due.at));
+        // Fires hand themselves on in any order: an older one does not take
+        // back what a newer one left to it.
+        *late = (*late).max(Some(instant(due.at)));
         // Before the late run can have its turn, for which this one is not on
         // its way any more.
         drop(due);
@@ -1081,8 +1089,9 @@ impl Keeper {
             let too_soon = AtomicBool::new(false);
             let written = self
                 .write_log(entry, claims_on_disk, |definition, log| {
-                    // That one is not missed: it is written down first.
-                    if entry.claims_before(definition, log, at) {
+                    // That one is not missed: it is written down first. Nor
+                    // is this one when the late run is made for it.
+                    if entry.claims_before(definition, log, at) || entry.claimed_at(at) {
                         too_soon.store(true, Ordering::SeqCst);
                         return None;
                     }
@@ -1176,7 +1185,13 @@ impl Keeper {
                 let patience = keeper.patience.grace.to_std().unwrap_or_default();
                 target_is_there(keeper.bus.as_ref(), &definition, patience).await;
                 let _turn = entry.turn.lock().await;
-                let Some(due) = entry.late_due() else {
+                // A change writes the schedule, then off what this run was
+                // for, under `logging`: what it is for is taken under it too.
+                let due = {
+                    let _no_change = entry.logging.lock().await;
+                    entry.late_due()
+                };
+                let Some(due) = due else {
                     return;
                 };
                 let give_up = Utc::now() + keeper.patience.grace;

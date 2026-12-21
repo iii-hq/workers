@@ -1118,3 +1118,100 @@ async fn a_change_before_the_late_claim_is_written_tells_what_it_was_for() {
         keeper.shutdown();
     }
 }
+
+/// The late run is made for a fire whose own fire comes once the late run has
+/// its turn: that one waits for the late claim, and is not told as skipped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fire_the_late_run_is_made_for_is_not_skipped_by_its_own() {
+    let world = World::new();
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        ..wanted(&hourly_away_from_now())
+    };
+    let id = left_behind(&world, once, TimeDelta::hours(5), None);
+    let keeper = start(&world).await;
+    let entry = keeper.entry(&id).unwrap();
+    until("the late run waits", || lock(&entry.late).is_some()).await;
+    let passed = entry.passed(&entry.definition(), &entry.log(), Utc::now());
+    let last = passed.unwrap().last;
+    // Its own fire was handed on, and is slow to come.
+    let own = Due::new(&entry, last);
+    let turn = entry.turn.lock().await;
+    let due = entry.late_due().unwrap();
+    assert_eq!(due.at, last);
+    let busy = keeper.clone();
+    let own = tokio::spawn(async move { busy.on_time(own, Utc::now()).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        *log(&keeper, &id),
+        Log::of(&id),
+        "it waits for the late claim"
+    );
+
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let give_up = Utc::now() + TimeDelta::seconds(4);
+    keeper.run(&entry, Cause::Late(due.at), give_up, due).await;
+    own.await.unwrap();
+    drop(turn);
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    let log = log(&keeper, &id);
+    let totals = (log.totals.ok, log.totals.missed, log.totals.skipped);
+    assert_eq!(totals, (1, 4, 0), "{log:?}");
+    assert_eq!(world.calls_of(SYNC).len(), 1);
+    keeper.shutdown();
+}
+
+/// A change is being written when the late run gets its turn: it takes what it
+/// is for once the change is written, never between the schedule and the
+/// writing off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_run_takes_what_it_is_for_once_a_change_is_written() {
+    let world = World::new();
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        ..wanted(&hourly_away_from_now())
+    };
+    let id = left_behind(&world, once, TimeDelta::hours(5), None);
+    let keeper = start(&world).await;
+    let entry = keeper.entry(&id).unwrap();
+    until("the late run waits", || lock(&entry.late).is_some()).await;
+    // As a change holds it, from the schedule to what it writes off.
+    let change = entry.logging.lock().await;
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    until("it has its turn", || entry.turn.try_lock().is_err()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        lock(&entry.late).is_some(),
+        "the change can still write it off"
+    );
+    drop(change);
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    assert_eq!(log(&keeper, &id).totals.missed, 4);
+    keeper.shutdown();
+}
+
+/// Two fires find a run in progress and hand themselves on to the late run,
+/// the newer one first: the older one does not take it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_fire_does_not_take_a_newer_one_back_from_the_late_run() {
+    let world = World::new();
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        ..wanted(&hourly_away_from_now())
+    };
+    let id = left_behind(&world, once, TimeDelta::hours(5), None);
+    let keeper = start(&world).await;
+    let entry = keeper.entry(&id).unwrap();
+    until("the late run waits", || lock(&entry.late).is_some()).await;
+    let passed = entry.passed(&entry.definition(), &entry.log(), Utc::now());
+    let last = passed.unwrap().last;
+    let turn = entry.turn.lock().await;
+    *lock(&entry.late) = Some(instant(last));
+    keeper
+        .on_time(Due::new(&entry, last - 3_600_000), Utc::now())
+        .await;
+    assert_eq!(*log(&keeper, &id), Log::of(&id));
+    assert_eq!(entry.late_due().map(|due| due.at), Some(last));
+    drop(turn);
+    keeper.shutdown();
+}
