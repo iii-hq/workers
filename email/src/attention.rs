@@ -348,7 +348,12 @@ impl Attention {
             )
         };
         if let Some(place) = resolved {
-            let text = format!("This was already resolved in {}.", place_name(&place));
+            // No place: nobody answered it, it closed on its own.
+            let text = if place.trim().is_empty() {
+                "This was already closed.".to_owned()
+            } else {
+                format!("This was already resolved in {}.", place_name(&place))
+            };
             self.tell(account, event, from, &text).await;
             return;
         }
@@ -371,7 +376,16 @@ impl Attention {
         };
         let text = match self.transport.reply(reply).await {
             Ok(answer) if answer.result == "applied" => "Your answer was applied.",
-            Ok(answer) => refusal_text(answer.reason.as_deref()),
+            Ok(answer) => match refusal_text(answer.reason.as_deref()) {
+                Some(text) => text,
+                // Another machine's item: no mail back.
+                None => {
+                    tracing::debug!(
+                        "channels::reply: the item is another machine's; staying silent"
+                    );
+                    return;
+                }
+            },
             Err(error) => {
                 tracing::warn!(error = %error, "channels::reply failed");
                 "That could not be applied. Try again."
@@ -404,14 +418,16 @@ impl Attention {
 }
 
 /// What a refusal says, without naming the item.
-fn refusal_text(reason: Option<&str>) -> &'static str {
-    match reason {
-        Some("item_closed") | Some("unknown_item") => "This was already resolved.",
+/// `None` for an `unknown_item`: it is another machine's, nobody here answers it.
+fn refusal_text(reason: Option<&str>) -> Option<&'static str> {
+    Some(match reason {
+        Some("unknown_item") => return None,
+        Some("item_closed") => "This was already resolved.",
         Some("invalid_input") | Some("action_not_allowed") => {
             "That answer does not fit this item. Nothing was changed."
         }
         _ => "That could not be applied. Try again.",
-    }
+    })
 }
 
 fn not_delivered(reason: &str) -> DeliverResponse {
@@ -1084,6 +1100,38 @@ mod tests {
         );
         let status = empty.status(StatusRequest {}).await.unwrap();
         assert!(!status.ready && status.account.is_none());
+    }
+
+    #[tokio::test]
+    async fn another_machines_item_gets_no_mail_back() {
+        let (attention, fake) = setup(false, true);
+        *fake.reason.lock().unwrap() = Some("unknown_item".into());
+        let event = reply_mail(DELIVERY, "ana@example.org", "deny", pass("example.org"));
+        attention.on_mail(&event).await;
+        assert!(fake.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reply_to_an_item_that_closed_on_its_own_says_only_closed() {
+        let (attention, fake) = setup(true, true);
+        attention
+            .withdraw(WithdrawRequest {
+                item_ref: "r_abc123".into(),
+                outcome: "dismissed".into(),
+                resolved_in: "".into(),
+                answer: None,
+            })
+            .unwrap();
+        attention
+            .on_mail(&reply_mail(
+                DELIVERY,
+                "ana@example.org",
+                "approve",
+                pass("example.org"),
+            ))
+            .await;
+        let sent = fake.sent.lock().unwrap();
+        assert_eq!(sent[0].1.text, "This was already closed.");
     }
 
     #[tokio::test]

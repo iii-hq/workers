@@ -606,3 +606,30 @@ func TestWithdrawingClosesTheConversationWithAShortLine(t *testing.T) {
 		t.Fatal("a closing line repeated the confirmation")
 	}
 }
+
+func TestAnotherMachinesItemGetsNoAnswerBack(t *testing.T) {
+	f := newAttentionFixture(false, true)
+	f.link.reason = "unknown_item"
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "5511999990000@s.whatsapp.net"))
+	before := len(f.native)
+	person := types.NewJID("5511999990000", types.DefaultUserServer)
+	f.service.onNative(ctx, "main", person, person, false, "1", "NATIVEB")
+	if len(f.link.replies) != 1 || len(f.native) != before {
+		t.Fatalf("replies %d, native %d -> %d", len(f.link.replies), before, len(f.native))
+	}
+}
+
+func TestAnItemThatClosedOnItsOwnSaysOnlyClosed(t *testing.T) {
+	f := newAttentionFixture(true, true)
+	ctx := context.Background()
+	f.service.deliver(ctx, deliverTo(approvalItem("r_c1"), "15551234567"))
+	f.service.withdraw(ctx, attentionWithdrawRequest{ItemRef: "r_c1", Outcome: "dismissed", Where: ""})
+	if last := f.cloud[len(f.cloud)-1]; last.Message.Text != "Closed." {
+		t.Fatalf("closing line: %+v", last)
+	}
+	f.service.onInbound(ctx, attentionInbound{Transport: "cloud", Sender: "15551234567", ButtonID: "iii:r_c1:approve"})
+	if got := f.cloud[len(f.cloud)-1].Message.Text; got != "This was already closed." {
+		t.Fatalf("later answer: %q", got)
+	}
+}
