@@ -20,6 +20,7 @@ pub mod discovery;
 pub mod errors;
 pub mod limits;
 pub mod manifest;
+pub mod profile;
 pub mod register;
 pub mod request;
 pub mod router_client;

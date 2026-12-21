@@ -352,6 +352,18 @@ function copyFor(
           actions: ['Check your connection, VPN or proxy, then try again.'],
         }
       }
+      if (code === 'router/provider_unavailable') {
+        // After the router's retries. The chat keeps its model and account:
+        // nothing was sent to another provider in its place.
+        return {
+          title: `${name} is down right now`,
+          ownership:
+            'It didn’t answer after several tries, and this chat stays on it: nothing was sent to another provider.',
+          actions: [
+            'Try again once it’s back, or pick another model in the model picker.',
+          ],
+        }
+      }
       return {
         title:
           code === 'router/stream_idle_timeout'

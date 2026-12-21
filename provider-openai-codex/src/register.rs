@@ -31,7 +31,7 @@ use tokio::sync::broadcast;
 pub fn declaration() -> ProviderDeclaration {
     ProviderDeclaration {
         id: PROVIDER_ID.into(),
-        display_name: Some("OpenAI Codex".into()),
+        display_name: Some("Codex".into()),
         // OAuth-only: credentials come from the provider session, never
         // from a router-config api_key or an env var.
         credential_env_var: None,

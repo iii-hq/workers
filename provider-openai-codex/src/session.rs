@@ -159,6 +159,12 @@ pub struct AuthStatusResponse {
     pub status: AuthStatus,
     pub source: Option<CredentialSource>,
     pub account_id: Option<String>,
+    /// The ChatGPT account's email, read from its tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// The ChatGPT plan (`plus`, `pro`, `team`, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     pub login: Option<LoginStartResponse>,
 }
 
@@ -439,27 +445,39 @@ impl AuthManager {
     }
 
     pub async fn status(self: &Arc<Self>) -> Result<AuthStatusResponse, SessionError> {
-        let (status, source, account_id) = match self.resolve(None).await {
+        let none = crate::auth::AccountProfile::default;
+        let (status, source, account_id, profile) = match self.resolve(None).await {
             Ok(Some(resolved)) => (
                 AuthStatus::Authenticated,
                 Some(resolved.source),
                 account_id(&resolved.value),
+                crate::auth::account_profile_of(&resolved.value),
             ),
-            Ok(None) => (AuthStatus::SignedOut, None, None),
+            Ok(None) => (AuthStatus::SignedOut, None, None, none()),
             Err(e) if e.code == "auth_expired" => {
                 let stored = self.store.load().await?;
                 if let Some(record) = stored {
                     match record.credential {
-                        Some(credential) => (
-                            if !record.needs_login && credential.expires_at > now_seconds() + 60 {
-                                AuthStatus::Authenticated
-                            } else {
-                                AuthStatus::Expired
-                            },
-                            Some(CredentialSource::Managed),
-                            Some(credential.account_id),
-                        ),
-                        None => (AuthStatus::SignedOut, None, None),
+                        Some(credential) => {
+                            let tokens: Vec<&str> = credential
+                                .id_token
+                                .as_deref()
+                                .into_iter()
+                                .chain(std::iter::once(credential.access_token.as_str()))
+                                .collect();
+                            (
+                                if !record.needs_login && credential.expires_at > now_seconds() + 60
+                                {
+                                    AuthStatus::Authenticated
+                                } else {
+                                    AuthStatus::Expired
+                                },
+                                Some(CredentialSource::Managed),
+                                Some(credential.account_id.clone()),
+                                crate::auth::account_profile(&tokens),
+                            )
+                        }
+                        None => (AuthStatus::SignedOut, None, None, none()),
                     }
                 } else {
                     let legacy = self.legacy.resolve().await?;
@@ -467,6 +485,10 @@ impl AuthManager {
                         AuthStatus::Expired,
                         legacy.as_ref().map(|r| r.source),
                         legacy.as_ref().and_then(|r| account_id(&r.value)),
+                        legacy
+                            .as_ref()
+                            .map(|r| crate::auth::account_profile_of(&r.value))
+                            .unwrap_or_default(),
                     )
                 }
             }
@@ -483,6 +505,8 @@ impl AuthManager {
             status,
             source,
             account_id,
+            email: profile.email,
+            plan: profile.plan,
             login,
         })
     }

@@ -13,9 +13,12 @@
  * navigation column beside the desktop workspace, which shows the open
  * desktop or, with none open, the launcher. Under 720px (useContainerNarrow)
  * it becomes a drill-in flow: the session list fills the width, and opening a
- * session (or +) swaps it for the full-width stage with a ← back button. The
- * screencast and its frame observer only run while the viewport is actually
- * visible, so a narrow pane parked on the list streams nothing.
+ * session (or New desktop, at the foot of the list) swaps it for the
+ * full-width stage with a ← back button. The screencast and its frame
+ * observer live in the viewport, so they run only while it is shown (a
+ * narrow pane parked on the list streams nothing) and a new frame repaints
+ * the viewport alone. Stop sits in the open desktop's header at every width,
+ * and asks first for a sandbox, whose desktop it throws away.
  */
 
 import {
@@ -30,6 +33,7 @@ import {
   StatusBar,
   LiveBadge,
   StatusPanel,
+  useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
@@ -47,13 +51,12 @@ import {
   startSession,
   stopSession,
 } from '../lib/computer'
-import { describeEndpoint, formatAge } from '../lib/format'
+import { describeEndpoint, formatAge, isSandbox } from '../lib/format'
 import { createActQueue } from '../lib/actQueue'
 import { claimOnPage } from '../overlay/store'
 import { explainError } from '../lib/explain-error'
 import { Launcher, type LauncherHandle } from './Launcher'
 import { SessionRail } from './SessionRail'
-import { useLiveFrames } from './useLiveFrames'
 import { Viewport, type ViewportHandle } from './Viewport'
 
 const NO_SESSIONS: ComputerSessionInfo[] = []
@@ -147,11 +150,6 @@ export function ComputerPage({
   const stageVisible = !narrow || (drilled && (launching || selected !== null))
   const railVisible = !narrow || !stageVisible
 
-  const {
-    frame,
-    loading: frameLoading,
-    error: frameError,
-  } = useLiveFrames(host, selectedId, stageVisible && !showLauncher)
   // The desktop shown here gets no corner preview in this window, even when
   // its own viewport input calls computer::on-activity.
   useEffect(() => {
@@ -161,6 +159,7 @@ export function ComputerPage({
 
   const viewportRef = useRef<ViewportHandle>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
+  const [zoomLevel, setZoomLevel] = useState(1)
 
   // One queue per desktop: acts go out in order, one at a time (see
   // lib/actQueue), and a desktop that stops answering holds up only itself.
@@ -227,6 +226,24 @@ export function ComputerPage({
     }
   }
 
+  // Stopping a sandbox throws its desktop away, so it asks first; a desktop
+  // on this machine or a remote one only disconnects, and stops at once.
+  const { confirm, dialog: confirmDialog } = useConfirm()
+  const requestStop = async (session: ComputerSessionInfo) => {
+    if (isSandbox(session.endpoint)) {
+      const stop = await confirm({
+        title: `Stop ${session.session_id}?`,
+        description:
+          'It is a sandbox: the desktop and everything in it are thrown away.',
+        confirmLabel: 'Stop and throw away',
+        cancelLabel: 'Keep it running',
+        tone: 'danger',
+      })
+      if (!stop) return
+    }
+    await handleStop(session.session_id)
+  }
+
   // The launcher owns its own mode/fields; a page-level command submits
   // whatever the user currently has set through this handle, or opens it.
   const launcherRef = useRef<LauncherHandle>(null)
@@ -265,8 +282,7 @@ export function ComputerPage({
           keywords: ['close', 'end'],
           enabled: () => selected !== null && busyId === null,
           run: () => {
-            if (selected && busyId === null)
-              void handleStop(selected.session_id)
+            if (selected && busyId === null) void requestStop(selected)
           },
         },
       ]),
@@ -334,9 +350,11 @@ export function ComputerPage({
                 {loading && sessions.length === 0 ? null : (
                   <span className="count">{sessions.length}</span>
                 )}
-                <IconButton label="New desktop" onClick={openLauncher}>
-                  <Plus size={16} aria-hidden />
-                </IconButton>
+                {narrow ? null : (
+                  <IconButton label="New desktop" onClick={openLauncher}>
+                    <Plus size={16} aria-hidden />
+                  </IconButton>
+                )}
               </div>
             }
           >
@@ -347,10 +365,24 @@ export function ComputerPage({
                 loading={loading}
                 busyId={busyId}
                 onSelect={openSession}
-                onStop={(id) => void handleStop(id)}
+                onStop={narrow ? undefined : (s) => void requestStop(s)}
                 onNew={narrow ? openLauncher : undefined}
               />
             </div>
+            {narrow && sessions.length > 0 ? (
+              // In thumb reach, under the list (the empty list has its own).
+              <div className="cp-ui-rail-foot">
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  className="cp-ui-rail-new"
+                  onClick={openLauncher}
+                >
+                  <Plus size={16} aria-hidden />
+                  New desktop
+                </Button>
+              </div>
+            ) : null}
           </PageSidebar>
         ) : null}
 
@@ -374,26 +406,37 @@ export function ComputerPage({
                     >
                       <span className="txt">{selected.session_id}</span>
                     </span>
-                    {!narrow ? (
-                      <span
-                        className="cp-ui-doc-crumb"
-                        title={selected.endpoint}
-                      >
-                        {describeEndpoint(selected.endpoint)} · {selected.os}
-                      </span>
-                    ) : null}
+                    <span className="cp-ui-doc-crumb" title={selected.endpoint}>
+                      {describeEndpoint(selected.endpoint)} · {selected.os}
+                    </span>
                   </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="cp-ui-doc-stop"
+                    disabled={busyId === selected.session_id}
+                    onClick={() => void requestStop(selected)}
+                  >
+                    Stop
+                  </Button>
                 </header>
                 <div className="cp-ui-stage-body">
                   <Viewport
                     ref={viewportRef}
-                    frame={frame}
-                    loading={frameLoading}
-                    error={frameError}
+                    host={host}
+                    sessionId={selected.session_id}
                     interactive
-                    onClickAt={(x, y, button) =>
+                    onClickAt={(x, y, button, repeat) =>
                       runAct({
-                        action: button === 'right' ? 'right_click' : 'click',
+                        action:
+                          button === 'right'
+                            ? 'right_click'
+                            : // A macOS desktop reads a double click off the
+                              // count each posted click carries, never off
+                              // their timing: a double tap says so there.
+                              repeat && selected.os === 'macos'
+                              ? 'double_click'
+                              : 'click',
                         x,
                         y,
                       })
@@ -416,6 +459,7 @@ export function ComputerPage({
                     onTextInput={(text) => runAct({ action: 'type', text })}
                     onPressKeys={(keys) => runAct({ action: 'press', keys })}
                     onKeyboardChange={setKeyboardOpen}
+                    onZoomChange={setZoomLevel}
                   />
                 </div>
                 <StatusBar
@@ -430,8 +474,22 @@ export function ComputerPage({
                         Shift+Esc releases it
                       </span>
                       <span className="cp-ui-hint cp-ui-hint-touch">
-                        Hold to right-click · two fingers scroll
+                        Hold to right-click · two fingers scroll · pinch to zoom
                       </span>
+                      {zoomLevel > 1 ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="cp-ui-zoom"
+                          aria-label={`Zoomed ${zoomLevel}×: back to fit`}
+                          // Keeps focus where it is (the soft keyboard's
+                          // field, or the desktop for a hardware keyboard).
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => viewportRef.current?.fitZoom()}
+                        >
+                          {zoomLevel}× · Fit
+                        </Button>
+                      ) : null}
                       <IconButton
                         className="cp-ui-keyboard"
                         size="sm"
@@ -489,6 +547,7 @@ export function ComputerPage({
           </section>
         ) : null}
       </div>
+      {confirmDialog}
     </PageShell>
   )
 }

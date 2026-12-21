@@ -16,7 +16,10 @@ import {
   SheetPage,
   useSheetNavigation,
 } from '@/components/ui/SheetNavigation'
+import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
+import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { accountOf } from '@/lib/provider-accounts'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type {
   ModelId,
@@ -30,10 +33,12 @@ import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
+import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelPickerPanel } from './ModelPicker'
 import {
   formatProviderLabel,
   getModelPresentation,
+  providerForModel,
 } from './model-picker-presentation'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
 
@@ -170,7 +175,10 @@ export function ChatSettingsSheet({
     string | null
   >(null)
   const configurationGuard = useUnsavedGuard()
-  const modelPresentation = getModelPresentation(model, modelOptions)
+  const providers = useConversationsCtxOptional()?.presentProviders ?? []
+  const accounts = useModelAccounts(providers)
+  const modelPresentation = getModelPresentation(model, modelOptions, providers)
+  const modelProviderId = providerForModel(model ?? undefined)
   const openProviderConfiguration = (providerId: string) => {
     setConfigurationProvider(providerId)
     navigation.push('provider-config')
@@ -218,8 +226,18 @@ export function ChatSettingsSheet({
                 label={modelPresentation.label}
                 value={
                   modelPresentation.provider ? (
-                    <span className="rounded-sm bg-surface-active px-2 py-0.5 text-meta font-medium">
-                      {modelPresentation.provider}
+                    <span className="inline-flex items-center gap-1.5">
+                      <ModelIdentityMeta
+                        providerId={modelProviderId}
+                        providerLabel={modelPresentation.provider}
+                        provider={providers.find(
+                          (p) => p.id === modelProviderId,
+                        )}
+                        account={accountOf(accounts, modelProviderId)}
+                      />
+                      {!catalogLoading && modelPresentation.unavailable ? (
+                        <span className="text-warn">Unavailable</span>
+                      ) : null}
                     </span>
                   ) : undefined
                 }
@@ -302,6 +320,9 @@ export function ChatSettingsSheet({
           >
             <ModelPickerPanel
               value={model}
+              unavailableValue={
+                !catalogLoading && modelPresentation.unavailable ? model : null
+              }
               options={modelOptions}
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
