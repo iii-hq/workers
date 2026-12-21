@@ -204,10 +204,6 @@ added, renamed or made the default, and removing it signs agy out.
   usage from before such a sign-in may show for 30 seconds more. After a
   sign-in or a sign-out here the models are listed again.
 - **Signing out** counts only once `agy login --status` says so.
-- **Network.** These commands get the worker's proxy and certificate variables,
-  as the sign-in does: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
-  (and in lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`,
-  `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`.
 - **Another sign-in mode.** With a Gemini API key the account is `ready`, with
   no usage, and agy refuses to sign out.
 - **agy older than 1.5.28** has no `agy login`: signing in says to run
@@ -261,6 +257,8 @@ agy runs with only these variables from the worker's environment:
 | `DBUS_SESSION_BUS_ADDRESS` | The keyring on Linux (Secret Service over D-Bus), where agy keeps its sign-in |
 | `GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL` | Gemini API key sign-in |
 | `AGY_ADC_AUTH`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS` | Application Default Credentials sign-in |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (and in lower case) | The way out, behind a proxy. A password in its address reaches agy too |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` | The certificates to trust, where that proxy opens TLS |
 
 The worker must run on the host (`path://` in compose, no `base_image`) so it
 can reach `agy` and its sign-in (the keyring and `~/.gemini`).

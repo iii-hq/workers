@@ -84,15 +84,17 @@ fn the_accounts_calls_go_through_the_proxy_a_sign_in_goes_through() {
 }
 
 #[test]
-fn iii_variables_never_reach_agy() {
-    serial(with_env(
-        &[("III_URL", Some("ws://should-not-leak"))],
-        async {
-            let sink = turn(json!({ "messages": user_turn("x") })).await;
-            let report: Value = serde_json::from_str(&sink.text()).unwrap();
-            assert_eq!(report["iiiEnv"], json!([]), "III_* must not reach agy");
-        },
-    ));
+fn a_turns_agy_gets_the_proxy_and_never_an_iii_variable() {
+    let vars = [
+        ("III_URL", Some("ws://should-not-leak")),
+        ("HTTPS_PROXY", Some("http://127.0.0.1:9")),
+    ];
+    serial(with_env(&vars, async {
+        let sink = turn(json!({ "messages": user_turn("x") })).await;
+        let report: Value = serde_json::from_str(&sink.text()).unwrap();
+        assert_eq!(report["iiiEnv"], json!([]), "III_* must not reach agy");
+        assert_eq!(report["proxy"], "http://127.0.0.1:9");
+    }));
 }
 
 #[test]

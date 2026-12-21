@@ -46,7 +46,7 @@ pub const ICON_SVG: &str = include_str!("../assets/icon.svg");
 
 /// Env vars agy needs: locale and temp, the keyring (Secret Service over
 /// D-Bus on Linux), and the sign-in modes the Antigravity docs list (API key,
-/// ADC). III_* and other worker secrets stay out.
+/// ADC). [`NETWORK_ENV`] too. III_* and other worker secrets stay out.
 pub const ENV_ALLOWLIST: [&str; 22] = [
     "HOME",
     "PATH",
@@ -85,7 +85,8 @@ pub const SIGN_IN_ENV: [&str; 7] = [
 ];
 
 /// How this computer reaches the network: its proxy, and the certificates of
-/// one that opens TLS. A sign-in has the same ones (`harness-accounts`).
+/// one that opens TLS. Every agy gets them, turns too (P94), as a sign-in does
+/// (`harness-accounts`).
 pub const NETWORK_ENV: [&str; 13] = [
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -316,6 +317,7 @@ pub(crate) fn shell_word(word: &str) -> String {
 pub fn child_env(lookup: impl Fn(&str) -> Option<OsString>) -> Vec<(&'static str, OsString)> {
     ENV_ALLOWLIST
         .iter()
+        .chain(&NETWORK_ENV)
         .filter_map(|key| lookup(key).map(|value| (*key, value)))
         .collect()
 }
@@ -1021,11 +1023,6 @@ pub(crate) async fn agy_output(
         .args(args)
         .env_clear()
         .envs(worker_env())
-        .envs(
-            NETWORK_ENV
-                .iter()
-                .filter_map(|key| Some((key, std::env::var_os(key)?))),
-        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1628,13 +1625,16 @@ mod tests {
     }
 
     #[test]
-    fn child_env_passes_the_keyring_and_sign_in_variables_and_drops_iii_and_other_secrets() {
+    fn child_env_passes_the_keyring_sign_in_and_network_variables_and_drops_iii_and_other_secrets()
+    {
         let env: HashMap<&str, &str> = HashMap::from([
             ("HOME", "/h"),
             ("PATH", "/bin"),
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus"),
             ("AGY_ADC_AUTH", "true"),
             ("GOOGLE_CLOUD_QUOTA_PROJECT", "p"),
+            ("https_proxy", "http://proxy.example:3128"),
+            ("SSL_CERT_FILE", "/etc/ssl/proxy.pem"),
             ("III_URL", "ws://x"),
             ("III_TOKEN", "s"),
             ("OPENAI_API_KEY", "k"),
@@ -1648,6 +1648,8 @@ mod tests {
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/bus"),
             ("AGY_ADC_AUTH", "true"),
             ("GOOGLE_CLOUD_QUOTA_PROJECT", "p"),
+            ("https_proxy", "http://proxy.example:3128"),
+            ("SSL_CERT_FILE", "/etc/ssl/proxy.pem"),
         ]
         .into_iter()
         .map(|(key, value)| (key, OsString::from(value)))
