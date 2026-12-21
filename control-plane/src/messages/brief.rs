@@ -127,7 +127,7 @@ async fn on_turn_completed(ctx: &Arc<Ctx>, event: &Value) {
         return;
     };
     let Some(thread) = thread::by_session(ctx, session) else {
-            return;
+        return;
     };
     let ok = event["status"].as_str() == Some("completed");
     finish(ctx, &thread, turn, ok.then(|| event["result"].clone())).await;

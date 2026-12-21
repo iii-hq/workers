@@ -767,10 +767,16 @@ async fn moving_keeps_the_item_open_with_the_new_project_and_redoes_the_brief() 
     let sends = w.sends(1).await;
     let session = sends[0]["session_id"].as_str().unwrap().to_owned();
     w.briefing(&id).await;
-    w.turn_done(&session, "turn-1", json!({ "project_id": null, "brief": "old", "facts": [] }))
-        .await;
+    w.turn_done(
+        &session,
+        "turn-1",
+        json!({ "project_id": null, "brief": "old", "facts": [] }),
+    )
+    .await;
     w.brief_state(&id, "ready").await;
-    let done = w.respond(&item, "move", json!({ "project_id": "p2" })).await;
+    let done = w
+        .respond(&item, "move", json!({ "project_id": "p2" }))
+        .await;
     assert_eq!(done["status"], "completed", "{done}");
     // At once: the item is open, the project is the new one, the brief is being redone.
     let thread = w.thread(&id).await;
@@ -780,12 +786,18 @@ async fn moving_keeps_the_item_open_with_the_new_project_and_redoes_the_brief() 
     assert_eq!(w.items("open").await.len(), 1);
     w.sends(2).await;
     w.briefing(&id).await;
-    w.turn_done(&session, "turn-2", json!({ "project_id": null, "brief": "new", "facts": [] }))
-        .await;
+    w.turn_done(
+        &session,
+        "turn-2",
+        json!({ "project_id": null, "brief": "new", "facts": [] }),
+    )
+    .await;
     let ready = w.brief_state(&id, "ready").await;
     assert_eq!(ready["brief"]["text"], "new");
     // "Not about a project" is a move too.
-    let none = w.respond(&item, "move", json!({ "project_id": null })).await;
+    let none = w
+        .respond(&item, "move", json!({ "project_id": null }))
+        .await;
     assert_eq!(none["status"], "completed", "{none}");
     assert!(w.thread(&id).await["project"].is_null());
     // Once answered, the same conversation takes `messages::send` (the activity's `message`).
@@ -797,7 +809,10 @@ async fn moving_keeps_the_item_open_with_the_new_project_and_redoes_the_brief() 
     .await
     .unwrap();
     assert_eq!(sent["status"], "completed", "{sent}");
-    assert_eq!(w.slack_seen.lock().unwrap().replies.last().unwrap().text, "later");
+    assert_eq!(
+        w.slack_seen.lock().unwrap().replies.last().unwrap().text,
+        "later"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

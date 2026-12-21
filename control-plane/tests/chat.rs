@@ -2082,7 +2082,9 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
                     message_ref: "out-1".into(),
                     at: 7,
                 },
-                "window_closed" => InboundReplyResponse::refused(InboundRefusalReason::WindowClosed),
+                "window_closed" => {
+                    InboundReplyResponse::refused(InboundRefusalReason::WindowClosed)
+                }
                 "no_user_token" => InboundReplyResponse::refused(InboundRefusalReason::NoUserToken),
                 "not_allowed" => InboundReplyResponse::refused(InboundRefusalReason::NotAllowed),
                 _ => InboundReplyResponse::refused(InboundRefusalReason::Failed),
@@ -2146,15 +2148,36 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
     assert_eq!(answer["status"], "completed", "{answer}");
     let frame = w.reply(&a, &msg).await[0]["item"].clone();
     for key in [
-        "item_id", "kind", "state", "thread_id", "channel", "why", "from", "where", "messages",
-        "project", "context", "brief", "brief_state", "draft", "draft_state", "reply_as", "actions",
+        "item_id",
+        "kind",
+        "state",
+        "thread_id",
+        "channel",
+        "why",
+        "from",
+        "where",
+        "messages",
+        "project",
+        "context",
+        "brief",
+        "brief_state",
+        "draft",
+        "draft_state",
+        "reply_as",
+        "actions",
     ] {
         assert!(frame.get(key).is_some(), "the frame lacks {key}: {frame}");
     }
-    assert_eq!((frame["kind"].clone(), frame["state"].clone()), (json!("message"), json!("open")));
+    assert_eq!(
+        (frame["kind"].clone(), frame["state"].clone()),
+        (json!("message"), json!("open"))
+    );
     assert_eq!(frame["project"]["id"], "p1");
     assert_eq!(frame["from"]["label"], "Bob");
-    assert_eq!(frame["actions"], json!(["reply", "draft", "agent_reply", "dismiss", "move"]));
+    assert_eq!(
+        frame["actions"],
+        json!(["reply", "draft", "agent_reply", "dismiss", "move"])
+    );
     // One id per message, the same in the frame and in the thread; every message says when.
     let first = &frame["messages"][0];
     assert_eq!(first["text"], "Is my-app deploying?");
@@ -2165,8 +2188,17 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
     let again = w.reply(&a, &msg).await[0]["item"].clone();
     assert_eq!(again["draft_state"], Value::Null);
     // A refusal of the channel comes back as its code, and the item stays open.
-    for code in ["window_closed", "no_user_token", "not_allowed", "channel_failed"] {
-        *mode.lock().unwrap() = if code == "channel_failed" { "failed".into() } else { code.into() };
+    for code in [
+        "window_closed",
+        "no_user_token",
+        "not_allowed",
+        "channel_failed",
+    ] {
+        *mode.lock().unwrap() = if code == "channel_failed" {
+            "failed".into()
+        } else {
+            code.into()
+        };
         let (_, refused) = w
             .chat(
                 "respond",
@@ -2177,11 +2209,17 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
         assert_eq!(reason(&refused), code);
     }
     let (_, empty) = w
-        .chat("respond", json!({ "item_id": item, "action_id": "reply", "input": {} }))
+        .chat(
+            "respond",
+            json!({ "item_id": item, "action_id": "reply", "input": {} }),
+        )
         .await;
     assert_eq!(reason(&empty), "invalid_input");
     let (_, nothing) = w
-        .chat("respond", json!({ "item_id": item, "action_id": "approve" }))
+        .chat(
+            "respond",
+            json!({ "item_id": item, "action_id": "approve" }),
+        )
         .await;
     assert_eq!(reason(&nothing), "action_not_allowed");
     // The open `attention.respond` of the work protocol is for approvals only.
@@ -2191,9 +2229,13 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
         "payload": { "item_id": item, "action_id": "dismiss" },
         "issued_by": { "platform": "web" }, "issued_at": now, "expires_at": now + 30_000,
     });
-    let refused = call(&w.cloud, "control-plane::remote::execute", json!({ "command": command }))
-        .await
-        .unwrap();
+    let refused = call(
+        &w.cloud,
+        "control-plane::remote::execute",
+        json!({ "command": command }),
+    )
+    .await
+    .unwrap();
     assert_eq!(reason(&refused), "action_not_allowed", "{refused}");
     // The reply goes out as the person, sealed; the thread says it came from iii cloud.
     *mode.lock().unwrap() = "sent".into();
@@ -2206,9 +2248,18 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
     assert_eq!(sent["status"], "completed", "{sent}");
     assert_eq!(replies.lock().unwrap().last().unwrap().text, "On it");
     let thread_now = read(None).await;
-    let last = thread_now["messages"].as_array().unwrap().last().unwrap().clone();
+    let last = thread_now["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
     assert_eq!(
-        (last["role"].clone(), last["by"].clone(), last["text"].clone()),
+        (
+            last["role"].clone(),
+            last["by"].clone(),
+            last["text"].clone()
+        ),
         (json!("person"), json!("cloud"), json!("On it"))
     );
     // The closed frame is only what iii cloud needs to close the card.
@@ -2220,15 +2271,27 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
     );
     // After the answer the conversation still takes what iii cloud sends through the thread.
     let (msg, sent_again) = w
-        .chat("send", json!({ "conversation": thread, "text": "One more thing" }))
+        .chat(
+            "send",
+            json!({ "conversation": thread, "text": "One more thing" }),
+        )
         .await;
     assert_eq!(sent_again["status"], "completed", "{sent_again}");
     w.reply(&a, &msg).await;
-    assert_eq!(replies.lock().unwrap().last().unwrap().text, "One more thing");
+    assert_eq!(
+        replies.lock().unwrap().last().unwrap().text,
+        "One more thing"
+    );
     let after = read(None).await;
-    assert_eq!(after["messages"].as_array().unwrap().last().unwrap()["by"], "cloud");
+    assert_eq!(
+        after["messages"].as_array().unwrap().last().unwrap()["by"],
+        "cloud"
+    );
     // A transcript read through the chat carries the same ids as the thread.
     let (msg, _) = w.chat("read", json!({ "conversation": thread })).await;
     let frames = w.reply(&a, &msg).await;
-    assert_eq!(frames[0]["messages"][0]["id"], after["messages"][0]["id"], "{frames:?}");
+    assert_eq!(
+        frames[0]["messages"][0]["id"], after["messages"][0]["id"],
+        "{frames:?}"
+    );
 }
