@@ -39,12 +39,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::fx::{Call, Fx};
+use iii_sdk::fx::{Call, Fx, Read};
 use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
+use crate::fx::{BoundListeners, ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 use tokio::sync::RwLock;
 
 use crate::config::RestApiConfig;
@@ -147,7 +147,13 @@ pub fn register_listener_status(
                 // The port actually bound (differs from the configured one for
                 // an ephemeral port 0); the host is the applied configuration's.
                 let bound = match &hot_router.webhook {
-                    Some(webhook) => webhook.control.lock().await.as_ref().map(|c| c.local_addr),
+                    Some(webhook) => webhook
+                        .control
+                        .lock()
+                        .await
+                        .fx::<Read<BoundListeners>>()
+                        .as_ref()
+                        .map(|c| c.local_addr),
                     None => None,
                 };
                 let applied = match (bound, cell.read().await.webhook_listener.clone()) {
@@ -206,7 +212,12 @@ pub fn register_status(iii: &Arc<IIIClient>, control: ServerControlCell, apply_l
             async move {
                 // Waits for an in-flight reload, then reports its outcome.
                 let reload = apply_lock.lock().await;
-                let bound = control.lock().await.as_ref().map(|c| c.local_addr);
+                let bound = control
+                    .lock()
+                    .await
+                    .fx::<Read<BoundListeners>>()
+                    .as_ref()
+                    .map(|c| c.local_addr);
                 Ok::<_, Error>(HttpStatus {
                     host: bound.map(|addr| addr.ip().to_string()),
                     port: bound.map(|addr| addr.port()),

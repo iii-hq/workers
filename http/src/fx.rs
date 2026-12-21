@@ -6,7 +6,17 @@
 //! middleware and to the route targets (`on_request.rs`), whose ids are the
 //! ids of user routes, known only at run time.
 
-use iii_sdk::fx::Function;
+use iii_sdk::fx::{Function, Place, Resource};
+
+/// The listener of the public server and the one of the webhook, which the
+/// worker keeps in its own memory and the two status functions read.
+pub struct BoundListeners;
+
+impl Resource for BoundListeners {
+    const PLACE: Place = Place::Memory {
+        name: "bound-listeners",
+    };
+}
 
 /// `configuration::ensure`, `get` and `register`, called by `config-client`
 /// where the id is a value.
