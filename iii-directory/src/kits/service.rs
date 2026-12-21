@@ -127,6 +127,7 @@ fn save_plan(env: &KitsEnv, plan: &Plan, contents: PlanContents) -> Result<(), S
             plan: plan.clone(),
             contents,
             progress: None,
+            auto: false,
         },
     )
 }

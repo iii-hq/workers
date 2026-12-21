@@ -656,6 +656,11 @@ fn skill_entry(detail: &KitDetail, source: &str) -> Option<SkillEntry> {
     detail.skills.iter().find(|s| s.path == source).cloned()
 }
 
+/// Is anything at `path`, readable or not?
+fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
 /// Who already owns a path the kit wants to write (install, or a file an
 /// update adds). `None` when the path is free or holds identical content.
 fn collision_for(
@@ -701,12 +706,27 @@ fn collision_for(
         };
         return (LocalState::Occupied, local, collision);
     }
+    // Something is there that cannot be read (no permission, a folder, a
+    // broken link): not free.
+    if abs.as_deref().is_some_and(exists) {
+        let collision = Collision {
+            owner: SourceKind::Local,
+            kit: None,
+            worker: None,
+            version: None,
+            sha256: None,
+            modified: None,
+            project: None,
+        };
+        return (LocalState::Occupied, None, Some(collision));
+    }
     // Nothing in the project root: an agent id may still exist globally or
     // be bundled with the worker, and the project copy would shadow it.
     if let Some(id) = agent_id_for_path(path) {
         for root in &view.env.global_agent_roots {
             let global = root.join(format!("{id}.md"));
-            if let Some(sha) = local_sha(&global) {
+            let sha = local_sha(&global);
+            if sha.is_some() || exists(&global) {
                 return (
                     LocalState::Absent,
                     None,
@@ -715,7 +735,7 @@ fn collision_for(
                         kit: None,
                         worker: None,
                         version: None,
-                        sha256: Some(sha),
+                        sha256: sha,
                         modified: None,
                         project: None,
                     }),

@@ -6,7 +6,7 @@
 //! `.iii/directory/kit-plans/`), and `apply` executes one. The plan JSON is
 //! the contract the Kits page and the chat cards render.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,7 +21,6 @@ use crate::events;
 use crate::functions::skills::RegisteredWorkersCache;
 use crate::kits::apply::{ApplyTiming, DecisionInput};
 use crate::kits::auto;
-use crate::kits::claude::Targets;
 use crate::kits::compose::EngineCompose;
 use crate::kits::plan::{KitsEnv, Plan, PlanContents, PlanKind};
 use crate::kits::registry::HttpKitRegistry;
@@ -383,58 +382,81 @@ impl Ctx {
         });
     }
 
-    /// Install what a project with iii-directory starts with, and the skill
-    /// copies a coding agent new to this machine is missing (see
-    /// [`crate::kits::auto`]). A job that fails does not hold the others up;
-    /// the answer is the last failure.
-    async fn auto_install(&self, base: bool) -> Result<(), String> {
+    /// What is left to install by itself (see [`crate::kits::auto`]). The
+    /// base kit is a matter of the boot only (`base`): a `kits.lock` that
+    /// changes under a running engine (a branch switched) never brings its
+    /// files into the project.
+    fn auto_jobs(
+        &self,
+        base: bool,
+        settled: &BTreeSet<auto::Job>,
+    ) -> Result<Vec<auto::Job>, String> {
+        let (_, env) = self.env();
+        let mut jobs = auto::jobs(&env, &env.read_lock()?);
+        jobs.retain(|job| (base || *job != auto::Job::Base) && !settled.contains(job));
+        Ok(jobs)
+    }
+
+    /// Do `jobs`. One that fails does not hold the others up; the answer is
+    /// the last failure. `settled` gets the others, so that one with nothing
+    /// to do is not asked about again.
+    async fn auto_install(
+        &self,
+        jobs: Vec<auto::Job>,
+        settled: &mut BTreeSet<auto::Job>,
+    ) -> Result<(), String> {
         let _guard = self.apply_lock.clone().lock_owned().await;
         let (cfg, env) = self.env();
-        let jobs = auto::jobs(&env, &env.read_lock()?);
         let mut answer = Ok(());
-        for job in jobs.iter().filter(|job| base || **job != auto::Job::Base) {
+        for job in jobs {
             let reg = self.registry(&cfg).await;
             let compose = EngineCompose::new(self.iii.clone());
-            match auto::run(&env, reg.as_ref(), &compose, job, ApplyTiming::default()).await {
-                Ok(Some(out)) => {
-                    tracing::info!(kit = %out.kit, "{}", out.message);
-                    self.after(&out, &cfg).await;
+            match auto::run(&env, reg.as_ref(), &compose, &job, ApplyTiming::default()).await {
+                Ok(done) => {
+                    if let Some(out) = done {
+                        tracing::info!(kit = %out.kit, "{}", out.message);
+                        self.after(&out, &cfg).await;
+                    }
+                    settled.insert(job);
                 }
-                Ok(None) => {}
                 Err(e) => answer = Err(format!("{}: {e}", job.kit())),
             }
         }
         answer
     }
 
-    /// [`Self::auto_install`] at boot, until it works, and again when a
-    /// coding agent appears on this machine. The base kit is a matter of the
-    /// boot round only: a `kits.lock` that changes under a running engine (a
-    /// branch switched) never writes files into the project.
+    /// Look every minute at what is left to install by itself: a coding
+    /// agent may appear on this machine, or a review that held a kit up may
+    /// end. After a failure the wait doubles, up to an hour.
     async fn auto_install_loop(&self) {
         tokio::time::sleep(AUTO_INSTALL_AFTER).await;
         let mut base = true;
-        let mut due = true;
-        let mut seen: Vec<_> = Vec::new();
+        let mut settled = BTreeSet::new();
         let mut wait = AUTO_INSTALL_EVERY;
         loop {
-            let (_, env) = self.env();
-            let on: Vec<_> = Targets::of(&env).on().collect();
-            due |= on.iter().any(|target| !seen.contains(target));
-            seen = on;
-            let mut next = AUTO_INSTALL_EVERY;
-            if due {
-                match self.auto_install(base).await {
-                    Ok(()) => {
-                        (base, due, wait) = (false, false, AUTO_INSTALL_EVERY);
-                    }
-                    Err(e) => {
-                        tracing::info!(error = %e, retry_in_s = wait.as_secs(), "kit not installed by itself yet");
-                        next = wait;
-                        wait = (wait * 2).min(AUTO_INSTALL_MAX_WAIT);
+            let round = match self.auto_jobs(base, &settled) {
+                Ok(jobs) => {
+                    base = jobs.contains(&auto::Job::Base);
+                    if jobs.is_empty() {
+                        Ok(())
+                    } else {
+                        self.auto_install(jobs, &mut settled).await
                     }
                 }
-            }
+                Err(e) => Err(e),
+            };
+            let next = match round {
+                Ok(()) => {
+                    wait = AUTO_INSTALL_EVERY;
+                    wait
+                }
+                Err(e) => {
+                    let next = wait;
+                    tracing::info!(error = %e, retry_in_s = next.as_secs(), "kit not installed by itself yet");
+                    wait = (wait * 2).min(AUTO_INSTALL_MAX_WAIT);
+                    next
+                }
+            };
             tokio::time::sleep(next).await;
         }
     }

@@ -517,13 +517,20 @@ Every project starts from [`iii/base`](../kits/base): the `default` profile
 and the skills that go with it. A few seconds after boot, in a project
 Compose runs and with `auto_download` on, this worker installs its latest
 version if `kits.lock` does not have the kit. Nobody reviews that plan, so it
-only writes what is free: a file that is already there (your own
-`agents/default.md`, a user-global `default`, another kit's or your own skill
-folder) is kept and recorded `skipped`. The only exception is the coding
-agents' copy that another project's `iii/base` installed and nobody edited:
-the projects share it, and it follows the newest version. If the registry does not answer, it
-tries again, waiting from one minute up to an hour; the bundled `default`
-serves meanwhile.
+only writes what is free:
+
+- A file that is already there (your own `agents/default.md`, a user-global
+  `default`, another kit's or your own skill folder), readable or not, is kept
+  and recorded `skipped`. One that appears or changes while the kit downloads
+  stops that try, and the next one keeps it.
+- A file already identical to the kit's becomes the kit's, as in a reviewed
+  install.
+- The coding agents' copies that another project's `iii/base` installed and
+  nobody edited are shared, and follow the newest version.
+
+If the registry does not answer, it tries again, waiting from one minute up to
+an hour; the bundled `default` serves meanwhile. A kit with a plan waiting for
+review is left to that review.
 
 From there on it is a kit like any other. It is never updated by itself: a new
 version waits for "Review update". Removing it is remembered in `kits.lock`
@@ -715,7 +722,8 @@ update check is cached in `.iii/directory/kit-updates.json`.
 ### Precedence and collisions
 
 Kit profiles take precedence over profiles workers ship, but an install or
-update never replaces an existing file silently. Every `agents/<id>.md` has an
+update never replaces an existing file silently, nor one that appeared or
+changed after the plan was made. Every `agents/<id>.md` has an
 owner: a kit (`kits.lock`), a worker (its completion marker records the
 profiles it wrote, with their sha256), or the project itself (`local`).
 

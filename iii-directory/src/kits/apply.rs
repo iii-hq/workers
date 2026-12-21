@@ -711,7 +711,15 @@ pub async fn apply_plan(
         let skill = SkillFolder::of(&file.path);
         let claude_root = skill.as_ref().and_then(|s| env.target_root(s.target));
         if let Some(text) = &action.write {
+            let journaled = progress.written.get(&file.path).map(String::as_str);
             let written = match claude_root {
+                // Nobody is there to say yes to a replacement, not even one
+                // with a copy: what appeared meanwhile stops this apply.
+                Some(root) if record.auto => claude::read_sha(root, &abs)
+                    .and_then(|now| unchanged(file, now.as_deref(), journaled, text)),
+                _ => Ok(()),
+            }
+            .and_then(|()| match claude_root {
                 Some(root) => write_claude_file(root, &abs, file, &plan.kit, text, &backup_root)
                     .map(|done| match done {
                         // An earlier attempt of this plan wrote it: its copy
@@ -732,8 +740,8 @@ pub async fn apply_plan(
                             progress.backups.remove(&file.path);
                         }
                     }),
-                None => crate::sources::write_file_atomic(&abs, text.as_bytes()),
-            };
+                None => write_project_file(&abs, file, journaled, text),
+            });
             if let Err(e) = written {
                 set_step(&mut progress, "files", StepState::Failed, Some(e.clone()));
                 progress.error = Some(e.clone());
@@ -1125,6 +1133,56 @@ fn next_lock_entry(
             .map(|p| p.ignored_versions.clone())
             .unwrap_or_default(),
     }
+}
+
+/// Does `now` (the sha256 on disk, `None`: no file) hold what the plan saw,
+/// what an earlier attempt of it left (`journaled`), or `text` already?
+fn unchanged(
+    file: &PlanFile,
+    now: Option<&str>,
+    journaled: Option<&str>,
+    text: &str,
+) -> Result<(), String> {
+    let journaled = journaled.is_some_and(|sha| now.unwrap_or_default() == sha);
+    if now == file.ours.as_deref() || journaled || now == Some(&sha256_hex(text.as_bytes())) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} changed on disk after the plan was made; it was left as it is",
+        file.path
+    ))
+}
+
+/// Write a file of the project, only over what the plan saw there: a file
+/// that was absent is created only if it still is, and one that changed or
+/// cannot be read is left as it is.
+fn write_project_file(
+    abs: &std::path::Path,
+    file: &PlanFile,
+    journaled: Option<&str>,
+    text: &str,
+) -> Result<(), String> {
+    let now = match std::fs::read(abs) {
+        Ok(bytes) => Some(sha256_hex(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "{} cannot be read ({e}), so it was not replaced",
+                file.path
+            ));
+        }
+    };
+    unchanged(file, now.as_deref(), journaled, text)?;
+    if now.is_some() {
+        return crate::sources::write_file_atomic(abs, text.as_bytes());
+    }
+    if crate::sources::create_file_atomic(abs, text.as_bytes())? {
+        return Ok(());
+    }
+    Err(format!(
+        "{} appeared on disk after the plan was made; it was left as it is",
+        file.path
+    ))
 }
 
 /// Times [`write_claude_file`] judges a file again when it keeps changing

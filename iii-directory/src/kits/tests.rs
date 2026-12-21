@@ -38,6 +38,8 @@ struct Version {
 struct MockRegistry {
     /// The one kit it serves; empty: [`KIT`].
     id: String,
+    /// Files someone else writes while the next download runs.
+    meanwhile: Mutex<Vec<(PathBuf, String)>>,
     versions: Mutex<BTreeMap<String, Version>>,
     log: Arc<Mutex<Vec<String>>>,
     updates: Mutex<Vec<UpdateAnswer>>,
@@ -231,6 +233,9 @@ impl KitRegistry for MockRegistry {
             .lock()
             .unwrap()
             .push(format!("download {version} ci={ci}"));
+        for (path, text) in self.meanwhile.lock().unwrap().drain(..) {
+            write(&path, &text);
+        }
         self.build_files(version)
             .ok_or_else(|| "no such version".into())
     }
@@ -4158,7 +4163,14 @@ async fn agents_skills_are_decided_apart_from_claude_codes() {
     let out = apply(&q, &plan.plan_id, replace).await.unwrap();
     let backups = out.report.unwrap().backups;
     let copy = &backups["agents-skills/iii-storage/SKILL.md"];
-    assert!(copy.contains("/agents-skills/iii-storage/"), "{copy}");
+    assert!(
+        Path::new(copy).ends_with(
+            Path::new("agents-skills")
+                .join("iii-storage")
+                .join("SKILL.md")
+        ),
+        "{copy}"
+    );
     assert_eq!(read(Path::new(copy)), "mine\n");
 }
 
@@ -4191,6 +4203,45 @@ async fn agents_skills_another_project_uses_survive_a_removal() {
     );
     let left = service::list(&b.env).unwrap().kits[0].files.clone();
     assert_eq!(left.missing, 0);
+}
+
+/// One folder that is Claude Code's in one project's settings and the other
+/// agents' in another's: the marker's owners count all the same.
+#[tokio::test]
+async fn owners_that_reach_the_folder_as_another_target_count() {
+    let a = project();
+    publish_claude_v1(&a);
+    download(&a, KIT, true).await;
+    let mut b = with_agents(project());
+    b.env.agents_skills_folder = a.env.claude_skills_folder.clone();
+    b.env.claude_skills_folder = None;
+    publish_claude_v1(&b);
+    assert_eq!(download(&b, KIT, true).await.status, PlanStatus::Applied);
+    assert_eq!(marker_owners(&a, "iii-storage").len(), 2);
+
+    for (leaves, stays) in [(&b, &a), (&a, &b)] {
+        let plan = service::plan_remove(&leaves.env, &leaves.compose, KIT)
+            .await
+            .unwrap()
+            .plan
+            .unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.code == "claude_skill_shared_remove"),
+            "{:?}",
+            plan.warnings
+        );
+        apply(leaves, &plan.plan_id, BTreeMap::new()).await.unwrap();
+        assert_eq!(service::list(&stays.env).unwrap().kits[0].files.missing, 0);
+        assert_eq!(
+            read(&claude_root(&a).join("iii-storage/SKILL.md")),
+            STORAGE_V1
+        );
+        // Back for the other way round.
+        download(leaves, KIT, true).await;
+        assert_eq!(marker_owners(&a, "iii-storage").len(), 2);
+    }
 }
 
 // ───────────────────────── what installs by itself ───────────────────
@@ -4348,6 +4399,116 @@ async fn projects_share_the_base_kits_copies() {
     }
 }
 
+/// Something that cannot be read is not free either: a folder in the
+/// profile's place, a broken link.
+#[tokio::test]
+async fn what_cannot_be_read_is_never_replaced() {
+    let p = base_project();
+    let taken = p.env.agents_folder.join("default.md");
+    std::fs::create_dir_all(&taken).unwrap();
+    assert_eq!(auto_round(&p).await.len(), 1);
+    assert!(taken.is_dir());
+    assert!(lock_of(&p).kits[auto::BASE_KIT].files["agents/default.md"].skipped);
+
+    // Not even when a review says to replace it.
+    let q = base_project();
+    let taken = q.env.agents_folder.join("default.md");
+    std::fs::create_dir_all(&taken).unwrap();
+    let plan = download(&q, auto::BASE_KIT, false).await.plan.unwrap();
+    assert_eq!(plan.warnings[0].code, "agent_overwrite_local");
+    let e = apply(&q, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    assert!(e.contains("agents/default.md cannot be read"), "{e}");
+    assert!(taken.is_dir());
+
+    #[cfg(unix)]
+    {
+        let r = base_project();
+        std::fs::create_dir_all(&r.env.global_agent_roots[0]).unwrap();
+        let link = r.env.global_agent_roots[0].join("default.md");
+        std::os::unix::fs::symlink(r.root.join("not-mounted"), &link).unwrap();
+        auto_round(&r).await;
+        assert!(!r.env.agents_folder.join("default.md").exists());
+    }
+}
+
+/// A file someone creates while the kit downloads is theirs: that try stops,
+/// and the next one keeps it.
+#[tokio::test]
+async fn a_file_that_appears_during_the_download_is_kept() {
+    for skill in [false, true] {
+        let p = base_project();
+        let path = if skill {
+            claude_root(&p).join("iii-storage/SKILL.md")
+        } else {
+            p.env.agents_folder.join("default.md")
+        };
+        p.registry
+            .meanwhile
+            .lock()
+            .unwrap()
+            .push((path.clone(), "mine\n".into()));
+        let e = auto::run(&p.env, &p.registry, &p.compose, &auto::Job::Base, timing())
+            .await
+            .unwrap_err();
+        assert!(e.contains("changed"), "{e}");
+        assert_eq!(read(&path), "mine\n");
+        assert!(lock_of(&p).kits.is_empty());
+
+        assert_eq!(auto_round(&p).await.len(), 1);
+        assert_eq!(read(&path), "mine\n");
+        let kept: Vec<String> = lock_of(&p).kits[auto::BASE_KIT]
+            .files
+            .iter()
+            .filter(|(_, f)| f.skipped)
+            .map(|(path, _)| path.clone())
+            .collect();
+        let name = if skill {
+            "claude-skills/iii-storage/SKILL.md"
+        } else {
+            "agents/default.md"
+        };
+        assert_eq!(kept, vec![name]);
+    }
+
+    // The same for a reviewed plan: it saw nothing there to replace.
+    let p = project();
+    publish_v1(&p);
+    let plan = plan_download(&p, KIT).await.plan.unwrap();
+    let path = p.env.agents_folder.join("planner.md");
+    p.registry
+        .meanwhile
+        .lock()
+        .unwrap()
+        .push((path.clone(), "mine\n".into()));
+    let e = apply(&p, &plan.plan_id, BTreeMap::new()).await.unwrap_err();
+    assert!(e.contains("agents/planner.md changed on disk"), "{e}");
+    assert_eq!(read(&path), "mine\n");
+}
+
+/// The engine was killed in the middle: what was written is the kit's, and
+/// the journal left behind neither waits for a review nor holds the kit up.
+#[tokio::test]
+async fn an_interrupted_install_is_picked_up_again() {
+    let p = base_project();
+    let plan = download(&p, auto::BASE_KIT, false).await.plan.unwrap();
+    let mut left = store::load(&p.env.plans_dir, &plan.plan_id)
+        .unwrap()
+        .unwrap();
+    left.auto = true;
+    store::save(&p.env.plans_dir, &left).unwrap();
+    write(&p.env.agents_folder.join("default.md"), DEFAULT_MD);
+
+    assert!(service::list(&p.env).unwrap().pending.is_empty());
+    assert_eq!(auto_round(&p).await.len(), 1);
+    assert!(
+        store::load(&p.env.plans_dir, &plan.plan_id)
+            .unwrap()
+            .is_none()
+    );
+    let files = &lock_of(&p).kits[auto::BASE_KIT].files;
+    assert!(files.values().all(|f| !f.skipped), "{files:?}");
+}
+
 #[tokio::test]
 async fn a_failed_try_leaves_no_plan_behind() {
     let mut p = base_project();
@@ -4384,6 +4545,7 @@ async fn a_coding_agent_that_comes_later_gets_the_copies() {
         jobs,
         vec![auto::Job::Copies {
             kit: KIT.into(),
+            version: "1.0.0".into(),
             targets: [FileTarget::ClaudeCode].into(),
         }]
     );

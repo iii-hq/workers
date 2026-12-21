@@ -519,12 +519,7 @@ pub fn replace_file(
         let _ = std::fs::remove_file(tmp);
     };
     match expected {
-        None => publish_new(
-            &tmp,
-            dest,
-            |from, to| std::fs::hard_link(from, to),
-            rename_no_replace,
-        ),
+        None => publish(&tmp, dest),
         Some(sha) => match read_sha(root, dest) {
             Ok(Some(now)) if now == sha => rename_staged(&tmp, dest).map(|()| true),
             Ok(_) => {
@@ -537,6 +532,17 @@ pub fn replace_file(
             }
         },
     }
+}
+
+/// Move the staged `tmp` to `dest` only if nothing is there; `Ok(false)`: a
+/// file is there now (see [`publish_new`]).
+pub(crate) fn publish(tmp: &Path, dest: &Path) -> Result<bool, String> {
+    publish_new(
+        tmp,
+        dest,
+        |from, to| std::fs::hard_link(from, to),
+        rename_no_replace,
+    )
 }
 
 /// Move the staged `tmp` to `dest` only if nothing is there: through `link`
@@ -1469,13 +1475,30 @@ fn owner_state(owner: &str, kit: &str, skill: &SkillFolder, pending: Option<u64>
     let Some(locked) = lock.kits.get(kit) else {
         return gone();
     };
-    let prefix = skill.prefix();
-    let files: BTreeMap<String, String> = locked
-        .files
-        .iter()
-        .filter(|(p, f)| p.starts_with(&prefix) && !f.skipped)
-        .map(|(p, f)| (p.clone(), f.sha256.clone()))
-        .collect();
+    // Its settings may reach this folder as another target (its
+    // `claude_skills_folder` is this project's `kit_agents_skills_folder`):
+    // the marker says it owns the folder, so its files of that target are
+    // these, told here by this project's paths.
+    let files = std::iter::once(skill.target)
+        .chain(FileTarget::ALL.into_iter().filter(|t| *t != skill.target))
+        .map(|target| {
+            let theirs = SkillFolder {
+                target,
+                name: skill.name.clone(),
+            }
+            .prefix();
+            locked
+                .files
+                .iter()
+                .filter(|(_, f)| !f.skipped)
+                .filter_map(|(p, f)| {
+                    let rest = p.strip_prefix(&theirs)?;
+                    Some((format!("{}{rest}", skill.prefix()), f.sha256.clone()))
+                })
+                .collect::<BTreeMap<String, String>>()
+        })
+        .find(|files| !files.is_empty())
+        .unwrap_or_default();
     if files.is_empty() {
         return gone();
     }

@@ -45,6 +45,7 @@ pub enum Job {
     /// An installed kit's skills have no copy for these coding agents yet.
     Copies {
         kit: String,
+        version: String,
         targets: BTreeSet<FileTarget>,
     },
 }
@@ -69,6 +70,7 @@ pub fn jobs(env: &KitsEnv, lock: &KitsLock) -> Vec<Job> {
             let targets = missing_targets(env, kit, locked);
             (!targets.is_empty()).then(|| Job::Copies {
                 kit: kit.clone(),
+                version: locked.version.clone(),
                 targets,
             })
         }))
@@ -106,15 +108,16 @@ pub async fn run(
     if !jobs(env, &lock).contains(job) {
         return Ok(None);
     }
-    let view = LocalView::load(env, &lock, compose.available().await.is_ok());
     let now = chrono::Utc::now();
+    store::delete_auto(&env.plans_dir, job.kit(), now);
+    let view = LocalView::load(env, &lock, compose.available().await.is_ok());
     let (plan, contents) = match job {
         Job::Base => {
             let latest = VersionRef::Tag("latest".into());
             let detail = resolve_version(registry, BASE_KIT, &latest).await?;
             build_install_plan(&view, registry, &detail, latest.as_str(), now).await?
         }
-        Job::Copies { kit, targets } => {
+        Job::Copies { kit, targets, .. } => {
             let locked = &lock.kits[kit];
             let installed = VersionRef::Exact(locked.version.clone());
             let detail = resolve_version(registry, kit, &installed).await?;
@@ -157,6 +160,7 @@ async fn apply_now(
         plan: plan.clone(),
         contents,
         progress: None,
+        auto: true,
     };
     let applied = apply_plan(
         env,
@@ -189,8 +193,9 @@ async fn apply_now(
 
 /// The decisions of someone careful who is not there to be asked: keep
 /// whatever is not free. The plan's own default stands only where nothing is
-/// in the way, or where what is there is this same kit's (another project on
-/// the machine installed it, unedited). A skill folder is decided as a whole.
+/// in the way, or where what is there is this same kit's: another project on
+/// the machine installed it (unedited), or the file is already identical to
+/// the kit's. A skill folder is decided as a whole.
 fn cautious(plan: &Plan) -> BTreeMap<String, DecisionInput> {
     let in_the_way = |f: &super::plan::PlanFile| {
         f.default.is_none()
