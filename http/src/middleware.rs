@@ -263,6 +263,7 @@ mod tests {
             code: "CUSTOM".to_string(),
             message: "boom".to_string(),
             stacktrace: None,
+            details: None,
         };
         let body = error_body_for_call_error(&err, Some("abc123"));
         assert_eq!(body["error"]["code"], "CUSTOM");
