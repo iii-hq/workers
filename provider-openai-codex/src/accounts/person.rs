@@ -28,13 +28,15 @@ pub enum Who {
 
 impl Codex {
     pub(super) async fn who(&self) -> Result<Who, SessionError> {
+        let provider = self.session.stored().await?;
+        let cli_last = self.notes.signed_in().await > provider.signed_in_ms();
+        // Last: a sign-in writes its file before it is noted, so what is noted
+        // by now is in it.
         let cli = match &self.home {
             Some(home) => file::read(home).await,
             None => AuthFile::Nothing,
         };
         let nobody = matches!(cli, AuthFile::Nothing | AuthFile::ApiKey);
-        let provider = self.session.stored().await?;
-        let cli_last = self.notes.signed_in().await > provider.signed_in_ms();
         Ok(match provider {
             _ if cli_last && !nobody => Who::Cli(cli),
             Stored::Nothing => Who::Cli(cli),
@@ -100,9 +102,5 @@ fn value(stored: &Stored) -> Option<Value> {
 }
 
 fn person(stored: &Stored) -> Option<Person> {
-    let id_token = match stored {
-        Stored::Session(record) => record.credential.as_ref()?.id_token.as_deref(),
-        _ => None,
-    };
-    Some(Person::of(&value(stored)?, id_token))
+    Some(Person::of(&value(stored)?))
 }

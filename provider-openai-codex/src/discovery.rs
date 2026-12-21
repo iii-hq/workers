@@ -4,7 +4,7 @@
 //! successful non-empty refresh replaces the router slice wholesale, so newly
 //! published models appear and retired models disappear. Failed or empty
 //! refreshes leave the last known router catalog untouched.
-use crate::accounts::CodexAuth;
+use crate::accounts::{CallAuth, CodexAuth};
 use crate::config::{CodexBackendConfig, build_backend_config};
 use crate::request::{CODEX_COMPAT_VERSION, build_backend_headers};
 use crate::{PROVIDER_ID, router_client, state as registration_state};
@@ -44,7 +44,7 @@ struct CatalogSnapshot {
 }
 
 #[derive(Debug)]
-struct FetchedCatalog {
+pub(crate) struct FetchedCatalog {
     models: Vec<Model>,
     etag: Option<String>,
 }
@@ -264,6 +264,36 @@ async fn fetch_catalog(
     Ok(FetchedCatalog { models, etag })
 }
 
+/// The catalog of the one who asks, with one retry when their token can be
+/// renewed.
+pub(crate) async fn catalog(
+    http: &reqwest::Client,
+    auth: &CallAuth,
+    resolved: &ProviderResolveResponse,
+) -> Result<FetchedCatalog, Error> {
+    let credential = auth.resolve(None).await.map_err(|e| e.into_bus())?;
+    let cfg = build_backend_config(resolved, credential.as_ref().map(|c| &c.value))
+        .map_err(|e| provider_error("models_not_configured", e.to_string()))?;
+    match fetch_catalog(http, &cfg).await {
+        Err(Error::Remote { ref code, .. }) if code == "provider/models_auth_expired" => {
+            let fresh = auth
+                .resolve(Some(&cfg.access_token))
+                .await
+                .map_err(|e| e.into_bus())?;
+            let fresh_cfg = build_backend_config(resolved, fresh.as_ref().map(|c| &c.value))
+                .map_err(|e| provider_error("models_not_configured", e.to_string()))?;
+            if fresh.as_ref().is_none_or(|fresh| !auth.renewed(fresh)) {
+                return Err(provider_error(
+                    "models_auth_expired",
+                    "Codex rejected the current session. Sign in again.",
+                ));
+            }
+            fetch_catalog(http, &fresh_cfg).await
+        }
+        result => result,
+    }
+}
+
 /// Fetch and reconcile the complete provider catalog.
 ///
 /// `force_reconcile` is required after router registration/restart because the
@@ -284,33 +314,7 @@ pub async fn refresh_models(
         .unwrap_or_else(|_| default_resolve());
     // One catalog for the provider: the default account's.
     let auth = auth.on(None).await.map_err(|e| e.into_bus())?;
-    let credential = auth.resolve(None).await.map_err(|e| e.into_bus())?;
-    let cfg = build_backend_config(&resolved, credential.as_ref().map(|c| &c.value))
-        .map_err(|e| provider_error("models_not_configured", e.to_string()))?;
-    let fetched = match fetch_catalog(http, &cfg).await {
-        Err(Error::Remote { ref code, .. }) if code == "provider/models_auth_expired" => {
-            let fresh = auth
-                .resolve(Some(&cfg.access_token))
-                .await
-                .map_err(|e| e.into_bus())?;
-            let fresh_cfg = build_backend_config(&resolved, fresh.as_ref().map(|c| &c.value))
-                .map_err(|e| provider_error("models_not_configured", e.to_string()))?;
-            if fresh_cfg.account_id != cfg.account_id {
-                return Err(provider_error(
-                    "session_changed",
-                    "Codex account changed. Check the connection again.",
-                ));
-            }
-            if fresh.as_ref().is_none_or(|fresh| !auth.renewed(fresh)) {
-                return Err(provider_error(
-                    "models_auth_expired",
-                    "Codex rejected the current session. Sign in again.",
-                ));
-            }
-            fetch_catalog(http, &fresh_cfg).await?
-        }
-        result => result?,
-    };
+    let fetched = catalog(http, &auth, &resolved).await?;
 
     if !force_reconcile
         && fetched.etag.is_some()

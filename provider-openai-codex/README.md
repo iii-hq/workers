@@ -97,7 +97,7 @@ with a direct engine connection or host filesystem access.
 | `login::cancel` | `{login_id}` | `{ok: true}`; idempotent, keeps the active account |
 | `auth::status` | `{}` | `status`: `signed_out`, `authenticated`, or `expired`; `source`, `account_id`, pending `login` |
 | `auth::logout` | `{}` | `{ok: true}` after disconnect is persisted |
-| `auth::token` | `{rejected_token?}` | `{access_token}` (null when signed out). Only `judge-openai` in this namespace may call it, others get `provider/forbidden`; never returns the refresh or id token |
+| `auth::token` | `{rejected_token?}` | `{access_token}` (null when signed out), or `provider/account_changed` when `rejected_token` was another person's. Only `judge-openai` in this namespace may call it, others get `provider/forbidden`; never returns the refresh or id token |
 
 Unknown or pre-restart login IDs return `canceled`. Storage failures return an
 error instead of a success acknowledgment. Apart from `auth::token`, tokens stay
@@ -143,7 +143,9 @@ people may be signed in there, one to the Codex CLI and one to this provider
   `auth.json`.
 - Whoever signs in on it through the accounts signs in to the CLI, and is that
   person from then on; whoever signs in to the provider later, in the console,
-  takes it back. `default.signed-in.json`, beside `accounts.json`, has when.
+  takes it back. `default.signed-in.json`, beside `accounts.json`, has when. If
+  the disk doesn't take it, this worker knows it and writes it as soon as it
+  can; one that ends before that forgets who signed in last.
 - Where that person has signed out, it is the other one. Signing out of the
   provider is the exception, as ever: while it is the provider's person,
   nobody is signed in then.
@@ -157,11 +159,17 @@ session only.
 
 A turn runs on the account in its `provider_options.account` (an id; `global`
 or none is the default account) and stays on it. It never goes on with another
-account. While the list of accounts can't be read, one that names none runs on
-the account the list last said is the default one. A worker that never read it
+account, nor as another person: when OpenAI refuses the token and somebody else
+is signed in there by now, be it of the same workspace, the call isn't sent
+again. That goes for images, the model catalog and what `judge-openai` sends,
+too.
+
+While the list of accounts can't be read, a turn that names none runs on the
+account the list last said is the default one. A worker that never read it
 doesn't know who that is, and doesn't guess: the turn, the model catalog,
 `image::generate` and `auth::token` fail with `accounts_unavailable`, to be tried
-again.
+again. So does a turn that names an added account: nobody can tell whether it
+was removed.
 
 This worker never writes an `auth.json`. When the token in one is in its last
 day, ran out or was refused by OpenAI, it has the CLI renew it (`codex
@@ -170,9 +178,9 @@ while a Codex runs on it. OpenAI takes a refresh token once, so that Codex isn't
 ended halfway: after its answer, or 2 minutes, its input is closed, on which it
 finishes and leaves; only one that is still there 30 s later is killed. A turn
 waits 20 s for it and is then told to try again, and so are a sign-in and a
-removal of the account. A worker that stops closes that input at once and waits
-as long as it may. When renewing doesn't help, a turn fails with `auth_expired`
-until the account is signed in again.
+removal of the account. A worker that stops closes that input at once and kills
+it 18 s later: a worker has 30 s for all of its stopping. When renewing doesn't
+help, a turn fails with `auth_expired` until the account is signed in again.
 
 An account a turn or a Codex runs on isn't removed. A process is on the folder
 its environment names; a Codex whose environment can't be read may be on any, so

@@ -4,7 +4,6 @@
 use crate::PROVIDER_ID;
 use crate::accounts::CallAuth;
 use crate::errors::classify;
-use crate::session::account_id;
 use crate::sse::{PartialState, build_final, build_partial, handle_chunk, synthetic_error_event};
 use futures::StreamExt;
 use llm_router::chat::speed::{StandardFallback, fallback_warning, refused_fast};
@@ -97,22 +96,6 @@ async fn run_upstream(
         if let Some(rejected) = rejected {
             match auth.resolve(Some(rejected)).await {
                 Ok(Some(fresh)) if auth.renewed(&fresh) => {
-                    let account = account_id(&fresh.value);
-                    let original_account = args
-                        .headers
-                        .iter()
-                        .find(|(k, _)| *k == "chatgpt-account-id")
-                        .map(|(_, v)| v.as_str());
-                    if account.as_deref() != original_account {
-                        let _ = tx
-                            .send(synthetic_error_event(
-                                "Codex account changed. Send the request again.",
-                                &args.model,
-                                ErrorKind::AuthExpired,
-                            ))
-                            .await;
-                        return;
-                    }
                     if let Some(token) = fresh.value.get("access_token").and_then(Value::as_str) {
                         let mut retry = client.post(&args.api_url);
                         for (name, value) in &args.headers {

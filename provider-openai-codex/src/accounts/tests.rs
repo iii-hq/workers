@@ -7,6 +7,7 @@ use iii_harness_accounts::wire::{
 };
 use iii_harness_accounts::{Accounts, Clocks, DEFAULT};
 use llm_router::types::events::ErrorKind;
+use llm_router::types::router::ProviderResolveResponse;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -14,7 +15,7 @@ use super::file::tests::signed_in;
 use super::*;
 use crate::credential_store::SessionRecord;
 use crate::session::tests::{
-    FakeLegacy, MemoryStore, STREAM_OK, UNAUTHORIZED, credential, setup, stream_requests,
+    FakeLegacy, MemoryStore, STREAM_OK, UNAUTHORIZED, credential, openai, setup, stream_requests,
 };
 use crate::session::{CredentialSource, SessionError, account_id};
 
@@ -140,7 +141,7 @@ impl Demo {
     async fn turn(&self, account: Option<&str>) -> Result<Option<String>, SessionError> {
         let credential = self.auth.on(account).await?.resolve(None).await?;
         Ok(credential.map(|credential| {
-            let person = crate::auth::Person::of(&credential.value, None);
+            let person = crate::auth::Person::of(&credential.value);
             person.email.expect("an e-mail")
         }))
     }
@@ -802,11 +803,103 @@ async fn a_turn_refused_goes_on_with_the_token_codex_wrote_meanwhile() {
     let (_, requests) = stream_requests(call, vec![UNAUTHORIZED, STREAM_OK]).await;
     assert_eq!(requests.len(), 2);
     assert!(requests[1].contains(&format!("Bearer {token}")));
-    // Somebody signed another person in: this turn isn't theirs.
-    demo.sign_in("studio", "bia@studio.example", "another");
-    let call = demo.auth.on(Some("studio")).await.unwrap();
-    let (_, requests) = stream_requests(call, vec![UNAUTHORIZED, STREAM_OK]).await;
-    assert_eq!(requests.len(), 1);
+}
+
+/// Somebody else signs in before OpenAI refuses the token: what began isn't
+/// theirs, though a workspace has one ChatGPT account for all of its people.
+#[tokio::test]
+async fn nothing_goes_on_as_another_person() {
+    let demo = demo();
+    demo.add("Studio").await;
+    demo.sign_in("studio", ANA, "team");
+    demo.default_is("studio").await;
+    let http = reqwest::Client::new();
+    for (email, chatgpt) in [(ANA, "team"), (BIA, "team"), (ANA, "own")] {
+        let same = (email, chatgpt) == (ANA, "team");
+        let later = signed_in(email, chatgpt, LONG + 100);
+        let auth = demo.home("studio").join("auth.json");
+        let signs_in = {
+            let later = later.to_string();
+            move || std::fs::write(&auth, &later).unwrap()
+        };
+        let began = || async {
+            demo.sign_in("studio", ANA, "team");
+            demo.auth.on(None).await.unwrap()
+        };
+        let changed = |text: &str| {
+            let changed = text.contains("Codex account changed. Send the request again.");
+            assert_eq!(changed, !same, "{email} {chatgpt}: {text}");
+        };
+        let replies = || vec![UNAUTHORIZED, STREAM_OK];
+
+        let turn = began().await;
+        assert!(turn.resolve(None).await.unwrap().is_some());
+        signs_in();
+        let (events, requests) = stream_requests(turn, replies()).await;
+        assert_eq!(requests.len(), if same { 2 } else { 1 });
+        changed(&serde_json::to_string(&events).unwrap());
+
+        let image = began().await;
+        let (api_url, requests) = openai(replies(), signs_in.clone()).await;
+        let settings = ProviderResolveResponse {
+            configured: false,
+            source: llm_router::types::router::CredentialSource::None,
+            credential: None,
+            api_url: Some(api_url),
+            max_tokens: None,
+        };
+        let image = crate::image::request(&http, &image, &settings, "gpt-6", &json!({})).await;
+        changed(&image.map_or_else(|error| error.to_string(), |_| String::new()));
+        assert_eq!(requests.lock().await.len(), if same { 2 } else { 1 });
+
+        let catalog = began().await;
+        let (api_url, requests) = openai(replies(), signs_in.clone()).await;
+        let settings = ProviderResolveResponse {
+            api_url: Some(api_url),
+            ..settings
+        };
+        // No catalog is in that reply, for whomever it is.
+        let error = crate::discovery::catalog(&http, &catalog, &settings).await;
+        changed(&error.err().unwrap().to_string());
+        assert_eq!(requests.lock().await.len(), if same { 2 } else { 1 });
+
+        // The judge sends its calls itself, and says which token was refused.
+        demo.sign_in("studio", ANA, "team");
+        let judge = Some("judge-openai");
+        let token = async |rejected: Option<&str>| {
+            let token = crate::token::token(&demo.auth, judge, rejected).await;
+            token.map(|token| token.access_token.unwrap())
+        };
+        let first = token(None).await.unwrap();
+        signs_in();
+        let now = later["tokens"]["access_token"].as_str().unwrap();
+        match token(Some(&first)).await {
+            Ok(fresh) => assert!(same && fresh == now),
+            Err(error) => {
+                assert_eq!(error.code, "account_changed");
+                changed(&error.message);
+            }
+        }
+        assert_eq!(token(None).await.unwrap(), now);
+    }
+}
+
+/// A sign-in that ends while somebody asks who the account is.
+#[tokio::test]
+async fn nobody_is_who_the_account_was_before() {
+    let demo = demo();
+    demo.signs_in(DEFAULT, ANA, "team").await;
+    // The provider's own session takes its time.
+    let store = demo.store.value.lock().await;
+    let turn = demo.turn(None);
+    let bia = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        demo.sign_in(DEFAULT, BIA, "team");
+        demo.accounts().harness().notes.just_signed_in().await;
+        drop(store);
+    };
+    let (turn, ()) = tokio::join!(turn, bia);
+    assert_eq!(turn.unwrap().as_deref(), Some(BIA));
 }
 
 // ── a sign-in Codex renews ──

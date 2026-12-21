@@ -2,6 +2,7 @@
 //! `TOKEN_CONSUMERS`. Kept apart from `login.rs`, whose responses are all
 //! token-free. Never returns the refresh or id token.
 use crate::accounts::CodexAuth;
+use crate::auth::Person;
 use crate::config::extract_access_token;
 use crate::session::{CredentialSource, SessionError};
 use crate::surface;
@@ -21,7 +22,8 @@ const DEFAULT_NAMESPACE: &str = "default";
 pub struct TokenRequest {
     /// The access token an upstream call just rejected with HTTP 401. When it
     /// is still the current ChatGPT sign-in token, the session is refreshed
-    /// once. Ignored for vault and Codex CLI credentials.
+    /// once; vault and Codex CLI credentials are not. When the current sign-in
+    /// is another person's, the answer is `provider/account_changed`.
     #[serde(default)]
     pub rejected_token: Option<String>,
     #[serde(rename = "_caller_worker_id", default)]
@@ -55,11 +57,14 @@ pub async fn token(
         resolved => resolved?,
     };
     if let (Some(rejected), Some(current)) = (rejected, resolved.as_ref()) {
+        let token = extract_access_token(&current.value).unwrap_or_default();
+        // What the rejected one was for would go on as somebody else.
+        if !Person::of_token(rejected).goes_on_as(&Person::of_token(&token)) {
+            return Err(SessionError::another_person());
+        }
         // Vault and CLI credentials cannot be refreshed here; resolve(Some)
         // would mark them rejected for the provider's own streams too.
-        if current.source == CredentialSource::Managed
-            && extract_access_token(&current.value).as_deref() == Some(rejected)
-        {
+        if current.source == CredentialSource::Managed && token == rejected {
             resolved = auth.resolve(Some(rejected)).await?;
         }
     }

@@ -1,9 +1,8 @@
 //! An account's usage, from what Codex records (D126): each turn leaves a
 //! `token_count` event in `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`
-//! with the account's `rate_limits`. The same reader as the tmux worker's
+//! with the account's `rate_limits`. As the tmux worker reads them
 //! (`tmux/src/accounts/codex.rs`). Read-only.
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -51,8 +50,7 @@ impl Rollouts {
     /// began it, whoever signs in meanwhile: one begun before them doesn't
     /// count. Blocking.
     pub fn read(&mut self, home: &Path, since_ms: u64, now_ms: u64) -> Option<AccountUsage> {
-        let mut files = self.newest(&home.join("sessions"));
-        files.sort_by_key(|(written, ..)| Reverse(*written));
+        let files = self.newest(&home.join("sessions"));
         let mut before = std::mem::take(&mut self.files);
         let mut budget = READ_BUDGET;
         let mut best: Option<AccountUsage> = None;
@@ -100,40 +98,41 @@ impl Rollouts {
         Some(usage)
     }
 
-    /// The newest rollouts with when they were written and how long they are:
-    /// by their day's folder, then by that time.
+    /// The rollouts written last, newest first, with when that was and how long
+    /// they are. In whatever day's folder: a session goes on in the one it
+    /// began in.
     fn newest(&mut self, sessions: &Path) -> Vec<(u64, u64, PathBuf)> {
+        let within = |folders: Vec<PathBuf>| {
+            let inner = folders.iter().filter_map(|folder| entries(folder).ok());
+            inner.flatten().collect::<Vec<_>>()
+        };
         let mut days = HashMap::new();
         let mut found = Vec::new();
-        'days: for year in newest_first(sessions) {
-            for month in newest_first(&year) {
-                for day in newest_first(&month) {
-                    let changed = std::fs::metadata(&day).and_then(|day| day.modified());
-                    let changed = changed.unwrap_or(UNIX_EPOCH);
-                    let known = self.days.remove(&day);
-                    let known = known.filter(|(then, _)| *then == changed);
-                    let (_, files) = known.unwrap_or_else(|| (changed, rollouts(&day)));
-                    let mut written: Vec<_> = files
-                        .iter()
-                        .filter_map(|path| {
-                            let (written, len) = written(path)?;
-                            Some((written, len, path.clone()))
-                        })
-                        .collect();
-                    written.sort_by_key(|(written, ..)| Reverse(*written));
-                    found.extend(written);
-                    // One just changed may change again at the same time.
-                    if changed.elapsed().is_ok_and(|since| since > SETTLED) {
-                        days.insert(day, (changed, files));
-                    }
-                    if found.len() >= ROLLOUTS_TRIED {
-                        found.truncate(ROLLOUTS_TRIED);
-                        break 'days;
-                    }
-                }
+        for day in within(within(within(vec![sessions.into()]))) {
+            let Ok(changed) = std::fs::metadata(&day).and_then(|day| day.modified()) else {
+                continue;
+            };
+            let known = self.days.remove(&day);
+            let known = known.filter(|(then, _)| *then == changed);
+            // One that can't be listed now isn't empty: it is looked at again.
+            let Some(files) = known
+                .map(|(_, files)| files)
+                .or_else(|| rollouts(&day).ok())
+            else {
+                continue;
+            };
+            found.extend(files.iter().filter_map(|path| {
+                let (written, len) = written(path)?;
+                Some((written, len, path.clone()))
+            }));
+            // One just changed may change again at the same time.
+            if changed.elapsed().is_ok_and(|since| since > SETTLED) {
+                days.insert(day, (changed, files));
             }
         }
         self.days = days;
+        found.sort_by(|one, other| (other.0, &other.2).cmp(&(one.0, &one.2)));
+        found.truncate(ROLLOUTS_TRIED);
         found
     }
 }
@@ -269,20 +268,19 @@ fn began(path: &Path) -> Option<u64> {
     time_ms(&Value::from(time.split_once('"')?.0))
 }
 
-fn rollouts(day: &Path) -> Vec<PathBuf> {
-    let mut files = newest_first(day);
+fn rollouts(day: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = entries(day)?;
     files.retain(|path| {
         let name = path.file_name().and_then(|name| name.to_str());
         name.is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
     });
-    files
+    Ok(files)
 }
 
-fn newest_first(folder: &Path) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut paths: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
-    paths.sort_by(|one, other| other.cmp(one));
-    paths
+/// All of them, or an error.
+fn entries(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(folder)?;
+    entries.map(|entry| Ok(entry?.path())).collect()
 }
 
 /// When `path` was written, and how long it is.
@@ -372,12 +370,38 @@ pub(crate) mod tests {
         let long = format!("{{\"type\":\"{}\"}}\n", "x".repeat(CHUNK as usize * 2));
         write(home.path(), "2026/10/23", "2026-10-23T12-00-00-c", &long);
         assert_eq!(week(), 16.0);
-        // A session of the older day goes on.
+        // A session of the older day goes on, behind the folders of more than
+        // are looked through.
+        for file in 0..ROLLOUTS_TRIED {
+            let name = format!("2026-10-23T13-00-0{file}-d");
+            write(home.path(), "2026/10/23", &name, PRO);
+        }
+        assert_eq!(week(), 16.0);
         std::fs::write(&old, used("21.0", "2026-10-23T15:00:00Z") + &long).unwrap();
         let later = SystemTime::now() + Duration::from_secs(60);
         let file = File::options().write(true).open(&old).unwrap();
         file.set_modified(later).unwrap();
         assert_eq!(week(), 21.0);
+    }
+
+    #[test]
+    fn a_day_that_could_not_be_listed_is_listed_again() {
+        let home = tempfile::tempdir().unwrap();
+        let mut rollouts = Rollouts::default();
+        let mut read = || rollouts.read(home.path(), 0, THEN).is_some();
+        let day = home.path().join("sessions/2026/10/23");
+        std::fs::create_dir_all(day.parent().unwrap()).unwrap();
+        // What nobody can list, also not root.
+        std::fs::write(&day, "").unwrap();
+        let then = SystemTime::now() - Duration::from_secs(60);
+        let touch = || File::open(&day).unwrap().set_modified(then).unwrap();
+        touch();
+        assert!(!read());
+        std::fs::remove_file(&day).unwrap();
+        write(home.path(), "2026/10/23", "2026-10-23T14-26-30-a", PRO);
+        // It says of itself that nothing changed.
+        touch();
+        assert!(read());
     }
 
     #[test]

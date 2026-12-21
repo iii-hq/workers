@@ -1,7 +1,7 @@
 //! Which credential a call to OpenAI takes: its account's. Without accounts,
 //! the provider's own session (`session.rs`).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use iii_harness_accounts::wire::Refusal;
 use iii_harness_accounts::{Accounts, Place};
@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::file::{self, AuthFile, ChatGpt};
 use super::person::Who;
 use super::{Codex, locked, renew};
+use crate::auth::Person;
 use crate::session::{AuthManager, CredentialSource, ResolvedCredential, SessionError};
 
 /// The account a stream asks for: `provider_options.account`, the one the
@@ -69,6 +70,7 @@ impl CodexAuth {
         Ok(CallAuth {
             session: self.session.clone(),
             account: Some(Arc::new(call)),
+            began_as: Arc::default(),
         })
     }
 }
@@ -98,6 +100,8 @@ fn unknown_account(id: &str) -> SessionError {
 pub struct CallAuth {
     session: Arc<AuthManager>,
     account: Option<Arc<OnAccount>>,
+    /// Whose the first credential of this call was.
+    began_as: Arc<OnceLock<Person>>,
 }
 
 impl From<Arc<AuthManager>> for CallAuth {
@@ -105,21 +109,30 @@ impl From<Arc<AuthManager>> for CallAuth {
         Self {
             session,
             account: None,
+            began_as: Arc::default(),
         }
     }
 }
 
 impl CallAuth {
     /// The credential now. `rejected`: the token OpenAI just refused; what is
-    /// answered then is another one.
+    /// answered then is another one. It is always the same person's: one
+    /// ChatGPT account may be a whole workspace's.
     pub async fn resolve(
         &self,
         rejected: Option<&str>,
     ) -> Result<Option<ResolvedCredential>, SessionError> {
-        match &self.account {
-            Some(account) => account.resolve(&self.session, rejected).await,
-            None => self.session.resolve(rejected).await,
+        let resolved = match &self.account {
+            Some(account) => account.resolve(&self.session, rejected).await?,
+            None => self.session.resolve(rejected).await?,
+        };
+        if let Some(resolved) = &resolved {
+            let now = Person::of(&resolved.value);
+            if !self.began_as.get_or_init(|| now.clone()).goes_on_as(&now) {
+                return Err(SessionError::another_person());
+            }
         }
+        Ok(resolved)
     }
 
     /// Whether `fresh`, the answer after a refusal, is worth another call:

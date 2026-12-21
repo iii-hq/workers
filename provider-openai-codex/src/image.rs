@@ -21,11 +21,11 @@
 //! or `inline: "full"`. Agent-callable on purpose: images have no router
 //! front door.
 
-use crate::accounts::CodexAuth;
+use crate::accounts::{CallAuth, CodexAuth};
 use crate::config::{CodexBackendConfig, CodexConfig, build_backend_config, extract_access_token};
 use crate::errors::{classify, classify_bus_error};
 use crate::request::build_headers;
-use crate::session::{SessionError, account_id};
+use crate::session::SessionError;
 use crate::state;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -764,6 +764,45 @@ async fn collect_stream(resp: reqwest::Response) -> Result<GeneratedImage, Strin
     collector.finish()
 }
 
+fn auth_error(e: SessionError) -> Error {
+    Error::Handler(format!(
+        "provider/auth [{:?}]: {}",
+        e.error_kind(),
+        e.message
+    ))
+}
+
+/// What OpenAI answers to the one who asks. One rotation retry before any body
+/// is read, mirroring the chat path: a 401 on a token the session can renew is
+/// not the caller's problem.
+pub(crate) async fn request(
+    http: &reqwest::Client,
+    auth: &CallAuth,
+    resolved: &ProviderResolveResponse,
+    host_model: &str,
+    body: &Value,
+) -> Result<reqwest::Response, Error> {
+    let credential = auth.resolve(None).await.map_err(auth_error)?;
+    let mut backend = build_backend_config(resolved, credential.as_ref().map(|c| &c.value))
+        .map_err(|e| Error::Handler(format!("provider/not_configured: {e}")))?;
+    let resp = send(http, &backend, host_model, body).await?;
+    if resp.status() != reqwest::StatusCode::UNAUTHORIZED {
+        return Ok(resp);
+    }
+    let fresh = match auth.resolve(Some(&backend.access_token)).await {
+        // Another person's by now: this image isn't theirs.
+        Err(e) if e.code == SessionError::ANOTHER_PERSON => return Err(auth_error(e)),
+        fresh => fresh.ok().flatten(),
+    };
+    match fresh.and_then(|fresh| extract_access_token(&fresh.value)) {
+        Some(renewed) => {
+            backend.access_token = renewed;
+            send(http, &backend, host_model, body).await
+        }
+        None => Ok(resp),
+    }
+}
+
 pub async fn handle(
     iii: &IIIClient,
     http: &reqwest::Client,
@@ -788,37 +827,15 @@ pub async fn handle(
             default_resolve()
         }
     };
-    let failed = |e: SessionError| {
-        Error::Handler(format!(
-            "provider/auth [{:?}]: {}",
-            e.error_kind(),
-            e.message
-        ))
-    };
-    let auth = auth.on(None).await.map_err(failed)?;
-    let credential = auth.resolve(None).await.map_err(failed)?;
-    let backend = build_backend_config(&resolved, credential.as_ref().map(|c| &c.value))
-        .map_err(|e| Error::Handler(format!("provider/not_configured: {e}")))?;
-
-    let body = build_body(&params);
-    let mut resp = send(http, &backend, &params.host_model, &body).await?;
-
-    // One rotation retry before any body is read, mirroring the chat path:
-    // a 401 on a token the session can renew is not the caller's problem.
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
-        && let Ok(Some(fresh)) = auth.resolve(Some(&backend.access_token)).await
-        && let Some(access_token) = extract_access_token(&fresh.value)
-        // Another person's by now: this image isn't theirs.
-        && account_id(&fresh.value).as_deref() == Some(&backend.account_id)
-    {
-        let renewed = CodexBackendConfig {
-            access_token,
-            account_id: backend.account_id.clone(),
-            api_url: backend.api_url.clone(),
-        };
-        resp = send(http, &renewed, &params.host_model, &body).await?;
-    }
-
+    let auth = auth.on(None).await.map_err(auth_error)?;
+    let resp = request(
+        http,
+        &auth,
+        &resolved,
+        &params.host_model,
+        &build_body(&params),
+    )
+    .await?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();

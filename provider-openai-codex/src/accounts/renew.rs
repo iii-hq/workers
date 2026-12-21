@@ -32,6 +32,11 @@ pub const WITHIN: Duration = Duration::from_secs(2 * 60);
 /// way any more, and without one.
 const GRACE: Duration = Duration::from_secs(5);
 const LAST: Duration = Duration::from_secs(30);
+/// And once this worker is told to stop, which has 30 s for all of it and waits
+/// 20 s for this (`STOP_WITHIN` in `main.rs`, [`Clocks::act`]).
+///
+/// [`Clocks::act`]: iii_harness_accounts::Clocks::act
+pub const LAST_ON_STOP: Duration = Duration::from_secs(18);
 /// More than all of it takes.
 const LIMIT: Duration = Duration::from_secs(4 * 60);
 
@@ -143,8 +148,7 @@ async fn ask_the_cli(
             Ok(false) => (LAST, "Codex stopped before it renewed it"),
             Err(_) => (LAST, "Codex took too long to renew it"),
         },
-        // The worker waits for this as long as it may.
-        () = accounts.closed() => (LAST, "this worker stopped before Codex renewed it"),
+        () = accounts.closed() => (LAST_ON_STOP, "this worker stopped before Codex renewed it"),
     };
     cli.stop(grace).await;
     match now(home).await != token {

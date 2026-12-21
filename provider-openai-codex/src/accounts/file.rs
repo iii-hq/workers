@@ -87,7 +87,7 @@ fn parse(root: &Value, written_ms: u64) -> AuthFile {
     if matches!(mode, None | Some("chatgpt"))
         && let Some(credential) = auth::credential_from_tokens(&root["tokens"])
     {
-        let person = auth::Person::of(&credential, root["tokens"]["id_token"].as_str());
+        let person = auth::Person::of(&credential);
         return AuthFile::ChatGpt(ChatGpt {
             credential,
             person,
@@ -122,11 +122,13 @@ fn settings(home: &Path) -> Option<Store> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Some(Store::File),
         Err(_) => return None,
     };
+    // TOML takes a key with quotes too, and either kind of them.
+    let bare = |text: &str| text.trim().trim_matches(['"', '\'']).to_string();
     let in_file = settings
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("cli_auth_credentials_store"))
-        .filter_map(|rest| rest.trim_start().strip_prefix('='))
-        .all(|value| value.trim_start().get(1..5) == Some("file"));
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| bare(key) == "cli_auth_credentials_store")
+        .all(|(_, value)| bare(value.split('#').next().unwrap_or_default()) == "file");
     Some(if in_file { Store::File } else { Store::Keyring })
 }
 
@@ -207,6 +209,10 @@ pub(crate) mod tests {
             ("cli_auth_credentials_store = \"file\"\n", "nothing"),
             ("  cli_auth_credentials_store=\"keyring\"\n", "keyring"),
             ("cli_auth_credentials_store = 'auto'\n", "keyring"),
+            ("\"cli_auth_credentials_store\" = \"keyring\"\n", "keyring"),
+            ("'cli_auth_credentials_store'='auto'\n", "keyring"),
+            ("'cli_auth_credentials_store' = 'file' # here\n", "nothing"),
+            ("# cli_auth_credentials_store = 'auto'\n", "nothing"),
         ] {
             std::fs::write(home.path().join("config.toml"), settings).unwrap();
             assert_eq!(read().await, says, "{settings}");

@@ -24,6 +24,7 @@ pub struct SessionError {
 impl SessionError {
     /// The CLI has its sign-in where this worker can't read it.
     pub(crate) const KEYRING: &str = "keyring_unreadable";
+    pub(crate) const ANOTHER_PERSON: &str = "account_changed";
 
     pub fn storage() -> Self {
         Self::new(
@@ -49,6 +50,14 @@ impl SessionError {
             "The Codex session changed. Retry the operation.",
         )
     }
+    /// A call that began as somebody else is never sent again as who is there
+    /// by now.
+    pub(crate) fn another_person() -> Self {
+        Self::new(
+            Self::ANOTHER_PERSON,
+            "Codex account changed. Send the request again.",
+        )
+    }
     pub(crate) fn new(code: &str, message: &str) -> Self {
         Self {
             code: code.into(),
@@ -65,7 +74,7 @@ impl SessionError {
     pub fn error_kind(&self) -> llm_router::types::events::ErrorKind {
         use llm_router::types::events::ErrorKind;
         match self.code.as_str() {
-            "auth_expired" | "not_signed_in" => ErrorKind::AuthExpired,
+            "auth_expired" | "not_signed_in" | Self::ANOTHER_PERSON => ErrorKind::AuthExpired,
             "unknown_account" | Self::KEYRING => ErrorKind::Permanent,
             _ => ErrorKind::Transient,
         }

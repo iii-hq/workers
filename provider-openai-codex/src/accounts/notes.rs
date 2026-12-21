@@ -26,7 +26,8 @@ fn renewal_of(account: &str) -> String {
 pub struct Notes {
     /// `None` for a user with no home folder.
     root: Option<PathBuf>,
-    /// What didn't get to the disk.
+    /// What didn't get to the disk yet: whoever reads it next tries again. A
+    /// worker that ends before that takes it along. Held while one is written.
     unwritten: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
@@ -95,10 +96,18 @@ impl Notes {
     }
 
     async fn read<T: DeserializeOwned + Send + 'static>(&self, name: String) -> Option<T> {
-        let unwritten = locked(&self.unwritten).get(&name).cloned();
-        let path = self.root.as_ref().map(|root| root.join(name));
+        let (root, unwritten) = (self.root.clone(), self.unwritten.clone());
         let read = move || {
-            let note = unwritten.or_else(|| std::fs::read(path?).ok())?;
+            let note = {
+                let mut unwritten = locked(&unwritten);
+                let note = unwritten.get(&name).cloned();
+                let written = |note| write(root.as_ref()?, &name, note).ok();
+                if note.as_deref().and_then(written).is_some() {
+                    unwritten.remove(&name);
+                }
+                note
+            };
+            let note = note.or_else(|| std::fs::read(root?.join(name)).ok())?;
             serde_json::from_slice(&note).ok()
         };
         tokio::task::spawn_blocking(read).await.ok().flatten()
@@ -108,14 +117,16 @@ impl Notes {
         let note = serde_json::to_vec(&note).unwrap_or_default();
         let (root, unwritten) = (self.root.clone(), self.unwritten.clone());
         let write = move || {
-            let written = root.map(|root| write(&root, &name, &note));
             let mut unwritten = locked(&unwritten);
-            if let Some(Ok(())) = written {
-                unwritten.remove(&name);
-                return;
-            }
-            if let Some(Err(error)) = written {
-                tracing::warn!(%error, name, "a note about a Codex account could not be written");
+            match root.map(|root| write(&root, &name, &note)) {
+                Some(Ok(())) => {
+                    unwritten.remove(&name);
+                    return;
+                }
+                Some(Err(error)) => {
+                    tracing::warn!(%error, name, "a note about a Codex account could not be written");
+                }
+                None => {}
             }
             unwritten.insert(name, note);
         };
@@ -147,7 +158,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn what_cannot_be_written_is_known_until_the_worker_stops() {
+    async fn what_cannot_be_written_is_known_and_written_as_soon_as_it_can() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("accounts");
         // There is no folder to write in, and then there is.
@@ -157,12 +168,15 @@ mod tests {
         notes.just_signed_in().await;
         let then = notes.signed_in().await;
         assert!(then.is_some());
-        assert_eq!(Notes::new(Some(folder.clone())).signed_in().await, None);
+        let again = || Notes::new(Some(folder.clone()));
+        assert_eq!(again().signed_in().await, None);
         std::fs::remove_file(&folder).unwrap();
-        notes.just_signed_in().await;
-        assert!(notes.signed_in().await >= then);
-        let again = Notes::new(Some(folder)).signed_in().await;
-        assert_eq!(again, notes.signed_in().await);
+        // The next turn asks who the account is.
+        assert_eq!(notes.signed_in().await, then);
+        assert_eq!(again().signed_in().await, then);
+        // It is on the disk now, where another engine's may be later.
+        again().just_signed_in().await;
+        assert_eq!(notes.signed_in().await, again().signed_in().await);
         // A user with no home folder.
         let notes = Notes::new(None);
         notes.just_signed_in().await;

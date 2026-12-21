@@ -41,8 +41,8 @@ fn has_config_keys(contents: &str) -> bool {
         .any(|line| line != "{}")
 }
 
-/// How long the worker has to stop: a CLI that signs somebody in gets a
-/// moment to go.
+/// How long the worker has to stop: a CLI that signs somebody in gets a moment
+/// to go, and one that renews a sign-in 18 s to finish (`accounts::LAST_ON_STOP`).
 const STOP_WITHIN: Duration = Duration::from_secs(30);
 
 /// Ctrl-C, or SIGTERM: how a worker is stopped by whoever runs it.
@@ -149,6 +149,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     if !stops(stopping, signals.next(), STOP_WITHIN).await {
         tracing::warn!("provider-openai-codex stopped before everything of it had");
+        // A Codex that still renews a sign-in is left alone, on purpose: it was
+        // told to go by the end of its input, on which it writes what OpenAI
+        // gave it and leaves. Killed, it loses the sign-in.
         std::process::exit(1);
     }
     Ok(())
@@ -166,6 +169,14 @@ mod tests {
         let began = tokio::time::Instant::now();
         assert!(!stops(hangs(), hangs(), STOP_WITHIN).await);
         assert_eq!(began.elapsed(), STOP_WITHIN);
+    }
+
+    /// Ended by itself, a renewal is told as what it was.
+    #[test]
+    fn a_renewal_ends_before_the_worker_does() {
+        let waits = iii_harness_accounts::Clocks::default().act;
+        assert!(provider_openai_codex::accounts::LAST_ON_STOP < waits);
+        assert!(waits < STOP_WITHIN);
     }
 
     #[cfg(unix)]

@@ -64,8 +64,10 @@ pub(crate) struct Person {
 }
 
 impl Person {
-    pub fn of(credential: &Value, id_token: Option<&str>) -> Self {
+    pub fn of(credential: &Value) -> Self {
         let access_token = crate::config::extract_access_token(credential);
+        let inner = credential.get("credential").unwrap_or(credential);
+        let id_token = inner["id_token"].as_str();
         let tokens = [id_token, access_token.as_deref()];
         let claims: Vec<Value> = tokens.into_iter().flatten().filter_map(claims).collect();
         let first = |find: fn(&Value) -> &Value| {
@@ -90,6 +92,21 @@ impl Person {
             one.eq_ignore_ascii_case(other)
         };
         same(&self.account, &other.account) && same(&self.email, &other.email)
+    }
+
+    /// Whose an access token is.
+    pub fn of_token(access_token: &str) -> Self {
+        Self::of(&json!({ "access_token": access_token }))
+    }
+
+    /// Whether what began as `self` may go on as `now`: the same person, not
+    /// just somebody of the same workspace. Where neither has a name, the
+    /// ChatGPT account is all there is to go by.
+    pub fn goes_on_as(&self, now: &Self) -> bool {
+        match (&self.email, &now.email) {
+            (None, None) => self.account == now.account,
+            _ => self.is(now),
+        }
     }
 
     /// Tells this sign-in from another's and from a later one of the same
@@ -150,7 +167,7 @@ fn own_home(
         .or_else(|| Some(user?.join(".codex")))
 }
 
-/// Read the access credential from a CLI login without copying its refresh token.
+/// Read the credential from a CLI login without copying its refresh token.
 fn credential_from_auth_json(root: &Value) -> Option<Value> {
     if root.get("auth_mode").and_then(Value::as_str) != Some("chatgpt") {
         return None;
@@ -171,6 +188,9 @@ pub(crate) fn credential_from_tokens(tokens: &Value) -> Option<Value> {
         "access_token": access_token,
         "provider_extra": { "account_id": account_id },
     });
+    if let Some(id_token) = tokens.get("id_token").and_then(Value::as_str) {
+        cred["id_token"] = json!(id_token);
+    }
     if let Some(exp) = expires_at_from_access_token(access_token) {
         cred["expires_at"] = json!(exp);
     }
@@ -315,7 +335,7 @@ pub(crate) mod tests {
                 AUTH_CLAIM: auth,
                 "https://api.openai.com/profile": { "email": email },
             }));
-            Person::of(&json!({ "access_token": access }), None)
+            Person::of_token(&access)
         };
         let ana = person(Some("team"), Some("ana@studio.example"));
         assert_eq!(ana.email.as_deref(), Some("ana@studio.example"));
@@ -327,11 +347,15 @@ pub(crate) mod tests {
         // What isn't known is nobody's proof.
         let nobody = person(Some("team"), None);
         assert!(!nobody.is(&nobody.clone()));
+        // What began as one goes on as them, and as nobody else.
+        assert!(ana.goes_on_as(&ana) && !ana.goes_on_as(&bia));
+        assert!(!ana.goes_on_as(&nobody) && !nobody.goes_on_as(&ana));
+        assert!(nobody.goes_on_as(&nobody) && !nobody.goes_on_as(&person(Some("own"), None)));
         assert!(!ana.mark().contains("ana"));
         // The same person, signed in again.
         let login = |at: i64| {
             let id = jwt_with(json!({ "email": "ana@studio.example", "auth_time": at }));
-            Person::of(&json!({ "account_id": "team" }), Some(&id)).mark()
+            Person::of(&json!({ "account_id": "team", "id_token": id })).mark()
         };
         assert!(login(1) == login(1) && login(1) != login(2));
     }
