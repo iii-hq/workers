@@ -171,8 +171,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   folder above a writable grant, or an adapter state folder is refused.
 - **macOS: resources and reclaim.** A memory watchdog samples the VMM every
   0.5 s and ends a run whose VMM passed `resources.memory` plus 256 MiB, with
-  the reason in the run log. A `resources.cpus` that is not a whole number is
-  rounded up to whole vCPUs, with a warning (macOS has no CPU quota). A write
+  the reason in the run log. `worker::status` and `worker::stop` of that run
+  give it as `end_reason` (`FX_SEAL_MEMORY_LIMIT`, with the memory used and
+  the limit), which Compose shows in place of the exit code 1. A
+  `resources.cpus` that is not a whole number is rounded up to whole vCPUs,
+  with a warning (macOS has no CPU quota). A write
   claim is released only when the run's VMM, boot owner and folder proxy are
   gone (by pid and start time; no cgroup on macOS). What holds less strongly
   than on Linux is in the README's Known limits.
@@ -635,14 +638,18 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 - **A sealed worker's connect on a reused source port is not refused.** The
   guest kernel reuses a source port as soon as its own side of a connection
   is closed, while the network stack can still hold that connection's socket
-  in TIME-WAIT (10 s). In TIME-WAIT the stack dropped the new SYN; after it,
-  until the next cleanup (at most 1 s), it answered the SYN with a RST, so
-  connect failed with `ECONNREFUSED` on an allowed address, with no refusal
-  in the seal journal (soak smoke case 92; a focused test on a jail saw 7
-  of 3 668 connects fail, at 7 connects per second). A SYN now first
-  removes the socket of its own address pair when that socket is closed or
-  in TIME-WAIT and its proxy has ended (so an upload still on its way to the
-  server, or a pending dial, keeps it). TIME-WAIT sockets also counted
+  in TIME-WAIT (10 s). In TIME-WAIT smoltcp dropped the new SYN with no
+  reply (no challenge ACK: a SYN without ACK is dropped in a synchronized
+  state), so the guest waited for its SYN retry; once the socket was closed,
+  until the next cleanup (at most 1 s), the stack answered the SYN with a
+  RST, so connect failed with `ECONNREFUSED` on an allowed address, with no
+  refusal in the seal journal (soak smoke case 92; a focused test on a jail
+  saw 7 of 3 668 connects fail, at 7 connects per second). A guest that
+  resets a connection whose server has not answered can reuse the port at
+  once, and got the same RST. A SYN now first removes the socket of its own
+  address pair when that socket is closed (its proxy stops, a pending dial
+  too), or in TIME-WAIT with its proxy ended (so an upload still on its way
+  to the server keeps it). TIME-WAIT sockets also counted
   against the limit of 256 connections, so a worker that opened more than
   256 short connections in 10 s got `ECONNREFUSED` for each new one; at the
   limit, such a finished connection now makes room. The seal policy and the

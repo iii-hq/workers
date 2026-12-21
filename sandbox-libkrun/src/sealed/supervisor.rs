@@ -18,8 +18,8 @@ use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use super::control;
 use crate::wire::{
-    SealBoundary, SealRun, WorkerSealBreach, WorkerSealEventsRequest, WorkerSealEventsResponse,
-    WorkerStartSealedResponse,
+    FX_SEAL_MEMORY_LIMIT, SealBoundary, SealRun, WorkerEndReason, WorkerSealBreach,
+    WorkerSealEventsRequest, WorkerSealEventsResponse, WorkerStartSealedResponse,
 };
 
 mod history;
@@ -108,11 +108,27 @@ enum Final {
     Withheld,
 }
 
-/// The final page of one run. It outlives the run's supervisor.
+/// The final page of one run, and its typed end. It outlives the run's supervisor.
 #[derive(Clone)]
-pub(crate) struct Ending(watch::Receiver<Final>);
+pub(crate) struct Ending(
+    watch::Receiver<Final>,
+    Arc<std::sync::OnceLock<WorkerEndReason>>,
+);
 
 impl Ending {
+    /// The run's typed end, from the boot owner's end record: the memory
+    /// watchdog's (P42). `None` for any other end.
+    pub(crate) fn reason(&self) -> Option<WorkerEndReason> {
+        self.1.get().cloned()
+    }
+
+    /// Waits up to `wait` for the run's drain to end, once its reap is sent:
+    /// then [`Self::reason`] holds every end record the run sent.
+    pub(crate) async fn settled(&self, wait: Duration) {
+        let mut state = self.0.clone();
+        let _ = timeout(wait, state.wait_for(|f| !matches!(f, Final::Pending))).await;
+    }
+
     /// The page after `request.after` of a run whose reap is confirmed and whose stream
     /// was read to EOF. Waits up to `wait` for that end; `Closed` when no page holds.
     /// The caller must already have authorized auth/state_key and selected the slot.
@@ -181,11 +197,13 @@ impl Supervisor {
         let (queries, requests) = mpsc::channel(8);
         let (ready, started) = oneshot::channel();
         let (end, ending) = watch::channel(Final::Pending);
+        let reason = Arc::new(std::sync::OnceLock::new());
         let link = Link {
             teardown,
             cancelled,
             requests: Some(requests),
             reaped: None,
+            reason: reason.clone(),
         };
         let finished = tokio::spawn(async move {
             let handshake = handshake(io, expected, selected, deadline);
@@ -195,7 +213,7 @@ impl Supervisor {
             cancel,
             queries,
             finished,
-            ending: Ending(ending),
+            ending: Ending(ending, reason),
         };
         async move {
             started.await.map_err(|_| Error::Closed)??;
@@ -288,6 +306,8 @@ struct Link {
     /// `None` once the run is no longer live: from then on no query is answered.
     requests: Option<mpsc::Receiver<Query>>,
     reaped: Option<std::result::Result<Reaped, oneshot::error::RecvError>>,
+    /// The typed end the boot owner recorded, for `worker::status`.
+    reason: Arc<std::sync::OnceLock<WorkerEndReason>>,
 }
 
 impl Link {
@@ -392,6 +412,10 @@ impl Link {
                 // P42 (macOS): a typed end; the boot owner exits with its code.
                 Ok((next, control::Next::MemoryOver(over))) => {
                     tracing::warn!(reason = %over, "sealed run ended by the memory watchdog");
+                    let _ = self.reason.set(WorkerEndReason {
+                        code: FX_SEAL_MEMORY_LIMIT.into(),
+                        message: over.to_string(),
+                    });
                     ended = Some(control::MEMORY_OVER_EXIT);
                     parent = Some(next);
                 }
