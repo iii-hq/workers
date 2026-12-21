@@ -508,6 +508,7 @@ mod tests {
                         code: "function_not_found".into(),
                         message: "Function not found".into(),
                         stacktrace: None,
+                        details: None,
                     });
                 }
             };

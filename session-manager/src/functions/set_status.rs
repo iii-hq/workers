@@ -24,7 +24,10 @@ pub struct SetStatusResponse {
     pub previous_status: SessionStatus,
 }
 
-pub async fn handle(deps: &Deps, req: SetStatusRequest) -> Result<SetStatusResponse, SessionError> {
+pub async fn handle_set_status(
+    deps: &Deps,
+    req: SetStatusRequest,
+) -> Result<SetStatusResponse, SessionError> {
     let (resp, events) = deps.service.set_status(req).await?;
     deps.sink.publish_all(&events).await;
     Ok(resp)

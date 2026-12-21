@@ -19,7 +19,7 @@ pub struct SetActiveLeafResponse {
     pub active_leaf: String,
 }
 
-pub async fn handle(
+pub async fn handle_set_active_leaf(
     deps: &Deps,
     req: SetActiveLeafRequest,
 ) -> Result<SetActiveLeafResponse, SessionError> {
