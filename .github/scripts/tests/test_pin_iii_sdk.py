@@ -151,8 +151,6 @@ def test_lock_readers(tmp_path: Path) -> None:
     assert pin.lock_names(cargo, pin.RUST_CRATES) == {"iii-sdk": ["0.25.0"]}
 
 
-# `feat/effects` only: `state` runs the iii alpha of iii fx. Remove this when
-# `state` moves back to the release pin.
 # `feat/effects` only: the fx workers run the iii alpha of iii fx. Remove this when
 # they move back to the release pin.
 ALPHA = {
