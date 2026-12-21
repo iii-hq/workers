@@ -1932,7 +1932,9 @@ error? }`. `default` is the default account's id (tmux's `global`); an
 account says `builtin: true` when it is the one of `~/.claude`. An account's
 `state` is the first that applies of `signed_out`, `needs_sign_in` (the
 provider refused its renewal), `at_limit` (a five-hour or week window is full
-and its reset is ahead) and `ok`; `used_by` counts the top-level
+and its reset is ahead) and `ok`. A signed-in account with `usage: null` has none
+read yet, or none to tell: Antigravity's right after its worker starts, say.
+That is no error and not 0 %. `used_by` counts the top-level
 conversations whose last turn ran on it, and the tmux windows on it now.
 Outside Claude Code a turn doesn't record its account yet, so conversations
 are counted only in a family that has one account (`multi: false`). The

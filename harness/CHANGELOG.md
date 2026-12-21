@@ -20,12 +20,14 @@
 - `harness::accounts::*` serves every family a worker holds (harness-hub F3, F4): a worker with
   `<prefix>::accounts::describe` is found by it, and its families are listed, signed in, changed
   and removed through its own functions. Today those are `codex` (provider-openai-codex) and
-  `antigravity` (provider-antigravity); a later one needs no change here. Families are read at the
-  same time, and one whose worker fails stays, `unavailable`, with its error. `codex` shows tmux's
-  reading only while no worker holds it. `claude-code`, `codex` and `antigravity` are their own
-  workers', whoever else claims them; another family that two workers claim as well is neither's.
-  `on-changed` tells their changes, and that a family came or went. Conversations and projects are pinned to accounts of these families in their `accounts`,
-  by family id; `harness::projects::update` takes `accounts` for it.
+  `antigravity` (provider-antigravity); a later one needs no change here. This is the version that
+  provider-antigravity's notes call the harness's next one: with it, clients reach agy's account.
+  Families are read at the same time, and one whose worker fails stays, `unavailable`, with its
+  error. `codex` shows tmux's reading only while no worker holds it. `claude-code`, `codex` and
+  `antigravity` are their own workers', whoever else claims them; another family that two workers
+  claim as well is neither's. `on-changed` tells their changes, and that a family came or went.
+  Conversations and projects are pinned to accounts of these families in their `accounts`, by
+  family id; `harness::projects::update` takes `accounts` for it.
 - A `client_ref` answers its sign-in while `sign_in::status` does, also one that ended; with
   another account or shape it is `invalid_input`.
 - A sign-in with `make_default` whose account didn't become the default ends `done` with the

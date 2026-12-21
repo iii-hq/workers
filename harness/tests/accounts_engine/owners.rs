@@ -595,6 +595,49 @@ async fn codex_is_its_workers_and_tmuxs_only_without_one() {
     stack.finish();
 }
 
+// Prevents: an account whose usage its worker hasn't read yet shown as an
+// error, as 0 %, or not at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_usage_not_read_yet_is_no_error() {
+    let Some(stack) = registry_stack().await else {
+        return;
+    };
+    // As agy's, right after its worker started.
+    let agy = info("antigravity", "Antigravity", false, json!(["project"]));
+    let mut signed_in = account("default", "Antigravity");
+    signed_in["email"] = json!("sam@acme.test");
+    let owner = Owner::join(&stack, "provider::antigravity", agy, json!([signed_in])).await;
+    let read = |usage: Value| {
+        json!({ "harnesses": [{ "id": "antigravity",
+            "accounts": [{ "id": "default", "usage": usage }] }] })
+    };
+    owner.say("usage::read", Ok(read(Value::Null)));
+    let families = stack
+        .once_listed(&["claude-code", "codex", "antigravity"])
+        .await;
+    let family = &families[2];
+    assert_eq!(
+        (&family["state"], &family["error"]),
+        (&json!("ready"), &Value::Null)
+    );
+    assert_eq!(row(family, "default")["state"], "ok");
+    assert_eq!(row(family, "default").get("usage"), Some(&Value::Null));
+
+    let one = json!({ "harness": "antigravity", "account": "default" });
+    for asked in [one.clone(), json!({ "harness": "antigravity" })] {
+        let usage = stack.ok(facade::USAGE_READ_ID, asked).await;
+        assert_eq!(usage, read(Value::Null));
+    }
+    let all = stack.ok(facade::USAGE_READ_ID, json!({})).await;
+    let last = all["harnesses"].as_array().unwrap().last().unwrap();
+    assert_eq!(last, &read(Value::Null)["harnesses"][0]);
+    let windows = json!([{ "kind": "week", "used_percent": 0.45, "resets_at_ms": null }]);
+    let usage = read(json!({ "as_of_ms": 1, "windows": windows }));
+    owner.say("usage::read", Ok(usage.clone()));
+    assert_eq!(stack.ok(facade::USAGE_READ_ID, one).await, usage);
+    stack.finish();
+}
+
 // Prevents: a slow or lying worker holding up, or speaking for, another
 // one's family.
 #[tokio::test(flavor = "multi_thread")]
