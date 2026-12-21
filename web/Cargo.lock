@@ -811,9 +811,9 @@ dependencies = [
 
 [[package]]
 name = "iii-filter"
-version = "0.27.0"
+version = "0.28.0-alpha.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b604a16c2aae5f772ed729e20281a46da8ee837116e3ce0c3bdd35b47fee8c7"
+checksum = "1e05aecf25a9f1f9bffd99e27d53cb26cb9c6c3ce696a3264d5c359697037857"
 dependencies = [
  "serde",
  "serde_json",
@@ -821,9 +821,9 @@ dependencies = [
 
 [[package]]
 name = "iii-helpers"
-version = "0.27.0"
+version = "0.28.0-alpha.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1444aa9b12033257a6805fe119c3b494f486a9fe3cee65f2069354b595639a59"
+checksum = "5ced8c1b3016c904b7c940b90adac3cd3e94805c1ebdb44d409111bc0e37d278"
 dependencies = [
  "futures-util",
  "opentelemetry",
@@ -842,17 +842,20 @@ dependencies = [
 
 [[package]]
 name = "iii-sdk"
-version = "0.27.0"
+version = "0.28.0-alpha.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "097a013cca4a5b5e4d1ce192b62eb80f88cbd427bb33288ff3449a5d4db7cf56"
+checksum = "c5e11a52e4e2010d94c6c93f350ac1ba2ddfe43974dd254e90a63dbf1f09f48c"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "futures-util",
  "hostname",
  "iii-filter",
  "iii-helpers",
+ "iii-sdk-macros",
+ "inventory",
  "reqwest",
  "schemars",
  "serde",
@@ -865,6 +868,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-sdk-macros"
+version = "0.28.0-alpha.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6184e877fcebc9f80753b22b4f0b0bda08f6611d0376201651ffae4dd2ed60a0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -872,6 +886,15 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
+]
+
+[[package]]
+name = "inventory"
+version = "0.3.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
