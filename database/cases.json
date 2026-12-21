@@ -269,7 +269,7 @@
     },
     {
       "function": "database::on-secret-change",
-      "payload": { "observer_id": "fx", "activation_id": "fx", "function_id": "secrets::on-changed", "invocation_id": "fx", "status": "success", "output": { "name": "FX_NONE", "ref": "secret://FX_NONE" } }
+      "payload": { "observer_id": "fx", "activation_id": "fx", "function_id": "secrets::on-changed", "invocation_id": "fx", "status": "success", "started_at_ms": 0, "duration_ms": 0.0, "output": { "name": "FX_NONE", "ref": "secret://FX_NONE" } }
     },
     {
       "function": "database::ui-content",
