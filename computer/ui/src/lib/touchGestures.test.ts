@@ -4,10 +4,12 @@ import { describe, it } from 'node:test'
 import {
   createTouchRecognizer,
   DOUBLE_TAP_MS,
-  diffTyped,
   LONG_PRESS_MS,
+  PINCH_SLOP_PX,
   SCROLL_PX_PER_NOTCH,
+  SECOND_FINGER_MS,
   type TouchGesture,
+  TWO_FINGER_TAP_MS,
 } from './touchGestures.ts'
 
 /** A fake clock: timers run only when the test advances time. */
@@ -25,6 +27,7 @@ function fakeClock() {
       clear(handle: unknown) {
         pending.delete(handle as number)
       },
+      now: () => now,
     },
     advance(ms: number) {
       const until = now + ms
@@ -152,9 +155,11 @@ describe('touch recognizer', () => {
     const { clock, out, r } = setup()
     r.down(1, { x: 100, y: 100 })
     r.down(2, { x: 140, y: 120 })
-    clock.advance(LONG_PRESS_MS * 2)
-    r.up(2, { x: 140, y: 120 })
+    clock.advance(120)
+    r.move(2, { x: 143, y: 121 })
+    r.up(2, { x: 143, y: 121 })
     r.up(1, { x: 100, y: 100 })
+    clock.advance(LONG_PRESS_MS * 2)
     assert.deepEqual(out, [{ kind: 'right_click', at: { x: 120, y: 110 } }])
   })
 
@@ -181,14 +186,93 @@ describe('touch recognizer', () => {
   })
 })
 
-describe('diffTyped', () => {
-  it('reads appended text', () => {
-    assert.deepEqual(diffTyped('\n\n', '\n\nhi'), { erased: 0, typed: 'hi' })
+describe('touch recognizer: what it must not do', () => {
+  it('a pinch is neither a right click nor a scroll', () => {
+    const { clock, out, r } = setup()
+    r.down(1, { x: 150, y: 200 })
+    r.down(2, { x: 170, y: 200 })
+    for (let d = 0; d <= 3 * PINCH_SLOP_PX; d += 5) {
+      r.move(1, { x: 150 - d, y: 200 })
+      r.move(2, { x: 170 + d, y: 200 })
+    }
+    r.up(1, { x: 150 - 3 * PINCH_SLOP_PX, y: 200 })
+    r.up(2, { x: 170 + 3 * PINCH_SLOP_PX, y: 200 })
+    clock.advance(LONG_PRESS_MS * 2)
+    assert.deepEqual(out, [])
   })
-  it('reads a backspace', () => {
-    assert.deepEqual(diffTyped('\n\n', '\n'), { erased: 1, typed: '' })
+
+  it('two fingers resting past the tap window lift without a right click', () => {
+    const { clock, out, r } = setup()
+    r.down(1, { x: 100, y: 100 })
+    r.down(2, { x: 140, y: 100 })
+    clock.advance(TWO_FINGER_TAP_MS + 1)
+    r.up(1, { x: 100, y: 100 })
+    r.up(2, { x: 140, y: 100 })
+    clock.advance(LONG_PRESS_MS * 2)
+    assert.deepEqual(out, [])
   })
-  it('reads an autocorrect swap as erase and retype', () => {
-    assert.deepEqual(diffTyped('\n\nhelo', '\n\nhello '), { erased: 1, typed: 'lo ' })
+
+  it('a finger brushing in during a drag leaves the drag alone', () => {
+    const { clock, out, r } = setup()
+    r.down(1, { x: 10, y: 10 })
+    clock.advance(SECOND_FINGER_MS + 50)
+    r.move(1, { x: 60, y: 10 })
+    r.down(2, { x: 200, y: 200 })
+    r.up(2, { x: 200, y: 200 })
+    r.move(1, { x: 90, y: 40 })
+    r.up(1, { x: 90, y: 40 })
+    assert.deepEqual(out, [{ kind: 'drag', from: { x: 10, y: 10 }, to: { x: 90, y: 40 } }])
+  })
+
+  it('two fingers landing together scroll even if the first slid a little', () => {
+    const { clock, out, r } = setup()
+    r.down(1, { x: 100, y: 300 })
+    clock.advance(40)
+    r.move(1, { x: 100, y: 285 })
+    r.down(2, { x: 200, y: 285 })
+    for (let dy = 0; dy <= 2 * SCROLL_PX_PER_NOTCH + 12; dy += 4) {
+      r.move(1, { x: 100, y: 285 - dy })
+      r.move(2, { x: 200, y: 285 - dy })
+    }
+    const total = out.reduce((sum, g) => sum + (g.kind === 'scroll' ? g.notches : 0), 0)
+    assert.equal(out.length > 0 && out.every((g) => g.kind === 'scroll'), true)
+    assert.equal(total, 2)
+  })
+
+  it('a third finger changes nothing', () => {
+    const { out, r } = setup()
+    r.down(1, { x: 100, y: 300 })
+    r.down(2, { x: 200, y: 300 })
+    r.down(3, { x: 150, y: 400 })
+    for (let dy = 0; dy <= SCROLL_PX_PER_NOTCH + 12; dy += 4) {
+      r.move(1, { x: 100, y: 300 - dy })
+      r.move(2, { x: 200, y: 300 - dy })
+      r.move(3, { x: 150, y: 400 + dy })
+    }
+    r.up(3, { x: 150, y: 400 })
+    r.up(1, { x: 100, y: 248 })
+    r.up(2, { x: 200, y: 248 })
+    const total = out.reduce((sum, g) => sum + (g.kind === 'scroll' ? g.notches : 0), 0)
+    assert.equal(total, 1)
+  })
+
+  it('a pointer that goes down again without lifting starts a clean gesture', () => {
+    const { clock, out, r } = setup()
+    r.down(1, { x: 100, y: 100 })
+    r.move(1, { x: 300, y: 300 })
+    // its lift never arrived
+    r.down(1, { x: 500, y: 400 })
+    r.up(1, { x: 500, y: 400 })
+    clock.advance(DOUBLE_TAP_MS)
+    assert.deepEqual(out, [{ kind: 'click', at: { x: 500, y: 400 } }])
+  })
+
+  it('moves and lifts of an unknown pointer are ignored', () => {
+    const { clock, out, r } = setup()
+    r.move(7, { x: 1, y: 1 })
+    r.up(7, { x: 1, y: 1 })
+    r.cancel(7)
+    clock.advance(LONG_PRESS_MS * 2)
+    assert.deepEqual(out, [])
   })
 })

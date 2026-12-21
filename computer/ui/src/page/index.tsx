@@ -48,6 +48,7 @@ import {
   stopSession,
 } from '../lib/computer'
 import { describeEndpoint, formatAge } from '../lib/format'
+import { createSerialQueue } from '../lib/serialQueue'
 import { claimOnPage } from '../overlay/store'
 import { explainError } from '../lib/explain-error'
 import { Launcher, type LauncherHandle } from './Launcher'
@@ -161,14 +162,18 @@ export function ComputerPage({
   const viewportRef = useRef<ViewportHandle>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
 
+  // One act at a time, in order (see lib/serialQueue).
+  const actQueue = useMemo(
+    () => createSerialQueue((err) => setActionError(errorMessage(err))),
+    [],
+  )
   const runAct = useCallback(
     (payload: ActPayload) => {
       if (!selectedId) return
-      void act(host.iii, selectedId, payload).catch((err) => {
-        setActionError(errorMessage(err))
-      })
+      const sessionId = selectedId
+      actQueue(() => act(host.iii, sessionId, payload))
     },
-    [host, selectedId],
+    [actQueue, host, selectedId],
   )
 
   const openSession = useCallback((sessionId: string) => {

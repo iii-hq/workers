@@ -1,15 +1,16 @@
 /**
  * Touch on the live desktop. A phone has no hover, no right button and no
- * wheel, so the viewport feeds its touch pointers through this recognizer and
- * gets back the mouse actions `computer::act` takes:
+ * wheel, so the viewport feeds its touch and pen pointers through this
+ * recognizer and gets back the mouse actions `computer::act` takes:
  *
  * - tap: click; a second tap on the same spot soon after: double click
- * - press and hold, or a two-finger tap: right click
+ * - press and hold, or a quick two-finger tap: right click
  * - one finger moved: drag, from where it went down to where it lifted
- * - two fingers moved: scroll, the content following the fingers
+ * - two fingers moved together: scroll, the content following the fingers
+ * - two fingers pinching: nothing (it is neither a tap nor a scroll)
  *
  * Points are client pixels in and out; the viewport maps them into desktop
- * pixels. Timers are injectable so the tests run on a fake clock.
+ * pixels. The clock is injectable so the tests run on a fake one.
  */
 
 export interface Point {
@@ -25,9 +26,10 @@ export type TouchGesture =
   /** Positive notches scroll down: the fingers moved up. */
   | { kind: 'scroll'; at: Point; notches: number }
 
-export interface Timers {
+export interface Clock {
   set(fn: () => void, ms: number): unknown
   clear(handle: unknown): void
+  now(): number
 }
 
 /** Movement under this is still a tap (a finger is never perfectly still). */
@@ -36,6 +38,15 @@ export const LONG_PRESS_MS = 500
 /** A first tap waits this long for a second one to make a double click. */
 export const DOUBLE_TAP_MS = 300
 export const DOUBLE_TAP_SLOP_PX = 30
+/**
+ * A second finger this soon after the first still starts a two-finger
+ * gesture though the first already slid; later, it leaves a drag alone.
+ */
+export const SECOND_FINGER_MS = 150
+/** A two-finger tap lifts within this. */
+export const TWO_FINGER_TAP_MS = 350
+/** The fingers' spread changing by more than this is a pinch. */
+export const PINCH_SLOP_PX = 40
 /** Finger travel per scroll notch handed to `act`. */
 export const SCROLL_PX_PER_NOTCH = 40
 
@@ -49,9 +60,10 @@ export interface TouchRecognizer {
   dispose(): void
 }
 
-const browserTimers: Timers = {
+const browserClock: Clock = {
   set: (fn, ms) => window.setTimeout(fn, ms),
   clear: (handle) => window.clearTimeout(handle as number),
+  now: () => performance.now(),
 }
 
 function distance(a: Point, b: Point): number {
@@ -62,46 +74,59 @@ function distance(a: Point, b: Point): number {
  * - press: one finger down, not yet moved or held
  * - drag: that finger moved past the slop
  * - held: the long press fired its right click
- * - two: a second finger joined; scrolling once the pair moves
+ * - two: a second finger joined; scrolling once the pair moves together
  * - done: the gesture emitted what it will; the rest waits for every lift
  */
 type Phase = 'idle' | 'press' | 'drag' | 'held' | 'two' | 'done'
 
 export function createTouchRecognizer(
   emit: (gesture: TouchGesture) => void,
-  timers: Timers = browserTimers,
+  clock: Clock = browserClock,
 ): TouchRecognizer {
   const points = new Map<number, Point>()
   let phase: Phase = 'idle'
   let primary = -1
   let start: Point = { x: 0, y: 0 }
+  let startedAt = 0
   let holdTimer: unknown
   let pair: [number, number] = [-1, -1]
   let pairStart: Point = { x: 0, y: 0 }
   let pairLast: Point = { x: 0, y: 0 }
+  let pairAt = 0
+  let pairSpread = 0
   let pairMoved = false
+  let pinched = false
   let scrollCarry = 0
   let pendingTap: { at: Point; timer: unknown } | null = null
 
   const clearHold = () => {
-    if (holdTimer !== undefined) timers.clear(holdTimer)
+    if (holdTimer !== undefined) clock.clear(holdTimer)
     holdTimer = undefined
   }
 
   /** A waiting first tap is a plain click once something else starts. */
   const flushPendingTap = () => {
     if (!pendingTap) return
-    timers.clear(pendingTap.timer)
+    clock.clear(pendingTap.timer)
     const { at } = pendingTap
     pendingTap = null
     emit({ kind: 'click', at })
   }
 
-  const pairCentroid = (): Point => {
+  const pairPoints = (): [Point, Point] | null => {
     const a = points.get(pair[0])
     const b = points.get(pair[1])
-    if (a && b) return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
-    return a ?? b ?? pairLast
+    return a && b ? [a, b] : null
+  }
+  const pairCentroid = (): Point => {
+    const both = pairPoints()
+    if (!both) return pairLast
+    const [a, b] = both
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+  }
+  const spreadChange = (): number => {
+    const both = pairPoints()
+    return both ? Math.abs(distance(both[0], both[1]) - pairSpread) : 0
   }
 
   const settle = () => {
@@ -110,7 +135,7 @@ export function createTouchRecognizer(
 
   const tap = (at: Point) => {
     if (pendingTap && distance(pendingTap.at, at) <= DOUBLE_TAP_SLOP_PX) {
-      timers.clear(pendingTap.timer)
+      clock.clear(pendingTap.timer)
       const first = pendingTap.at
       pendingTap = null
       emit({ kind: 'double_click', at: first })
@@ -119,7 +144,7 @@ export function createTouchRecognizer(
     flushPendingTap()
     const waiting = {
       at,
-      timer: timers.set(() => {
+      timer: clock.set(() => {
         if (pendingTap !== waiting) return
         pendingTap = null
         emit({ kind: 'click', at })
@@ -130,6 +155,13 @@ export function createTouchRecognizer(
 
   return {
     down(id, at) {
+      // The same pointer going down again means its lift never arrived:
+      // that gesture is lost, and this one starts clean.
+      if (points.has(id)) {
+        clearHold()
+        points.clear()
+        phase = 'idle'
+      }
       points.set(id, at)
       if (phase === 'idle') {
         if (pendingTap && distance(pendingTap.at, at) > DOUBLE_TAP_SLOP_PX) {
@@ -138,7 +170,8 @@ export function createTouchRecognizer(
         phase = 'press'
         primary = id
         start = at
-        holdTimer = timers.set(() => {
+        startedAt = clock.now()
+        holdTimer = clock.set(() => {
           holdTimer = undefined
           if (phase !== 'press') return
           phase = 'held'
@@ -147,16 +180,23 @@ export function createTouchRecognizer(
         }, LONG_PRESS_MS)
         return
       }
-      if ((phase === 'press' || phase === 'drag') && points.size === 2) {
-        clearHold()
-        flushPendingTap()
-        phase = 'two'
-        pair = [primary, id]
-        pairStart = pairCentroid()
-        pairLast = pairStart
-        pairMoved = false
-        scrollCarry = 0
-      }
+      const secondFinger =
+        points.size === 2 &&
+        (phase === 'press' ||
+          (phase === 'drag' && clock.now() - startedAt <= SECOND_FINGER_MS))
+      if (!secondFinger) return
+      clearHold()
+      flushPendingTap()
+      phase = 'two'
+      pair = [primary, id]
+      const [a, b] = pairPoints() ?? [at, at]
+      pairSpread = distance(a, b)
+      pairStart = pairCentroid()
+      pairLast = pairStart
+      pairAt = clock.now()
+      pairMoved = false
+      pinched = false
+      scrollCarry = 0
     },
 
     move(id, at) {
@@ -172,6 +212,10 @@ export function createTouchRecognizer(
       if (phase !== 'two' || (id !== pair[0] && id !== pair[1])) return
       const centroid = pairCentroid()
       if (!pairMoved) {
+        if (pinched || spreadChange() > PINCH_SLOP_PX) {
+          pinched = true
+          return
+        }
         if (distance(centroid, pairStart) <= TAP_SLOP_PX) return
         pairMoved = true
       }
@@ -185,7 +229,7 @@ export function createTouchRecognizer(
 
     up(id, at) {
       if (!points.has(id)) return
-      points.delete(id)
+      points.set(id, at)
       if (phase === 'press' && id === primary) {
         clearHold()
         phase = 'done'
@@ -194,9 +238,15 @@ export function createTouchRecognizer(
         phase = 'done'
         emit({ kind: 'drag', from: start, to: at })
       } else if (phase === 'two' && (id === pair[0] || id === pair[1])) {
+        const quickTap =
+          !pairMoved &&
+          !pinched &&
+          spreadChange() <= PINCH_SLOP_PX &&
+          clock.now() - pairAt <= TWO_FINGER_TAP_MS
         phase = 'done'
-        if (!pairMoved) emit({ kind: 'right_click', at: pairStart })
+        if (quickTap) emit({ kind: 'right_click', at: pairStart })
       }
+      points.delete(id)
       settle()
     },
 
@@ -211,25 +261,10 @@ export function createTouchRecognizer(
 
     dispose() {
       clearHold()
-      if (pendingTap) timers.clear(pendingTap.timer)
+      if (pendingTap) clock.clear(pendingTap.timer)
       pendingTap = null
       points.clear()
       phase = 'idle'
     },
   }
-}
-
-/**
- * What a soft keyboard did to the hidden text field, as edits to replay on
- * the desktop: how many characters were erased from the end, then the text
- * typed after them. Autocorrect swapping a word reads as erase-and-retype.
- */
-export function diffTyped(
-  before: string,
-  after: string,
-): { erased: number; typed: string } {
-  let common = 0
-  const limit = Math.min(before.length, after.length)
-  while (common < limit && before[common] === after[common]) common++
-  return { erased: before.length - common, typed: after.slice(common) }
 }

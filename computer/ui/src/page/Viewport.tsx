@@ -5,11 +5,8 @@ import {
   useImperativeHandle,
   useRef,
 } from 'react'
-import {
-  createTouchRecognizer,
-  diffTyped,
-  type TouchGesture,
-} from '../lib/touchGestures'
+import { TYPING_SENTINEL, typedEdits } from '../lib/softKeyboard'
+import { createTouchRecognizer, type TouchGesture } from '../lib/touchGestures'
 import type { LiveFrame } from './useLiveFrames'
 
 /**
@@ -76,12 +73,12 @@ function chordKeyName(e: React.KeyboardEvent<Element>): string {
 }
 
 /**
- * What the hidden field holds between keystrokes: something for a soft
- * keyboard's backspace to erase (an empty field reports no backspace on
- * Android), and line breaks rather than spaces or letters, so neither
- * autocorrect nor iOS's double-space period sees a word to work on.
+ * How far the visual viewport shrinks when a soft keyboard opens, at least;
+ * and how close to its height before the keyboard it grows back once the
+ * keyboard is gone (Android's back gesture hides it without a blur).
  */
-const TYPING_SENTINEL = '\n\n\n\n'
+const KEYBOARD_SHOWN_PX = 120
+const KEYBOARD_GONE_PX = 40
 
 export interface ViewportHandle {
   /** Opens the soft keyboard, or closes it when it is open. */
@@ -125,6 +122,10 @@ function ViewportSurface(
   const surfaceRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const typingRef = useRef<HTMLTextAreaElement>(null)
+  /** The hidden field has focus, so the soft keyboard is (or should be) up. */
+  const keyboardOpenRef = useRef(false)
+  const onKeyboardChangeRef = useRef(onKeyboardChange)
+  onKeyboardChangeRef.current = onKeyboardChange
 
   const frameRef = useRef(frame)
   frameRef.current = frame
@@ -285,17 +286,30 @@ function ViewportSurface(
   const touchPointersRef = useRef(new Set<number>())
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    lastPointerRef.current = e.pointerType
-    if (e.pointerType === 'mouse') {
-      surfaceRef.current?.focus()
-      return
+    // A pen pressed with its barrel (or eraser) button acts like a mouse
+    // button: its click and context menu events are the desktop's.
+    const mouseLike = e.pointerType === 'mouse' || e.button !== 0
+    lastPointerRef.current = mouseLike ? 'mouse' : e.pointerType
+    // Focus is how a keyboard reaches the desktop: a hardware one on a
+    // tablet or touch laptop too. While the soft keyboard is up, the hidden
+    // field keeps focus instead.
+    if (mouseLike || !keyboardOpenRef.current) {
+      surfaceRef.current?.focus({ preventScroll: true })
     }
+    if (mouseLike) return
     // A gesture starts on the image; a first finger in the letterbox is not
     // aimed at the desktop. A second finger may land anywhere.
     if (!interactive) return
     const point = { x: e.clientX, y: e.clientY }
     const first = !touchPointersRef.current.size
     if (first && !mapToDesktop(point.x, point.y)) return
+    // Its moves and lift come here even off the surface (a pen has no
+    // implicit capture, and the image can be swapped mid-gesture).
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // The pointer is already gone; its cancel or lift follows.
+    }
     touchPointersRef.current.add(e.pointerId)
     recognizerRef.current?.down(e.pointerId, point)
   }
@@ -308,6 +322,8 @@ function ViewportSurface(
     if (!touchPointersRef.current.delete(e.pointerId)) return
     recognizerRef.current?.up(e.pointerId, { x: e.clientX, y: e.clientY })
   }
+  // A capture lost before the lift (the browser took the pointer) ends the
+  // gesture like a cancel. After a lift the pointer is no longer tracked.
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!touchPointersRef.current.delete(e.pointerId)) return
     recognizerRef.current?.cancel(e.pointerId)
@@ -402,10 +418,10 @@ function ViewportSurface(
   }
 
   // The soft keyboard types into the hidden field; each edit it makes there
-  // replays on the desktop, and the field goes back to the sentinel.
+  // replays on the desktop (lib/softKeyboard), and the field goes back to the
+  // sentinel with the caret at its end.
   const typedRef = useRef(TYPING_SENTINEL)
   const composingRef = useRef(false)
-  const keyboardOpenRef = useRef(false)
   const resetTyping = useCallback(() => {
     const field = typingRef.current
     if (!field) return
@@ -415,18 +431,71 @@ function ViewportSurface(
   }, [])
 
   const replayTyping = (field: HTMLTextAreaElement) => {
-    const { erased, typed } = diffTyped(typedRef.current, field.value)
+    const edits = typedEdits(typedRef.current, field.value)
     typedRef.current = field.value
     if (interactive) {
-      for (let i = 0; i < erased; i++) onPressKeys(['backspace'])
-      typed.split('\n').forEach((line, i) => {
-        if (i > 0) onPressKeys(['enter'])
-        if (line) onTextInput(line)
-      })
+      for (const edit of edits) {
+        if (edit.kind === 'press') onPressKeys(edit.keys)
+        else onTextInput(edit.text)
+      }
     }
     // Mid-composition the keyboard still owns the word; reset once it lands.
     if (!composingRef.current) resetTyping()
   }
+
+  // The caret stays at the end of the field, where the desktop's is: a
+  // keyboard that moves it (a cursor glide, select all) is put back. Native
+  // listeners, so a selection set by the keyboard is caught as it lands.
+  useEffect(() => {
+    const field = typingRef.current
+    if (!field) return
+    const pinCaret = () => {
+      if (composingRef.current || document.activeElement !== field) return
+      const end = field.value.length
+      if (field.selectionStart !== end || field.selectionEnd !== end) {
+        field.setSelectionRange(end, end)
+      }
+    }
+    field.addEventListener('select', pinCaret)
+    document.addEventListener('selectionchange', pinCaret)
+    return () => {
+      field.removeEventListener('select', pinCaret)
+      document.removeEventListener('selectionchange', pinCaret)
+    }
+  }, [])
+
+  // Android's back gesture hides the soft keyboard and leaves the field
+  // focused: read that off the visual viewport growing back, and blur, so
+  // the button shows the keyboard as closed.
+  const keyboardBaseRef = useRef({ height: 0, shown: false })
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const onResize = () => {
+      const base = keyboardBaseRef.current
+      if (!keyboardOpenRef.current) return
+      if (viewport.height < base.height - KEYBOARD_SHOWN_PX) {
+        base.shown = true
+      } else if (
+        base.shown &&
+        viewport.height >= base.height - KEYBOARD_GONE_PX
+      ) {
+        base.shown = false
+        typingRef.current?.blur()
+      }
+    }
+    viewport.addEventListener('resize', onResize)
+    return () => viewport.removeEventListener('resize', onResize)
+  }, [])
+
+  // Unmounted with the keyboard up (the session ended): no blur comes, so
+  // tell the page here.
+  useEffect(
+    () => () => {
+      if (keyboardOpenRef.current) onKeyboardChangeRef.current?.(false)
+    },
+    [],
+  )
 
   const handleTypingKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // The surface's own handler would send this key a second time.
@@ -477,6 +546,7 @@ function ViewportSurface(
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
@@ -521,6 +591,10 @@ function ViewportSurface(
         }}
         onFocus={() => {
           keyboardOpenRef.current = true
+          keyboardBaseRef.current = {
+            height: window.visualViewport?.height ?? 0,
+            shown: false,
+          }
           onKeyboardChange?.(true)
         }}
         onBlur={() => {
