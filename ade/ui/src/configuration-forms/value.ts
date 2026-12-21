@@ -192,6 +192,20 @@ export function booleanLiteralForRawValue(value: string, fallback: boolean): boo
   return fallback
 }
 
+/** What a `json` select shows for `value`: its JSON text; `fallback` while absent. */
+export function jsonChoice(value: JsonValue | undefined, fallback: string | undefined): string | undefined {
+  return value === undefined || value === null ? fallback : JSON.stringify(value)
+}
+
+/** What a `json` select stores for the choice `text`; the text itself when it is not JSON. */
+export function jsonChoiceValue(text: string): JsonValue {
+  try {
+    return JSON.parse(text) as JsonValue
+  } catch {
+    return text
+  }
+}
+
 export function selectLiteralForRawValue(value: string, options: readonly string[], fallback: string): string {
   const candidate = environmentValueDefault(value)
   return candidate !== undefined && options.includes(candidate) ? candidate : fallback

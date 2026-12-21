@@ -76,6 +76,19 @@ describe('parseAgentOptions', () => {
     expect(view?.autoAllow).toBe(true)
   })
 
+  it('reads the level acp-client allows on its own', () => {
+    const level = (auto_allow: unknown) =>
+      parseAgentOptions({ rev: 0, options: [], auto_allow })?.autoAllow
+    expect([true, 'edits', false, 'all', 1, undefined].map(level)).toEqual([
+      true,
+      'edits',
+      false,
+      false,
+      false,
+      false,
+    ])
+  })
+
   it('reads no view without a rev', () => {
     expect(parseAgentOptions({ options: [mode] })).toBeNull()
     expect(parseAgentOptions(null)).toBeNull()

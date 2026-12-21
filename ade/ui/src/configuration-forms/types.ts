@@ -53,6 +53,10 @@ export interface SelectFieldSpec extends FieldBase {
   /** More choices from a running worker; the stored value stays selectable when it lists none. */
   optionsFrom?: RemoteChoices
   placeholder?: string
+  /** The choices' values are JSON texts and the field stores the parsed value (`'true'` stores `true`). */
+  json?: boolean
+  /** With `json`: the choice shown while the key is absent. */
+  defaultValue?: string
 }
 
 /**
