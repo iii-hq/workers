@@ -1174,6 +1174,9 @@ fn write_project_file(
         }
     };
     unchanged(file, now.as_deref(), journaled, text)?;
+    if now.as_deref() == Some(&sha256_hex(text.as_bytes())) {
+        return Ok(()); // already there: writing it again could only undo an edit
+    }
     if now.is_some() {
         return crate::sources::write_file_atomic(abs, text.as_bytes());
     }
@@ -1195,6 +1198,9 @@ fn write_unreviewed(
 ) -> Result<ClaudeWrite, String> {
     let now = claude::read_sha(root, abs)?;
     unchanged(file, now.as_deref(), journaled, text)?;
+    if now.as_deref() == Some(&sha256_hex(text.as_bytes())) {
+        return Ok(ClaudeWrite::Resumed);
+    }
     if claude::replace_file(root, abs, text.as_bytes(), now.as_deref())? {
         return Ok(ClaudeWrite::Replaced(None));
     }
@@ -1641,6 +1647,35 @@ mod tests {
             Ok(ClaudeWrite::Replaced(Some(copy))) => copy,
             other => panic!("expected a replacement with a copy, got {other:?}"),
         }
+    }
+
+    /// A file that already holds the kit's bytes is not written again: an
+    /// edit saved right then would be lost to a rename.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_already_there_is_not_written_again() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("claude");
+        let abs = root.join("iii-storage/SKILL.md");
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(&abs, "kit\n").unwrap();
+        let inode = || std::fs::metadata(&abs).unwrap().ino();
+        let before = inode();
+        // The plan saw nothing there; the file appeared since.
+        let mut file = pristine_shared_file("theirs\n");
+        (file.ours, file.collision) = (None, None);
+        write_project_file(&abs, &file, None, "kit\n").unwrap();
+        assert_eq!(
+            write_unreviewed(&root, &abs, &file, None, "kit\n"),
+            Ok(ClaudeWrite::Resumed)
+        );
+        assert_eq!(inode(), before);
+        // With other bytes in it, it is left alone.
+        std::fs::write(&abs, "mine\n").unwrap();
+        assert!(write_project_file(&abs, &file, None, "kit\n").is_err());
+        assert!(write_unreviewed(&root, &abs, &file, None, "kit\n").is_err());
+        assert_eq!(read(&abs), "mine\n");
     }
 
     /// Another project's unedited copy is replaced without a backup only
