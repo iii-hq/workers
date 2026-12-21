@@ -342,23 +342,20 @@ interface LiveBarEntry {
 /**
  * Bar geometry in emission order, track coordinates (`timeBase` = x 0).
  *
- * Forward pass: a bar's left edge is its start time, but never closer than
- * DEPTH_INDENT to its parent's and never overlapping the previous bar on
- * its line (MIN_BAR_WIDTH inflates tiny spans). Those pixel floors only
- * push RIGHT, so a burst of short sequential or nested spans cascades past
- * its real end — at 60s per strip a millisecond span is 8px, and a turn of
- * thirty of them in one second reaches ~20s to the right. Near the live
- * edge that lands the burst past `now`, off-screen, where nothing ever
- * shows it.
+ * A bar sits at its start time, nudged right only to read as hierarchy:
+ * never closer than DEPTH_INDENT to its parent's left edge, and clear of
+ * the previous bar on its line by SIBLING_GAP. Those nudges are pixel
+ * floors on a 60s window, where a millisecond span is a fraction of a
+ * pixel, so a burst of short nested or sequential spans would cascade far
+ * past its real end. Every bar is therefore capped at the now-edge
+ * (`edge - MIN_BAR_WIDTH`): a burst that runs out of room piles up against
+ * the edge instead of running off-screen, and unrolls as the window
+ * slides and the edge moves on.
  *
- * Backward pass: every root subtree is held to the now-edge. Roots are
- * walked newest first; a subtree that overflows the edge (or the left
- * edge of a later subtree sharing one of its lines) slides left as a block
- * by exactly the overflow, keeping its internal shape, and the lines it
- * occupies tighten for the roots before it. A subtree that fits isn't
- * moved, so settled history stays time-true; an inflated burst sits ending
- * at the edge and drifts into its true place as the window slides.
- * Live bars keep riding the edge: their width is re-derived after the shift.
+ * The geometry is a function of each bar's own lineage and line — a later
+ * burst never moves an earlier trace — so the strip stays still while
+ * spans arrive; only capped bars move, and only rightward, toward the
+ * place their nudges ask for. Live bars ride the edge.
  */
 export function placeBars(
   placed: readonly PlacedSpan[],
@@ -368,6 +365,8 @@ export function placeBars(
 ): BarRect[] {
   const out: BarRect[] = []
   const lineRight = new Map<number, number>()
+  const edge = (now - timeBase) * pxPerMs
+  const cap = edge - MIN_BAR_WIDTH
   for (const p of placed) {
     let left = (p.span.startTime - timeBase) * pxPerMs
     if (p.parentIndex != null) {
@@ -375,45 +374,11 @@ export function placeBars(
     }
     const prevRight = lineRight.get(p.line)
     if (prevRight != null) left = Math.max(left, prevRight + SIBLING_GAP)
+    if (pxPerMs > 0) left = Math.min(left, cap)
     const right = (effectiveEnd(p.span, now) - timeBase) * pxPerMs
     const width = Math.max(right - left, MIN_BAR_WIDTH)
     out.push({ left, width })
-    lineRight.set(p.line, left + width)
-  }
-  if (pxPerMs <= 0) return out
-
-  const edge = (now - timeBase) * pxPerMs
-  // Pre-order emission: each root is followed by its whole subtree.
-  const rootStarts: number[] = []
-  placed.forEach((p, i) => {
-    if (p.parentIndex == null) rootStarts.push(i)
-  })
-  const lineLimit = new Map<number, number>()
-  for (let r = rootStarts.length - 1; r >= 0; r--) {
-    const from = rootStarts[r]
-    const to = r + 1 < rootStarts.length ? rootStarts[r + 1] : placed.length
-    let shift = 0
-    for (let i = from; i < to; i++) {
-      const limit = lineLimit.get(placed[i].line) ?? edge
-      // a live bar's right edge rides `now`; only its minimum width counts
-      const right =
-        placed[i].span.endTime == null
-          ? out[i].left + MIN_BAR_WIDTH
-          : out[i].left + out[i].width
-      if (right - limit > shift) shift = right - limit
-    }
-    for (let i = from; i < to; i++) {
-      const bar = out[i]
-      if (shift > 0) {
-        bar.left -= shift
-        if (placed[i].span.endTime == null) {
-          bar.width = Math.max(edge - bar.left, MIN_BAR_WIDTH)
-        }
-      }
-      const line = placed[i].line
-      const limit = bar.left - SIBLING_GAP
-      if (limit < (lineLimit.get(line) ?? edge)) lineLimit.set(line, limit)
-    }
+    lineRight.set(p.line, Math.max(prevRight ?? left, left + width))
   }
   return out
 }

@@ -11,7 +11,10 @@ const source = {
 
 import {
   fetchLiveSpanSeed,
+  type HeldSpan,
   isContextFreeInternalSpan,
+  mergeSeed,
+  pendingTraceIdsOf,
   selectSeedTraceIds,
 } from './useAllSpans'
 
@@ -187,5 +190,94 @@ describe('fetchLiveSpanSeed', () => {
       sort_order: 'desc',
       limit: 500,
     })
+  })
+})
+
+const MS = 1_000_000 // ns per ms
+
+function at(startMs: number, endMs: number | null, id: string, trace = 't-1') {
+  return span({
+    span_id: id,
+    trace_id: trace,
+    start_time_unix_nano: startMs * MS,
+    end_time_unix_nano: endMs == null ? 0 : endMs * MS,
+  })
+}
+
+describe('mergeSeed', () => {
+  const NOW = 10_000_000
+
+  it('keeps spans an earlier seed brought when a later seed no longer covers them', () => {
+    const first = mergeSeed(
+      new Map(),
+      [at(NOW - 5_000, NOW - 4_900, 'old')],
+      NOW,
+    )
+    const second = mergeSeed(
+      first,
+      [at(NOW - 100, NOW - 50, 'burst', 't-2')],
+      NOW + 1_000,
+    )
+    expect([...second.keys()].sort()).toEqual(['burst', 'old'])
+  })
+
+  it('never regresses a settled span back to pending', () => {
+    const settled = mergeSeed(new Map(), [at(NOW - 500, NOW - 100, 's')], NOW)
+    const next = mergeSeed(settled, [at(NOW - 500, null, 's')], NOW + 500)
+    expect(next.get('s')?.span.end_time_unix_nano).toBe((NOW - 100) * MS)
+  })
+
+  it('settles a pending span when a seed brings its close', () => {
+    const live = mergeSeed(new Map(), [at(NOW - 500, null, 's')], NOW)
+    const next = mergeSeed(live, [at(NOW - 500, NOW, 's')], NOW + 500)
+    expect(next.get('s')?.span.end_time_unix_nano).toBe(NOW * MS)
+  })
+
+  it('drops a pending span no seed has returned for a while (lost close)', () => {
+    const live = mergeSeed(new Map(), [at(NOW - 500, null, 'lost')], NOW)
+    expect(mergeSeed(live, [], NOW + 10_000).has('lost')).toBe(true)
+    expect(mergeSeed(live, [], NOW + 16_000).has('lost')).toBe(false)
+  })
+
+  it('prunes settled spans past the retention window', () => {
+    const held = mergeSeed(new Map(), [at(NOW - 1_000, NOW - 900, 'gone')], NOW)
+    expect(mergeSeed(held, [], NOW + 125_000).has('gone')).toBe(false)
+  })
+})
+
+describe('pendingTraceIdsOf', () => {
+  it('lists the traces of held pending spans, newest first', () => {
+    const held = new Map<string, HeldSpan>([
+      ['a', { span: at(100, null, 'a', 't-old'), seenAt: 0 }],
+      ['b', { span: at(300, null, 'b', 't-new'), seenAt: 0 }],
+      ['c', { span: at(200, 250, 'c', 't-done'), seenAt: 0 }],
+    ])
+    expect(pendingTraceIdsOf(held)).toEqual(['t-new', 't-old'])
+  })
+})
+
+describe('fetchLiveSpanSeed pending re-read', () => {
+  it('re-reads running traces outside the newest-traces window', async () => {
+    fetchTracesMock.mockResolvedValue({
+      traces: [summary('t-1', 10)],
+      total: 1,
+      offset: 0,
+      limit: 120,
+    })
+    const recent = span({ span_id: 'recent' })
+    const closed = span({ span_id: 'closed', trace_id: 't-long' })
+    fetchTraceSpansMock.mockImplementation(
+      async (p: { trace_ids: string[] }) => ({
+        spans: p.trace_ids.includes('t-long') ? [closed] : [recent],
+        total: 1,
+        offset: 0,
+        limit: 500,
+      }),
+    )
+    await expect(
+      fetchLiveSpanSeed(source, 1_000_000, ['t-1', 't-long']),
+    ).resolves.toEqual([recent, closed])
+    expect(fetchTraceSpansMock).toHaveBeenCalledTimes(2)
+    expect(fetchTraceSpansMock.mock.calls[1][0].trace_ids).toEqual(['t-long'])
   })
 })

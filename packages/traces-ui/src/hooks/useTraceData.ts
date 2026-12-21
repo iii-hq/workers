@@ -62,6 +62,43 @@ export function mergeHeldUpdates(
   return changed ? next : rendered
 }
 
+/**
+ * Whether an answer came back SHORT: fewer rows than its own `total` says
+ * this page holds. The engine counts the page and reads its rows in two
+ * separate reads; under load (archive eviction, a vacuum, a busy SQLite
+ * connection) the second read can fail and quietly answer with only the
+ * traces still in memory — measured live as an empty page over a 27k
+ * total, then 1, 2, 9 rows while the archive recovered. Legacy answers are
+ * counted from their own rows, so they are never short. Exported for tests.
+ */
+export function isShortPage(response: TracesResponse): boolean {
+  if (response.legacyContract) return false
+  const expected = Math.min(
+    response.limit,
+    Math.max(0, response.total - response.offset),
+  )
+  return (response.traces?.length ?? 0) < expected
+}
+
+/**
+ * Fill a short answer with the rows already on screen: the answer's rows
+ * win, rows it is missing stay, newest first, cut to the page size. A full
+ * answer replaces the page as usual, so rows that are really gone leave on
+ * the next complete read instead of flashing out and back. Exported for
+ * tests.
+ */
+export function fillShortPage(
+  rendered: readonly TraceListItem[],
+  answer: readonly TraceListItem[],
+  limit: number,
+): TraceListItem[] {
+  const byId = new Map(rendered.map((t) => [t.traceId, t]))
+  for (const t of answer) byId.set(t.traceId, t)
+  return [...byId.values()]
+    .sort((a, b) => b.startTime - a.startTime)
+    .slice(0, limit)
+}
+
 export interface TraceListItem {
   traceId: string
   rootOperation: string
@@ -202,6 +239,8 @@ export function useTraceData({
 
   const fingerprintRef = useRef<string>('')
   const prevTraceIdsRef = useRef<Set<string>>(new Set())
+  /** The last rows this scope accepted — what a short answer is filled from. */
+  const acceptedRef = useRef<TraceListItem[]>([])
 
   const holdRef = useRef(false)
   const pendingTracesRef = useRef<TraceListItem[] | null>(null)
@@ -278,6 +317,7 @@ export function useTraceData({
     if (resultSetChanged) setTotalTraceCount(0)
     fingerprintRef.current = ''
     prevTraceIdsRef.current = new Set()
+    acceptedRef.current = []
     pendingTracesRef.current = null
     setHeldTraces([])
     setNewTraceIds(new Set())
@@ -303,6 +343,13 @@ export function useTraceData({
     // global total. A legacy response was aggregated and filtered locally, so
     // its only honest total is the number of compatible rows on this page.
     setTotalTraceCount(traceTotalForResponse(tracesData, traces.length))
+
+    // A short answer is a degraded read, not traces leaving: keep the rows
+    // it is missing until a complete answer arrives.
+    if (isShortPage(tracesData) && acceptedRef.current.length > 0) {
+      traces = fillShortPage(acceptedRef.current, traces, tracesData.limit)
+    }
+    acceptedRef.current = traces
 
     if (traces.length > 0) {
       traces.sort((a, b) => b.startTime - a.startTime)

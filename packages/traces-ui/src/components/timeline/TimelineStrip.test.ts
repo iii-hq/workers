@@ -29,6 +29,8 @@ function burst(prefix: string, start: number, n: number): TimelineSpan[] {
   return out
 }
 
+const MIN_BAR = 8
+
 describe('placeBars', () => {
   it('keeps a burst of tiny spans inside the now-edge', () => {
     // 30 one-ms spans that finished 500ms ago would inflate to ~330px
@@ -38,58 +40,48 @@ describe('placeBars', () => {
     }
   })
 
-  it('keeps the burst shape: children sit right of their parent, in order', () => {
-    const { placed, rects } = layoutOf(burst('a', NOW - 500, 30))
-    const kids = placed
-      .map((p, i) => ({ p, r: rects[i] }))
-      .filter(({ p }) => p.parentIndex != null)
-    for (const { p, r } of kids) {
-      expect(r.left).toBeGreaterThan(rects[p.parentIndex as number].left)
-    }
-    for (let i = 1; i < kids.length; i++) {
-      if (kids[i].p.line !== kids[i - 1].p.line) continue
-      expect(kids[i].r.left).toBeGreaterThanOrEqual(
-        kids[i - 1].r.left + kids[i - 1].r.width,
-      )
-    }
-  })
-
-  it('leaves history that fits at its true time', () => {
-    const old = burst('old', NOW - 55_000, 3)
-    const { placed, rects } = layoutOf([...old, ...burst('new', NOW - 300, 30)])
-    const root = placed.findIndex((p) => p.span.id === 'old-root')
-    expect(rects[root].left).toBeCloseTo((NOW - 55_000 - BASE) * PX)
-  })
-
-  it('pushes an earlier subtree left when a shifted later one shares its line', () => {
-    const first = burst('first', NOW - 2_000, 4)
-    const second = burst('second', NOW - 1_000, 30)
-    const { placed, rects } = layoutOf([...first, ...second])
-    const byLine = new Map<number, Array<{ left: number; right: number }>>()
+  it('keeps children right of their parent', () => {
+    const { placed, rects } = layoutOf(burst('a', NOW - 5_000, 30))
     placed.forEach((p, i) => {
-      const list = byLine.get(p.line) ?? []
-      list.push({ left: rects[i].left, right: rects[i].left + rects[i].width })
-      byLine.set(p.line, list)
+      if (p.parentIndex == null) return
+      expect(rects[i].left).toBeGreaterThan(rects[p.parentIndex].left)
     })
-    for (const list of byLine.values()) {
-      list.sort((a, b) => a.left - b.left)
-      for (let i = 1; i < list.length; i++) {
-        expect(list[i].left).toBeGreaterThanOrEqual(list[i - 1].right)
-      }
-    }
-    for (const r of rects) {
-      expect(r.left + r.width).toBeLessThanOrEqual(EDGE + 0.001)
+  })
+
+  it('never draws a bar earlier than its start, beyond the edge allowance', () => {
+    const spans = [...burst('a', NOW - 30_000, 5), ...burst('b', NOW - 300, 30)]
+    const { placed, rects } = layoutOf(spans)
+    placed.forEach((p, i) => {
+      const trueLeft = (p.span.startTime - BASE) * PX
+      expect(rects[i].left).toBeGreaterThanOrEqual(trueLeft - MIN_BAR - 0.001)
+    })
+  })
+
+  it('a later burst never moves an earlier trace', () => {
+    const old = burst('old', NOW - 20_000, 4)
+    const alone = layoutOf(old)
+    const withBurst = layoutOf([...old, ...burst('new', NOW - 1_000, 40)])
+    for (const [i, p] of alone.placed.entries()) {
+      const j = withBurst.placed.findIndex((q) => q.span.id === p.span.id)
+      expect(withBurst.rects[j].left).toBeCloseTo(alone.rects[i].left)
     }
   })
 
-  it('a live bar still reaches the now-edge after its subtree shifts', () => {
+  it('capped bars only move rightward as time passes', () => {
+    const spans = burst('a', NOW - 1_000, 30)
+    const { placed } = buildHierarchyLayout(spans)
+    const before = placeBars(placed, BASE, PX, NOW)
+    const after = placeBars(placed, BASE, PX, NOW + 2_000)
+    before.forEach((r, i) => {
+      expect(after[i].left).toBeGreaterThanOrEqual(r.left - 0.001)
+    })
+  })
+
+  it('a live bar reaches the now-edge', () => {
     const spans = burst('live', NOW - 200, 30)
     spans[0] = { ...spans[0], endTime: null }
     const { placed, rects } = layoutOf(spans)
     const root = placed.findIndex((p) => p.span.id === 'live-root')
     expect(rects[root].left + rects[root].width).toBeCloseTo(EDGE)
-    for (const r of rects) {
-      expect(r.left + r.width).toBeLessThanOrEqual(EDGE + 0.001)
-    }
   })
 })

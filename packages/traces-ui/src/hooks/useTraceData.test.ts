@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import type { TraceSummary } from '../api/traces'
 import {
   buildTraceListRequestParams,
+  fillShortPage,
   filterHiddenTraceRows,
   hiddenFunctionsKey,
+  isShortPage,
   mergeHeldUpdates,
   mergeNewTraceIds,
   shouldDeferTraceUpdate,
@@ -150,5 +153,72 @@ describe('legacy hidden-function compatibility', () => {
 
     expect(traceTotalForResponse(base, 2)).toBe(50)
     expect(traceTotalForResponse({ ...base, legacyContract: true }, 2)).toBe(2)
+  })
+})
+
+describe('isShortPage', () => {
+  const rows = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ trace_id: `t${i}` }) as TraceSummary)
+
+  it('flags an empty first page over a non-zero total', () => {
+    expect(
+      isShortPage({ traces: [], total: 27_727, offset: 0, limit: 50 }),
+    ).toBe(true)
+  })
+
+  it('flags a page with fewer rows than its total promises', () => {
+    expect(
+      isShortPage({ traces: rows(9), total: 27_727, offset: 0, limit: 50 }),
+    ).toBe(true)
+  })
+
+  it('accepts a full page, and a last page holding the remainder', () => {
+    expect(
+      isShortPage({ traces: rows(50), total: 900, offset: 0, limit: 50 }),
+    ).toBe(false)
+    expect(
+      isShortPage({ traces: rows(3), total: 103, offset: 100, limit: 50 }),
+    ).toBe(false)
+    expect(isShortPage({ traces: [], total: 0, offset: 0, limit: 50 })).toBe(
+      false,
+    )
+  })
+
+  it('never flags a legacy answer (its total is its own rows)', () => {
+    expect(
+      isShortPage({
+        traces: [],
+        total: 10,
+        offset: 0,
+        limit: 50,
+        legacyContract: true,
+      }),
+    ).toBe(false)
+  })
+})
+
+describe('fillShortPage', () => {
+  it('keeps rows a short answer is missing, newest first, answer rows winning', () => {
+    const rendered = [
+      item('a', { startTime: 300 }),
+      item('b', { startTime: 200, status: 'pending' }),
+      item('c', { startTime: 100 }),
+    ]
+    const answer = [
+      item('d', { startTime: 400 }),
+      item('b', { startTime: 200 }),
+    ]
+    const filled = fillShortPage(rendered, answer, 50)
+    expect(filled.map((t) => t.traceId)).toEqual(['d', 'a', 'b', 'c'])
+    expect(filled[2].status).toBe('ok')
+  })
+
+  it('cuts to the page size', () => {
+    const rendered = [item('a', { startTime: 2 }), item('b', { startTime: 1 })]
+    expect(
+      fillShortPage(rendered, [item('c', { startTime: 3 })], 2).map(
+        (t) => t.traceId,
+      ),
+    ).toEqual(['c', 'a'])
   })
 })
