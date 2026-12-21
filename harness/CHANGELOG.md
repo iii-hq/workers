@@ -15,9 +15,8 @@
   object with a `code`. The event is a hint to read again, carries no link or code, and has the
   harness observe `tmux::on-changed` only while something observes it. A row of
   `harness::harnesses::list` names its family in `account_family`.
-- Permissions: agents are denied `harness::accounts::sign_in::*`, `set_default` and `resolve`,
-  and now also `tmux::accounts::login_start`, `login_code`, `login_cancel` and `global`, which
-  needed the person's approval before.
+- Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
+  and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses

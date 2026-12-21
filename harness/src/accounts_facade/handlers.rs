@@ -1,6 +1,7 @@
 //! The facade's reads and account writes, and the registrations. Which
 //! functions agents see: the three reads (contract §2, D105); the rest is
-//! `internal`, and `iii-permissions.yaml` denies it or asks the person.
+//! `internal`, and an agent's call waits for the person (`resolve`, tmux's,
+//! is denied: `iii-permissions.yaml`).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -425,7 +426,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         super::PINS_DESC,
         |d, r| async move { pins::pins(&d, r).await },
     );
-    // The person's: denied to agents.
+    // An agent's call to any of these waits for the person.
     register_internal(
         iii,
         deps,
@@ -461,7 +462,6 @@ pub(super) fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         super::SET_DEFAULT_DESC,
         |d, r| async move { set_default(&d, r).await },
     );
-    // Asked of the person when an agent calls them.
     register_internal(
         iii,
         deps,

@@ -13,8 +13,8 @@
 //!   is made when its sign-in starts and removed when it ends without
 //!   `done` (D108). Which accounts are provisional is kept here, in memory.
 //! - **Writes** (`set_default`, `pin`, `update`, `remove`, `rules`,
-//!   `dismiss`) are the person's: internal, and denied to agents or asked
-//!   of the person (`iii-permissions.yaml`).
+//!   `dismiss`) and sign-ins are internal; an agent's call to one waits
+//!   for the person (`iii-permissions.yaml`).
 //! - **`resolve`** answers tmux which account a window opened in a folder
 //!   takes (§4.3).
 //! - **`harness::accounts::on-changed`** is a hint to read `list` again,
@@ -73,21 +73,21 @@ pub const USAGE_READ_DESC: &str = "How much of each account's usage windows is u
 pub const PINS_DESC: &str = "The projects and tmux windows pinned to an account: { pins: [{ \
      harness, target: { kind: project | window, id, name, folder?, session? }, account }] }. Takes \
      { harness? }. Pinned conversations are counted in list's used_by, not listed here.";
-pub const SIGN_IN_START_DESC: &str = "Internal (the person's client): start signing an account in \
+pub const SIGN_IN_START_DESC: &str = "Internal (the person approves): start signing an account in \
      and answer the sign-in with its page's link. { harness, account? } signs that account in \
      again; without account a new account is made now (name?, color?; client_ref required: a start \
      with the client_ref of a live sign-in answers that sign-in) and removed if the sign-in ends \
      without done. browser: host opens the engine computer's browser; make_default makes the \
      account the default once signed in.";
-pub const SIGN_IN_STATUS_DESC: &str = "Internal (the person's client): a sign-in, as soon as its \
+pub const SIGN_IN_STATUS_DESC: &str = "Internal (the person approves): a sign-in, as soon as its \
      version is above the one given or wait_ms (at most 25000) runs out. gone a minute after it \
      ended.";
-pub const SIGN_IN_INPUT_DESC: &str = "Internal (the person's client): give a sign-in what its page \
+pub const SIGN_IN_INPUT_DESC: &str = "Internal (the person approves): give a sign-in what its page \
      showed (the code) and answer once it is checked. Errors invalid_code (it still waits), \
      rejected (get a new link), expired, gone. The value is never logged or kept.";
-pub const SIGN_IN_CANCEL_DESC: &str = "Internal (the person's client): stop a sign-in; answers how \
+pub const SIGN_IN_CANCEL_DESC: &str = "Internal (the person approves): stop a sign-in; answers how \
      it ended ({ state }): cancelled, or done when it finished first.";
-pub const SET_DEFAULT_DESC: &str = "Internal (the person's client): make an account its family's \
+pub const SET_DEFAULT_DESC: &str = "Internal (the person approves): make an account its family's \
      default. { state: switched | waiting | unchanged, default, following, restarted, after_turn, \
      waiting_for, waiting_for_sessions }: waiting means the switch waits for the agents on the new \
      account's folder. Errors not_signed_in, blocked, owner_check_on, signing_in, busy.";

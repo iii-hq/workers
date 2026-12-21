@@ -1894,9 +1894,9 @@ listed as a family of one account, for its usage, where tmux reads it.
 | `harness::accounts::dismiss` | `{ harness, suggestion }` | `{}` |
 | `harness::accounts::resolve` | `{ harness, folder }` | `{ account, source, project_id? }` |
 
-Agents may call the first three, which are public. The rest are internal:
-the sign-ins, `set_default` and `resolve` are denied to agents, and the
-others need the person's approval (`iii-permissions.yaml`). A client gates on
+Agents may call the first three, which are public. The rest are internal and
+need the person's approval when an agent calls them; `resolve` is denied to
+agents (`iii-permissions.yaml`). A client gates on
 `harness::accounts::list` being registered, and draws each family from its
 `sign_in` and `can`: it never probes one function at a time.
 
