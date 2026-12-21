@@ -735,3 +735,116 @@ fn the_count_cache_drops_the_oldest() {
     assert!(!cache.counts.contains_key("c2"), "c2 was the oldest learnt");
     assert_eq!(cache.order.len(), 3);
 }
+
+/// One tool call of an ACP agent, as acp-client writes it, and its result.
+fn agent(
+    id: &str,
+    kind: &str,
+    arguments: Value,
+    text: &str,
+    is_error: bool,
+    at: i64,
+) -> [Value; 2] {
+    let function_id = format!("agent::{kind}");
+    [
+        json!({ "entry_id": format!("a_{id}"), "message": {
+            "role": "assistant", "timestamp": at,
+            "content": [{ "type": "function_call", "id": id, "function_id": function_id,
+                          "arguments": arguments }],
+        }}),
+        json!({ "entry_id": format!("r_{id}"), "message": {
+            "role": "function_result", "function_call_id": id, "function_id": function_id,
+            "content": [{ "type": "text", "text": text }], "is_error": is_error,
+            "timestamp": at + 1,
+        }}),
+    ]
+}
+
+#[test]
+fn an_acp_agents_tools_name_their_files() {
+    let at = |rel: &str| json!([{ "path": path(rel), "line": 3 }]);
+    let items = [
+        // OpenCode leaves its locations empty: the path is in its input.
+        agent(
+            "c1",
+            "read",
+            json!({ "title": "a.ts", "kind": "read", "locations": [],
+                    "input": { "filePath": path("src/a.ts") } }),
+            "a",
+            false,
+            1_000,
+        ),
+        agent(
+            "c2",
+            "edit",
+            json!({ "title": "Edit", "kind": "edit", "locations": at("src/a.ts"),
+                    "input": { "path": "elsewhere.ts" } }),
+            "Edited /elsewhere.ts",
+            false,
+            2_000,
+        ),
+        // Only the diff of its result says what changed.
+        agent(
+            "c3",
+            "edit",
+            json!({ "title": "Apply patch", "kind": "edit" }),
+            &format!("Done.\nEdited {}\nEdited nothing", path("src/b.ts")),
+            false,
+            3_000,
+        ),
+        agent(
+            "c4",
+            "delete",
+            json!({ "title": "Delete", "kind": "delete", "input": { "TargetFile": "src/c.ts" } }),
+            "",
+            false,
+            4_000,
+        ),
+        agent(
+            "c5",
+            "move",
+            json!({ "title": "Move", "kind": "move",
+                    "locations": [{ "path": path("src/d.ts") }, { "path": path("src/e.ts") }] }),
+            "",
+            false,
+            5_000,
+        ),
+        // A failed edit changed nothing, and a search reads no file.
+        agent(
+            "c6",
+            "edit",
+            json!({ "title": "Edit", "kind": "edit", "locations": at("src/f.ts") }),
+            "no match",
+            true,
+            6_000,
+        ),
+        agent(
+            "c7",
+            "search",
+            json!({ "title": "grep", "kind": "search", "input": { "path": path("src") } }),
+            "",
+            false,
+            7_000,
+        ),
+    ]
+    .concat();
+    let rows = own_rows(&items);
+    let seen: Vec<(&str, Vec<&str>)> = rows
+        .iter()
+        .map(|r| {
+            let actions = r.actions.iter().map(String::as_str).collect();
+            (r.rel_path.as_deref().unwrap(), actions)
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("src/e.ts", vec!["moved"]),
+            ("src/c.ts", vec!["deleted"]),
+            ("src/b.ts", vec!["edited"]),
+            ("src/a.ts", vec!["read", "edited"]),
+        ]
+    );
+    assert_eq!(rows[0].from.as_deref(), Some(path("src/d.ts").as_str()));
+    assert_eq!(rows[3].entry_id, "r_c2");
+}

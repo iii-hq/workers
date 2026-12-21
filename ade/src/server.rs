@@ -155,6 +155,11 @@ pub fn router(state: AppState) -> Router {
     router
         .fallback(not_found)
         .with_state(state)
+        // Every route, so a page that re-points its own name at this machine
+        // (DNS rebinding) reaches neither `/probe` nor the sockets.
+        .layer(axum::middleware::from_fn(
+            crate::origin::refuse_unknown_host,
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::HeaderName::from_static("content-security-policy"),
             HeaderValue::from_static("frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
@@ -314,6 +319,40 @@ pub fn bind_host() -> std::net::IpAddr {
         .get()
         .copied()
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+/// Origins the ADE answers under besides its direct addresses (see
+/// [`crate::origin`]): the stored `console.allowed_origins`, else the seed
+/// file's. Set at boot and replaced on every configuration change.
+static ALLOWED_ORIGINS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The seed file's list, kept for a configuration change that clears the
+/// stored one.
+static SEED_ALLOWED_ORIGINS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Record the seed file's list (once, at boot).
+pub fn set_seed_allowed_origins(origins: Vec<String>) {
+    let _ = SEED_ALLOWED_ORIGINS.set(origins);
+}
+
+/// The seed file's list, else none.
+pub fn seed_allowed_origins() -> Vec<String> {
+    SEED_ALLOWED_ORIGINS.get().cloned().unwrap_or_default()
+}
+
+/// Replace the list the next request is checked against.
+pub fn set_allowed_origins(origins: Vec<String>) {
+    *ALLOWED_ORIGINS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = origins;
+}
+
+/// The current list.
+pub fn allowed_origins() -> Vec<String> {
+    ALLOWED_ORIGINS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Highest port tried when the requested `http_port` is in use
@@ -519,6 +558,29 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    #[tokio::test]
+    async fn a_rebound_host_name_gets_no_route() {
+        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
+        for path in ["/", "/runtime", "/ws", "/probe", "/nope"] {
+            let response = get_response(
+                router(state.clone()),
+                path,
+                &[("host", "attacker.example:3113")],
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+        let response = get_response(
+            router(state.clone()),
+            "/runtime",
+            &[("host", "127.0.0.1:3113")],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = get_response(router(state), "/runtime", &[("host", "localhost:3113")]).await;
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]

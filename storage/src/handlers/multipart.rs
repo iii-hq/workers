@@ -70,6 +70,12 @@ pub struct CompleteReq {
     pub key: String,
     pub upload_id: String,
     pub parts: Vec<Part>,
+    /// `"*"`: completion onto a taken key fails with `OBJECT_EXISTS`.
+    /// Completion is always create-only (the provider refuses a taken key
+    /// either way); without this field that refusal keeps its historical
+    /// `PROVIDER_ERROR` / `PreconditionFailed` form.
+    #[serde(default)]
+    pub if_none_match: Option<super::IfNoneMatch>,
 }
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CompleteResp {
@@ -134,7 +140,7 @@ pub async fn create(state: &AppState, req: CreateReq) -> Result<CreateResp, Stri
     {
         return Err(invalid("invalid content type or metadata"));
     }
-    let b = state.backend(&req.bucket).await.map_err(err_to_str)?;
+    let b = state.writable(&req.bucket).await.map_err(err_to_str)?;
     b.multipart_create(&req)
         .await
         .map_err(|e| map_error(e, b.provider(), &req.bucket, &req.key))
@@ -148,7 +154,7 @@ pub async fn presign(state: &AppState, req: PresignReq) -> Result<PresignResp, S
     {
         return Err(invalid("invalid part or expiry"));
     }
-    let b = state.backend(&req.bucket).await.map_err(err_to_str)?;
+    let b = state.writable(&req.bucket).await.map_err(err_to_str)?;
     b.multipart_presign(&req)
         .await
         .map_err(|e| map_error(e, b.provider(), &req.bucket, &req.key))
@@ -181,7 +187,7 @@ pub async fn complete(state: &AppState, req: CompleteReq) -> Result<CompleteResp
     {
         return Err(invalid("invalid multipart manifest"));
     }
-    let b = state.backend(&req.bucket).await.map_err(err_to_str)?;
+    let b = state.writable(&req.bucket).await.map_err(err_to_str)?;
     let result = b
         .multipart_complete(&req)
         .await
@@ -465,6 +471,7 @@ mod tests {
                         etag: "\"5eca9bd3eb07c006cd43ae48dfde7fd3\"".into(),
                         checksum_sha256: STANDARD.encode([0; 32]),
                     }],
+                    if_none_match: None,
                 },
             )
             .await;

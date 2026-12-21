@@ -26,6 +26,8 @@ import { Pressable } from '@/components/ui/Pressable'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { movePinnedModel, type PinnedModel } from '@/lib/pinned-models'
+import { accountOf, useProviderAccounts } from '@/lib/provider-accounts'
+import { connectionKindOf } from '@/lib/provider-connection'
 import { cn } from '@/lib/utils'
 import {
   type ModelId,
@@ -36,12 +38,14 @@ import {
   type SpeedOption,
   type ThinkingLevel,
 } from '@/types/chat'
+import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import {
   AUTOMATIC_ROW,
   automaticMatches,
   buildProviderGroups,
   filterWordsOf,
+  flattenSearchGroups,
   type ModelPickerAutomatic,
   modellessCandidates,
   providerGroupState,
@@ -50,8 +54,9 @@ import {
 import {
   formatEffortLabel,
   formatModelLabel,
-  formatProviderLabel,
+  modelNameFromId,
   providerForModel,
+  providerName,
 } from './model-picker-presentation'
 import { ProviderIcon } from './ProviderIcon'
 import { ReasoningEffortSlider } from './ReasoningEffortSlider'
@@ -98,6 +103,10 @@ interface PinnedModelMenuProps {
   autoFocusSearch?: boolean
   /** The effort row; false when the chat's harness takes no effort (chat harnesses D10). */
   showReasoningEffort?: boolean
+  /** The chat's model while its provider is missing from the catalog (a
+   *  restart, a dropped connection): it leads the list, checked and not
+   *  pickable, so the menu never reads as if the chat had no model. */
+  unavailableValue?: ModelId | null
 }
 
 /** The favorites in a new order of ids; ids the list does not hold are dropped. */
@@ -248,8 +257,10 @@ export function PinnedModelMenu({
   onEdit,
   autoFocusSearch = true,
   showReasoningEffort = true,
+  unavailableValue,
 }: PinnedModelMenuProps) {
   const ctx = useConversationsCtxOptional()
+  const accounts = useProviderAccounts()
   const [filter, setFilter] = useState('')
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   // The list's height when a search began: results scroll inside it, so the
@@ -266,12 +277,7 @@ export function PinnedModelMenu({
     providerById.get(providerForModel(id) ?? '')
   const providerLabelOf = (id: ModelId) => {
     const providerId = providerForModel(id)
-    return (
-      providerOf(id)?.display_name ??
-      formatProviderLabel(providerId) ??
-      providerId ??
-      ''
-    )
+    return providerName(providerId, providerOf(id)?.display_name) ?? ''
   }
   const selectable = (id: ModelId) => {
     const group = providerGroupState(
@@ -438,7 +444,13 @@ export function PinnedModelMenu({
         ? 'bg-surface-hover'
         : undefined
 
-  /** The select button of a row: mark, name, the effort (favorites) and the check. */
+  /**
+   * The select button of a row, the same everywhere in the menu: mark,
+   * name, who serves it and how it is paid for (and which account, when
+   * the provider has several), the effort (favorites) and the check.
+   * GPT-5.5 through OpenAI (an API key) and through Codex (the
+   * subscription) read as two.
+   */
   const renderSelect = (
     key: string,
     id: ModelId,
@@ -448,7 +460,9 @@ export function PinnedModelMenu({
     if (!option) return null
     const current = id === value
     const provider = providerOf(id)
+    const providerId = providerForModel(id)
     const label = providerLabelOf(id)
+    const account = accountOf(accounts, providerId)
     const effort = current ? thinkingLevel : rowEffort
     const effortLabel =
       effort === undefined || !showReasoningEffort
@@ -465,6 +479,12 @@ export function PinnedModelMenu({
         aria-pressed={current}
         onClick={() => pick(id, rowEffort)}
         onMouseEnter={() => setActiveIndex(navKeys.indexOf(key))}
+        title={modelIdentityTitle({
+          modelLabel: formatModelLabel(option.label),
+          providerLabel: label || null,
+          kind: connectionKindOf(providerId, provider, account),
+          account,
+        })}
         className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-md text-left disabled:opacity-40"
       >
         <ModelMark
@@ -475,11 +495,25 @@ export function PinnedModelMenu({
           providerId={providerForModel(id)}
           className="text-ink-faint"
         />
-        <span className="truncate">{formatModelLabel(option.label)}</span>
+        <span className="min-w-0 truncate">
+          {formatModelLabel(option.label)}
+        </span>
+        <ModelIdentityMeta
+          providerId={providerId}
+          providerLabel={label || null}
+          provider={provider}
+          account={account}
+          accountStyle="dot"
+        />
         {effortLabel ? (
-          <span className="truncate text-ink-faint">{effortLabel}</span>
+          <span className="ml-auto shrink-0 text-ink-faint">{effortLabel}</span>
         ) : null}
-        <span className="ml-auto flex size-6 shrink-0 items-center justify-center">
+        <span
+          className={cn(
+            'flex size-6 shrink-0 items-center justify-center',
+            !effortLabel && 'ml-auto',
+          )}
+        >
           {current ? <Check className="size-4 text-ink" aria-hidden /> : null}
         </span>
       </Pressable>
@@ -500,7 +534,7 @@ export function PinnedModelMenu({
           className="pt-1.5 first:pt-0"
         >
           {/* The group label: the provider's mark and its own
- name (`Anthropic`, `Claude (subscription)`),
+ name (`Anthropic`, `Claude Code`),
  so the same model family under two credentials
  reads as two. */}
           <div className="flex h-8 items-center justify-between gap-3 px-2">
@@ -575,8 +609,105 @@ export function PinnedModelMenu({
       )
     })
 
+  /** A search: one flat list of rows that each name their provider, so
+   *  the results scan the way the favorites do; a provider that still
+   *  needs setup gets one Configure row. */
+  const searchRows = flattenSearchGroups(groups, providers)
+  const renderSearch = () =>
+    searchRows.map((row) => {
+      if (row.kind === 'model') {
+        return (
+          <div
+            key={row.option.id}
+            className={cn(
+              'flex h-10 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
+              rowClass(row.option.id, row.option.id),
+            )}
+          >
+            {renderSelect(row.option.id, row.option.id, undefined)}
+          </div>
+        )
+      }
+      const provider = providerById.get(row.providerId)
+      const label = providerName(row.providerId, provider?.display_name) ?? ''
+      if (row.kind === 'notice' && provider?.discovery) {
+        return (
+          <XaiDiscoveryStatus
+            key={`notice:${row.providerId}`}
+            status={provider.discovery}
+            onRetry={ctx ? () => ctx.refreshModels('xai') : undefined}
+            unavailable={provider.available === false}
+            flat
+          />
+        )
+      }
+      if (!onConfigureProvider) return null
+      return (
+        <Pressable
+          key={`configure:${row.providerId}`}
+          data-configure-provider={row.providerId}
+          disabled={disabled}
+          onClick={() => onConfigureProvider(row.providerId)}
+          className="flex h-10 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-md px-2 text-left text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+        >
+          <ProviderIcon
+            iconSvg={provider?.icon_svg}
+            label={label}
+            providerId={row.providerId}
+            className="text-ink-faint"
+          />
+          <span className="min-w-0 flex-1 truncate">Configure {label}</span>
+          <ChevronRight
+            className="size-4 shrink-0 text-ink-faint"
+            aria-hidden
+          />
+        </Pressable>
+      )
+    })
+
+  /** The chat's model while its provider is missing: named, checked and
+   *  marked unavailable; the chat stays on it until someone picks another. */
+  const renderUnavailable = () => {
+    if (!unavailableValue || showCatalog) return null
+    const providerId = providerForModel(unavailableValue)
+    const provider = providerOf(unavailableValue)
+    const label = providerLabelOf(unavailableValue)
+    const name = modelNameFromId(unavailableValue)
+    return (
+      <div
+        data-model-unavailable={unavailableValue}
+        title={`${name} via ${label}: the provider is not responding. This chat stays on it.`}
+        className="flex h-10 shrink-0 items-center rounded-md bg-surface-selected pr-2"
+      >
+        <span className="size-8 shrink-0" aria-hidden />
+        <span className="flex min-w-0 flex-1 items-center gap-2.5">
+          <ModelMark
+            modelId={unavailableValue}
+            modelLabel={name}
+            providerIconSvg={provider?.icon_svg}
+            providerLabel={label}
+            providerId={providerId}
+            className="text-ink-faint"
+          />
+          <span className="min-w-0 truncate">{name}</span>
+          <ModelIdentityMeta
+            providerId={providerId}
+            providerLabel={label || null}
+            provider={provider}
+            account={accountOf(accounts, providerId)}
+            accountStyle="dot"
+          />
+          <span className="ml-auto shrink-0 text-warn">Unavailable</span>
+          <span className="flex size-6 shrink-0 items-center justify-center">
+            <Check className="size-4 text-ink" aria-hidden />
+          </span>
+        </span>
+      </div>
+    )
+  }
+
   const effortFixed = efforts.length < 2
-  const catalogEmpty = groups.length === 0
+  const catalogEmpty = searchRows.length === 0
 
   /** The Automatic row: selected while no model is stored. `inset` lines it up with the favorites' grip column. */
   const renderAutomatic = (inset: boolean) => {
@@ -685,13 +816,14 @@ export function PinnedModelMenu({
           ) : (
             <>
               {renderAutomatic(false)}
-              {renderGroups(groups, '')}
+              {renderSearch()}
             </>
           )
         ) : (
           <>
             {renderAutomatic(true)}
-            {favoritesEmpty ? (
+            {renderUnavailable()}
+            {favoritesEmpty && !unavailableValue ? (
               <div className="px-2 py-3 text-ink-faint">
                 {options.length === 0
                   ? 'No models yet. Add a provider to get some.'

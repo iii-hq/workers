@@ -491,7 +491,8 @@ impl Manager {
         };
         let Some(stored) = stored else { return };
         match serde_json::from_value::<AgentCache>(stored) {
-            Ok(cache) if cache.fingerprint == entry.fingerprint() => {
+            Ok(mut cache) if cache.fingerprint == entry.fingerprint() => {
+                cache.drop_thinking_level_modes();
                 // The runtime may have filled it meanwhile, and that is newer.
                 self.lock().caches.entry(entry.key.clone()).or_insert(cache);
             }
@@ -514,20 +515,21 @@ impl Manager {
         previews.entry(key.to_string()).or_default().clone()
     }
 
-    async fn run_probe(&self, key: &str, asked: bool) {
+    async fn run_probe(&self, key: &str, asked: bool) -> bool {
         let one = self.probe_lock(key);
         let _one = one.lock().await;
-        self.probe_held(key, asked).await;
+        self.probe_held(key, asked).await
     }
 
     /// The probe of `key`; the caller holds its probe lock. `asked`: a person
-    /// asked for it, so its result is stored even when a turn stored a newer one.
-    async fn probe_held(&self, key: &str, asked: bool) {
+    /// asked for it, so its result is stored even when a turn stored a newer
+    /// one. True when it found the agent ready, stored or not.
+    async fn probe_held(&self, key: &str, asked: bool) -> bool {
         if self.is_closing() {
-            return;
+            return false;
         }
         let Some(entry) = self.entry(key).await else {
-            return;
+            return false;
         };
         let (file, before) = {
             let inner = self.lock();
@@ -553,19 +555,20 @@ impl Manager {
                 .await
             }
         };
+        let ready = cache.status == ProbeStatus::Ready;
         let _write = self.writes.lock().await;
         {
             let mut inner = self.lock();
             // The entry changed while it ran: its own probe follows this one.
             let current = inner.settings.agents.get(key).filter(|e| !e.disabled);
             if current.is_none_or(|e| e.fingerprint() != cache.fingerprint) {
-                return;
+                return false;
             }
             // A turn's `initialize` or `session/new` ended while it ran (a
             // turn takes no probe lock): what that turn found is newer than
             // this probe's start. A live session's option or mode update is not.
             if !asked && inner.outcomes.get(key).copied() != before {
-                return;
+                return ready;
             }
             *inner.outcomes.entry(key.to_string()).or_default() += 1;
             // Only an answer to the probe's offer of 2 tells about v2: a probe
@@ -595,6 +598,7 @@ impl Manager {
             };
         }
         self.persist(key, &cache).await;
+        ready
     }
 
     /// The timed pass: the built-ins follow the agent PATH (the stored entry
@@ -723,6 +727,13 @@ impl Manager {
         let one = self.probe_lock(key);
         let _one = one.lock().await;
         self.probe_row(key).await
+    }
+
+    /// A probe no person asked for, after any already running for the agent:
+    /// what a turn found while it ran stands, as in the timed recheck. True
+    /// when this probe itself found the agent ready.
+    pub(crate) async fn probe_unasked(&self, key: &str) -> bool {
+        self.run_probe(key, false).await
     }
 
     /// The probe of `key` and its row after it; the caller holds its probe lock.

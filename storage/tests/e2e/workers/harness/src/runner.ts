@@ -23,6 +23,7 @@ import {
 import { buildProviderQuirkCases } from './cases-provider.ts';
 import { buildConcurrencyCases } from './cases-concurrency.ts';
 import { buildBucketCases, buildRangeCases } from './cases-buckets.ts';
+import { buildReadOnlyCases, buildWriteCases } from './cases-writes.ts';
 
 interface CaseResult {
   case: string;
@@ -491,6 +492,14 @@ export class Runner {
       record(await this.runCase(c));
     }
 
+    // 2e. Write controls (create-only writes, moves, batch deletes, relay
+    // uploads) and the schemas that advertise them.
+    for (const c of buildWriteCases(providers)) {
+      if (!accept(c)) continue;
+      if (c.provider && downProviders.has(c.provider)) { recordSkip(c); continue; }
+      record(await this.runCase(c));
+    }
+
     // 3. Object-event suite (per-provider). Skip providers whose RPC probe
     // failed (downProviders) or whose observers were refused or didn't echo
     // a probe event (eventlessProviders). The local provider always probes
@@ -521,7 +530,7 @@ export class Runner {
     // 4b. Ranged reads, then bucket management. Bucket edits rewrite the
     // worker's configuration (each reload keeps the untouched buckets and
     // their notification pollers), so they run after every other suite.
-    for (const c of [...buildRangeCases(providers), ...buildBucketCases(providers)]) {
+    for (const c of [...buildRangeCases(providers), ...buildBucketCases(providers), ...buildReadOnlyCases()]) {
       if (!accept(c)) continue;
       if (c.provider && downProviders.has(c.provider)) { recordSkip(c); continue; }
       record(await this.runCase(c));

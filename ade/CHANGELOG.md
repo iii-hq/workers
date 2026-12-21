@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- Opening the console no longer installs `voice` in the background. Click the
+  microphone in the composer to install it and start dictation.
+
 ### Added
 
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
@@ -48,6 +53,39 @@
 
 ### Fixed
 
+- The sign-in window of an ACP agent says that the agent's own command can close by itself once the
+  agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
+  such a command, a person no longer has to quit one that stays open, as pi's terminal does after
+  `/login`; an older acp-client, or a command whose screen does not change, still needs it.
+- A message with only a picture or a file is sent without an empty text block, which made
+  Anthropic refuse every later turn of the conversation.
+- The context pane names a sub-agent once when its title is its display name.
+- In a conversation opened again, the row of an ACP agent's tool call or sub-agent has its name
+  while its result is not fetched yet. It showed the function id and the raw arguments until it was
+  opened. A row whose arguments are not fetched either still shows the function id.
+- A sub-agent renamed after it started, by itself or by you, shows its new title in the chips
+  above the composer, on its card and on its task. They kept the name it was spawned with.
+- **The setup wizard no longer blames the key when listing the provider's models fails.** A provider
+  rejects a key by answering with no models; when its `refresh_models` fails instead
+  (`provider/upstream_unavailable`), the Connect a model step said "returned no models for this key"
+  all the same, and sent the person to paste a key that was fine. With no HTTP answer
+  (`models fetch failed: …`: no network, a proxy, TLS) it now says "Could not reach <provider> to list
+  its models: <the provider's error>" and to check the machine's connection; when the API answered with
+  an error (`models fetch http 429 …`), "<provider> did not list its models: <the error>" and to try
+  again in a moment.
+- Chat waits for the Harness worker to connect after installation and clears a
+  previous installation error when the worker connects from outside the console.
+- **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
+  `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
+  the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
+  without a restart). The engine sockets also admit a browser upgrade only from an `http` page of the ADE on
+  such an address, or from a listed origin. Before, a page that re-pointed its own name at this
+  machine (DNS rebinding) was same-origin with the ADE and could drive the engine through `/probe`
+  and the sockets, and the sockets did not compare the scheme. The dev server's `/ws` proxy now
+  drops the page's `Origin`, as the binary's proxy does. **Upgrade note:** an ADE opened under a
+  host name (a reverse proxy, a MagicDNS or `.local` name, an `/etc/hosts` alias) answers `403`
+  until that page's origin, such as `https://console.example`, is in `allowed_origins`. That
+  includes a `tailscale::share` link: list its `https://<node>.ts.net` origin.
 - **A global account switch that waits names the Chat conversations it waits for.** tmux 0.4.0
   also waits for Claude Code background sessions at work on the new account's folder (the Chat's
   conversations pinned to it), which the banner over the account cards and the limit card counted

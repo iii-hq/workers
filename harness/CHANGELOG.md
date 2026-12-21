@@ -4,6 +4,21 @@
 
 ### Added
 
+- One contract for the accounts of every harness, `harness::accounts::*` (harness-hub W1):
+  `list`, `usage::read` and `pins` (public; agents may read them), `sign_in::start`, `status`,
+  `input` and `cancel`, `set_default`, `pin`, `update`, `remove`, `rules`, `dismiss` and
+  `resolve` (internal), and the private event `harness::accounts::on-changed`. Accounts come by
+  family: `claude-code`, still held by the tmux worker, whose `tmux::accounts::*` stay as they
+  are, and `codex` (its usage) where tmux reads it. `start` without an account makes one and
+  signs it in; it goes away again when the sign-in ends without `done`, unless it holds a sign-in
+  all the same. `input` takes the code as `secret_value`, which iii's traces mask. `cancel` answers
+  `checking` while Claude Code may still save the sign-in. `remove` with `delete_files` is refused
+  (`in_use`) while a Chat turn runs on the account, and a turn that starts there meanwhile doesn't
+  run on it. Errors are one JSON object with a `code`. The event is a hint to read again, carries no link or code, and has the
+  harness observe `tmux::on-changed` only while something observes it. A row of
+  `harness::harnesses::list` names its family in `account_family`.
+- Permissions: agents may call those three reads; sign-ins, `set_default`, pins, edits, removals
+  and rules need the person's approval, as `tmux::accounts::*` do; `resolve` is denied.
 - Skipping Claude Code's permission prompts (claude-code-skip-permissions §1-§3). The Chat
   settings gain `claude_code: { skip_permissions }` (`false` by default, always in
   `harness::chat-settings::get` and `on-changed`; `set` takes `true`, `false` or `null`, refuses
@@ -95,6 +110,33 @@
 
 ### Fixed
 
+- A whole-stack kill no longer breaks a session for good. The state worker saves the turn
+  record on a timer, so a kill could roll it back a step while the transcript kept the step's
+  reply and the results of its calls. The redelivered step then generated again over that reply
+  and left the results without their call, which the OpenAI Responses backend rejects on every
+  later request. Now a step whose reply already has a logged call result replays that reply and
+  rebuilds the lost call checkpoints from the transcript, without generating or running anything
+  again, at the `max_turns` cap too. A generation whose count the kill lost is counted then, so
+  the cap still holds. A call that may have been running at the kill closes as interrupted. A delivery ahead of
+  the record runs the record's step at once instead of waiting about two minutes for the orphan
+  redrive. A request never carries a function result without an earlier call, so a session
+  already broken this way continues.
+- A message with only a picture or a file no longer breaks the conversation. The clients send
+  it with an empty text block, the harness stored that block, and Anthropic refused every
+  later turn of the session ("text content blocks must be non-empty"). The harness now drops
+  the blank block when it stores the message and when it builds a request, so a conversation
+  already broken this way works again with its next message.
+- A sub-agent spawned with no `display.name` and no profile is named by the start of its task,
+  in place of a session id. One that names itself later (`title` in `harness::set-description`)
+  changes its `subagent_display.name` with its title, so every client shows the new name. One a
+  person renamed goes by its title among the files of `harness::context-items`.
+- The context meter fills for a conversation another worker runs (an ACP agent, Claude Code).
+  The context a harness worker reports was kept on its turn only, while the ADE's meter reads
+  the `harness_context` row, so it said "waiting for usage" for good. Its breakdown shows one
+  "Used by the agent" row, since such an agent does not say what fills its window.
+- `harness::context-items` lists the files an ACP agent read, edited, deleted and moved
+  (`agent::read`, `agent::edit`, `agent::delete`, `agent::move`), and the pages it fetched
+  (`agent::fetch`) as `fetched` links.
 - A restart during delivery no longer loses a queued message. The harness keeps the row until
   the transcript accepts it and retries a failed deletion once. If cleanup still fails or the
   worker stops after appending, the console may show an already delivered row until the next

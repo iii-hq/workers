@@ -438,6 +438,7 @@ async fn emit_changed(deps: &Deps, revision: u64, project_id: &str, change: &str
             "change": change,
         }))
         .await;
+    crate::accounts_facade::projects_changed(deps).await;
 }
 
 // ── membership ──

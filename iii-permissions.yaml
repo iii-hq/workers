@@ -289,6 +289,20 @@ rules:
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
+  # Every harness's accounts (harness-hub D105): agents read them, their usage
+  # and what is pinned to them (allowed below). Sign-ins, the default account,
+  # pins, edits, removals and rules have no rule: they wait for the person, as
+  # tmux's own functions do. `resolve` is tmux's, for a new window; the change
+  # event and the feed it comes from are delivered by iii.
+  - '!harness::accounts::resolve'
+  - '!harness::accounts::on-changed'
+  - '!harness::accounts::on-tmux-changed'
+  # The accounts' owners, which only workers call; `credential` returns an
+  # account's token, never an agent's to have. Also under a wider rule above
+  # ('!claude-code::*', '!provider::*'), named here on purpose.
+  - '!claude-code::accounts::credential'
+  - '!provider::openai-codex::accounts::*'
+  - '!provider::antigravity::accounts::*'
   # Side chats (chat-projects phase 2): the person opens, closes, keeps and
   # summarizes them from the apps and the console; agents never do.
   - '!harness::side-chat::open'
@@ -532,6 +546,10 @@ rules:
   - configuration::schema
   - state::get
   - state::list
+  - state::entries
+  - state::scopes
+  # Who observes a key: part of what engine::observers::list tells (below).
+  - state::watchers
   - router::models::list
   - router::models::get
   - router::models::budget
@@ -553,6 +571,11 @@ rules:
   - harness::set-description
   - harness::todo
   - harness::projects::list
+  # Every harness's accounts, their usage and what is pinned to them: reads,
+  # with no token, sign-in link or code (harness-hub D105).
+  - harness::accounts::list
+  - harness::accounts::usage::read
+  - harness::accounts::pins
   - eval::status
   - eval::result
   - harness::observers::list
@@ -651,6 +674,24 @@ rules:
   - system::interfaces
   - system::disks
   - system::sensors
+  # cron: the saved schedules and their runs as the state worker keeps them
+  # are cron's own: cron::schedules::* and cron::runs::list speak of them.
+  - '!cron::state::*'
+  # cron::on-run and cron::on-schedule-changed have no rule: a deny would keep
+  # agents from observing them too, and they carry nothing to hide. A call,
+  # which would make an event up, asks.
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # form offers.
+  - '!cron::native-ui'
+  - '!cron::schedules::options'
+  - '!cron::schedules::agents'
+  # Reading what is scheduled, what it did, and what an expression would do,
+  # is safe.
+  - cron::schedules::list
+  - cron::schedules::get
+  - cron::schedules::fires
+  - cron::schedules::preview
+  - cron::runs::list
   # ui-runtime: the iii app's plumbing. It opens, feeds, renews and closes the
   # VMs that draw workers' native UIs on a device; on-vm-event and fence are
   # the worker's own (private: only it calls them). None is for agents.

@@ -1,4 +1,10 @@
-import { Plus, RefreshCw } from '@iii-workers/icons'
+import {
+  CircleArrowUp,
+  Download,
+  Plus,
+  RefreshCw,
+  Users,
+} from '@iii-workers/icons'
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { ProjectDot } from '@/components/projects/ProjectDot'
@@ -138,6 +144,7 @@ export function ClaudeAccountsGateNotice({
               window.location.hash = '#/workers'
             }}
           >
+            <CircleArrowUp aria-hidden />
             {UPDATE_TMUX}
           </Button>
         ) : (
@@ -147,6 +154,7 @@ export function ClaudeAccountsGateNotice({
             disabled={busy}
             onClick={() => void install()}
           >
+            <Download aria-hidden />
             {INSTALL_TMUX}
           </Button>
         )}
@@ -580,6 +588,7 @@ export function ClaudeCodeAccountsSection() {
             if (!requestClaudeAccountsDialog()) setOwnOpen(true)
           }}
         >
+          <Users aria-hidden />
           {OPEN_IN_SETTINGS}
         </Button>
       </div>

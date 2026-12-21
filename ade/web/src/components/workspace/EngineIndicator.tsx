@@ -295,11 +295,7 @@ export function EngineIndicator({
           ) : null}
         </span>
       </PopoverTrigger>
-      <PopoverContent
-        align="end"
-        sideOffset={8}
-        className="w-88"
-      >
+      <PopoverContent align="end" sideOffset={8} className="w-88">
         <PopoverHeader>
           <div className="flex items-center gap-2">
             {dot}

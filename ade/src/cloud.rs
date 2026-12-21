@@ -36,7 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::proxy::{browser_origin_allowed, relay_cloud};
+use crate::origin::socket_admitted as browser_origin_allowed;
+use crate::proxy::relay_cloud;
 use crate::server::AppState;
 
 /// The cloud the ADE signs in to unless `III_CLOUD_URL` names another.
