@@ -4305,7 +4305,9 @@ async fn auto_round(p: &Project) -> Vec<String> {
         let out = auto::run(&p.env, &p.registry, &p.compose, &job, timing())
             .await
             .unwrap();
-        done.extend(out.map(|o| o.message));
+        if let auto::Outcome::Done(o) = out {
+            done.push(o.message);
+        }
     }
     done
 }
@@ -4590,11 +4592,23 @@ async fn a_coding_agent_that_comes_later_gets_the_copies() {
             targets: [FileTarget::ClaudeCode].into(),
         }]
     );
-    let before = lock_of(&p);
-    let out = auto::run(&p.env, &p.registry, &p.compose, &jobs[0], timing())
+    // A review that starts now puts it off, for as long as it lasts.
+    let review = service::plan_remove(&p.env, &p.compose, KIT)
         .await
         .unwrap()
+        .plan
         .unwrap();
+    assert!(copies(&p).is_empty());
+    let out = auto::run(&p.env, &p.registry, &p.compose, &jobs[0], timing()).await;
+    assert!(matches!(out, Ok(auto::Outcome::Later)), "{out:?}");
+    service::discard(&p.env, &review.plan_id).unwrap();
+    assert_eq!(copies(&p), jobs);
+
+    let before = lock_of(&p);
+    let out = match auto::run(&p.env, &p.registry, &p.compose, &jobs[0], timing()).await {
+        Ok(auto::Outcome::Done(out)) => out,
+        other => panic!("{other:?}"),
+    };
     assert!(
         out.message.contains("(skills for Claude Code)"),
         "{}",
@@ -4608,6 +4622,18 @@ async fn a_coding_agent_that_comes_later_gets_the_copies() {
         assert_eq!(after.kits[KIT].files.get(path), Some(file), "{path}");
     }
     assert!(copies(&p).is_empty());
+
+    // A kit whose skills are not valid for them has nothing to copy, ever.
+    let q = with_agents(project());
+    q.registry.publish(
+        "1.0.0",
+        &[("skills/claude-code/iii-storage/SKILL.md", "# no name\n")],
+        &[],
+    );
+    let plan = plan_download(&q, KIT).await.plan.unwrap();
+    apply(&q, &plan.plan_id, BTreeMap::new()).await.unwrap();
+    let out = auto::run(&q.env, &q.registry, &q.compose, &copies(&q)[0], timing()).await;
+    assert!(matches!(out, Ok(auto::Outcome::Nothing)), "{out:?}");
 
     // A kit without skills for coding agents is never looked at.
     let q = with_agents(project());

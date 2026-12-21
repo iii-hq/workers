@@ -95,18 +95,28 @@ fn missing_targets(env: &KitsEnv, kit: &str, locked: &LockedKit) -> BTreeSet<Fil
         .collect()
 }
 
-/// Do one job. `Ok(None)`: there was nothing to do after all (the kit was
-/// installed meanwhile, or it has no valid skill to copy).
+/// How a job ended.
+#[derive(Debug)]
+pub enum Outcome {
+    Done(Box<KitPlanResponse>),
+    /// There is nothing for it, now or later (no valid skill to copy, or a
+    /// version its author withdrew).
+    Nothing,
+    /// Not to be done now: a review of the kit started, or the kit changed.
+    Later,
+}
+
+/// Do one job, if it is still to be done.
 pub async fn run(
     env: &KitsEnv,
     registry: &dyn KitRegistry,
     compose: &dyn ComposeControl,
     job: &Job,
     timing: ApplyTiming,
-) -> Result<Option<KitPlanResponse>, String> {
+) -> Result<Outcome, String> {
     let lock = env.read_lock()?;
     if !jobs(env, &lock).contains(job) {
-        return Ok(None);
+        return Ok(Outcome::Later);
     }
     let now = chrono::Utc::now();
     store::delete_auto(&env.plans_dir, job.kit(), now);
@@ -135,14 +145,14 @@ pub async fn run(
             }
             plan.blocking.clear();
             if plan.files.is_empty() || plan.deprecation.is_some() {
-                return Ok(None);
+                return Ok(Outcome::Nothing);
             }
             (plan, contents)
         }
     };
     apply_now(env, registry, compose, plan, contents, timing)
         .await
-        .map(Some)
+        .map(|done| Outcome::Done(Box::new(done)))
 }
 
 /// Apply a plan nobody reviews. It is never left waiting: one that fails is
