@@ -247,6 +247,7 @@ import type {
 import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
+import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
 import {
   optionChanges,
@@ -4876,7 +4877,12 @@ export function ChatView({
                           spawnContext={{
                             title: conversation.title,
                             model: effectiveModel,
-                            appearance: conversation.subagentAppearance,
+                            appearance: conversation.subagentAppearance && {
+                              ...conversation.subagentAppearance,
+                              name:
+                                subagentName(conversation) ??
+                                conversation.subagentAppearance.name,
+                            },
                           }}
                           transcriptHydrated={conversation.hydrated !== false}
                           isThinking={isThinking || showWaitingOnAnswer}

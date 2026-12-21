@@ -7,6 +7,18 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **A name for a delegated task.** `acp-<agent>::task` takes `display`
+  (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
+  child session is named by the start of its task; it had no title before.
+- **The sub-agents of agents without the capability.** An agent that shows a
+  sub-agent only as a tool call, OpenCode's `task` or Antigravity's
+  `invoke_subagent`, gets the same session and `agent::subagent` card as one
+  that reports its sub-agents, with the sub-agent's name and task. It was an
+  ordinary tool call before, and no sub-agent showed in the sidebar or the
+  context pane. OpenCode sends the reply too, and nothing of what the
+  sub-agent does meanwhile. Antigravity sends no reply, and some of the
+  sub-agent's own calls, which go to its transcript when no other sub-agent
+  could have made them.
 - **Sign in to an agent, and out of it, from the app.** The rows of
   `acp-client::agents::list` carry `can_sign_in` and `can_sign_out`, and the
   internal functions `acp-client::sign_in::start`, `::choose`, `::status`,
@@ -118,6 +130,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- **A tool call's late details are kept.** The kind and the files an agent
+  gives only in a `tool_call_update` reach the call's card, also once its
+  message is closed. They were dropped, so an edit announced bare stayed an
+  `agent::other` with no file.
+- A sub-agent whose session could not be created at first keeps its name and
+  its task when a later update creates it. It was named "Sub-agent" and its
+  transcript had no task.
+- **A sub-agent the agent starts on iii has a name.** The note the agent gets
+  now tells it to give `harness::spawn` a `display` name.
 - The README says that listing an agent's sessions records whether the
   built-in Codex refused ACP version 2.
 - A turn no longer fails as `agent_exited` when the agent exits right after
