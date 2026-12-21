@@ -11,6 +11,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub mod schedules;
+
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{CallRequest, Error, IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};

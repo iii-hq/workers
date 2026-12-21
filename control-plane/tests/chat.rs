@@ -1964,3 +1964,80 @@ async fn an_item_is_asked_for_by_id_and_the_list_of_conversations_is_watched() {
         .await;
     assert_eq!(reason(&wrong), "action_not_allowed");
 }
+
+/// From iii cloud's chat, the person has the agent of the conversation pause,
+/// resume, run and stop a saved schedule of a shared project; one of a project
+/// that is not shared is out of its reach (ARCHITECTURE-empresa A20, D61).
+#[tokio::test]
+async fn iii_clouds_chat_pauses_resumes_runs_and_stops_a_saved_schedule_of_a_shared_project() {
+    use common::schedules::*;
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let cron = Schedules::start(&w._engine.url).await;
+    cron.put(schedule("shared", Some("p1"), ObservedState::Waiting))
+        .await;
+    cron.put(schedule("kept-here", Some("p2"), ObservedState::Waiting))
+        .await;
+    for id in ["shared", "kept-here"] {
+        let activity = schedule_id(id);
+        until(10, || shown(&w.person, &activity))
+            .await
+            .expect("the control plane shows it");
+    }
+    let conversation = w
+        .open_conversation(json!({ "type": "machine" }), "Pause the nightly backup")
+        .await;
+    // The harness says which session the conversation runs in.
+    let external = w.external_of(&conversation);
+    let mut row = session(&external, None);
+    row.context.session_id = Some(external.clone());
+    w.put(row).await;
+    let agent = ExecutionContext {
+        session_id: Some(external.clone()),
+        ..ExecutionContext::default()
+    };
+    until(10, || async {
+        let preview = with_context(
+            &agent,
+            call(
+                &w.person,
+                "control-plane::commands::preview",
+                json!({ "action": "run", "target": { "activity_id": schedule_id("shared") } }),
+            ),
+        )
+        .await
+        .ok()?;
+        (preview["counts"]["will_apply"] == 1).then_some(())
+    })
+    .await
+    .expect("the conversation reaches the shared project's schedule");
+
+    for action in ACTIONS {
+        act(&w.person, &agent, action, &schedule_id("shared")).await;
+    }
+    let asked = cron.asked_of("shared");
+    assert_eq!(actions(&asked), ACTIONS);
+    for request in &asked {
+        assert_eq!(request.authority.origin, iii_activity::Origin::Local);
+        assert_eq!(
+            request.authority.actor.session_id.as_deref(),
+            Some(external.as_str())
+        );
+    }
+    let outside = with_context(
+        &agent,
+        call(
+            &w.person,
+            "control-plane::commands::preview",
+            json!({ "action": "pause", "target": { "activity_id": schedule_id("kept-here") } }),
+        ),
+    )
+    .await;
+    assert!(
+        outside
+            .as_ref()
+            .map_or(true, |p| p["counts"]["will_apply"] == 0),
+        "{outside:?}"
+    );
+    assert!(cron.asked_of("kept-here").is_empty());
+}
