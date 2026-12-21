@@ -68,6 +68,20 @@ export function instant(clock: Clock, shown: number): number {
   return shown
 }
 
+/**
+ * When the clock on the wall shows a time from `shown` to an hour later
+ * (`wall`'s form): never for one that it jumps over, twice for one that comes
+ * twice.
+ */
+export function hourSpans(clock: Clock, shown: number): { from: number; to: number }[] {
+  return clock.offsets
+    .map((o, i) => ({
+      from: Math.max(shown - o.seconds * SECOND, i ? o.from : Number.NEGATIVE_INFINITY),
+      to: Math.min(shown + HOUR - o.seconds * SECOND, clock.offsets[i + 1]?.from ?? Number.POSITIVE_INFINITY),
+    }))
+    .filter((span) => span.from < span.to)
+}
+
 export interface Parts {
   year: number
   /** 1 to 12. */

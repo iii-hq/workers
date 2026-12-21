@@ -63,6 +63,10 @@ export function Axis(props: { matches: (s: Schedule) => boolean; searching: bool
     return first ?? listing()?.schedules[0]
   })
 
+  // The one picked may be gone: what is shown then is not what was opened.
+  const isPicked = () => picked() !== null && picked()?.id === shown()?.id
+  const run = () => (isPicked() ? (picked()?.run ?? null) : null)
+
   return (
     <Show
       when={view()}
@@ -136,7 +140,7 @@ export function Axis(props: { matches: (s: Schedule) => boolean; searching: bool
         <Show when={shown()}>
           <Divider vertical />
           <Scroll width={320}>
-            <Beside schedule={shown() as Schedule} run={picked()?.run ?? null} opened={picked() !== null} />
+            <Beside schedule={shown() as Schedule} run={run()} opened={isPicked()} />
           </Scroll>
         </Show>
       </Row>

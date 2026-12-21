@@ -19,6 +19,7 @@ import {
   HeatGrid,
   iii,
   ListRow,
+  onCleanup,
   Page,
   Row,
   Scroll,
@@ -28,16 +29,20 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { open, reschedule } from '../actions'
-import type { Schedule } from '../model/api'
-import { moved, whenOf } from '../model/sentence'
+import { readPreview, type Schedule } from '../model/api'
+import { expressionOf, moved, whenOf } from '../model/sentence'
 import { WEEKDAYS } from '../model/time'
 import { type Cell, cellOf, HOURS, offAtFirst, week, weekWindow } from '../model/week'
-import { nameOf } from '../model/words'
-import { canSave, clock, hues, listing, now, useWindow } from '../store'
+import { isFrequent, nameOf } from '../model/words'
+import { canSave, clock, FN, hues, listing, now, read, useWindow } from '../store'
 import { isWide, Waiting, zoneLine } from '../ui'
 
-/** Switches for this many schedules; the ones past it stay on. */
+/** Switches for this many schedules, those that start off among them; the ones past it stay on. */
 const CHIPS = 40
+/** How much later one of two that start together may start: the first of these that parts them from everything. */
+const LATER = [10, 20, 40]
+/** Times asked about at most, to find one. */
+const TRIES = 6
 
 export function WeekPage() {
   const { window, error } = useWindow(() => (listing() ? weekWindow(clock(), now()) : null), 200)
@@ -45,8 +50,20 @@ export function WeekPage() {
   const [turned, setTurned] = createSignal<ReadonlyMap<string, boolean>>(new Map())
   const [cell, setCell] = createSignal<readonly [number, number] | null>(null)
 
+  /** Those with something to show in the week, in the listing's order. */
+  const switches = createMemo(() => {
+    const w = window()
+    const all = (listing()?.schedules ?? []).filter((s) => {
+      const f = w?.fires.get(s.id)
+      return s.enabled && !!f && (f.at.length > 0 || f.band !== null)
+    })
+    if (all.length <= CHIPS) return all
+    const first = new Set([...all.filter(isFrequent), ...all.filter((s) => !isFrequent(s))].slice(0, CHIPS))
+    return all.filter((s) => first.has(s))
+  })
+  // Only what has a switch may be off.
   const off = createMemo(() => {
-    const out = new Set(offAtFirst(listing()?.schedules ?? []))
+    const out = new Set(offAtFirst(switches()))
     for (const [id, on] of turned()) on ? out.delete(id) : out.add(id)
     return out
   })
@@ -67,14 +84,6 @@ export function WeekPage() {
     const v = view()
     return at && l && w && v ? cellOf(v, w, l, hues(), at[0] * 24 + at[1], now()) : null
   })
-  /** Those with something to show in the week, in the listing's order. */
-  const switches = createMemo(() => {
-    const w = window()
-    return (listing()?.schedules ?? []).filter((s) => {
-      const f = w?.fires.get(s.id)
-      return s.enabled && !!f && (f.at.length > 0 || f.band !== null)
-    })
-  })
   const turn = (s: Schedule) => setTurned((t) => new Map(t).set(s.id, off().has(s.id)))
   const quiet = () => {
     const q = view()?.quiet
@@ -84,7 +93,7 @@ export function WeekPage() {
   const Grid = () => (
     <Column gap={14} padding={16} weight={isWide() ? 1 : undefined}>
       <Row gap={8} wrap testTag="switches">
-        <For each={switches().slice(0, CHIPS)}>
+        <For each={switches()}>
           {(s) => (
             <Chip
               testTag={`switch:${s.id}`}
@@ -219,15 +228,50 @@ export function WeekPage() {
 
 /** Two that start in the same second, and the one that can be moved away. */
 function Together(props: { cell: Cell }) {
-  const MINUTES = 10
-  const movable = createMemo(() => {
-    for (const s of props.cell.together) {
-      if (!s.saved) continue
-      const { form, timezone } = whenOf(s, clock())
-      const later = moved(form, MINUTES)
-      if (later) return { schedule: s, form: later, timezone }
+  /** The other times to ask about, the rarest one's first. */
+  const others = () =>
+    props.cell.together.flatMap((schedule) => {
+      const { form, timezone } = whenOf(schedule, clock())
+      return LATER.flatMap((minutes) => {
+        const later = schedule.saved && moved(form, minutes)
+        const written = later && expressionOf(later)
+        return later && written && 'expression' in written
+          ? [{ schedule, form: later, timezone, minutes, expression: written.expression }]
+          : []
+      })
+    })
+  const [movable, setMovable] = createSignal<ReturnType<typeof others>[number] | null>(null)
+  const [said, setSaid] = createSignal('')
+  const which = createMemo(() => props.cell.together.map((s) => `${s.id} ${s.saved?.revision}`).join('\n'))
+  createEffect(() => {
+    which()
+    const all = untrack(others).slice(0, TRIES)
+    let live = true
+    onCleanup(() => {
+      live = false
+    })
+    setMovable(null)
+    setSaid(
+      all.length
+        ? 'Looking for a time when nothing else starts…'
+        : 'Their times are set in the code of their workers, or too many to move at once.',
+    )
+    const look = async () => {
+      for (const one of all) {
+        const { expression, timezone, schedule } = one
+        const p = await read(FN.preview, { expression, timezone, count: 1, except: schedule.id }).then(
+          readPreview,
+          () => null,
+        )
+        if (!live) return
+        if (!p?.fires.length || p.clashes.length) continue
+        setMovable(one)
+        return setSaid(`Starting ${nameOf(schedule)} ${one.minutes} minutes later parts them, every time it runs.`)
+      }
+      if (all.length)
+        setSaid('A few minutes later they would start with another one. Open one of them to choose its time.')
     }
-    return null
+    void look()
   })
   const [busy, setBusy] = createSignal(false)
   const move = async () => {
@@ -235,7 +279,7 @@ function Together(props: { cell: Cell }) {
     if (!m || busy()) return
     setBusy(true)
     try {
-      await reschedule(m.schedule, m.form, m.timezone, `${nameOf(m.schedule)} starts ${MINUTES} minutes later`)
+      await reschedule(m.schedule, m.form, m.timezone, `${nameOf(m.schedule)} starts ${m.minutes} minutes later`)
     } finally {
       setBusy(false)
     }
@@ -245,9 +289,7 @@ function Together(props: { cell: Cell }) {
       <Card tone="warning" gap={8} testTag="clash">
         <Text role="strong">They start at the same second</Text>
         <Text role="small" tone="secondary">
-          {movable()
-            ? `Starting ${nameOf(movable()?.schedule as Schedule)} ${MINUTES} minutes later parts them, every time it runs.`
-            : 'Their times are set in the code of their workers, or too many to move at once.'}
+          {said()}
         </Text>
         <Button
           testTag="move"
@@ -258,7 +300,7 @@ function Together(props: { cell: Cell }) {
           loading={busy()}
           onPress={() => void move()}
         >
-          {`Move it by ${MINUTES} min`}
+          {`Move it by ${movable()?.minutes ?? LATER[0]} min`}
         </Button>
       </Card>
     </Show>

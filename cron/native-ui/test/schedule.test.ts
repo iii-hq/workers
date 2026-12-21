@@ -3,7 +3,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MINUTE, SECOND } from '../src/model/time'
 import { at, NOW } from './data'
-import { app, type Cron, called, cron, FAILED, INVENTORY_RUNS, read, runs } from './fake'
+import { app, type Cron, called, cron, FAILED, Held, INVENTORY_RUNS, read, runs } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -244,6 +244,21 @@ describe('its runs as bars', () => {
   })
 })
 
+it('what it is called with is of the times and the target it has now', async () => {
+  const world = cron()
+  const hold = new Held('cron::schedules::get')
+  await schedule({ id: 'backup' }, world, { hold })
+  expect(read(host, 'what').join(' ')).toContain('"full": true')
+  hold.hold()
+  world.over.backup = { target: { function_id: 'backup::other', namespace: 'default' }, revision: 9 }
+  await host.emitObserved('cron::on-schedule-changed', { id: 'backup', change: 'updated' } as never)
+  await host.tick(250)
+  expect(read(host, 'what').join(' ')).toContain('backup::other')
+  expect(read(host, 'what').join(' ')).not.toContain('"full": true')
+  await hold.letGo(host)
+  expect(read(host, 'what').join(' ')).toContain('"full": true')
+})
+
 describe('one that fires more than once a minute', () => {
   it('shows its hours, and the last that failed', async () => {
     const world = cron({
@@ -380,6 +395,28 @@ describe('the tracks, and the column beside them', () => {
     expect(host.storage.has('seen')).toBe(false)
     await host.select('tracks', 'inventory', null)
     expect(host.storage.get('seen')).toEqual({ inventory: at(0, 11, 30) })
+  })
+
+  it('what takes the place of one that was picked and is gone was not opened', async () => {
+    const world = cron()
+    await wide(world)
+    await host.select('tracks', 'cleanup', null)
+    world.ids = world.ids.filter((id) => id !== 'cleanup')
+    await host.emitObserved('cron::on-schedule-changed', { id: 'cleanup', change: 'deleted' } as never)
+    await host.tick(250)
+    expect(read(host, 'beside')).toContain('LAST 24 RUNS')
+    expect(host.storage.has('seen')).toBe(false)
+  })
+
+  it('nor is one that fires all the time, until it is picked', async () => {
+    const bad = { id: 'f'.repeat(32), status: 'failed', scheduled_at: at(0, 13, 12), error: 'disk is full' }
+    const hours = [{ from: at(0, 14), ok: 100, failed: 0, skipped: 0, took_ms: 50 }]
+    const dense = { per_day: 8640, expression: '*/10 * * * * *', description: { kind: 'custom' } }
+    await wide(cron({ ids: ['backup'], over: { backup: dense }, marks: {}, runs: { backup: { hours, runs: [bad] } } }))
+    expect(read(host, 'by-hour')).toContain('disk is full')
+    expect(host.storage.has('seen')).toBe(false)
+    await host.select('tracks', 'backup', null)
+    expect(host.storage.get('seen')).toEqual({ backup: at(0, 13, 12) })
   })
 
   it('zooms: the axis, the load under it and the question follow', async () => {

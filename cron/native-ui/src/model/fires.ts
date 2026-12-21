@@ -1,6 +1,15 @@
 /** Questions about the fires of a window: how many, which is next, what starts in the same second. */
 
-import { type Fires, type Listing, markOfRun, type Run, type RunEvent, type Schedule, type Skip, type Window } from './api'
+import {
+  type Fires,
+  type Listing,
+  markOfRun,
+  type Run,
+  type RunEvent,
+  type Schedule,
+  type Skip,
+  type Window,
+} from './api'
 import { isBad, isDense, isFrequent, isUntold, nameOf } from './words'
 
 /** The fires of a band's stretch inside `from` (included) to `to` (not): how many, and the first. */
@@ -36,6 +45,8 @@ export function firstIn(f: Fires | undefined, from: number, to: number): number 
  */
 export function nextOf(s: Schedule, f: Fires | undefined, now: number): number | null {
   if (!s.enabled || s.nextAt === null) return null
+  // It had the last of its runs since the answer.
+  if (s.saved?.maxFires && s.saved.fired >= s.saved.maxFires) return null
   if (s.nextAt > now) return s.nextAt
   if (s.cadence.kind === 'every' && !s.filtered) {
     const { everyMs, phaseMs } = s.cadence

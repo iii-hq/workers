@@ -1,6 +1,10 @@
 /** The week by hour (C7). */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { Listing, Window } from '../src/model/api'
+import { MINUTE } from '../src/model/time'
+import { week as week_, weekWindow } from '../src/model/week'
+import { at, JOBS, listing, savedRow } from './data'
 import { app, type Cron, called, cron, read } from './fake'
 
 let host: TestHost
@@ -69,6 +73,52 @@ describe('the week', () => {
   })
 })
 
+it('an hour that the clock jumps over is empty, and one that comes twice counts both', () => {
+  const inHour = (offsets: Listing['clock']['offsets'], now: number) => {
+    const clock = { timezone: 'America/New_York', now, offsets }
+    const l = { ...listing(['poll'], now), clock }
+    const { from, to } = weekWindow(clock, now)
+    const band = { everyMs: 10 * MINUTE, count: 0, spans: [{ from, to: to - 1 }] }
+    const window = { from, to, clock, fires: new Map([['poll', { at: [], band, marks: [], knownFrom: null }]]) }
+    return week_(l, window as unknown as Window, new Map(), new Set(), now)
+      .hours.slice(0, 5)
+      .map((all) => all.reduce((n, one) => n + one.runs, 0))
+  }
+  // New York, 14 March and 7 November 2027.
+  const [ahead, back] = [Date.UTC(2027, 2, 14, 7), Date.UTC(2027, 10, 7, 6)]
+  const [winter, summer] = [-5 * 3600, -4 * 3600]
+  const spring = [
+    { from: 0, seconds: winter },
+    { from: ahead, seconds: summer },
+  ]
+  const autumn = [
+    { from: 0, seconds: summer },
+    { from: back, seconds: winter },
+  ]
+  expect(inHour(spring, ahead - 90 * MINUTE)).toEqual([6, 6, 0, 6, 6])
+  expect(inHour(autumn, back - 90 * MINUTE)).toEqual([6, 12, 6, 6, 6])
+})
+
+it('only what has a switch starts off', async () => {
+  const often = Array.from({ length: 45 }, (_, i) => `often${i}`)
+  for (const id of often) {
+    const description = { kind: 'every', every_ms: 30 * MINUTE, phase_ms: 0 }
+    JOBS[id] = { row: savedRow(id, `Often ${id.slice(5)}.`, '0 */30 * * * *', 48, description), every: 30 * MINUTE }
+  }
+  try {
+    await week(cron({ ids: ['backup', ...often] }))
+    const switches = often.filter((id) => host.findAll(`switch:${id}`).length > 0)
+    expect(switches).toHaveLength(40)
+    expect(switches.some((id) => on(`switch:${id}`))).toBe(false)
+    const shown = JSON.stringify(host.prop('grid', 'cells'))
+    expect(often.filter((id) => shown.includes(`Often ${id.slice(5)}.`))).toEqual(
+      often.filter((id) => !switches.includes(id)),
+    )
+  } finally {
+    for (const id of often) delete JOBS[id]
+  }
+})
+
 describe('two that start together', () => {
   const clash = async (world = cron(), options: Parameters<typeof app>[1] = {}) => {
     await week(world, options)
@@ -97,6 +147,18 @@ describe('two that start together', () => {
       timezone: 'America/Sao_Paulo',
     })
     expect(host.toasts.at(-1)?.text).toBe('Nightly cleanup is back at its time')
+  })
+
+  it('is offered a time when nothing else starts, or none', async () => {
+    const other = [{ id: 'sweep', origin: 'code', owner: { kind: 'worker' }, at: at(1, 3, 10) }]
+    await clash(cron({ clashes: (expression) => (expression.startsWith('0 10 ') ? other : []) }))
+    expect(read(host, 'clash')).toContain('Move it by 20 min')
+    await host.press('move')
+    expect(called(host, 'cron::schedules::update')[0].expression).toBe('0 20 3 * * *')
+    host.dispose()
+    await clash(cron({ clashes: () => other }))
+    expect(visible('move')).toBe(false)
+    expect(read(host, 'clash')[1]).toMatch(/^A few minutes later they would start with another one/)
   })
 
   it('both set in code: it says where they are changed', async () => {

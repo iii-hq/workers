@@ -320,7 +320,7 @@ function View(props: { schedule: Schedule; run: string | null; compact?: boolean
       </Column>
       <Show when={s().saved} fallback={<Sent schedule={s()} />}>
         <Show when={isDense(s())} fallback={<History {...props} />}>
-          <ByHour schedule={s()} />
+          <ByHour schedule={s()} opened={props.opened} />
         </Show>
       </Show>
       <NextThree schedule={s()} compact={props.compact} />
@@ -529,7 +529,7 @@ function RunCard(props: { schedule: Schedule; bars: ReturnType<typeof barsOf>; i
 }
 
 /** One that fires more than once a minute keeps its hours, and the runs that went wrong. */
-function ByHour(props: { schedule: Schedule }) {
+function ByHour(props: { schedule: Schedule; opened?: boolean }) {
   const { runs, error } = useRuns(() => props.schedule.id, 20)
   /** From the oldest hour kept, at most a day ago, to this one; an hour with no count is a gap. */
   const hours = createMemo(() => hoursOf(runs()?.hours ?? [], now(), 24))
@@ -538,7 +538,7 @@ function ByHour(props: { schedule: Schedule }) {
   const bad = () => failures().find((r) => !isUntold(r)) ?? failures()[0]
   createEffect(() => {
     const [last] = failures()
-    if (last) markSeen(props.schedule.id, momentOf(last))
+    if (last && props.opened !== false) markSeen(props.schedule.id, momentOf(last))
   })
   const failed = () => hours().reduce((n, h) => n + h.failed, 0)
   return (
@@ -695,7 +695,9 @@ function What(props: { schedule: Schedule; compact?: boolean }) {
       () => undefined,
     )
   })
-  const target = () => (full()?.id === s().id ? full()?.target : null) ?? s().target
+  // Of an earlier revision it may say what another one called.
+  const isNow = (f: Schedule | null) => f?.id === s().id && (f.saved?.revision ?? 0) >= (s().saved?.revision ?? 0)
+  const target = () => (isNow(full()) ? full()?.target : null) ?? s().target
   const input = () => {
     const t = target()
     if (t?.kind !== 'function' || t.input === undefined || t.input === null) return null

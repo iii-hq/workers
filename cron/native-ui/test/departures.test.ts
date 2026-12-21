@@ -5,6 +5,7 @@ import { boardWindow, departures, failures } from '../src/model/departures'
 import { countIn, firstIn, isSpent, nextOf, togetherIn, withHeard, withMark, withRun } from '../src/model/fires'
 import { huesOf } from '../src/model/hues'
 import { HOUR, midnight } from '../src/model/time'
+import { stateOf } from '../src/model/words'
 import { ALL, at, clockOf, listing, NOW, rows, windowOf } from './data'
 
 const board = (ids: readonly string[] = ALL, now = NOW, max?: number) => {
@@ -193,6 +194,26 @@ describe('failures', () => {
   })
 })
 
+it('a limit of runs that is used up leaves no next one', () => {
+  const next = (fired: number, now: number) => {
+    const [row] = rows(['inventory'])
+    const l = readListing({ store: 'ready', clock: clockOf(), schedules: [{ ...row, max_fires: 50, fired }] })
+    return nextOf(l.schedules[0], undefined, now)
+  }
+  expect(next(49, at(0, 14, 31))).toBe(at(0, 14, 45))
+  // The last of them ran at 14:30.
+  expect(next(50, at(0, 14, 31))).toBeNull()
+})
+
+it('while its last run goes on it is running, and ended after that', () => {
+  const said = (running: number) => {
+    const [row] = rows(['cleanup'])
+    const over = { ...row, next_at: undefined, running }
+    return stateOf(readListing({ store: 'ready', clock: clockOf(), schedules: [over] }).schedules[0])
+  }
+  expect([said(1), said(0)]).toEqual(['Running', 'Ended'])
+})
+
 describe('a run as it happens', () => {
   const run = (status: string, more = {}) => ({
     id: 'a'.repeat(32),
@@ -216,7 +237,10 @@ describe('a run as it happens', () => {
     expect([began.fires, began.saved?.running, began.saved?.last]).toEqual([49, 1, null])
     const ended = withRun(began, { scheduleId: 'inventory', run: run('failed') })
     expect([ended.fires, ended.failed, ended.saved?.running, ended.saved?.last?.status]).toEqual([49, 2, 0, 'failed'])
-    const missed = withRun(ended, { scheduleId: 'inventory', run: run('missed', { id: 'b'.repeat(32), startedAt: null, count: 12 }) })
+    const missed = withRun(ended, {
+      scheduleId: 'inventory',
+      run: run('missed', { id: 'b'.repeat(32), startedAt: null, count: 12 }),
+    })
     expect([missed.dropped, missed.fires, missed.saved?.running]).toEqual([12, 49, 0])
     // How it goes is said by the last one that ran.
     expect(missed.saved?.last?.status).toBe('failed')
@@ -239,7 +263,10 @@ describe('a run as it happens', () => {
     ]
     const told = (from: number) => {
       const known = { ...l, schedules: heard.reduce((all, e) => all.map((s) => withRun(s, e)), l.schedules) }
-      const read = { ...l, schedules: heard.slice(0, from).reduce((all, e) => all.map((s) => withRun(s, e)), l.schedules) }
+      const read = {
+        ...l,
+        schedules: heard.slice(0, from).reduce((all, e) => all.map((s) => withRun(s, e)), l.schedules),
+      }
       const [s] = withHeard(read, heard, known).schedules
       return [s.fires, s.failed, s.dropped, s.saved?.fired, s.saved?.running, s.saved?.last?.id[0]]
     }

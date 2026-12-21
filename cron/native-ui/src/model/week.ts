@@ -12,6 +12,7 @@ import {
   DAY,
   fields,
   HOUR,
+  hourSpans,
   instant,
   listText,
   MINUTE,
@@ -118,9 +119,9 @@ export function week(
     if (!f) continue
     if (f.band) {
       for (let h = 0; h < hours.length; h++) {
-        const from = instant(clock, start + h * HOUR)
-        const runs = countIn(f, from, from + HOUR)
-        const at = runs ? firstIn(f, from, from + HOUR) : null
+        const spans = hourSpans(clock, start + h * HOUR)
+        const runs = spans.reduce((n, { from, to }) => n + countIn(f, from, to), 0)
+        const at = spans.reduce<number | null>((at, { from, to }) => at ?? firstIn(f, from, to), null)
         if (at !== null) hours[h].push({ schedule, at, runs })
       }
       continue
