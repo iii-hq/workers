@@ -1913,3 +1913,77 @@ async fn a_run_says_it_came_from_its_schedule_an_agents_too() {
     assert_eq!((fast.is, fast.next_run_at), (SavedIs::Waiting, None));
     keeper.shutdown();
 }
+
+/// What the control plane asks of a saved schedule, as the person.
+fn asked(id: &str, action: &str) -> iii_activity::CommandRequest {
+    iii_activity::CommandRequest {
+        command_id: format!("c-{action}"),
+        activity_id: format!("default:cron:schedule:{id}"),
+        external_id: id.to_string(),
+        kind: "schedule".to_string(),
+        action: action.to_string(),
+        args: Value::Null,
+        keep_external_ids: Vec::new(),
+        lease_id: None,
+        authority: iii_activity::Authority::local_user(),
+    }
+}
+
+/// The person pauses, resumes, runs and stops a saved schedule from the
+/// company view; each is the keeper call its `cron::schedules::*` function
+/// makes, and the record then offers what it takes next (A20).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_company_view_pauses_resumes_runs_and_stops_a_saved_schedule() {
+    use iii_activity::CommandStatus;
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let provider = crate::activities::register(&iii_sdk::register_worker(
+        "ws://127.0.0.1:1",
+        iii_sdk::InitOptions::default(),
+    ));
+    keeper.tell_to(provider.watch());
+    provider.control(Arc::clone(&keeper));
+    let id = create(&keeper, wanted(HOURLY)).await;
+    let takes = |actions: &'static [&'static str]| {
+        let provider = provider.clone();
+        let id = id.clone();
+        move || {
+            provider
+                .saved_now(&id)
+                .is_some_and(|r| r.capabilities == actions)
+        }
+    };
+    until("it waits", takes(&["pause", "run", "stop"])).await;
+
+    let paused = provider.command(asked(&id, "pause")).await;
+    assert_eq!(paused.status, CommandStatus::Completed, "{paused:?}");
+    assert!(!keeper.get(&id).unwrap().definition.enabled);
+    until("it is paused", takes(&["resume", "run", "stop"])).await;
+
+    let resumed = provider.command(asked(&id, "resume")).await;
+    assert_eq!(resumed.status, CommandStatus::Completed, "{resumed:?}");
+    assert!(keeper.get(&id).unwrap().definition.enabled);
+    until("it waits again", takes(&["pause", "run", "stop"])).await;
+
+    let ran = provider.command(asked(&id, "run")).await;
+    assert_eq!(ran.status, CommandStatus::Completed, "{ran:?}");
+    until("it ran", || world.calls_of(SYNC).len() == 1).await;
+
+    let other = provider.command(asked(&id, "restart")).await;
+    assert_eq!(other.status, CommandStatus::Refused);
+
+    let stopped = provider.command(asked(&id, "stop")).await;
+    assert_eq!(stopped.status, CommandStatus::Completed, "{stopped:?}");
+    assert!(keeper.get(&id).is_err(), "stop deletes it");
+    until("it is gone", || {
+        provider
+            .saved_now(&id)
+            .is_some_and(|r| r.reason.as_deref() == Some("deleted") && r.capabilities.is_empty())
+    })
+    .await;
+    // Gone: nothing to act on, and it says so.
+    let again = provider.command(asked(&id, "pause")).await;
+    assert_eq!(again.status, CommandStatus::Refused, "{again:?}");
+    keeper.shutdown();
+}
