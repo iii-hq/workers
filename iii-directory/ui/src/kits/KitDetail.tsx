@@ -245,8 +245,12 @@ function FileBrowser({
       setContent('')
       return
     }
-    const load =
-      file.kind === 'agent'
+    const load = file.target
+      ? // A coding agent's copy is no iii skill: its text comes from its own folder.
+        kitsApi(host)
+          .diff(kit, file.path)
+          .then((d) => d.local ?? '')
+      : file.kind === 'agent'
         ? host.iii
             .call<{ raw?: string; system_prompt?: string }>('directory::agents::get', { id: file.id, raw: true })
             .then((o) => o.raw ?? o.system_prompt ?? '')
@@ -254,7 +258,7 @@ function FileBrowser({
             .call<{ raw?: string; body?: string }>('directory::skills::get', { id: file.id, raw: true })
             .then((o) => o.raw ?? o.body ?? '')
     load.then(setContent).catch(() => setContent(''))
-  }, [host, file])
+  }, [host, kit, file])
   if (files.length === 0) return <p className="dir-ui-kit-fine dir-ui-kit-pad">Nothing here.</p>
   const agentEntry = detail.detail?.agents?.find((a) => `agents/${a.id}.md` === file?.path)
   const skillEntry = detail.detail?.skills?.find((s) => s.id === file?.id)
@@ -267,7 +271,7 @@ function FileBrowser({
             selected={f.path === selected}
             onClick={() => setSelected(f.path)}
             icon={f.kind === 'agent' ? <TokenIcon token="agent" /> : <FileText />}
-            label={f.kind === 'agent' ? f.id : f.id.replace(`${kit}/`, '')}
+            label={f.kind === 'agent' ? f.id : f.target ? f.path : f.id.replace(`${kit}/`, '')}
             status={f.state === 'intact' ? undefined : f.state === 'skipped' ? 'kept yours' : f.state}
           />
         ))}

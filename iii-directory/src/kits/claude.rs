@@ -2198,7 +2198,7 @@ mod tests {
         // b records upload.md now.
         let mut lock = KitsLock::read(&b).unwrap();
         lock.kits.get_mut(KIT).unwrap().files.insert(
-            format!("claude-skills/iii-storage/examples/upload.md"),
+            "claude-skills/iii-storage/examples/upload.md".to_string(),
             LockedFile {
                 sha256: "1".repeat(64),
                 skipped: false,
@@ -2248,7 +2248,7 @@ mod tests {
         for owner in [&a, &b, &c] {
             install(&root, "iii-storage", owner);
         }
-        let upload = format!("claude-skills/iii-storage/examples/upload.md");
+        let upload = "claude-skills/iii-storage/examples/upload.md".to_string();
         let records_upload = |lock: &Path| {
             let mut kits = KitsLock::read(lock).unwrap();
             kits.kits.get_mut(KIT).unwrap().files.insert(
