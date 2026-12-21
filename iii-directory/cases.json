@@ -11,7 +11,7 @@
     "global_agents_skills_folder": "/tmp/fx-agents-skills-global",
     "claude_skills_folder": "/tmp/fx-claude-skills",
     "registry_url": "http://registry.fx.test:8080",
-    "auto_download": true,
+    "auto_download": false,
     "function_search_mode": "lexical",
     "function_search_model_path": "/tmp/fx-model",
     "function_search_model_download": false,
@@ -519,15 +519,6 @@
     {
       "function": "directory::on-functions-change",
       "payload": {}
-    },
-    {
-      "function": "directory::__on_workers_changed",
-      "name": "a worker connected",
-      "payload": {
-        "output": {
-          "event": "worker_connected"
-        }
-      }
     }
   ]
 }
