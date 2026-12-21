@@ -18,8 +18,8 @@
     "src/config.rs": "sha256:6086dbe538199dd6cd8a76486d9d33b811c58bcdf15f88ae3a82b9b8fe912b36",
     "src/configuration.rs": "sha256:ecccacd99cfaa84f217dadc7fa486d0a54b68433929b4a8ccdbd02c77e8ff9f4",
     "src/error.rs": "sha256:ab809d4373a56a35ab6854d1d781f82fe9f34c62d8896ac106f60f3d7dcf1955",
-    "src/events/recording.rs": "sha256:1695fc81f2fad84e320d987a9da99ce61cd0dbc33f0e9a39f8a71f9b8f3246c4",
-    "src/events.rs": "sha256:8815afb9874c52417f886f065f590945b14abe35bc64e44ad5b61db227a139d5",
+    "src/events/recording.rs": "sha256:a269e664ae1454533379964e420ef766997a09b6639c4f6019c13e253641e783",
+    "src/events.rs": "sha256:3950a08d59f387335912419a9954bfd86d67e0e60cdce576c89b708a43cff8f4",
     "src/functions/append.rs": "sha256:6ce782e7cdc727c161f74cce7c4ca9f350153c4a2f6c4b6a6149350bbb578dff",
     "src/functions/append_many.rs": "sha256:fa36b3eaa4263ca939ff61fc0d989cd60ce41f9fafc1cc4b1023d383ebb42f7d",
     "src/functions/archive.rs": "sha256:a6f62d988dee750520263f8b85344b4d3ef82e75abdaa7f500f6bd6d24bb7961",
@@ -584,14 +584,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -636,14 +628,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -675,14 +659,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -733,14 +709,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -794,14 +762,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -1324,14 +1284,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -1376,14 +1328,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -1415,14 +1359,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -1473,14 +1409,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -1534,14 +1462,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -1602,14 +1522,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::put-entry",
             "grade": "declared"
@@ -1699,14 +1611,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::set-active-leaf",
             "grade": "declared"
@@ -2013,14 +1917,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -2065,14 +1961,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -2104,14 +1992,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -2162,14 +2042,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -2223,14 +2095,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -2428,11 +2292,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -2445,14 +2304,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -2479,14 +2330,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -2524,14 +2367,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -2566,14 +2401,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -2711,11 +2538,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -2728,14 +2550,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -2762,14 +2576,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -2807,14 +2613,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -2849,14 +2647,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -2933,7 +2723,10 @@
         "title": "ReloadStatus",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "unknown",
+      "errors": [
+        "session::config-status: src/store/fs.rs:614 did not run, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -3206,14 +2999,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -3258,14 +3043,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -3297,14 +3074,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -3355,14 +3124,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -3416,14 +3177,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -3595,14 +3348,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -3647,14 +3392,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -3686,14 +3423,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -3744,14 +3473,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -3805,14 +3526,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -3881,14 +3594,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::delete-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::delete-meta",
             "grade": "declared"
@@ -3959,14 +3664,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::delete-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::delete-entries",
             "grade": "declared"
@@ -4019,14 +3716,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::delete-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::delete-active-leaf",
             "grade": "declared"
@@ -4093,14 +3782,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::delete-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::delete-attachments",
             "grade": "declared"
@@ -4179,11 +3860,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -4196,14 +3872,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -4249,14 +3917,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -4288,14 +3948,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -4346,14 +3998,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -4407,14 +4051,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -4467,14 +4103,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -4509,14 +4137,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entry-summaries",
             "grade": "declared"
@@ -4559,14 +4179,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entries",
             "grade": "declared"
@@ -4640,14 +4252,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::delete-attachment",
             "grade": "declared"
@@ -5005,14 +4609,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -5057,14 +4653,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -5096,14 +4684,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -5154,14 +4734,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -5215,14 +4787,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -5517,14 +5081,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -5569,14 +5125,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -5608,14 +5156,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -5666,14 +5206,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -5727,14 +5259,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -5795,14 +5319,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::put-entry",
             "grade": "declared"
@@ -5874,14 +5390,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -5916,14 +5424,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entry-summaries",
             "grade": "declared"
@@ -5966,14 +5466,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entries",
             "grade": "declared"
@@ -6034,14 +5526,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::set-active-leaf",
             "grade": "declared"
@@ -6121,14 +5605,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::put-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::put-attachment",
             "grade": "declared"
@@ -6163,14 +5639,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-attachment",
             "grade": "declared"
@@ -6208,14 +5676,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -6415,11 +5875,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -6432,14 +5887,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -6555,11 +6002,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -6572,14 +6014,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -6606,14 +6040,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-attachment",
             "grade": "declared"
@@ -6651,14 +6077,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -7166,11 +6584,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -7183,14 +6596,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -7217,14 +6622,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -7583,11 +6980,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -7600,14 +6992,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -7634,14 +7018,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -7679,14 +7055,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -7797,11 +7165,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -7814,14 +7177,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -7848,14 +7203,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -8030,11 +7377,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -8047,14 +7389,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -8081,14 +7415,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -8126,14 +7452,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -8168,14 +7486,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -8313,11 +7623,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -8330,14 +7635,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -8364,14 +7661,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -8409,14 +7698,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -8451,14 +7732,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -9041,11 +8314,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -9058,14 +8326,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -9092,14 +8352,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -9134,14 +8386,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entry-summaries",
             "grade": "declared"
@@ -9184,14 +8428,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entries",
             "grade": "declared"
@@ -9234,14 +8470,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -9734,11 +8962,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -9751,14 +8974,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -9785,14 +9000,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -9827,14 +9034,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entry-summaries",
             "grade": "declared"
@@ -9877,14 +9076,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entries",
             "grade": "declared"
@@ -9927,14 +9118,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -10425,11 +9608,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -10442,14 +9620,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -10476,14 +9646,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -10518,14 +9680,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entry-summaries",
             "grade": "declared"
@@ -10568,14 +9722,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entries",
             "grade": "declared"
@@ -10618,14 +9764,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -10734,14 +9872,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -10762,14 +9892,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -10807,14 +9929,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -10849,14 +9963,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -13065,14 +12171,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -13117,14 +12215,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -13156,14 +12246,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -13214,14 +12296,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -13275,14 +12349,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -13566,11 +12632,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -13583,14 +12644,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -13630,14 +12683,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::put-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::put-attachment",
             "grade": "declared"
@@ -13838,11 +12883,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::functions::info",
           "grade": "in code"
@@ -13879,14 +12919,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -13907,14 +12939,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -13952,14 +12976,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -13994,14 +13010,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-attachment",
             "grade": "declared"
@@ -14039,14 +13047,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -14345,11 +13345,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -14362,14 +13357,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -14396,14 +13383,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -14441,14 +13420,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -14483,14 +13454,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -14525,14 +13488,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entry-summaries",
             "grade": "declared"
@@ -14575,14 +13530,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entries",
             "grade": "declared"
@@ -14672,11 +13619,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -14689,14 +13631,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -14742,14 +13676,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -14781,14 +13707,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -14839,14 +13757,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -14900,14 +13810,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -14978,14 +13880,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::set-active-leaf",
             "grade": "declared"
@@ -15148,11 +14042,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -15165,14 +14054,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -15218,14 +14099,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -15257,14 +14130,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -15315,14 +14180,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -15376,14 +14233,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -15441,14 +14290,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -15723,14 +14564,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -15775,14 +14608,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -15814,14 +14639,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -15872,14 +14689,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -15933,14 +14742,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -16235,14 +15036,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -16287,14 +15080,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -16326,14 +15111,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -16384,14 +15161,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -16445,14 +15214,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -16642,14 +15403,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -16694,14 +15447,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -16733,14 +15478,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -16791,14 +15528,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -16852,14 +15581,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -16986,11 +15707,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -17003,14 +15719,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -17037,14 +15745,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-metas",
             "grade": "declared"
@@ -17082,14 +15782,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -18142,11 +16834,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -18159,14 +16846,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -18212,14 +16891,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -18251,14 +16922,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -18304,14 +16967,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -18399,11 +17054,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -18416,14 +17066,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -18469,14 +17111,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -18508,14 +17142,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -18566,14 +17192,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -18627,14 +17245,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -18748,11 +17358,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -18765,14 +17370,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -18818,14 +17415,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -18857,14 +17446,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -18915,14 +17496,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -18976,14 +17549,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -19036,14 +17601,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -19078,14 +17635,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entry-summaries",
             "grade": "declared"
@@ -19128,14 +17677,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entries",
             "grade": "declared"
@@ -19216,11 +17757,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::delete-attachments",
           "grade": "in code"
@@ -19286,11 +17822,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -19303,14 +17834,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -19390,11 +17913,6 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -19407,14 +17925,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -19474,11 +17984,6 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -19491,14 +17996,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -19614,11 +18111,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -19631,14 +18123,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -19670,14 +18154,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-attachments",
             "grade": "declared"
@@ -20172,11 +18648,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -20189,14 +18660,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -20223,14 +18686,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -20724,11 +19179,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -20741,14 +19191,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -20930,11 +19372,6 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -21022,11 +19459,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -21039,14 +19471,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -21531,11 +19955,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -21548,14 +19967,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -21664,11 +20075,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -21681,14 +20087,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -21715,14 +20113,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::list-entries",
             "grade": "declared"
@@ -21908,11 +20298,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -21925,14 +20310,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -21964,14 +20341,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::stored-sizes",
             "grade": "declared"
@@ -22140,14 +20509,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -22249,11 +20610,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -22266,14 +20622,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -22768,11 +21116,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -22785,14 +21128,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -22838,14 +21173,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -22877,14 +21204,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -22935,14 +21254,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -22996,14 +21307,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -23225,11 +21528,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -23242,14 +21540,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -23281,14 +21571,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -23342,14 +21624,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -23397,14 +21671,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -23485,11 +21751,6 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -23502,14 +21763,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -23555,14 +21808,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -23594,14 +21839,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -23652,14 +21889,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -23713,14 +21942,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -23840,11 +22061,6 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "grade": "in code"
@@ -23857,14 +22073,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-meta",
             "grade": "declared"
@@ -24130,14 +22338,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -24182,14 +22382,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -24221,14 +22413,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -24279,14 +22463,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -24340,14 +22516,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -24751,14 +22919,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -24803,14 +22963,6 @@
           }
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::store::get-meta",
           "from": {
@@ -24842,14 +22994,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-entry",
             "grade": "declared"
@@ -24900,14 +23044,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::commit-append",
             "grade": "declared"
@@ -24961,14 +23097,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::get-active-leaf",
             "grade": "declared"
@@ -25029,14 +23157,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
           "from": {
             "function": "session::store::put-entry",
             "grade": "declared"
