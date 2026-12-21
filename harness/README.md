@@ -1934,7 +1934,10 @@ account says `builtin: true` when it is the one of `~/.claude`. An account's
 provider refused its renewal), `at_limit` (a five-hour or week window is full
 and its reset is ahead) and `ok`. A signed-in account with `usage: null` has none
 read yet, or none to tell: Antigravity's right after its worker starts, say.
-That is no error and not 0 %. `used_by` counts the top-level
+That is no error and not 0 %. A usage's `as_of_ms` says when it was read:
+`refresh` in `usage::read` asks for a reading now, which its worker makes once
+a minute per account at most, or as often as it reads that family anyway
+(Codex's every 30 s). `used_by` counts the top-level
 conversations whose last turn ran on it, and the tmux windows on it now.
 Outside Claude Code a turn doesn't record its account yet, so conversations
 are counted only in a family that has one account (`multi: false`). The

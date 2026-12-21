@@ -84,6 +84,7 @@ impl Owner {
             "list",
             "usage::read",
             "set_default",
+            "remove",
             "sign_in::status",
         ] {
             let fake = owner.clone();
@@ -635,6 +636,113 @@ async fn a_usage_not_read_yet_is_no_error() {
     let usage = read(json!({ "as_of_ms": 1, "windows": windows }));
     owner.say("usage::read", Ok(usage.clone()));
     assert_eq!(stack.ok(facade::USAGE_READ_ID, one).await, usage);
+    stack.finish();
+}
+
+// Prevents: a family lost to an older harness by what its worker's next
+// version adds to an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_newer_worker_adds_is_ignored() {
+    let Some(stack) = registry_stack().await else {
+        return;
+    };
+    fn newer(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields.values_mut().for_each(newer);
+                fields.insert("later".into(), json!({ "than": ["this harness"] }));
+            }
+            Value::Array(values) => values.iter_mut().for_each(newer),
+            _ => {}
+        }
+    }
+    let codex = info("codex", "Codex", true, json!(["project"]));
+    let mut studio = account("studio", "Studio");
+    studio["usage"] = json!({ "as_of_ms": 1, "windows": [
+        { "kind": "week", "used_percent": 18.0, "resets_at_ms": 9 }] });
+    let usage = json!({ "harnesses": [{ "id": "codex",
+        "accounts": [{ "id": "studio", "usage": studio["usage"] }] }] });
+    let owner = Owner::join(&stack, "provider::openai-codex", codex, json!([studio])).await;
+    owner.say("usage::read", Ok(usage.clone()));
+    let changed = json!({ "state": "switched", "default": "studio", "following": 0,
+        "restarted": [], "after_turn": [], "waiting_for": [], "waiting_for_sessions": [] });
+    owner.say("set_default", Ok(changed.clone()));
+    owner.say("remove", Ok(json!({ "removed": true })));
+    let plain = {
+        let mut says = owner.says.lock().unwrap();
+        let plain = says["list"].clone().unwrap()["harnesses"][0].clone();
+        says.values_mut()
+            .for_each(|said| newer(said.as_mut().unwrap()));
+        plain
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let family = loop {
+        let family = stack.one("codex").await;
+        if family["owner"] == plain["owner"] {
+            break family;
+        }
+        assert!(Instant::now() < deadline, "{family}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        (&family["state"], &family["error"]),
+        (&json!("ready"), &Value::Null)
+    );
+    assert_eq!(
+        row(&family, "studio")["usage"],
+        plain["accounts"][0]["usage"]
+    );
+    let studio = json!({ "harness": "codex", "account": "studio" });
+    let read = stack.ok(facade::USAGE_READ_ID, studio.clone()).await;
+    assert_eq!(read, usage);
+    let answer = stack.ok(facade::SET_DEFAULT_ID, studio.clone()).await;
+    assert_eq!(answer, changed);
+    let removed = stack.ok(facade::REMOVE_ID, studio).await;
+    assert_eq!(removed, json!({ "removed": true }));
+    stack.finish();
+}
+
+// Prevents: a person told less than the worker said: an account that can't
+// be removed with no word of why, or a sign-in it can't read taken for none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_s_own_words_reach_the_client() {
+    let Some(stack) = registry_stack().await else {
+        return;
+    };
+    // Its sign-in is in a keyring: signed in, and nobody knows whose it is.
+    let codex = info("codex", "Codex", true, json!(["project"]));
+    let accounts = json!([account("studio", "Studio")]);
+    let owner = Owner::join(&stack, "provider::openai-codex", codex, accounts).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let family = loop {
+        let family = stack.one("codex").await;
+        if family["owner"] == "provider-openai-codex" {
+            break family;
+        }
+        assert!(Instant::now() < deadline, "{family}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let studio = row(&family, "studio");
+    assert_eq!(
+        (&studio["state"], studio.get("email")),
+        (&json!("ok"), None)
+    );
+
+    // `code` is any the worker has: no list of them here.
+    let in_use = json!({ "code": "in_use", "retry": true, "message":
+        "iii can't tell whether Codex runs on this account: close every Codex, then try again." });
+    let keyring = json!({ "code": "keyring_unreadable", "message":
+        "Codex's sign-in is in this computer's keyring, where no chat can read it." });
+    let of = json!({ "harness": "codex", "account": "studio" });
+    for (function, name, refusal) in [
+        (facade::REMOVE_ID, "remove", &in_use),
+        (facade::SET_DEFAULT_ID, "set_default", &in_use),
+        (facade::SET_DEFAULT_ID, "set_default", &keyring),
+        (facade::USAGE_READ_ID, "usage::read", &keyring),
+    ] {
+        owner.say(name, Err(refusal.clone()));
+        assert_eq!(&stack.err(function, of.clone()).await, refusal, "{name}");
+    }
     stack.finish();
 }
 
