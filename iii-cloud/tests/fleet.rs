@@ -395,6 +395,79 @@ async fn the_task_reconciles_when_woken() {
     panic!("the wake did not send the new revision");
 }
 
+/// D-41: an ask approved from iii cloud kept its Approve and Deny there for
+/// up to a keepalive, because answering a command did not wake the pass. The
+/// view it changed goes out at once, while the result is still on its way.
+#[tokio::test]
+async fn a_command_sends_the_view_it_changed_at_once() {
+    let server = MockServer::start().await;
+    let (h, cp) = setup(&server);
+    enroll_ok(&server, 0).await;
+    view_ok(&server).await;
+    let id = "7b8c9d0e-1f2a-4b3c-8d4e-5f6a7b8c9d0e";
+    let command = json!({"type": "command", "id": id, "machine_id": CLOUD,
+        "local_id": LOCAL, "kind": "attention.respond", "payload": {"item_id": "att_01", "action_id": "approve"},
+        "issued_by": {"platform": "web"}, "issued_at": 1, "expires_at": 2});
+    let stream = format!("{MACHINE}/commands/stream");
+    // The command comes once the machine is linked and its first view went out...
+    Mock::given(method("GET"))
+        .and(path(&stream))
+        .respond_with(
+            sse(&format!("id: 1\nevent: command\ndata: {command}\n\n"))
+                .set_delay(Duration::from_millis(300)),
+        )
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&stream))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    // ...and iii cloud takes its time over the result, so only the command
+    // itself can wake the pass (a stream that ends wakes it after the result).
+    Mock::given(method("POST"))
+        .and(path(format!("{MACHINE}/commands/{id}/result")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"state": "completed"}))
+                .set_delay(Duration::from_secs(30)),
+        )
+        .mount(&server)
+        .await;
+    // Approving the ask changes the view.
+    let c = cp.clone();
+    h.fake.on("control-plane::remote::execute", move |_| {
+        let mut cp = c.lock().unwrap();
+        cp.revision = 8;
+        Ok(cp.answer.clone().unwrap())
+    });
+    {
+        let mut cp = cp.lock().unwrap();
+        cp.sharing = true;
+        cp.revision = 7;
+    }
+    h.ctx.fleet.set_keepalive(Duration::from_secs(60));
+    fleet::start(&h.ctx);
+    until("linked", || state(&h) == MachineState::Linked).await;
+    let view = format!("{MACHINE}/view");
+    for _ in 0..300 {
+        let revisions: Vec<Value> = body_of(&server, "PUT", &view)
+            .await
+            .iter()
+            .map(|put| put["revision"].clone())
+            .collect();
+        if revisions.contains(&json!(8)) {
+            assert_eq!(revisions, [json!(7), json!(8)]);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the view the command changed waited for the keepalive");
+}
+
 #[tokio::test]
 async fn a_session_iii_cloud_turns_down_is_signed_out_and_sharing_resumes_after_signing_in() {
     let server = MockServer::start().await;
