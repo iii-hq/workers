@@ -530,6 +530,10 @@ func (s *attentionService) withdraw(ctx context.Context, request attentionWithdr
 		return
 	}
 	line := "Answered on " + attentionPlaceName(request.Where) + "."
+	if strings.TrimSpace(request.Where) == "" {
+		// Nobody answered: the item closed on its own.
+		line = "Closed."
+	}
 	if answer := attentionLine(request.Answer, 200); answer != "" {
 		line = "You answered " + answer + "."
 	}
@@ -773,6 +777,15 @@ func attentionLabel(id string) string {
 	return "+" + user
 }
 
+// attentionResolvedLine tells a later answer where the item was resolved; with
+// no place it closed on its own.
+func attentionResolvedLine(place string) string {
+	if strings.TrimSpace(place) == "" {
+		return "This was already closed."
+	}
+	return "This was already resolved in " + attentionPlaceName(place) + "."
+}
+
 func attentionPlaceName(place string) string {
 	switch place {
 	case "console":
@@ -866,7 +879,7 @@ const attentionApplied = "Your answer was applied."
 // attentionRefusal says why an answer was refused, without naming the item.
 func attentionRefusal(reason string) string {
 	switch reason {
-	case "item_closed", "unknown_item":
+	case "item_closed":
 		return "This was already resolved."
 	case "invalid_input", "action_not_allowed":
 		return "That answer does not fit this item. Nothing was changed."
@@ -917,7 +930,7 @@ func (s *attentionService) onButton(ctx context.Context, in attentionInbound) {
 	place, resolved := s.resolved.get(itemRef)
 	s.mu.Unlock()
 	if resolved {
-		s.say(ctx, in, "This was already resolved in "+attentionPlaceName(place)+".")
+		s.say(ctx, in, attentionResolvedLine(place))
 		return
 	}
 	request := attentionReplyRequest{Channel: attentionChannel, ItemRef: itemRef, Sender: attentionAnswerer(in)}
@@ -946,7 +959,7 @@ func (s *attentionService) onQuoted(ctx context.Context, in attentionInbound, en
 	place, resolved := s.resolved.get(entry.ItemRef)
 	s.mu.Unlock()
 	if resolved {
-		s.say(ctx, in, "This was already resolved in "+attentionPlaceName(place)+".")
+		s.say(ctx, in, attentionResolvedLine(place))
 		return
 	}
 	action, input, ok := answerFromText(in.Text, entry)
@@ -962,6 +975,9 @@ func (s *attentionService) finishReply(ctx context.Context, in attentionInbound,
 	switch {
 	case err == nil && response.Result == "applied":
 		s.say(ctx, in, attentionApplied)
+	case err == nil && response.Reason == "unknown_item":
+		// Another machine's item: nobody here answers it.
+		log.Print("WhatsApp attention answer ignored: the item is another machine's")
 	case err == nil:
 		s.say(ctx, in, attentionRefusal(response.Reason))
 	default:
