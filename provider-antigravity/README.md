@@ -183,7 +183,7 @@ added, renamed or made the default, and removing it signs agy out.
 | Sign in | `agy login --no-browser`, in a hidden terminal |
 | Who is signed in | `agy login --status` |
 | Sign out | `agy logout` |
-| Usage | `agy usage --json`: the [quota](#quota) reading, at most once a minute |
+| Usage | `agy usage --json`: the [quota](#quota) reading, at most every 5 minutes, or once a minute on a refresh |
 
 - **Signing in** is `paste_code`: agy prints a page of Google's, the person
   signs in there in their own browser and pastes back the code it shows, or
@@ -201,8 +201,7 @@ added, renamed or made the default, and removing it signs agy out.
   known: it isn't told as signed out.
 - **Who is signed in** is asked whenever the last answer is over 5 seconds old
   (0.2 to 0.5 s each), so a sign-in made in a terminal shows. The quota goes
-  with its account: one read while somebody else signed in is dropped. The
-  usage from before such a sign-in may show for 30 seconds more. After a
+  with its account: one read while somebody else signed in is dropped. After a
   sign-in or a sign-out here the models are listed again.
 - **Signing out** counts only once `agy login --status` says so.
 - **Another sign-in mode.** With a Gemini API key the account is `ready`, with

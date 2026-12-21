@@ -31,7 +31,7 @@ const PAGE =
   'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=demo.apps.googleusercontent.com' +
   '&code_challenge=Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx5&code_challenge_method=S256&prompt=consent' +
   '&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code' +
-  '&scope=openid+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&state=ZGVtby1zdGF0ZS1ub3QtYS1zZWNyZXQ';
+  '&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fflexible-api&state=ZGVtby1zdGF0ZS0xNi1ieQ';
 
 function signIn(email, plan) {
   writeFileSync(at('account'), email);

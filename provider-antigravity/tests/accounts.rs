@@ -20,7 +20,7 @@ use provider_antigravity::provider::Provider;
 use serde_json::json;
 use support::{Engine, Router, agent, fixture, router_answers, script, shared, temp_dir};
 
-const PAGE: &str = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=demo.apps.googleusercontent.com&code_challenge=Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx5&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&state=ZGVtby1zdGF0ZS1ub3QtYS1zZWNyZXQ";
+const PAGE: &str = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=demo.apps.googleusercontent.com&code_challenge=Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx5&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fflexible-api&state=ZGVtby1zdGF0ZS0xNi1ieQ";
 
 /// A computer with the fake agy, whose sign-in is a file in `home`.
 struct Demo {
@@ -359,20 +359,19 @@ async fn an_agy_that_needs_no_sign_in_says_so() {
 #[tokio::test]
 async fn a_sign_in_made_at_a_terminal_shows_with_its_own_usage() {
     let demo = demo("").signed_in("ana@studio.example");
-    let harness = demo.accounts.harness();
-    let who = async || harness.identity(&place()).await.email;
-    assert_eq!(who().await.as_deref(), Some("ana@studio.example"));
-    assert!(harness.usage(&place()).await.is_some());
+    let first = demo.account().await;
+    assert_eq!(first.email.as_deref(), Some("ana@studio.example"));
 
     let demo = demo.signed_in("ana@client.example");
-    let harness = demo.accounts.harness();
     // For the seconds a look is believed, all of it is still the first's.
-    assert!(harness.usage(&place()).await.is_some());
+    let still = demo.account().await;
+    assert_eq!(still.email, first.email);
     assert_eq!(demo.ran("usage --json"), 1);
     tokio::time::sleep(Duration::from_millis(5_100)).await;
-    let identity = harness.identity(&place()).await;
-    assert_eq!(identity.email.as_deref(), Some("ana@client.example"));
-    assert!(harness.usage(&place()).await.is_some());
+    let second = demo.account().await;
+    assert_eq!(second.email.as_deref(), Some("ana@client.example"));
+    let read_at = |account: &Account| account.usage.as_ref().unwrap().as_of_ms;
+    assert!(read_at(&second) > read_at(&first));
     assert_eq!(demo.ran("usage --json"), 2);
 }
 
@@ -390,6 +389,20 @@ async fn a_usage_read_while_somebody_else_signs_in_is_nobodys() {
     assert_eq!(identity.email.as_deref(), Some("ana@client.example"));
     assert!(harness.usage(&place).await.is_some());
     assert_eq!(demo.ran("usage --json"), 2);
+}
+
+#[tokio::test]
+async fn a_usage_read_before_anyone_could_look_is_the_accounts() {
+    let demo = demo("status-hangs").signed_in("ana@studio.example");
+    let harness = demo.accounts.harness();
+    let place = place();
+    let (usage, ()) = tokio::join!(harness.usage(&place), async {
+        demo.runs("login --status").await;
+        demo.play("usage-slow");
+    });
+    assert_eq!(usage.unwrap().windows.len(), 4);
+    let identity = harness.identity(&place).await;
+    assert_eq!(identity.email.as_deref(), Some("ana@studio.example"));
 }
 
 #[tokio::test]

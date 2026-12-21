@@ -36,9 +36,6 @@ pub const ACCOUNTS_PREFIX: &str = "provider::antigravity";
 const LOOKED_FOR: Duration = Duration::from_secs(5);
 /// How long one that couldn't tell is: it may have taken all its time.
 const UNKNOWN_FOR: Duration = Duration::from_secs(25);
-/// The crate keeps a usage reading this long, whoever signs in at a terminal
-/// meanwhile. The quota behind it is read at most once a minute.
-const USAGE_EVERY: Duration = Duration::from_secs(30);
 /// `agy login --status` takes 0.2–0.5 s, and 5 s when the keyring hangs.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a caller waits for it; it goes on for the next one.
@@ -49,6 +46,8 @@ const KEYRING_AVOIDED_FOR: Duration = Duration::from_secs(3_600);
 /// `agy login` waits this long for a code, then ends (D253).
 const EXPIRES: Duration = Duration::from_secs(5 * 60);
 const MESSAGE_MAX_CHARS: usize = 300;
+/// agy's `state`: 16 random bytes in base64url.
+const STATE_CHARS: usize = 22;
 
 static KEYRING_FAILED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)keyring.*(failed|timed out)|failed.*keyring").expect("valid regex")
@@ -434,11 +433,25 @@ fn asks(printed: &Printed) -> bool {
     printed.exit().is_none() && answer.len() < printed.text().len() && QUESTION.is_match(answer)
 }
 
-/// Google's sign-in, and its page for a company's accounts.
+/// Google's sign-in, or its page for a company's accounts, whole: with what it
+/// can't do without, to the end of `state`, agy's last parameter (1.6.1). One
+/// cut by a CLI that wraps its own text is none, so it waits for the rest.
 fn is_google(link: &str) -> bool {
+    let (page, query) = link.split_once('?').unwrap_or((link, ""));
+    let length = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|part| part.split_once('='))
+            .find(|(key, _)| *key == name)
+            .map_or(0, |(_, value)| value.len())
+    };
     ["https://accounts.google.com/", "https://auth.cloud.google/"]
         .iter()
-        .any(|page| link.starts_with(page))
+        .any(|google| page.starts_with(google))
+        && ["client_id", "redirect_uri", "response_type"]
+            .iter()
+            .all(|name| length(name) > 0)
+        && length("state") >= STATE_CHARS
 }
 
 fn failed(error: &str, bin: &str, host: &str) -> Said {
@@ -567,7 +580,7 @@ impl Harness for AgyAccount {
             shapes: &[Shape::PasteCode],
             pin: &[],
             one_store: true,
-            usage_every: Some(USAGE_EVERY),
+            usage_every: Some(Duration::from_secs(300)),
             expires: EXPIRES,
             sign_out: true,
             credential: false,
@@ -616,7 +629,8 @@ impl Harness for AgyAccount {
             self.identity(place).await;
         }
         let mut state = lock(&self.state);
-        if state.who != told {
+        // Not to know who it was before is no change.
+        if told.is_some() && state.who != told {
             return None;
         }
         let usage = usage_of(reading, state.usage.clone(), &host())?;
@@ -770,7 +784,7 @@ mod tests {
     use super::*;
     use crate::antigravity::parse_usage;
 
-    const PAGE: &str = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=demo.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=ZGVtbw";
+    const PAGE: &str = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=demo.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=ZGVtby1zdGF0ZS0xNi1ieQ";
 
     /// `agy login --no-browser` up to its question, as its terminal shows it.
     fn asked() -> Printed {
@@ -804,6 +818,43 @@ mod tests {
         assert!(page.url.as_deref() == Some(PAGE));
         let other = Printed::of("Read https://antigravity.google/docs first\r\n");
         assert_eq!(message(read(&other)), "nothing");
+        assert!(is_google(&PAGE.replace(
+            "accounts.google.com/o/oauth2/auth",
+            "auth.cloud.google/authorize"
+        )));
+        assert!(!is_google(
+            &PAGE.replace("accounts.google.com", "accounts.google.example")
+        ));
+    }
+
+    #[test]
+    fn a_page_cut_anywhere_is_never_shown() {
+        // At each parameter, and at every character between.
+        for cut in 0..PAGE.len() {
+            assert!(!is_google(&PAGE[..cut]), "{}", &PAGE[..cut]);
+        }
+        for name in ["client_id", "redirect_uri", "response_type", "state"] {
+            assert!(
+                !is_google(&PAGE.replace(&format!("{name}="), "other=")),
+                "{name}"
+            );
+        }
+        // As a CLI that wraps its own text prints it: joined whole, or waited for.
+        let mut joined = 0;
+        for cut in "https://accounts.google.com/".len()..PAGE.len() {
+            let (line, rest) = PAGE.split_at(cut);
+            let wrapped = Printed::of(&format!(
+                "Open this URL in a browser:\r\n\r\n  {line}\r\n{rest}\r\n\r\nPaste the authorization code:\r\n"
+            ));
+            match read(&wrapped) {
+                Said::Page(page) => {
+                    assert!(page.url.as_deref() == Some(PAGE), "cut at {line}");
+                    joined += 1;
+                }
+                said => assert_eq!(message(said), "nothing"),
+            }
+        }
+        assert!(joined > 0);
     }
 
     #[test]
