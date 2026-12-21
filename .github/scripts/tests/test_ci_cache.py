@@ -313,6 +313,13 @@ def test_a_binary_built_from_a_file_its_key_leaves_out_is_not_published(
     assert "beta/src/main.rs" in capsys.readouterr().err
 
 
+def test_a_failed_build_publishes_what_it_finished(repository, bucket, monkeypatch, tmp_path, capsys):
+    as_pull_request(monkeypatch)
+    run("store", binary(tmp_path / "target", "alpha"), "alpha", "beta")
+    assert [name.split("/")[5] for name in bucket.objects] == ["alpha"]
+    assert "beta was not built" in capsys.readouterr().err
+
+
 def test_the_signature_is_sigv4(monkeypatch):
     # The published AWS example (GET Object, no Range), with R2's region.
     import datetime

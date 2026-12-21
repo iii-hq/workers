@@ -105,8 +105,9 @@ runs:
         MISSING: ${{ steps.prebuilt.outputs.missing }}
       run: .github/scripts/harness_stack_build.sh --profile "$PROFILE" --bin-dir "$BIN_DIR" $MISSING
 
+    # Also after a failed build: what did compile is not compiled again.
     - name: Publish the new binaries
-      if: steps.prebuilt.outputs.missing != ''
+      if: "!cancelled() && steps.prebuilt.outputs.missing != ''"
       shell: bash
       env:
         BIN_DIR: ${{ inputs.bin-dir }}

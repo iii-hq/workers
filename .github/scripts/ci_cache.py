@@ -481,6 +481,8 @@ def command_store(args: argparse.Namespace, keys: Keys) -> int:
         return 0
 
     def store(worker: str) -> None:
+        if not (args.bin_dir / worker).is_file():
+            return warn(f"{worker} was not built; nothing to publish")
         key = keys.key(worker)
         reports = sorted(args.target_dir.glob(f"**/release/{worker}.d"), key=lambda path: path.stat().st_mtime)
         if not reports:

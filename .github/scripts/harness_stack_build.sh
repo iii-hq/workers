@@ -29,19 +29,19 @@ cd "$(git rev-parse --show-toplevel)"
 mkdir -p "$bin_dir"
 bin_dir=$(realpath "$bin_dir")
 
-uis=() filters=()
+uis=()
 for binary in "${build[@]}"; do
   worker=${binary%-integration}
   for ui in web ui native-ui; do
-    manifest="$worker/$ui/package.json"
-    [[ -f "$manifest" && " ${uis[*]-} " != *" $worker/$ui "* ]] || continue
-    uis+=("$worker/$ui")
-    # By name: the closure then follows workspace devDependencies too.
-    filters+=(--filter "$(jq -er .name "$manifest")...")
+    if [[ -f "$worker/$ui/package.json" && " ${uis[*]-} " != *" $worker/$ui "* ]]; then
+      uis+=("$worker/$ui")
+    fi
   done
 done
+# The whole workspace: ade/web also type-checks sources of other workers' UIs,
+# which no filter by dependency installs.
 if ((${#uis[@]})); then
-  pnpm "${filters[@]}" install --frozen-lockfile
+  pnpm install --frozen-lockfile
 fi
 
 # With sccache each worker has its own target directory and they compile at
