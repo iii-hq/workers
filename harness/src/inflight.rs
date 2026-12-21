@@ -37,6 +37,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
+use crate::accounts_facade::conversations;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
@@ -133,13 +134,16 @@ pub(crate) static TURN_VIEW: tokio::sync::Mutex<BTreeMap<String, bool>> =
 pub async fn read_all_turns(deps: &Deps) -> Result<crate::state::TurnListing, HarnessError> {
     let cfg = deps.cfg().await;
     let mut view = TURN_VIEW.lock().await;
+    let reading = conversations::reading(&deps.iii);
     let listing = crate::state::list_turns(&deps.iii, cfg.session_timeout_ms).await?;
     *view = listing
         .records
         .iter()
         .map(|r| (r.session_id.clone(), r.awaits_step()))
         .collect();
-    crate::accounts_facade::conversations::fill(&listing.records);
+    let parsed = listing.records.iter().map(conversations::Turn::from);
+    let turns = parsed.chain(listing.unparsed.iter().cloned());
+    reading.done(conversations::Kind::Iii, turns);
     Ok(listing)
 }
 

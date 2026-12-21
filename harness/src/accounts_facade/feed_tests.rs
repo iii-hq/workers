@@ -82,7 +82,14 @@ fn codexs_usage_and_window_pins_are_told() {
     let before = seen(snapshot());
     let mut after = before.clone();
     after.codex = Some(json!({ "windows": [] }));
-    after.windows.insert("%5".into(), "personal".into());
+    let pin = WindowPin {
+        pane: "%5".into(),
+        name: "api".into(),
+        folder: Some("/work/acme".into()),
+        session: Some("acme".into()),
+        account: "personal".into(),
+    };
+    after.windows.insert(pin.pane.clone(), pin);
     let changes = before.changes(&after);
     assert_eq!(
         changes,
@@ -95,6 +102,14 @@ fn codexs_usage_and_window_pins_are_told() {
             ("codex", ChangeKind::Usage, Subject::account("default")),
         ]
     );
+    let mut renamed = after.clone();
+    renamed.windows.get_mut("%5").unwrap().name = "web".into();
+    let pinned = (
+        "claude-code",
+        ChangeKind::Pins,
+        Subject::account("personal"),
+    );
+    assert_eq!(after.changes(&renamed), [pinned]);
 }
 
 // Prevents: a burst told as many events, or as one about the wrong thing.

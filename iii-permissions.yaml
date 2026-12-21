@@ -290,19 +290,16 @@ rules:
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'
   # Every harness's accounts (harness-hub D105): agents read them, their usage
-  # and what is pinned to them (allowed below). A sign-in hands over a link
-  # and takes a code, and the default account decides what every new
-  # conversation and window spends: the person's, whatever they would approve.
-  # `resolve` is tmux's, for a new window; the change event and the feed it
-  # comes from are delivered by iii. Pins, edits, removals and rules have no
-  # rule: they wait for the person.
-  - '!harness::accounts::sign_in::*'
-  - '!harness::accounts::set_default'
+  # and what is pinned to them (allowed below). Sign-ins, the default account,
+  # pins, edits, removals and rules have no rule: they wait for the person, as
+  # tmux's own functions do. `resolve` is tmux's, for a new window; the change
+  # event and the feed it comes from are delivered by iii.
   - '!harness::accounts::resolve'
   - '!harness::accounts::on-changed'
   - '!harness::accounts::on-tmux-changed'
-  # The accounts' owners, which only the harness calls: also under a wider
-  # rule above ('!claude-code::*', '!provider::*'), named here on purpose.
+  # The accounts' owners, which only workers call; `credential` returns an
+  # account's token, never an agent's to have. Also under a wider rule above
+  # ('!claude-code::*', '!provider::*'), named here on purpose.
   - '!claude-code::accounts::credential'
   - '!provider::openai-codex::accounts::*'
   - '!provider::antigravity::accounts::*'
@@ -653,17 +650,10 @@ rules:
   # is driven only by the page; config reload and Console asset are internal.
   # `accounts::credential` returns an account's token, for
   # provider-claude-code alone; `usage::claude_outside` is the devices'.
-  # Signing in and switching the default account are the person's
-  # (harness-hub D105), here as in harness::accounts.
   - '!tmux::terminal::*'
   - '!tmux::on-config-change'
   - '!tmux::ui-content'
   - '!tmux::accounts::credential'
-  - '!tmux::accounts::login_start'
-  - '!tmux::accounts::login_code'
-  - '!tmux::accounts::login_cancel'
-  - '!tmux::accounts::global'
-  - '!tmux::accounts::switch'
   - '!tmux::usage::claude_outside'
   - tmux::status
   - tmux::sessions::list

@@ -33,7 +33,6 @@
     },
     "properties": {
       "account": {
-        "default": null,
         "description": "An account id pins the target to it; `\"global\"` pins it to the default account, even inside a pinned project; `null` removes the pin (the target inherits).",
         "type": [
           "string",
@@ -48,6 +47,7 @@
       }
     },
     "required": [
+      "account",
       "harness",
       "target"
     ],

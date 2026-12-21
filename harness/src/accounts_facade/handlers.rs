@@ -1,13 +1,15 @@
 //! The facade's reads and account writes, and the registrations. Which
 //! functions agents see: the three reads (contract §2, D105); the rest is
-//! `internal`, and `iii-permissions.yaml` denies it or asks the person.
+//! `internal`, and an agent's call waits for the person (`resolve`, tmux's,
+//! is denied: `iii-permissions.yaml`).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iii_sdk::IIIClient;
 use serde_json::{Map, Value, json};
 
+use super::conversations::{Reserved, Taken};
 use super::tmux::{self, CallError, CodexUsage, FamilyFrame, Snapshot, TmuxAccount, UsageSnapshot};
 use super::wire::{
     Account, AccountUsageRow, CONTRACT, DismissRequest, Empty, Family, FamilyUsage, ListRequest,
@@ -15,8 +17,8 @@ use super::wire::{
     SetDefaultResponse, SwitchState, UpdateRequest, UsageReadRequest, UsageReadResponse,
 };
 use super::{
-    OWNER_MS, REFRESH_MS, SWITCH_MS, ask, conversations, driven_family, now_ms, owner_error,
-    owner_failed, pins, runs, sign_in, too_old, unknown_account, unknown_harness,
+    OWNER_MS, Offered, REFRESH_MS, SWITCH_MS, ask, conversations, driven_family, now_ms,
+    owner_error, owner_failed, pins, runs, sign_in, unknown_account, unknown_harness, unreadable,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -113,13 +115,16 @@ async fn claude_code(deps: &Deps) -> Family {
         Ok(super::parse::<Snapshot>(tmux::LIST_ID, value))
     };
     let (read, runs) = tokio::join!(read, runs(deps, tmux::CLAUDE_CODE));
-    let functions = deps.functions().await;
-    let frame = FamilyFrame {
+    let mut frame = FamilyFrame {
         runs,
-        revision: 0,
-        windows: !too_old(&functions, tmux::PANE_ACCOUNT_ID),
-        sign_in: !too_old(&functions, tmux::LOGIN_START_ID),
+        ..FamilyFrame::default()
     };
+    if !matches!(read, Err(CallError::Absent)) {
+        let offered = Offered::by_tmux(deps).await;
+        frame.runs.push("tmux".into());
+        frame.windows = !offered.lacks(tmux::PANE_ACCOUNT_ID);
+        frame.sign_in = !offered.lacks(tmux::LOGIN_START_ID);
+    }
     let failed = |error: HarnessError| {
         let (code, message) = told(&error);
         tmux::claude_failing(&frame, &code, &message)
@@ -130,7 +135,7 @@ async fn claude_code(deps: &Deps) -> Family {
         Ok(Err(error)) => failed(error),
         Ok(Ok(snapshot)) => {
             sign_in::follow_tmux(deps, &snapshot, Some(asked));
-            let conversations = conversations::counts();
+            let conversations = conversations::counts(&deps.iii);
             let mut family = tmux::claude_family(
                 &snapshot,
                 &frame,
@@ -262,15 +267,15 @@ pub(super) async fn set_default(
     }
     let payload = json!({ "account": account });
     let answer = ask(deps, tmux::GLOBAL_ID, payload, SWITCH_MS).await?;
-    let waiting = answer["state"] == "waiting";
-    let default = answer["global"]
-        .as_str()
-        .unwrap_or(if waiting { &before.global } else { account })
-        .to_string();
-    let state = match answer["state"].as_str() {
-        _ if waiting => SwitchState::Waiting,
-        _ if default == before.global => SwitchState::Unchanged,
-        _ => SwitchState::Switched,
+    let default = default_after(deps, &answer).await?;
+    let state = if answer["state"] == "waiting" {
+        SwitchState::Waiting
+    } else if default != account {
+        return Err(unreadable(tmux::GLOBAL_ID));
+    } else if default == before.global {
+        SwitchState::Unchanged
+    } else {
+        SwitchState::Switched
     };
     let ids = |field: &str| -> Vec<String> {
         serde_json::from_value(answer[field].clone()).unwrap_or_default()
@@ -288,6 +293,15 @@ pub(super) async fn set_default(
             .unwrap_or_default(),
         sessions_error: answer["sessions_error"].as_str().map(str::to_string),
     })
+}
+
+/// The default account after a switch, as tmux answered it (`answer`): an
+/// answer that doesn't name it proves nothing, so tmux is asked again.
+pub(super) async fn default_after(deps: &Deps, answer: &Value) -> Result<String, HarnessError> {
+    match answer["global"].as_str() {
+        Some(default) => Ok(default.to_string()),
+        None => Ok(read_snapshot(deps).await?.global),
+    }
 }
 
 pub(super) async fn update(deps: &Deps, request: UpdateRequest) -> Result<Account, HarnessError> {
@@ -309,7 +323,7 @@ pub(super) async fn update(deps: &Deps, request: UpdateRequest) -> Result<Accoun
     }
     let answer = ask(deps, tmux::UPDATE_ID, Value::Object(payload), OWNER_MS).await?;
     let updated: TmuxAccount = super::parse(tmux::UPDATE_ID, answer["account"].clone())?;
-    let conversations = conversations::counts();
+    let conversations = conversations::counts(&deps.iii);
     Ok(tmux::account(
         &updated,
         conversations.get(&updated.id).copied().unwrap_or(0),
@@ -327,49 +341,74 @@ pub(super) async fn remove(
         return Ok(RemoveResponse { removed: false });
     }
     let delete_files = request.delete_files.unwrap_or(false);
-    if delete_files {
-        refuse_while_turns_run(deps, account).await?;
-    }
+    // A turn that starts there meanwhile is refused.
+    let reserved = if delete_files {
+        Some(reserved(deps, account).await?)
+    } else {
+        None
+    };
     let payload = json!({ "account": account, "delete_files": delete_files });
-    ask(deps, tmux::REMOVE_ID, payload, SWITCH_MS).await?;
-    Ok(RemoveResponse { removed: true })
+    let answer = tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await;
+    if let Some(reserved) = reserved {
+        match &answer {
+            Ok(_) => reserved.outlast(std::future::ready(())),
+            // tmux goes on deleting with nobody waiting for it.
+            Err(CallError::Timeout | CallError::Bus(_)) => {
+                reserved.outlast(gone(deps.clone(), account.to_string()));
+            }
+            Err(_) => drop(reserved),
+        }
+    }
+    match answer {
+        Ok(_) => {
+            sign_in::forget_made(deps, account);
+            Ok(RemoveResponse { removed: true })
+        }
+        Err(error) => Err(owner_failed(deps, tmux::REMOVE_ID, error).await),
+    }
 }
 
-/// `in_use` while a Chat turn runs on `account`: its Claude Code runs in
-/// that folder (or on the sign-in kept there), and tmux, which refuses for
-/// its panes, does not see it.
-async fn refuse_while_turns_run(deps: &Deps, account: &str) -> Result<(), HarnessError> {
-    let refused = |code: &str, message: String| {
-        Err(HarnessError::rejected(
-            code,
-            message,
-            json!({ "retry": true }),
-        ))
-    };
-    if !conversations::filled()
-        && let Err(error) = crate::inflight::read_all_turns(deps).await
-    {
-        return refused(
-            "failed",
-            format!("The conversations could not be looked at ({error}); the folder was kept."),
-        );
+/// Wait until tmux no longer lists `account`. One still there after a while
+/// was never being deleted, or its tmux is gone.
+async fn gone(deps: Deps, account: String) {
+    let given_up = Instant::now() + Duration::from_secs(600);
+    while Instant::now() < given_up {
+        tokio::time::sleep(deps.accounts_facade.timings().watch_poll).await;
+        if read_snapshot(&deps)
+            .await
+            .is_ok_and(|snapshot| snapshot.account(&account).is_none())
+        {
+            return;
+        }
     }
-    match conversations::running_on(account) {
-        0 => Ok(()),
-        1 => refused(
-            "in_use",
-            "A conversation is working on this account: wait for it or stop it, or remove the \
-             account and keep its folder."
-                .into(),
-        ),
-        n => refused(
-            "in_use",
-            format!(
-                "{n} conversations are working on this account: wait for them or stop them, or \
-                 remove the account and keep its folder."
+}
+
+/// `account` held for the deletion of its folder; `in_use` while a Chat
+/// turn runs on it: its Claude Code runs in that folder (or on the sign-in
+/// kept there), and tmux, which refuses for its panes, does not see it.
+async fn reserved(deps: &Deps, account: &str) -> Result<Reserved, HarnessError> {
+    conversations::reserve(deps, account).await.map_err(|taken| {
+        let (code, message) = match taken {
+            Taken::Unread(error) => (
+                "failed",
+                format!("The conversations could not be looked at ({error}); the folder was kept."),
             ),
-        ),
-    }
+            Taken::Running(1) => (
+                "in_use",
+                "A conversation is working on this account: wait for it or stop it, or remove \
+                 the account and keep its folder."
+                    .into(),
+            ),
+            Taken::Running(n) => (
+                "in_use",
+                format!(
+                    "{n} conversations are working on this account: wait for them or stop them, \
+                     or remove the account and keep its folder."
+                ),
+            ),
+        };
+        HarnessError::rejected(code, message, json!({ "retry": true }))
+    })
 }
 
 pub(super) async fn rules(
@@ -425,7 +464,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         super::PINS_DESC,
         |d, r| async move { pins::pins(&d, r).await },
     );
-    // The person's: denied to agents.
+    // An agent's call to any of these waits for the person.
     register_internal(
         iii,
         deps,
@@ -461,7 +500,6 @@ pub(super) fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         super::SET_DEFAULT_DESC,
         |d, r| async move { set_default(&d, r).await },
     );
-    // Asked of the person when an agent calls them.
     register_internal(
         iii,
         deps,

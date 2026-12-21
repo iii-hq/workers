@@ -8,12 +8,13 @@
 //! Two engines on one computer share these files: a change is made under
 //! `accounts.lock`, on what the file says then, and renamed into place. What
 //! signs an account in or takes it away holds `<id>.signing-in` meanwhile, so
-//! another process does neither. The lock files stay when their account goes:
-//! a deleted one could be held by two.
+//! another process does neither; beside it, `<id>.running` says what a
+//! sign-in's CLI runs as. The lock files stay when their account goes: a
+//! deleted one could be held by two.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Seek, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -271,7 +272,9 @@ pub(crate) enum Went {
 /// this user on this computer; let go when dropped.
 #[derive(Debug, Default)]
 pub(crate) struct Hold {
-    file: Option<File>,
+    lock: Option<File>,
+    /// `<id>.running`, which is there only while something may run.
+    record: Option<PathBuf>,
     /// The process groups of its sign-ins, a line each as they are written
     /// down: a later worker ends one this worker left ([`Registry::hold`]).
     /// One stays until it is proven gone, and so does a line that can't be
@@ -305,14 +308,20 @@ impl Hold {
     }
 
     fn write(&self) {
-        let Some(mut file) = self.file.as_ref() else {
+        let Some(record) = &self.record else {
             return;
         };
-        let written = file
-            .set_len(0)
-            .and_then(|()| file.rewind())
-            .and_then(|()| file.write_all(self.groups.join("\n").as_bytes()));
-        if let Err(error) = written {
+        let written = if self.groups.is_empty() {
+            std::fs::remove_file(record)
+        } else {
+            // Its holder alone writes it: one name is enough, and what a
+            // crash left there is written over.
+            let part = record.with_extension("running.part");
+            replace(record, &part, self.groups.join("\n").as_bytes())
+        };
+        if let Err(error) = written
+            && error.kind() != ErrorKind::NotFound
+        {
             tracing::warn!(%error, "a sign-in's process could not be written down");
         }
     }
@@ -322,8 +331,8 @@ impl Drop for Hold {
     fn drop(&mut self) {
         // Closing it isn't enough: a process that is just being started has
         // the file too, until it becomes its program.
-        if let Some(file) = &self.file {
-            let _ = file.unlock();
+        if let Some(lock) = &self.lock {
+            let _ = lock.unlock();
         }
     }
 }
@@ -546,9 +555,10 @@ impl Registry {
         })
     }
 
-    /// Take an account off the list, `delete` its folder too. The built-in
-    /// and the default one stay. To call with the account held.
-    pub fn remove(&self, id: &str, delete: bool) -> Result<Went, Refusal> {
+    /// Take an account off the list, `delete` its folder too, now or as soon
+    /// as nothing of a sign-in may still run on it ([`Self::finish`]). The
+    /// built-in and the default one stay.
+    pub fn remove(&self, id: &str, delete: bool, hold: &Hold) -> Result<Went, Refusal> {
         let removed = self.change(|now| {
             let Some(entry) = now.book.get(id) else {
                 return Ok(false);
@@ -583,7 +593,7 @@ impl Registry {
             (false, _) => Went::Not,
             (true, false) => Went::Whole,
             // It is off the list whatever comes next.
-            (true, true) => match self.finish(id) {
+            (true, true) => match self.finish(id, hold) {
                 Ok(Went::Not) => Went::Whole,
                 Ok(went) => went,
                 Err(later) => Went::FolderStays(later.message),
@@ -597,9 +607,8 @@ impl Registry {
         made.removed.into_keys().collect()
     }
 
-    /// Delete the folder of an account that was removed. To call with the
-    /// account held.
-    pub fn finish(&self, id: &str) -> Result<Went, Refusal> {
+    /// Delete the folder of an account that was removed.
+    pub fn finish(&self, id: &str, hold: &Hold) -> Result<Went, Refusal> {
         let root = self.root()?;
         let gone = self.change(|now| {
             // Its removal was cut short before the list said so: it stays.
@@ -610,6 +619,10 @@ impl Registry {
         })?;
         if !gone {
             return Ok(Went::Not);
+        }
+        if hold.may_run() {
+            let why = "something of an earlier sign-in may still run on it";
+            return Ok(Went::FolderStays(why.into()));
         }
         // Without `accounts.lock`: a big folder takes a while.
         if let Err(error) = delete_folder(root, id, Delete::Everything) {
@@ -715,10 +728,9 @@ impl Registry {
         let files = self.root.as_ref().map(std::fs::read_dir);
         let files = files.and_then(Result::ok).into_iter().flatten().flatten();
         files
-            .filter(|file| file.metadata().is_ok_and(|file| file.len() > 0))
             .filter_map(|file| {
                 let name = file.file_name().into_string().ok()?;
-                Some(name.strip_suffix(".signing-in")?.to_string())
+                Some(name.strip_suffix(".running")?.to_string())
             })
             .collect()
     }
@@ -738,18 +750,21 @@ impl Registry {
         let Some(root) = &self.root else {
             return Ok(Some(Hold::default()));
         };
-        let path = root.join(format!("{id}.signing-in"));
-        let Some(mut file) = lock(&path, Duration::ZERO)? else {
+        let Some(lock) = lock(&root.join(format!("{id}.signing-in")), Duration::ZERO)? else {
             return Ok(None);
         };
-        let mut record = Vec::new();
-        file.read_to_end(&mut record)
-            .map_err(|error| failed("Could not read", &path, error))?;
-        let record = String::from_utf8_lossy(&record);
-        let groups = record.lines().filter(|line| !line.trim().is_empty());
+        let record = root.join(format!("{id}.running"));
+        let groups = match std::fs::read(&record) {
+            Ok(groups) => groups,
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(failed("Could not read", &record, error)),
+        };
+        let groups = String::from_utf8_lossy(&groups);
+        let groups = groups.lines().filter(|line| !line.trim().is_empty());
         Ok(Some(Hold {
             groups: groups.map(str::to_string).collect(),
-            file: Some(file),
+            lock: Some(lock),
+            record: Some(record),
         }))
     }
 }
@@ -867,22 +882,28 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Ref
         .map_err(|error| failed("Fix or remove what can't be read,", path, error))
 }
 
-/// Whole or not at all: a new file beside it, renamed over it.
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Refusal> {
     let write = || -> std::io::Result<()> {
         let mut text = serde_json::to_vec_pretty(value)?;
         text.push(b'\n');
         let part = path.with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
-        let mut file = private_file(OpenOptions::new().write(true).create_new(true)).open(&part)?;
-        let written = file.write_all(&text).and_then(|()| file.sync_all());
-        drop(file);
-        written
-            .and_then(|()| std::fs::rename(&part, path))
-            .inspect_err(|_| {
-                let _ = std::fs::remove_file(&part);
-            })
+        replace(path, &part, &text)
     };
     write().map_err(|error| failed("Could not write", path, error))
+}
+
+/// Whole or not at all: `part`, a file beside it, is renamed over it.
+fn replace(path: &Path, part: &Path, text: &[u8]) -> std::io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let mut file = private_file(&mut options).open(part)?;
+    let written = file.write_all(text).and_then(|()| file.sync_all());
+    drop(file);
+    written
+        .and_then(|()| std::fs::rename(part, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(part);
+        })
 }
 
 /// `options` for a file only this user reads.
@@ -1041,7 +1062,10 @@ mod tests {
         let (_folder, registry) = registry();
         // An account removed with its folder kept, then a namesake.
         registry.add(Some("Studio"), None).unwrap();
-        assert_eq!(registry.remove("studio", false).unwrap(), Went::Whole);
+        assert_eq!(
+            registry.remove("studio", false, &Hold::default()).unwrap(),
+            Went::Whole
+        );
         assert!(registry.folder("studio").unwrap().is_dir());
         assert_eq!(registry.add(Some("Studio"), None).unwrap().id, "studio-2");
         assert_eq!(registry.add(Some("Global"), None).unwrap().id, "global-2");
@@ -1055,15 +1079,27 @@ mod tests {
     fn the_built_in_and_the_default_account_stay() {
         let (_folder, registry) = registry();
         let studio = registry.add(Some("Studio"), None).unwrap().id;
-        assert_eq!(code(registry.remove(DEFAULT, true)), "is_builtin");
+        assert_eq!(
+            code(registry.remove(DEFAULT, true, &Hold::default())),
+            "is_builtin"
+        );
         assert!(registry.set_default(&studio).unwrap());
         assert!(!registry.set_default(&studio).unwrap());
-        assert_eq!(code(registry.remove(&studio, true)), "is_default");
+        assert_eq!(
+            code(registry.remove(&studio, true, &Hold::default())),
+            "is_default"
+        );
         assert_eq!(code(registry.set_default("client")), "unknown_account");
         assert!(registry.set_default(DEFAULT).unwrap());
-        assert_eq!(registry.remove(&studio, true).unwrap(), Went::Whole);
+        assert_eq!(
+            registry.remove(&studio, true, &Hold::default()).unwrap(),
+            Went::Whole
+        );
         assert!(!registry.folder(&studio).unwrap().exists());
-        assert_eq!(registry.remove(&studio, true).unwrap(), Went::Not);
+        assert_eq!(
+            registry.remove(&studio, true, &Hold::default()).unwrap(),
+            Went::Not
+        );
     }
 
     #[test]
@@ -1210,7 +1246,10 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn running() -> (std::process::Child, Group) {
         use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
         let mut sleep = std::process::Command::new("sleep");
+        // Nobody waits for its output, should the test fail.
+        sleep.stdout(Stdio::null()).stderr(Stdio::null());
         let child = sleep.arg("600").process_group(0).spawn().unwrap();
         let group = Group::of(child.id() as i32).unwrap();
         (child, group)
@@ -1240,20 +1279,71 @@ mod tests {
     fn what_ran_on_an_account_is_forgotten_only_once_it_is_gone() {
         let (_folder, registry) = registry();
         let id = registry.add(Some("Studio"), None).unwrap().id;
-        let record = registry.root().unwrap().join("studio.signing-in");
-        // Cut short, or another version's: nobody can tell what ran.
-        std::fs::write(&record, "{\"pid\": 4").unwrap();
+        let record = registry.root().unwrap().join("studio.running");
+        // Another version's: nobody can tell what ran.
+        std::fs::write(&record, "{\"later\": 4}").unwrap();
         let (mut child, group) = running();
         let mut hold = registry.hold(&id).unwrap().unwrap();
         assert!(hold.may_run());
         hold.runs(&group);
         hold.over();
         assert!(hold.may_run());
-        assert_eq!(std::fs::read_to_string(&record).unwrap(), "{\"pid\": 4");
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), "{\"later\": 4}");
         child.wait().unwrap();
         drop(hold);
-        std::fs::write(&record, "").unwrap();
+        std::fs::remove_file(&record).unwrap();
         assert!(!registry.hold(&id).unwrap().unwrap().may_run());
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn what_runs_is_written_down_whole_or_not_at_all() {
+        use std::io::Read;
+        let (_folder, registry) = registry();
+        let root = registry.root().unwrap().to_path_buf();
+        let id = registry.add(Some("Studio"), None).unwrap().id;
+        let record = root.join("studio.running");
+        let (mut child, group) = running();
+        // A worker that was killed while it wrote.
+        std::fs::write(root.join("studio.running.part"), "{\"pid\": 4").unwrap();
+        assert!(registry.left_running().is_empty());
+        let mut hold = registry.hold(&id).unwrap().unwrap();
+        assert!(!hold.may_run());
+        hold.runs(&group);
+        let whole = serde_json::to_string(&group).unwrap();
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), whole);
+        // Whoever reads it meanwhile has the one before, never half of it.
+        let mut before = File::open(&record).unwrap();
+        hold.runs(&group);
+        let mut read = String::new();
+        before.read_to_string(&mut read).unwrap();
+        assert_eq!(read, whole);
+        assert!(!root.join("studio.running.part").exists());
+        // Nothing runs any more, and nothing says that something did.
+        hold.over();
+        assert!(!hold.may_run() && !record.exists());
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_folder_something_may_still_write_in_goes_later() {
+        let (_folder, registry) = registry();
+        registry.add(Some("Studio"), None).unwrap();
+        let folder = registry.folder("studio").unwrap();
+        std::fs::write(registry.root().unwrap().join("studio.running"), "later").unwrap();
+        let hold = registry.hold("studio").unwrap().unwrap();
+        let went = registry.remove("studio", true, &hold).unwrap();
+        assert!(matches!(went, Went::FolderStays(_)));
+        assert!(registry.read().unwrap().get("studio").is_none() && folder.is_dir());
+        assert!(matches!(
+            registry.finish("studio", &hold).unwrap(),
+            Went::FolderStays(_)
+        ));
+        assert_eq!(registry.removed(), ["studio"]);
+        assert_eq!(registry.add(Some("Studio"), None).unwrap().id, "studio-2");
+        let gone = registry.finish("studio", &Hold::default()).unwrap();
+        assert_eq!(gone, Went::Whole);
+        assert!(!folder.exists() && registry.removed().is_empty());
     }
 
     #[cfg(unix)]
@@ -1288,7 +1378,10 @@ mod tests {
         write_json(&registry.root().unwrap().join("provisional.json"), &made).unwrap();
         // Before the list said so: it was never removed.
         assert_eq!(registry.removed(), ["client"]);
-        assert_eq!(registry.finish("client").unwrap(), Went::Not);
+        assert_eq!(
+            registry.finish("client", &Hold::default()).unwrap(),
+            Went::Not
+        );
         assert!(registry.removed().is_empty());
         assert!(registry.folder("client").unwrap().is_dir());
     }
@@ -1321,7 +1414,7 @@ mod tests {
         let list = std::fs::read(root.join("accounts.json")).unwrap();
         let mode = |mode| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode));
         mode(0o500).unwrap();
-        let removed = registry.remove("studio", true);
+        let removed = registry.remove("studio", true, &Hold::default());
         mode(0o700).unwrap();
         assert!(removed.is_err());
         assert_eq!(std::fs::read(root.join("accounts.json")).unwrap(), list);
