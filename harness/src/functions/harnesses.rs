@@ -412,7 +412,7 @@ pub(crate) async fn describe_all(deps: &Deps) -> (Arc<FunctionsSnapshot>, Vec<(S
 }
 
 /// Every `<namespace>::harness::describe` the registry knows, sorted.
-fn describe_functions(snapshot: &FunctionsSnapshot) -> Vec<String> {
+pub(crate) fn describe_functions(snapshot: &FunctionsSnapshot) -> Vec<String> {
     let mut ids: Vec<String> = snapshot
         .internal_ids
         .iter()

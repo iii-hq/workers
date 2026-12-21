@@ -40,10 +40,10 @@ pub fn worker_options(name: &str) -> InitOptions {
 /// No engine to test with: the test skips, except in CI, where a green run
 /// must have run it (`ci.yml` installs one for the harness).
 #[allow(dead_code)]
-fn none(wanted: &str) -> Option<std::path::PathBuf> {
+fn none(wanted: &str, found: &str) -> Option<std::path::PathBuf> {
     assert!(
         std::env::var("CI").as_deref() != Ok("true"),
-        "CI=true and no {wanted}: set III_ENGINE_BIN"
+        "CI=true and no {wanted} ({found}): set III_ENGINE_BIN to one"
     );
     None
 }
@@ -72,7 +72,7 @@ pub async fn isolated_engine_with(extra: &str) -> Option<Engine> {
                 .filter(|status| status.success())
                 .map(|_| std::path::PathBuf::from("iii"))
         })
-        .or_else(|| none("iii engine"))?;
+        .or_else(|| none("iii engine", "no engine was found"))?;
     let explicit = std::env::var_os("III_ENGINE_BIN").is_some();
     start(binary, extra, false, explicit).await
 }
@@ -117,16 +117,32 @@ pub async fn isolated_engine_028() -> Option<Engine> {
         );
         return start(binary.into(), "", true, true).await;
     }
-    if let Some(binary) = std::env::var_os("III_ENGINE_BIN")
-        && explicit_version("III_ENGINE_BIN", &binary) >= NEW_ENOUGH
-    {
-        return start(binary.into(), "", true, true).await;
+    let mut seen = Vec::new();
+    if let Some(binary) = std::env::var_os("III_ENGINE_BIN") {
+        let (major, minor) = explicit_version("III_ENGINE_BIN", &binary);
+        if (major, minor) >= NEW_ENOUGH {
+            return start(binary.into(), "", true, true).await;
+        }
+        seen.push(format!("III_ENGINE_BIN is {major}.{minor}"));
     }
-    let binary = ["iiii", "iii"]
-        .into_iter()
-        .find(|binary| version_of(binary.as_ref()).is_some_and(|version| version >= NEW_ENOUGH))
-        .map(std::path::PathBuf::from)
-        .or_else(|| none("iii 0.28+ engine"))?;
+    let binary = ["iiii", "iii"].into_iter().find(|binary| {
+        let Some((major, minor)) = version_of(binary.as_ref()) else {
+            return false;
+        };
+        seen.push(format!("{binary} on PATH is {major}.{minor}"));
+        (major, minor) >= NEW_ENOUGH
+    });
+    // More than one was tried: say which, for whoever named an older one.
+    if seen.len() > 1 {
+        eprintln!("for an iii 0.28+ engine: {}", seen.join(", "));
+    }
+    let binary = binary.map(std::path::PathBuf::from).or_else(|| {
+        let found = match seen.as_slice() {
+            [] => "no engine was found".to_string(),
+            seen => seen.join(", "),
+        };
+        none("iii 0.28+ engine", &found)
+    })?;
     start(binary, "", true, false).await
 }
 
