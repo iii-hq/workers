@@ -334,6 +334,7 @@ mod tests {
             code: code.to_string(),
             message: message.to_string(),
             stacktrace: None,
+            details: None,
         }
     }
 

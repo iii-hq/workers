@@ -27,9 +27,9 @@ rabbitmq = ["dep:lapin", "dep:rustls"]
 test-adapters = []
 
 [dependencies]
-iii-sdk = "=0.27.0"
+iii-sdk = "=0.28.0-alpha.1" # iii fx: the alpha of `feat/effects`
 iii-worker-paths = { path = "../crates/worker-paths" }
-iii-helpers = "=0.27.0"
+iii-helpers = "=0.28.0-alpha.1" # iii fx: the alpha of `feat/effects`
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
