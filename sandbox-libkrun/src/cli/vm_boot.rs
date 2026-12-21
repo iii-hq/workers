@@ -76,6 +76,13 @@ pub struct VmBootArgs {
     #[arg(long, default_value = "2048")]
     pub ram: u32,
 
+    /// No worker memory cap: iii-init sets no `memory.max` on the worker
+    /// cgroup and keeps the real `/proc/meminfo`. The sandbox adapter sets
+    /// this: its PID 1 only holds the VM open, and `sandbox::exec` commands
+    /// run outside the worker cgroup, so the guest shows its whole RAM.
+    #[arg(long)]
+    pub no_worker_mem_cap: bool,
+
     /// Volume mounts (host_path:guest_path)
     #[arg(long)]
     pub mount: Vec<String>,
@@ -328,6 +335,13 @@ fn check_kvm_at_path(kvm: &std::path::Path) -> Result<(), String> {
         ),
         Err(e) => Err(format!("KVM check failed: {}", e)),
     }
+}
+
+/// `III_WORKER_MEM_BYTES` for iii-init: the worker cgroup's `memory.max` and
+/// the `MemTotal` of the rewritten `/proc/meminfo`, 3/4 of the guest RAM (at
+/// least 128 MiB). None under `--no-worker-mem-cap`.
+pub(crate) fn worker_mem_bytes(args: &VmBootArgs) -> Option<u64> {
+    (!args.no_worker_mem_cap).then(|| (u64::from(args.ram) * 3 / 4).max(128) << 20)
 }
 
 /// The guest's `/dev/root` share: `--rootfs` served by PassthroughFs,
@@ -980,10 +994,14 @@ pub(crate) fn cmdline_carries(s: &str) -> bool {
 }
 
 /// Variables iii-init owns that a worker env must never set: the worker
-/// command and the port announcement. Compose forwards the whole machine
-/// env, so a stray one there would otherwise replace them (on the legacy
-/// command line the last duplicate wins).
-const RESERVED_WORKER_ENV: &[&str] = &["III_WORKER_CMD", iii_supervisor::env_channel::ENV_PORT_ENV];
+/// command, the port announcement and the worker memory cap. Compose
+/// forwards the whole machine env, so a stray one there would otherwise
+/// replace them (on the legacy command line the last duplicate wins).
+const RESERVED_WORKER_ENV: &[&str] = &[
+    "III_WORKER_CMD",
+    iii_supervisor::env_channel::ENV_PORT_ENV,
+    "III_WORKER_MEM_BYTES",
+];
 
 /// Where each variable reaches the guest.
 #[derive(Debug, PartialEq)]
@@ -1319,9 +1337,6 @@ fn boot_vm(
         |s: &str| -> String { maybe_rewrite_localhost(s, gateway_ip.as_deref()) };
     let worker_cmd = rewrite_localhost(&worker_cmd);
 
-    let worker_heap_mib = (args.ram as u64 * 3 / 4).max(128);
-    let worker_heap_bytes = worker_heap_mib * 1024 * 1024;
-
     // Set up the shell-exec channel BEFORE constructing the exec
     // closure so `shell_port_env` reflects whether the host relay
     // actually started. Otherwise a failed `shell_relay::spawn` still
@@ -1410,7 +1425,9 @@ fn boot_vm(
         plumbing.push(kv("III_INIT_GW", gw));
         plumbing.push(kv("III_INIT_CIDR", "30"));
     }
-    plumbing.push(kv("III_WORKER_MEM_BYTES", &worker_heap_bytes.to_string()));
+    if let Some(bytes) = worker_mem_bytes(args) {
+        plumbing.push(kv("III_WORKER_MEM_BYTES", &bytes.to_string()));
+    }
     // Overlay rootfs: tell iii-init to build `/` from the read-only base
     // disk (/dev/vda) + a writable upper instead of the virtiofs root.
     // The upper is a pre-formatted ext4 image on /dev/vdb (materialized
@@ -1748,6 +1765,32 @@ mod tests {
         assert!(!nested_virt_or_warn(false, || panic!(
             "probed the host without a request"
         )));
+    }
+
+    #[test]
+    fn worker_vm_caps_its_worker_at_three_quarters_of_the_ram() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            args: VmBootArgs,
+        }
+
+        let at = |ram: &str| {
+            let cli = TestCli::parse_from([
+                "test",
+                "--rootfs",
+                "/tmp/rootfs",
+                "--exec",
+                "/usr/bin/node",
+                "--ram",
+                ram,
+            ]);
+            worker_mem_bytes(&cli.args)
+        };
+        assert_eq!(at("1024"), Some(768 << 20));
+        assert_eq!(at("64"), Some(128 << 20));
     }
 
     #[test]
@@ -2619,6 +2662,25 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    /// The memory cap is the launcher's to set: a worker env value must not
+    /// put a rewritten `/proc/meminfo` back under `--no-worker-mem-cap`.
+    #[test]
+    fn worker_env_cannot_set_the_worker_memory_cap() {
+        for use_env_port in [true, false] {
+            let plan = split_vm_env(
+                Vec::new(),
+                kvs(&[("III_WORKER_MEM_BYTES", "1048576"), ("A", "1")]),
+                "sleep infinity",
+                use_env_port,
+            );
+            let every = plan.cmdline.iter().chain(plan.frame.iter().flatten());
+            assert!(
+                !every.clone().any(|(k, _)| k == "III_WORKER_MEM_BYTES"),
+                "use_env_port={use_env_port}: {plan:?}"
+            );
+        }
     }
 
     #[test]

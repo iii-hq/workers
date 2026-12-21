@@ -125,6 +125,9 @@ pub(crate) fn vm_boot_args(params: &BootParams, rootfs_lower: &Path) -> Vec<OsSt
         params.cpus.to_string().into(),
         "--ram".into(),
         params.memory_mb.to_string().into(),
+        // PID 1 is a placeholder and execs run outside the worker cgroup:
+        // the guest keeps its real /proc/meminfo (all of `memory_mb`).
+        "--no-worker-mem-cap".into(),
         "--shell-sock".into(),
         params.shell_sock.clone().into(),
     ];
@@ -1127,6 +1130,29 @@ mod sandbox_boot_shape_tests {
     fn value_of(args: &[String], flag: &str) -> Option<String> {
         let i = args.iter().position(|a| a == flag)?;
         args.get(i + 1).cloned()
+    }
+
+    /// m08 (Mac smoke): `memory_mb=1024` showed `MemTotal: 768 MiB` in the
+    /// guest. A sandbox's PID 1 only holds the VM open and `sandbox::exec`
+    /// commands run outside the worker cgroup, so the guest keeps its real
+    /// `/proc/meminfo` and gets no worker cap.
+    #[test]
+    fn sandbox_guest_gets_no_worker_memory_cap() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Boot {
+            #[command(flatten)]
+            args: crate::cli::vm_boot::VmBootArgs,
+        }
+
+        for network in [false, true] {
+            let boot =
+                Boot::try_parse_from(std::iter::once("vm-boot".to_string()).chain(args(network)))
+                    .expect("the sandbox args parse as VmBootArgs");
+            assert_eq!(boot.args.ram, 512);
+            assert_eq!(crate::cli::vm_boot::worker_mem_bytes(&boot.args), None);
+        }
     }
 
     #[test]
