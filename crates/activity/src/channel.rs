@@ -14,6 +14,14 @@
 //! the channel the installed app posts to), and `control-plane::channels::reply`
 //! when somebody presses a button or answers an item. The control plane checks
 //! the caller is the worker that registers the channel's `deliver`.
+//!
+//! Messages people send the person (stage 4, D80) take the same shape: a
+//! worker whose manifest names [`InboundManifest`] reports each message
+//! addressed to the person with `control-plane::messages::received`
+//! ([`InboundMessage`]) and sends the person's answer back with
+//! `<c>::inbound::reply` ([`InboundReplyRequest`]), which only the control
+//! plane calls. The control plane links the message to a project, prepares its
+//! context and keeps the thread; the worker only carries.
 
 use crate::caller::{CONTROL_PLANE_REFERENCE, CallerCheck};
 use crate::provider::internal_metadata;
@@ -32,6 +40,14 @@ pub const CHANNEL_CONTRACT: u32 = 1;
 pub const PAIR_FN: &str = "control-plane::channels::pair";
 /// What a channel worker calls when the person answers an item.
 pub const REPLY_FN: &str = "control-plane::channels::reply";
+/// What a channel worker calls with a message addressed to the person.
+pub const RECEIVED_FN: &str = "control-plane::messages::received";
+/// Version of the inbound message contract, written in every [`InboundMessage`].
+pub const INBOUND_CONTRACT: u32 = 1;
+/// The longest text of one message the control plane keeps (the chat's limit).
+pub const MAX_INBOUND_TEXT: usize = 24 * 1024;
+/// The most earlier messages the first message of a thread carries.
+pub const MAX_EARLIER: usize = 10;
 
 /// What goes in the `metadata` of `<c>::attention::deliver`, under
 /// [`CHANNEL_METADATA_KEY`].
@@ -58,6 +74,41 @@ pub struct ChannelManifest {
     /// that started a piece of work, from its `started_from_ref` ([`LinkRequest`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Present when the worker reports messages addressed to the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound: Option<InboundManifest>,
+}
+
+/// How a channel carries messages addressed to the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboundManifest {
+    /// `<c>::inbound::reply`.
+    pub reply: String,
+    /// Who the answer goes out as.
+    pub sends_as: SendsAs,
+}
+
+impl InboundManifest {
+    /// `prefix` is the worker's function prefix (`slack`, `telegram-bot`).
+    pub fn new(prefix: &str, sends_as: SendsAs) -> Self {
+        Self {
+            reply: format!("{prefix}::inbound::reply"),
+            sends_as,
+        }
+    }
+}
+
+/// Who an answer goes out as in the channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SendsAs {
+    /// As the person (Slack with a user token, e-mail, WhatsApp's paired phone).
+    Person,
+    /// As the worker's bot, signed with the person's name (Slack without a user
+    /// token, Telegram).
+    Bot,
+    /// From a business number (WhatsApp's Cloud API).
+    Number,
 }
 
 impl ChannelManifest {
@@ -71,6 +122,7 @@ impl ChannelManifest {
             pairing: pairing.to_owned(),
             status: None,
             link: None,
+            inbound: None,
         }
     }
 
@@ -402,6 +454,187 @@ where
     );
 }
 
+/// Who wrote a message: what the channel calls them, and whether it is the
+/// person (who answered in the channel itself).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboundFrom {
+    /// The channel's id of the sender (a Slack user, an address, a JID); it
+    /// never leaves the machine.
+    pub id: String,
+    /// The name to show ("Bob").
+    pub label: String,
+    /// The person themselves, answering in the channel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub me: bool,
+}
+
+/// Why a message is for the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InboundWhy {
+    /// A direct message to the person.
+    Dm,
+    /// A mention of the person in a group or channel.
+    Mention,
+    /// An answer in a thread the person is in.
+    Reply,
+    /// An e-mail with the person's address in To or Cc.
+    To,
+    /// Somebody else wrote to the worker's bot.
+    Bot,
+}
+
+/// Where a message was said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboundWhere {
+    pub kind: InboundWhereKind,
+    /// "#general", the group's name, the e-mail's subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InboundWhereKind {
+    Dm,
+    Group,
+    Channel,
+    Email,
+}
+
+/// An attachment, by name only: its content never reaches the control plane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboundAttachment {
+    pub name: String,
+    /// `image`, `file`, `audio`, `video`, ... free text.
+    pub kind: String,
+}
+
+/// A message said before the first one the worker reports in a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EarlierMessage {
+    pub message_ref: String,
+    pub from: InboundFrom,
+    pub text: String,
+    pub at: i64,
+}
+
+/// The input of `control-plane::messages::received`: one message addressed to
+/// the person, or the person's own answer in a thread already reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboundMessage {
+    pub contract: u32,
+    /// `slack`, `email`, `whatsapp`, `telegram`: the manifest's `channel`.
+    pub channel: String,
+    /// The workspace, e-mail account, WhatsApp session or bot it came through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The conversation's stable key in the channel, opaque to the control
+    /// plane; the worker gets it back in `<c>::inbound::reply`.
+    pub thread_ref: String,
+    /// This message's id in the channel.
+    pub message_ref: String,
+    pub from: InboundFrom,
+    /// Absent when `from.me`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<InboundWhy>,
+    #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<InboundWhere>,
+    /// Plain text, up to [`MAX_INBOUND_TEXT`] bytes.
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<InboundAttachment>,
+    /// When it was said, in Unix milliseconds.
+    pub at: i64,
+    /// Up to [`MAX_EARLIER`], only with the first message of a thread.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierMessage>,
+}
+
+/// What `control-plane::messages::received` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReceivedResponse {
+    pub accepted: bool,
+    /// The thread's activity id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+}
+
+/// The input of `<c>::inbound::reply`: the person's answer (or the agent's,
+/// on the person's request), sent in the conversation the worker reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboundReplyRequest {
+    pub thread_ref: String,
+    pub text: String,
+    /// The `message_ref` it answers, where the channel quotes or threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<String>,
+}
+
+/// What `<c>::inbound::reply` answers: the message sent, or why the channel
+/// refused it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum InboundReplyResponse {
+    Sent { message_ref: String, at: i64 },
+    Refused { refused: InboundRefusal },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboundRefusal {
+    pub reason: InboundRefusalReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InboundRefusalReason {
+    /// WhatsApp's Cloud API: more than 24 hours since the contact wrote.
+    WindowClosed,
+    /// Slack: answering as the person needs the person's user token.
+    NoUserToken,
+    /// The channel does not let this account write there.
+    NotAllowed,
+    /// Anything else the channel answered.
+    Failed,
+}
+
+impl InboundReplyResponse {
+    pub fn refused(reason: InboundRefusalReason) -> Self {
+        Self::Refused {
+            refused: InboundRefusal { reason },
+        }
+    }
+}
+
+/// Registers the manifest's `inbound.reply` (when it has `inbound`); only the
+/// control plane may call it.
+pub fn register_inbound_reply<R, RFut>(iii: &IIIClient, manifest: &ChannelManifest, reply: R)
+where
+    R: Fn(InboundReplyRequest) -> RFut + Send + Sync + 'static,
+    RFut: Future<Output = Result<InboundReplyResponse, Error>> + Send + 'static,
+{
+    let Some(inbound) = manifest.inbound.clone() else {
+        return;
+    };
+    let check = Arc::new(CallerCheck::new(CONTROL_PLANE_REFERENCE));
+    let reply = Arc::new(reply);
+    let client = iii.clone();
+    iii.register_function(
+        inbound.reply,
+        RegisterFunction::new_async(move |req: InboundReplyRequest| {
+            let (client, gate, reply) = (client.clone(), check.clone(), reply.clone());
+            async move {
+                gate.require(&client).await?;
+                reply(req).await
+            }
+        })
+        .description(
+            "Sends the person's answer in a conversation this worker reported; only the control plane may call it.",
+        )
+        .metadata(internal_metadata()),
+    );
+}
+
 async fn call<Req: Serialize, Resp: serde::de::DeserializeOwned>(
     iii: &IIIClient,
     function_id: &str,
@@ -430,6 +663,14 @@ pub async fn pair(iii: &IIIClient, request: &PairRequest) -> Result<PairResponse
 /// Calls `control-plane::channels::reply`.
 pub async fn reply(iii: &IIIClient, request: &ChannelReply) -> Result<ReplyResponse, Error> {
     call(iii, REPLY_FN, request).await
+}
+
+/// Calls `control-plane::messages::received`.
+pub async fn received(
+    iii: &IIIClient,
+    message: &InboundMessage,
+) -> Result<ReceivedResponse, Error> {
+    call(iii, RECEIVED_FN, message).await
 }
 
 #[cfg(test)]
@@ -501,6 +742,81 @@ mod tests {
             serde_json::from_value::<WithdrawRequest>(json).unwrap(),
             request
         );
+    }
+
+    #[test]
+    fn an_inbound_manifest_names_the_reply_and_rides_in_the_channel_manifest() {
+        let mut manifest = ChannelManifest::new("telegram", "Telegram", "message");
+        manifest.inbound = Some(InboundManifest::new("telegram-bot", SendsAs::Bot));
+        let metadata = manifest.to_metadata();
+        assert_eq!(
+            metadata["iii.attention_channel"]["inbound"],
+            serde_json::json!({ "reply": "telegram-bot::inbound::reply", "sends_as": "bot" })
+        );
+        assert_eq!(ChannelManifest::from_metadata(&metadata), Some(manifest));
+        // A manifest of before stage 4 still reads, without `inbound`.
+        let old = ChannelManifest::new("slack", "Slack", "dm");
+        assert!(
+            old.to_metadata()["iii.attention_channel"]
+                .get("inbound")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_inbound_message_keeps_its_wire_names() {
+        let wire = serde_json::json!({
+            "contract": 1, "channel": "slack", "account": "T1",
+            "thread_ref": "T1:D0BOB", "message_ref": "1700000000.000100",
+            "from": { "id": "U0BOB", "label": "Bob" },
+            "why": "dm", "where": { "kind": "dm" },
+            "text": "is the deploy of acme broken?",
+            "attachments": [{ "name": "log.txt", "kind": "file" }],
+            "at": 1_700_000_000_000_i64,
+            "earlier": [{ "message_ref": "1", "from": { "id": "U0ADA", "label": "Ada", "me": true },
+                          "text": "hi", "at": 1 }]
+        });
+        let message: InboundMessage = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(message.why, Some(InboundWhy::Dm));
+        assert_eq!(message.place.as_ref().unwrap().kind, InboundWhereKind::Dm);
+        assert!(!message.from.me);
+        assert!(message.earlier[0].from.me);
+        assert_eq!(serde_json::to_value(&message).unwrap(), wire);
+        // The person's own answer: `me`, no `why`.
+        let mine: InboundMessage = serde_json::from_value(serde_json::json!({
+            "contract": 1, "channel": "email", "thread_ref": "<a@x>", "message_ref": "<b@x>",
+            "from": { "id": "ada@demo.test", "label": "Ada", "me": true },
+            "text": "on it", "at": 2
+        }))
+        .unwrap();
+        assert!(mine.from.me && mine.why.is_none() && mine.earlier.is_empty());
+    }
+
+    #[test]
+    fn an_inbound_reply_answers_sent_or_refused_with_a_reason() {
+        let sent: InboundReplyResponse =
+            serde_json::from_value(serde_json::json!({ "message_ref": "m2", "at": 3 })).unwrap();
+        assert_eq!(
+            sent,
+            InboundReplyResponse::Sent {
+                message_ref: "m2".into(),
+                at: 3
+            }
+        );
+        let refused = InboundReplyResponse::refused(InboundRefusalReason::WindowClosed);
+        let wire = serde_json::to_value(&refused).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "refused": { "reason": "window_closed" } })
+        );
+        assert_eq!(
+            serde_json::from_value::<InboundReplyResponse>(wire).unwrap(),
+            refused
+        );
+        let request: InboundReplyRequest =
+            serde_json::from_value(serde_json::json!({ "thread_ref": "c:1", "text": "yes" }))
+                .unwrap();
+        assert_eq!(request.in_reply_to, None);
     }
 
     #[test]
