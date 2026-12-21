@@ -15,6 +15,14 @@ import type {
 } from './types'
 import type { ServersData, Snapshot } from './use-servers'
 
+/** Panel context selects an existing console entry. It never supplies an entry or action. */
+export function panelServer(context: unknown, servers: Server[], config: Record<string, unknown>): string | null {
+  if (!context || typeof context !== 'object' || !('server' in context)) return null
+  const name = context.server
+  if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(config, name)) return null
+  return servers.some((s) => s.name === name && s.manual === true) ? name : null
+}
+
 /** Server state to the words and tones of the page: the spec's "States and
  * ranges" table. Every string is authored copy; nothing is case-transformed. */
 
@@ -105,6 +113,8 @@ export function entryError(name: string, message: string): string {
 
 export function presentServer(server: Server, now: number): RowPresentation {
   const quiet = { pulse: false, action: null, panel: null }
+  if (server.manual === false)
+    return { ...quiet, dot: server.state === 'ready' ? 'ok' : 'warn', description: `Managed · ${STATE_WORD[server.state]}` }
   // The worker's own text heads the panel; `next` says what happens or what to do.
   const alert = (
     description: string,

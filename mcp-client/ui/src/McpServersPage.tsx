@@ -49,6 +49,7 @@ import {
   type Level,
   narrowLevel,
   pageState,
+  panelServer,
   pathHeads,
   presentServer,
   type RowActionId,
@@ -75,6 +76,7 @@ const GATE_FN = 'iii::mcp-client-ui::gate'
 export function McpServersPage({
   host,
   panelSide,
+  panelContext,
   onRequestClose,
   commands,
   setDirty,
@@ -180,7 +182,8 @@ export function McpServersPage({
     [statuses],
   )
   const [orphanError, setOrphanError] = useState<{ server: string; reason: string } | null>(null)
-  const orphans = (gate?.rules && data.config ? orphanBlocks(gate.rules, Object.keys(data.config)) : []).map((o) => ({
+  const configured = [...Object.keys(data.config ?? {}), ...(data.list?.servers.map((s) => s.name) ?? [])]
+  const orphans = (gate?.rules && data.config && data.list ? orphanBlocks(gate.rules, configured) : []).map((o) => ({
     ...o,
     error: orphanError?.server === o.server ? orphanError.reason : undefined,
   }))
@@ -244,6 +247,25 @@ export function McpServersPage({
     setLevel('contents')
     return true
   }
+  // Consume each request once. Never discard a draft or defer a switch until after a save.
+  const opened = useRef<number | null>(null)
+  useEffect(() => {
+    if (!panelContext || panelContext.pageId !== 'mcp-client-servers' || opened.current === panelContext.id) return
+    if (data.loading && !data.list) return
+    opened.current = panelContext.id
+    if (dirty || working || adding || importing || jsonOpen || startSignal || data.stale || !data.list || !data.config)
+      return
+    const name = panelServer(panelContext.context, data.list.servers, data.config)
+    if (name === null) return
+    const entry = data.config[name]
+    setErrors(NO_ISSUES)
+    setFailure(null)
+    setLoaded([name, entry])
+    setDraft(draftFromEntry(name, entry))
+    setSelection({ server: name, item: { kind: 'connection' } })
+    setLevel('detail')
+  }, [panelContext, data, dirty, working, adding, importing, jsonOpen, startSignal])
+
   const onAdd = useCallback(async () => {
     if (!(await leave.current())) return
     setJsonOpen(null)
@@ -259,7 +281,7 @@ export function McpServersPage({
   const onSave = async () => {
     if (!draft || working) return
     const { name } = draft
-    if (adding && data.config && name in data.config) {
+    if (adding && configured.includes(name)) {
       setErrors([{ path: `/mcpServers/${name}`, message: `A server named \`${name}\` already exists.` }])
       return
     }
@@ -462,9 +484,9 @@ export function McpServersPage({
         {
           id: 'reconnect',
           title: 'Reconnect server',
-          enabled: () => selection.server !== null,
+          enabled: () => selection.server !== null && server?.manual !== false,
           run: () => {
-            if (selection.server !== null) reconnect(selection.server)
+            if (selection.server !== null && server?.manual !== false) reconnect(selection.server)
           },
         },
         {
@@ -483,7 +505,7 @@ export function McpServersPage({
           },
         },
       ]),
-    [commands, selection, reconnect, copyFlash.copy, onAdd, onImport, canReview],
+    [commands, selection, server, reconnect, copyFlash.copy, onAdd, onImport, canReview],
   )
   const retry = (
     <Button variant="secondary" size="sm" onClick={data.refresh}>
@@ -693,7 +715,9 @@ export function McpServersPage({
                         <>
                           {selection.server ? back('contents', selection.server) : null}
                           {adding ? back('contents', 'New server') : null}
-                          {(server || adding || selection.server) && item?.kind === 'connection' && draft ? (
+                          {server?.manual === false && (item?.kind === 'connection' || item?.kind === 'access') ? (
+                            <StatusPanel variant="warn" headline="Manage this account in the worker that added it." />
+                          ) : (server || adding || selection.server) && item?.kind === 'connection' && draft ? (
                             <ConnectionView
                               key={adding ? '' : selection.server}
                               api={api}
@@ -767,7 +791,7 @@ export function McpServersPage({
                           {server && item?.kind === 'process' ? (
                             <ProcessView key={server.name} api={api} server={server} cwd={cwdOf(server.name)} />
                           ) : null}
-                          {server && item?.kind === 'access' && gate ? (
+                          {server && server.manual !== false && item?.kind === 'access' && gate ? (
                             <AgentAccessView
                               key={server.name}
                               iii={host.iii}
@@ -805,7 +829,7 @@ export function McpServersPage({
       <ImportDialog
         api={api}
         deps={deps}
-        existing={Object.keys(data.config ?? {})}
+        existing={configured}
         initialText={importing?.text}
         open={importing !== null}
         setDirty={setImportDirty}
