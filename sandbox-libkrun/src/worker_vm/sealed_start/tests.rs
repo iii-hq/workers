@@ -225,6 +225,24 @@ async fn inert_boot(
                         Err(_) => break,
                     }
                 }
+                // 'M': the memory watchdog ends the run (P42). The boot owner
+                // sends its last page and its typed end record, then exits 1.
+                Some(b'M') => {
+                    let over = crate::sealed::limits::MemoryOver {
+                        footprint: 800 << 20,
+                        limit: 768 << 20,
+                    };
+                    let _ = end
+                        .take()
+                        .expect("one end")
+                        .send(Err(control::Error::MemoryOver(over)));
+                    match (&mut forward).await {
+                        Err(control::Error::MemoryOver(_)) => {
+                            std::process::exit(control::MEMORY_OVER_EXIT.into())
+                        }
+                        _ => break,
+                    }
+                }
                 _ => break,
             }
         }
@@ -999,6 +1017,62 @@ async fn seal_events_after_reap_answers_the_final_page() {
             let mut wrong = query(&req, &run);
             wrong.auth = scoped_auth_token(TOKEN, "other");
             assert!(vms.seal_events(wrong).await.is_err());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// Smoke case a41: the memory watchdog's end reaches `worker::status` as a
+/// typed end reason, not only as the boot owner's exit code 1. Its final page
+/// stays. A run that ends by itself in another way has none.
+#[tokio::test]
+async fn a_memory_watchdog_end_is_a_typed_end_reason() {
+    if !isolated("a_memory_watchdog_end_is_a_typed_end_reason") {
+        return;
+    }
+    tokio::time::timeout(LIMIT, async {
+        let f = Fixture::new();
+        let vms = f.manager();
+        let listener = f.listener("gate");
+        let mut notices = vms.subscribe_seal_breaches();
+        for (key, byte) in [("watched", b'M'), ("crashed", b'C')] {
+            let req = f.req(key, None, false);
+            let mut start = launch(&vms, &req, &listener);
+            let mut peer = gate_while(&listener, &[], &mut start, SandboxError::code).await;
+            peer.write_u8(b'R').await.unwrap();
+            let run = start.await.unwrap().unwrap().run;
+            let vm = booted(key, vms.slot(&run.vm_id).unwrap()).unwrap();
+            received(&mut notices, &run).await;
+            peer.write_u8(byte).await.unwrap();
+            vm.ended
+                .subscribe()
+                .wait_for(Option::is_some)
+                .await
+                .unwrap();
+            // The status as Compose reads it, the first time it sees the end.
+            let status =
+                serde_json::to_value(vms.slot(&run.vm_id).unwrap().status(&run.vm_id)).unwrap();
+            assert_eq!(status["state"], "exited", "{key}: {status}");
+            if key == "crashed" {
+                assert_eq!(status["exit_code"], 3, "{key}");
+                assert!(status.get("end_reason").is_none(), "{key}: {status}");
+                continue;
+            }
+            assert_eq!(status["exit_code"], 1, "{key}");
+            assert_eq!(
+                status["end_reason"]["code"], "FX_SEAL_MEMORY_LIMIT",
+                "{key}: {status}"
+            );
+            let text = status["end_reason"]["message"].as_str().unwrap_or_default();
+            assert!(
+                text.starts_with(
+                    "the sealed VM used 800 MiB of host memory, over its limit of 768 MiB"
+                ),
+                "{key}: {text}"
+            );
+            let page = vms.seal_events(query(&req, &run)).await.unwrap();
+            assert_eq!((page.events.len(), page.next), (1, 1), "{key}");
         }
     })
     .await
