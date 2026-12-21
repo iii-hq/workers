@@ -22,7 +22,7 @@ impl Command {
 
 impl Piped {
     /// Give it a line. A `failed` one when the line is several, or when the
-    /// CLI is gone or doesn't take it within [`TAKES`]; that one is ended, as
+    /// CLI is gone or doesn't take it within 10 s; that one is ended, as
     /// it may have got half of it.
     pub async fn say(&mut self, line: &str) -> Result<(), Refusal> {
         if line.contains(['\n', '\r']) {
@@ -33,7 +33,7 @@ impl Piped {
 
     /// Its next line; `None` once it says no more. What waits for one may
     /// stop waiting: no line is lost. `failed` for one of more than
-    /// [`LINE_MAX`], and the CLI is ended.
+    /// 4 MB, and the CLI is ended.
     pub async fn hear(&mut self) -> Result<Option<String>, Refusal> {
         self.0.hear().await
     }
@@ -45,8 +45,10 @@ impl Piped {
 }
 
 /// How long a CLI has to take a line: one that reads takes it at once.
+#[cfg(unix)]
 const TAKES: Duration = Duration::from_secs(10);
 /// The longest line a CLI may say, in bytes. It is kept until its end comes.
+#[cfg(unix)]
 const LINE_MAX: usize = 4 * 1024 * 1024;
 
 fn failed(why: &str) -> Refusal {
