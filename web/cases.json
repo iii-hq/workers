@@ -314,7 +314,21 @@
       "function": "web::on-config-change",
       "payload": {
         "id": "web"
-      }
+      },
+      "name": "the configuration changed: inject guidance off",
+      "mocks": [
+        {
+          "type": "function",
+          "function": "configuration::get",
+          "response": {
+            "result": {
+              "value": {
+                "inject_guidance": false
+              }
+            }
+          }
+        }
+      ]
     },
     {
       "function": "web::ui-content",
