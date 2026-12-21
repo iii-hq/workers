@@ -662,6 +662,16 @@ body {
   margin-top: 12px;
 }
 
+/* An example the web preview doesn't draw (a catalogue newer than its own): a line in its place. */
+.prose .example-native-only {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
 .preview-bar {
   display: flex;
   align-items: center;

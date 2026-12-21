@@ -19,9 +19,14 @@ import type {
   ChipProps,
   CodeViewProps,
   ColumnProps,
+  CountdownProps,
+  DialProps,
+  DiffProps,
   DividerProps,
   EmptyStateProps,
+  FlowProps,
   GaugeProps,
+  HeatGridProps,
   IconButtonProps,
   IconProps,
   ImageProps,
@@ -36,7 +41,9 @@ import type {
   RowProps,
   ScrollProps,
   SegmentedProps,
+  SentenceProps,
   SheetProps,
+  SliderProps,
   SpacerProps,
   SpinnerProps,
   StatProps,
@@ -46,12 +53,18 @@ import type {
   SwitchProps,
   TextFieldProps,
   TextProps,
+  TimelineProps,
+  TimePickerProps,
   TimestampProps,
+  TreemapProps,
+  ValueViewProps,
   WaveformProps,
   WidgetProps,
 } from './generated/props'
 import { insert } from './renderer'
+import { sameJson } from './runtime/diff'
 import {
+  checkSince,
   createNode,
   ElementNode,
   isBinding,
@@ -64,8 +77,13 @@ import {
   slotContainer,
   warnOnce,
 } from './runtime/tree'
+import type { JsonValue, ValuePath } from './types'
+import { valueAt } from './value'
 
 type AnyProps = Record<string, unknown>
+
+/** The `value` prop's tag, on every control that has one. */
+const VALUE = 16
 
 /** Keeps every plain prop and handler of `props` on `node`; `skip` names the ones the component owns. */
 export function applyProps(node: ElementNode, props: AnyProps, skip?: ReadonlySet<string>): void {
@@ -90,6 +108,7 @@ export function applySlots(node: ElementNode, props: AnyProps): void {
       else if (named) insert(node, () => props[name] as JSX.Element)
       else if (kids) insert(node, () => props.children as JSX.Element)
     } else if (name in props) {
+      checkSince(`${node.typeName}.${name}`)
       insert(slotContainer(node, slot), () => props[name] as JSX.Element)
     }
   }
@@ -164,6 +183,36 @@ function resyncAfter(node: ElementNode, event: number, prop: number, encode: (ar
   }
 }
 
+const COMMIT_OWN = new Set(['onCommit'])
+
+/**
+ * A control the finger drags (Slider, Dial): the host moves it by itself and
+ * ignores `value` meanwhile, so the value is checked once, at `commit`: the
+ * node subscribes to it whenever the app listens to either event.
+ */
+function dragged<P>(typeName: string): (props: P) => JSX.Element {
+  const component = (props: P) => {
+    const p = props as AnyProps
+    const node = createNode(typeName)
+    applyProps(node, p, COMMIT_OWN)
+    if ('onCommit' in p || 'onChange' in p) {
+      createRenderEffect(() => {
+        const onCommit = p.onCommit
+        const listens = typeof onCommit === 'function'
+        setHandler(
+          node,
+          EVENTS.commit,
+          listens ? (onCommit as (value: number) => void) : typeof p.onChange === 'function' ? () => {} : undefined,
+        )
+      })
+    }
+    resyncAfter(node, EVENTS.commit, VALUE, (v) => v)
+    return node as unknown as JSX.Element
+  }
+  Object.defineProperty(component, 'name', { value: typeName })
+  return component
+}
+
 function defaultOf(node: ElementNode, tag: number): unknown {
   for (const spec of Object.values(node.spec.props)) if (spec[0] === tag) return spec[3]
   return undefined
@@ -171,24 +220,24 @@ function defaultOf(node: ElementNode, tag: number): unknown {
 
 // ── Layout ──────────────────────────────────────────────────────────────────
 
-export const Column = make<ColumnProps>('Column')
-export const Row = make<RowProps>('Row')
-export const Box = make<BoxProps>('Box')
-export const Scroll = make<ScrollProps>('Scroll')
-export const Spacer = make<SpacerProps>('Spacer')
-export const Divider = make<DividerProps>('Divider')
+export const Column = /* @__PURE__ */ make<ColumnProps>('Column')
+export const Row = /* @__PURE__ */ make<RowProps>('Row')
+export const Box = /* @__PURE__ */ make<BoxProps>('Box')
+export const Scroll = /* @__PURE__ */ make<ScrollProps>('Scroll')
+export const Spacer = /* @__PURE__ */ make<SpacerProps>('Spacer')
+export const Divider = /* @__PURE__ */ make<DividerProps>('Divider')
 
 // ── Content ─────────────────────────────────────────────────────────────────
 
-export const Text = makeText<TextProps>('Text')
-export const Icon = make<IconProps>('Icon')
-export const Badge = makeText<BadgeProps>('Badge')
-export const StatusDot = make<StatusDotProps>('StatusDot')
-export const Spinner = make<SpinnerProps>('Spinner')
-export const Progress = make<ProgressProps>('Progress')
-export const EmptyState = make<EmptyStateProps>('EmptyState')
-export const Image = make<ImageProps>('Image')
-export const StatusPanel = make<StatusPanelProps>('StatusPanel')
+export const Text = /* @__PURE__ */ makeText<TextProps>('Text')
+export const Icon = /* @__PURE__ */ make<IconProps>('Icon')
+export const Badge = /* @__PURE__ */ makeText<BadgeProps>('Badge')
+export const StatusDot = /* @__PURE__ */ make<StatusDotProps>('StatusDot')
+export const Spinner = /* @__PURE__ */ make<SpinnerProps>('Spinner')
+export const Progress = /* @__PURE__ */ make<ProgressProps>('Progress')
+export const EmptyState = /* @__PURE__ */ make<EmptyStateProps>('EmptyState')
+export const Image = /* @__PURE__ */ make<ImageProps>('Image')
+export const StatusPanel = /* @__PURE__ */ make<StatusPanelProps>('StatusPanel')
 
 /**
  * CommonMark (GFM tables, strikethrough, autolinks) drawn by the app's chat
@@ -196,14 +245,14 @@ export const StatusPanel = make<StatusPanelProps>('StatusPanel')
  * link: a tap is `onLink(href)`, and the script decides (`iii.openUrl`,
  * `iii.nav.push`). Without `onLink`, a tap on a link does nothing.
  */
-export const Markdown = makeText<MarkdownProps>('Markdown')
+export const Markdown = /* @__PURE__ */ makeText<MarkdownProps>('Markdown')
 
 /**
  * A person or an agent: the initials of `name` (in a color picked from it,
  * the same on every host), an `image` (a data URI) or an `icon`, with an
  * optional status dot.
  */
-export const Avatar = make<AvatarProps>('Avatar')
+export const Avatar = /* @__PURE__ */ make<AvatarProps>('Avatar')
 
 /**
  * A moment (`at`, epoch ms) formatted by the host in the person's locale:
@@ -211,23 +260,22 @@ export const Avatar = make<AvatarProps>('Avatar')
  * or a date and time. The host redraws it as time passes; the script sends
  * nothing more.
  */
-export const Timestamp = make<TimestampProps>('Timestamp')
+export const Timestamp = /* @__PURE__ */ make<TimestampProps>('Timestamp')
 
 /**
  * Code in the app's code theme: `language` colors what the host knows
  * (`diff` colors added and removed lines), with optional line numbers and
  * marked lines. `onSelect(line)` gets the line tapped.
  */
-export const CodeView = makeText<CodeViewProps>('CodeView')
+export const CodeView = /* @__PURE__ */ makeText<CodeViewProps>('CodeView')
 
 // ── Inputs ──────────────────────────────────────────────────────────────────
 
-export const Button = makeText<ButtonProps>('Button')
-export const IconButton = make<IconButtonProps>('IconButton')
-export const Chip = makeText<ChipProps>('Chip')
+export const Button = /* @__PURE__ */ makeText<ButtonProps>('Button')
+export const IconButton = /* @__PURE__ */ make<IconButtonProps>('IconButton')
+export const Chip = /* @__PURE__ */ makeText<ChipProps>('Chip')
 
 const TEXT_FIELD_OWN = new Set(['value', 'onChange'])
-const VALUE = 16
 
 /**
  * An uncontrolled text field (design §5.6): the text belongs to the host.
@@ -310,10 +358,38 @@ export function Segmented(props: SegmentedProps): JSX.Element {
   return node as unknown as JSX.Element
 }
 
-// ── Collections (List lives in list.ts) ─────────────────────────────────────
+/**
+ * A track with a thumb (catalogue 5): `onChange(value)` while it moves,
+ * `onCommit(value)` when the person lets go. The host moves the thumb by
+ * itself; keep `value` in a signal one of the two updates, or the thumb goes
+ * back. Do the slow work (a save, a call) in `onCommit`.
+ */
+export const Slider = /* @__PURE__ */ dragged<SliderProps>('Slider')
 
-export const ListRow = make<ListRowProps>('ListRow')
-export const Card = make<CardProps>('Card')
+/**
+ * The platform's time, date or date-and-time picker, open in the page
+ * (catalogue 5). Its value is what a clock shows, as text (`09:30`,
+ * `2026-12-18`, `2026-12-18T09:30`), without a zone: pass it on with the
+ * zone's name and let the worker find the instant.
+ */
+export function TimePicker(props: TimePickerProps): JSX.Element {
+  const node = createNode('TimePicker')
+  applyProps(node, props as AnyProps)
+  resyncAfter(node, EVENTS.change, VALUE, (v) => v)
+  return node as unknown as JSX.Element
+}
+
+/**
+ * A sentence with gaps the person fills (catalogue 5): `onSelect(slot)` says
+ * which was tapped; show its editor (a TimePicker, chips) under it and put
+ * the answer in the slot's `text`.
+ */
+export const Sentence = /* @__PURE__ */ make<SentenceProps>('Sentence')
+
+// ── Collections (List and DataGrid live in list.ts) ─────────────────────────────────────
+
+export const ListRow = /* @__PURE__ */ make<ListRowProps>('ListRow')
+export const Card = /* @__PURE__ */ make<CardProps>('Card')
 
 /**
  * Lanes side by side (columns) or one per page under a tab strip: the host
@@ -337,31 +413,82 @@ export function Lanes(props: LanesProps): JSX.Element {
  * change (`delta`), a detail line and a sparkline of `series`. A tile for
  * a dashboard row.
  */
-export const Stat = make<StatProps>('Stat')
+export const Stat = /* @__PURE__ */ make<StatProps>('Stat')
 
 /**
  * Line, area or bar chart of one or several series, drawn by the host (no
  * per-point nodes): optional axes, thresholds and a legend; a tap or a
  * scrub shows a readout, and `onSelect(index)` gets the point let go on.
  */
-export const Chart = make<ChartProps>('Chart')
+export const Chart = /* @__PURE__ */ make<ChartProps>('Chart')
 
 /** A ring or a half ring filled to `value` (0..1), turning warning and danger past its thresholds. */
-export const Gauge = make<GaugeProps>('Gauge')
+export const Gauge = /* @__PURE__ */ make<GaugeProps>('Gauge')
 
 /** One bar split into colored segments (`values` out of `max`), with an optional legend. */
-export const Meter = make<MeterProps>('Meter')
+export const Meter = /* @__PURE__ */ make<MeterProps>('Meter')
 
 /** Steps or milestones with a state each (pending, active, done, blocked, failed, skipped), down a rail or across. */
-export const Steps = make<StepsProps>('Steps')
+export const Steps = /* @__PURE__ */ make<StepsProps>('Steps')
 
 /** The bars of a recording's loudness (`peaks`), with the played part and markers; `onSelect(fraction)` gets a seek. */
-export const Waveform = make<WaveformProps>('Waveform')
+export const Waveform = /* @__PURE__ */ make<WaveformProps>('Waveform')
+
+/**
+ * The time left until `until`, counted by the host (catalogue 5): digits, a
+ * ring, words or a bar. No timer in the script; `onEnd` comes once, when it
+ * reaches zero.
+ */
+export const Countdown = /* @__PURE__ */ make<CountdownProps>('Countdown')
+
+/**
+ * Lanes over one axis of time, with what ran and what will (catalogue 5):
+ * marks are solid up to now and hollow after it, by the host's clock.
+ * `onSelect(track, mark)` gets the lane, and the mark when one was hit.
+ */
+export const Timeline = /* @__PURE__ */ make<TimelineProps>('Timeline')
+
+/**
+ * A day on a 24 hour face (catalogue 5), with a hand the person turns:
+ * `onChange(minute)` while it moves, `onCommit(minute)` when they let go.
+ * Keep `value` in a signal, as Slider's.
+ */
+export const Dial = /* @__PURE__ */ dragged<DialProps>('Dial')
+
+/** Rows by columns of small cells, days by hours (catalogue 5): dots, a level or a tone each; `onSelect(row, column)`. */
+export const HeatGrid = /* @__PURE__ */ make<HeatGridProps>('HeatGrid')
+
+/**
+ * Any JSON value drawn by its types (catalogue 5); `editable` gives each
+ * field its control and `onEdit(path, value)` each change: put it in the
+ * value with `withValueAt`, or the field goes back. `base` marks what
+ * changed since. `hints` say what the JSON does not (a choice, a time).
+ */
+export function ValueView(props: ValueViewProps): JSX.Element {
+  const node = createNode('ValueView')
+  applyProps(node, props as AnyProps)
+  node.afterEvent = (event, [path, value]) => {
+    if (event !== EVENTS.edit || !Array.isArray(path)) return
+    const box = node.props.get(VALUE)
+    const now = Array.isArray(box) ? valueAt(box[0] as JsonValue, path as ValuePath) : undefined
+    if (!sameJson(now, value)) resendProp(node, VALUE)
+  }
+  return node as unknown as JSX.Element
+}
+
+/** What changed between two JSON values, worked out by the host (catalogue 5): in one line each, or old over new. */
+export const Diff = /* @__PURE__ */ make<DiffProps>('Diff')
+
+/** Shares of a whole as tiles (catalogue 5): `onSelect(id)` on a tap, `onOpen(id)` to go inside. */
+export const Treemap = /* @__PURE__ */ make<TreemapProps>('Treemap')
+
+/** What goes from where to where (catalogue 5): two or three columns of nodes joined by ribbons. */
+export const Flow = /* @__PURE__ */ make<FlowProps>('Flow')
 
 // ── Page chrome, overlays, high level ───────────────────────────────────────
 
-export const Page = make<PageProps>('Page')
-export const ListDetail = make<ListDetailProps>('ListDetail')
+export const Page = /* @__PURE__ */ make<PageProps>('Page')
+export const ListDetail = /* @__PURE__ */ make<ListDetailProps>('ListDetail')
 
 /**
  * Catalogue 4: a widget view's root, as `Page` is a page's. The host draws
@@ -369,6 +496,6 @@ export const ListDetail = make<ListDetailProps>('ListDetail')
  * `badge`) and the tap (`open`, `openParams`); the children are the body,
  * which never scrolls.
  */
-export const Widget = make<WidgetProps>('Widget')
-export const Sheet = make<SheetProps>('Sheet')
-export const RemoteScreen = make<RemoteScreenProps>('RemoteScreen')
+export const Widget = /* @__PURE__ */ make<WidgetProps>('Widget')
+export const Sheet = /* @__PURE__ */ make<SheetProps>('Sheet')
+export const RemoteScreen = /* @__PURE__ */ make<RemoteScreenProps>('RemoteScreen')

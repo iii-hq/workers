@@ -10,7 +10,7 @@ import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
 import { HostTree } from './host-tree.mjs'
 import { PRELUDE } from './prelude.mjs'
-import { catalog, eventsByName, propByName, requestsByMethod, typesByName, typesByTag } from './protocol.mjs'
+import { catalog, eventsByName, propByName, requestsByMethod, slotSpec, typesByName, typesByTag } from './protocol.mjs'
 
 export { createDecoder, decodeMessage } from './protocol.mjs'
 export { HostTree }
@@ -41,6 +41,9 @@ export const DEFAULT_ENV = Object.freeze({
   theme: 'dark',
   locale: 'en-US',
   online: true,
+  timeZone: 'UTC',
+  // width and height (catalogue 5) only when a test gives them: an app reads 0 by default, as before a host has
+  // measured its pages, and the recorded flows stay as they were.
 })
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
@@ -82,20 +85,88 @@ function paramShown(decl, key, size, values, seen = new Set()) {
   })
 }
 
+const ids = (list) => (Array.isArray(list) ? list.map((x) => x?.id) : [])
+const isPoint = ([i], prop) =>
+  Number.isInteger(i) && i >= 0 && i < pointCount(prop('series')) ? null : 'is not a point'
+
 /**
- * The `select` of the catalogue 3 data types (nothing shown optimistically):
- * why `value` is not one the host would send, or null. `prop(name)` reads
- * the node's prop.
+ * The `select` of the data types (nothing shown optimistically): why `args`
+ * are not ones the host would send, or null. `prop(name)` reads the node's
+ * prop, `node` is the host's, `clock` its time.
  */
 const DATA_SELECT = {
-  Chart: (i, prop) => (Number.isInteger(i) && i >= 0 && i < pointCount(prop('series')) ? null : 'is not a point'),
-  Stat: (i, prop) => (Number.isInteger(i) && i >= 0 && i < pointCount(prop('series')) ? null : 'is not a point'),
-  Steps: (i, prop) => (Number.isInteger(i) && i >= 0 && i < (prop('items') ?? []).length ? null : 'is not a step'),
-  CodeView: (line, prop) => {
+  Chart: ([i], prop, _, clock) => {
+    // A live chart moves on: the host dropped the first `gone` points and added as many after the last.
+    const { at: began, every } = prop('live') ?? {}
+    const gone = began > 0 && every > 0 ? Math.max(0, Math.floor((clock - began) / every)) : 0
+    return Number.isInteger(i) && i >= gone && i < pointCount(prop('series')) + gone ? null : 'is not a point'
+  },
+  Stat: isPoint,
+  Steps: ([i], prop) => (Number.isInteger(i) && i >= 0 && i < (prop('items') ?? []).length ? null : 'is not a step'),
+  CodeView: ([line], prop) => {
     const start = prop('startLine') ?? 1
     return Number.isInteger(line) && line >= start && line < start + lineCount(prop('text')) ? null : 'is not a line'
   },
-  Waveform: (f) => (typeof f === 'number' && f >= 0 && f <= 1 ? null : 'is not a fraction 0..1'),
+  Waveform: ([f]) => (typeof f === 'number' && f >= 0 && f <= 1 ? null : 'is not a fraction 0..1'),
+  Meter: ([i], prop) =>
+    Number.isInteger(i) && i >= 0 && i < Math.min((prop('values') ?? []).length, catalog.limits.maxMeterSegments)
+      ? null
+      : 'is not a segment',
+  Sentence: ([id], prop) => (ids(prop('parts')).includes(id) ? null : 'is not a slot'),
+  DataGrid: ([key], _, node) => (node.items.some((row) => row.key === key) ? null : 'is not the key of a row'),
+  Timeline: ([track, mark], prop) => {
+    const found = (prop('tracks') ?? []).find((t) => t?.id === track)
+    if (!found) return 'is not a track'
+    return mark === null || ids(found.marks).includes(mark) ? null : 'is not a mark of the track'
+  },
+  Dial: ([id], prop) => (ids(prop('marks')).includes(id) ? null : 'is not a mark'),
+  HeatGrid: ([r, c], prop) => {
+    const inside = (i, labels) => Number.isInteger(i) && i >= 0 && i < (labels ?? []).length
+    return inside(r, prop('rows')) && inside(c, prop('columns')) ? null : 'is not a cell'
+  },
+  Treemap: ([id], prop) => ((prop('items') ?? []).some((t) => t?.id === id && t.value > 0) ? null : 'is not a tile'),
+  Flow: ([id], prop) => ((prop('columns') ?? []).some((c) => ids(c).includes(id)) ? null : 'is not a node'),
+}
+
+/** How many decimals a number is written with. */
+const decimalsOf = (n) => (String(n).split('.')[1] ?? '').length
+
+/** Whether a Slider can stop at `v`: inside min..max, on a step from min, or at max. */
+function onSlider(v, prop) {
+  const min = prop('min') ?? 0
+  const max = prop('max') ?? 100
+  if (!(typeof v === 'number' && v >= min && v <= max)) return false
+  const step = prop('step')
+  if (!(step > 0) || v === max) return true
+  const decimals = Math.max(decimalsOf(min), decimalsOf(step))
+  return Number((min + Math.round((v - min) / step) * step).toFixed(decimals)) === v
+}
+
+const TIME_FORM = {
+  time: /^([01]\d|2[0-3]):[0-5]\d$/,
+  date: /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/,
+  datetime: /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d$/,
+}
+
+const jsonType = (v) => (v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v)
+
+/** What `value` holds at `path`, as ValueView reads it (undefined: nothing there). */
+function at(value, path) {
+  let v = value
+  for (const step of path) {
+    if (v === null || typeof v !== 'object') return undefined
+    v = Array.isArray(v) === (typeof step === 'number') && Object.hasOwn(v, step) ? v[step] : undefined
+  }
+  return v
+}
+
+/** The ValueView hint for the value at `path`: the fields of every one that matches, the later winning. */
+function hintAt(hints, path) {
+  const matches = (h) =>
+    Array.isArray(h?.path) &&
+    h.path.length === path.length &&
+    h.path.every((s, i) => s === path[i] || (s === null && typeof path[i] === 'number'))
+  return Object.assign({}, ...(Array.isArray(hints) ? hints : []).filter(matches))
 }
 
 /** Creates a host, evaluates `bundle` and waits for its `ready`; `init` goes with the first action. */
@@ -119,6 +190,8 @@ class TestHost {
     this.uiAnswers = o.ui ?? {}
     this.strict = o.strict ?? true
     this.clock = o.now ?? 0
+    // A test that gives the time gives it to the script's Date too.
+    this.dates = o.now !== undefined
     const scale = budgetScale()
     this.stepBudgetMs = o.stepBudgetMs ?? catalog.limits.stepBudgetMs * scale
     this.loadBudgetMs = o.loadBudgetMs ?? catalog.limits.loadBudgetMs * scale
@@ -168,6 +241,8 @@ class TestHost {
     this.busyEdits = []
     /** reqId → the fake-clock time a pending `call` fails with `timeout`. */
     this.callDeadlines = new Map()
+    /** A Countdown (`id`, or `id:key` in a List item) → the `until` the host has and whether its `end` is still to come. */
+    this.countdowns = new Map()
     this.unmountedRoots = []
     this.nextInst = 1
     this.deadline = Number.POSITIVE_INFINITY
@@ -211,6 +286,7 @@ class TestHost {
         return ctx.newNumber(0)
       }),
       ctx.newNumber(64),
+      ctx.newNumber(this.dates ? 1 : 0),
     ]
     const prelude = this._unwrap(ctx.evalCode(PRELUDE, 'iiiui-prelude.js', { type: 'global', strict: true }), 'prelude')
     const hooks = this._unwrap(ctx.callFunction(prelude, ctx.undefined, ...fns), 'prelude')
@@ -253,13 +329,20 @@ class TestHost {
 
   /** The `init` info this host sends (design §5.6). */
   initInfo() {
+    const env = { ...this.envState }
+    // An app of an older catalogue doesn't know the key.
+    if (this.catalog < 5) {
+      delete env.timeZone
+      delete env.width
+      delete env.height
+    }
     return {
       catalog: this.catalog,
       features: [...catalog.features],
       host: this.options.host ?? 'android 0.1.0',
       engine: this.options.engine ?? 'quickjs-emscripten 0.31.0',
       app: { key: this.appKey, ns: this.ns },
-      env: { ...this.envState },
+      env,
     }
   }
 
@@ -416,6 +499,59 @@ class TestHost {
       } else this.model.apply(e)
     }
     this.model.endOfMessage()
+    this._watchCountdowns()
+  }
+
+  /**
+   * Every Countdown on a page, one per item inside a List template: `end`
+   * is owed once per `until`, unless it was past when the host got it.
+   */
+  _watchCountdowns() {
+    if (!this.model.countdowns.size && !this.countdowns.size) return
+    const seen = new Map()
+    const see = (id, key, until, event) => {
+      const name = key === undefined ? String(id) : `${id}:${JSON.stringify(key)}`
+      const had = this.countdowns.get(name)
+      if (typeof until !== 'number') return
+      seen.set(name, had?.until === until ? had : { id, until, owed: until > this.clock, event })
+    }
+    const end = eventsByName.get('end').tag
+    for (const n of this.model.walk()) {
+      if (this.model.countdowns.has(n.id)) see(n.id, undefined, n.props.get(16), [2, n.id, end, []])
+      if (!n.items) continue
+      for (const [slot, list] of n.slots) {
+        if (!slotSpec(n.type, slot)?.template) continue
+        const kindField = n.props.get(17)
+        for (const c of list.flatMap((id) => [...this._subtree(id)])) {
+          if (!this.model.countdowns.has(c.id)) continue
+          const until = c.props.get(16)
+          for (const item of n.items) {
+            if ((kindField ? Number(item[kindField] ?? 0) : 0) !== slot - 1) continue
+            const path = until?.[catalog.binding.key]
+            const key = item[this.model.keyField(n)]
+            see(c.id, key, path ? at(item, path.split('.')) : until, [3, n.id, key, c.id, end, []])
+          }
+        }
+      }
+    }
+    this.countdowns = seen
+  }
+
+  /** Sends the `end` of every Countdown that got to zero, while the app is in front. */
+  _endCountdowns() {
+    if (!this.envState.visible) return
+    for (const c of this.countdowns.values()) {
+      if (!c.owed || c.until > this.clock) continue
+      c.owed = false
+      if ((this.model.nodes.get(c.id)?.props.get(2) ?? 0) & (1 << eventsByName.get('end').tag)) this._enqueue(c.event)
+    }
+  }
+
+  /** When the next Countdown gets to zero, on the fake clock. */
+  _nextCountdown() {
+    let next = Number.POSITIVE_INFINITY
+    for (const c of this.countdowns.values()) if (c.owed && c.until > this.clock) next = Math.min(next, c.until)
+    return next
   }
 
   /** Throws the problems of the last action in strict mode. */
@@ -624,6 +760,7 @@ class TestHost {
       // synchronous answers (the app answers an `on` before the engine
       // answers a call, design §5.7).
       if (this.inflight.size) await new Promise((r) => setImmediate(r))
+      this._endCountdowns()
       if (this.queue.length || this._timerDue() === true || this.rt.hasPendingJob()) {
         this._turn()
         continue
@@ -713,14 +850,18 @@ class TestHost {
     await this.settle()
   }
 
-  /** Moves the fake clock `ms` forward, running each timer when it falls due. */
+  /** Moves the fake clock `ms` forward, running each timer and ending each Countdown when it falls due. */
   async tick(ms = 0) {
     const target = this.clock + ms
     for (;;) {
       await this.settle()
       const due = this._timerDue()
       if (due === true) continue
-      const next = Math.min(due < 0 ? Number.POSITIVE_INFINITY : due, ...this.callDeadlines.values())
+      const next = Math.min(
+        due < 0 ? Number.POSITIVE_INFINITY : due,
+        ...this.callDeadlines.values(),
+        this._nextCountdown(),
+      )
       if (next > target) break
       this.clock = Math.max(this.clock, next)
       this._expireCalls()
@@ -914,15 +1055,19 @@ class TestHost {
   /**
    * The person picks option `index` of a Segmented, or settles on lane
    * `index` of a Lanes (one lane per page): shown at once, then `select`.
+   * On a data type, what the event carries: a point's index, a HeatGrid's
+   * row and column, a Timeline's track and mark…
    */
-  async select(target, index) {
+  async select(target, ...args) {
     const { id, type } = this.find(target)
     const n = this.model.nodes.get(id)
-    if (type in DATA_SELECT) {
-      const why = DATA_SELECT[type](index, (name) => n.props.get(propByName(n.type, name).tag) ?? null)
-      if (why) throw new Error(`select: ${index} ${why} of ${type} ${id}`)
+    const index = args[0]
+    if (Object.hasOwn(DATA_SELECT, type)) {
+      if (type === 'Timeline') args[1] ??= null
+      const why = DATA_SELECT[type](args, this._reader(n), n, this.clock)
+      if (why) throw new Error(`select: ${args.map((a) => JSON.stringify(a)).join(', ')} ${why} of ${type} ${id}`)
       this._subscribed(id, 'select')
-      this._enqueue([2, id, eventsByName.get('select').tag, [index]])
+      this._enqueue([2, id, eventsByName.get('select').tag, args])
       await this.settle()
       return
     }
@@ -936,6 +1081,147 @@ class TestHost {
     n.props.set(selected.tag, index)
     this._enqueue([2, id, eventsByName.get('select').tag, [index]])
     await this.settle()
+  }
+
+  /** Reads the props of a host node by name (an enum as its name, null when not set). */
+  _reader(n) {
+    return (name) => {
+      const spec = propByName(n.type, name)
+      const value = n.props.get(spec.tag)
+      if (spec.type !== 'enum') return value ?? null
+      return catalog.enums[spec.enum][value ?? spec.default]
+    }
+  }
+
+  /**
+   * The person drags a Slider's thumb or a Dial's hand over `values` (one,
+   * or each it passed) and lets go: `change` for each, then `commit` with
+   * the last; whichever of the two the node subscribes to.
+   */
+  async slide(target, values) {
+    const { id, type } = this.find(target)
+    if (type !== 'Slider' && type !== 'Dial') throw new Error(`slide: node ${id} is a ${type}`)
+    const n = this.model.nodes.get(id)
+    const prop = this._reader(n)
+    if (type === 'Slider' && prop('enabled') === false) {
+      throw new Error(`slide: ${type} ${id} is not enabled`)
+    }
+    const all = Array.isArray(values) ? values : [values]
+    for (const v of all) {
+      const ok = type === 'Slider' ? onSlider(v, prop) : Number.isInteger(v) && v >= 0 && v < 1440 && v % 5 === 0
+      if (!ok) throw new Error(`slide: ${type} ${id} can't stop at ${JSON.stringify(v)}`)
+    }
+    const listens = (event) => Boolean((n.props.get(2) ?? 0) & (1 << eventsByName.get(event).tag))
+    if (!listens('change') && !listens('commit')) {
+      throw new Error(`${type} ${id} is subscribed to neither change nor commit`)
+    }
+    for (const v of all) {
+      n.props.set(16, v)
+      if (!listens('change')) continue
+      this._enqueue([2, id, eventsByName.get('change').tag, [v]])
+      await this.settle()
+    }
+    // What the finger left is what the host shows, whatever the script set while it was down.
+    n.props.set(16, all.at(-1))
+    if (listens('commit')) this._enqueue([2, id, eventsByName.get('commit').tag, [all.at(-1)]])
+    await this.settle()
+  }
+
+  /** The person settles a TimePicker on `value`, in its kind's form (`09:30`): shown at once, then `change`. */
+  async pick(target, value) {
+    const { id, type } = this.find(target)
+    if (type !== 'TimePicker') throw new Error(`pick: node ${id} is a ${type}`)
+    const n = this.model.nodes.get(id)
+    const prop = this._reader(n)
+    const kind = prop('kind')
+    const form = TIME_FORM[kind]
+    if (prop('enabled') === false) throw new Error(`pick: TimePicker ${id} is not enabled`)
+    if (typeof value !== 'string' || !form.test(value))
+      throw new Error(`pick: ${JSON.stringify(value)} is not a ${kind}`)
+    const bound = (name) => (form.test(prop(name) ?? '') ? prop(name) : null)
+    if ((bound('min') ?? value) > value || (bound('max') ?? value) < value) {
+      throw new Error(`pick: ${value} is out of ${bound('min') ?? ''}..${bound('max') ?? ''}`)
+    }
+    const step = prop('step') ?? 1
+    if (kind !== 'date' && 60 % step === 0 && Number(value.slice(-2)) % step) {
+      throw new Error(`pick: ${value} is off the step of ${step} minutes`)
+    }
+    this._subscribed(id, 'change')
+    n.props.set(16, value)
+    this._enqueue([2, id, eventsByName.get('change').tag, [value]])
+    await this.settle()
+  }
+
+  /**
+   * The person gives the field at `path` of an editable ValueView the value
+   * `value`, with the control it has: shown at once, then `edit [path,
+   * value]`. It must be one the host could send: the field's JSON type, one
+   * of a choice's options.
+   */
+  async edit(target, path, value) {
+    const { id, type } = this.find(target)
+    if (type !== 'ValueView') throw new Error(`edit: node ${id} is a ${type}`)
+    const n = this.model.nodes.get(id)
+    const prop = this._reader(n)
+    const name = JSON.stringify(path)
+    if (prop('editable') !== true || prop('dense') === true) throw new Error(`edit: ValueView ${id} is not editable`)
+    if (path.length >= catalog.limits.maxValueDepth) throw new Error(`edit: ${name} is too deep to be edited`)
+    const box = structuredClone(prop('value'))
+    const now = box ? at(box[0], path) : undefined
+    if (now === undefined) throw new Error(`edit: ValueView ${id} has nothing at ${name}`)
+    if (now !== null && typeof now === 'object')
+      throw new Error(`edit: ${name} is ${jsonType(now)}: only scalars are edited`)
+    const hint = hintAt(prop('hints'), path)
+    const options = hint.options?.map((o) => (o !== null && typeof o === 'object' ? o.value : o))
+    if (options) {
+      if (!options.includes(value)) throw new Error(`edit: ${JSON.stringify(value)} is not an option of ${name}`)
+    } else if (now === null && !hint.kind) {
+      throw new Error(`edit: ${name} is null and no hint gives its kind: the host has no control for it`)
+    } else if (now !== null && jsonType(now) !== jsonType(value)) {
+      throw new Error(`edit: ${name} is a ${jsonType(now)}, not ${JSON.stringify(value)}`)
+    }
+    this._subscribed(id, 'edit')
+    if (path.length) at(box[0], path.slice(0, -1))[path.at(-1)] = value
+    else box[0] = value
+    n.props.set(16, box)
+    this._enqueue([2, id, eventsByName.get('edit').tag, [path, value]])
+    await this.settle()
+  }
+
+  /** The column of a DataGrid whose header the person can see: a compact window draws rows as cards, without one. */
+  _gridColumn(target, column, what) {
+    const { id, type } = this.find(target)
+    if (type !== 'DataGrid') throw new Error(`${what}: node ${id} is a ${type}`)
+    if (this.envState.windowClass !== 'wide') throw new Error(`${what}: a DataGrid has no header in a compact window`)
+    const found = (this._reader(this.model.nodes.get(id))('columns') ?? []).find((c) => c?.id === column)
+    if (!found) throw new Error(`${what}: DataGrid ${id} has no column ${JSON.stringify(column)}`)
+    return { id, column: found }
+  }
+
+  /** The person taps the title of a DataGrid's column (wide window): `sort [column]`. */
+  async sort(target, column) {
+    const { id, column: c } = this._gridColumn(target, column, 'sort')
+    if (c.sortable === false) throw new Error(`sort: the column ${JSON.stringify(column)} is not sortable`)
+    await this.emit(id, 'sort', [column])
+  }
+
+  /** The person taps a part of a column's summary (wide window): `filter [column, value]`, value the part's `filter`, else its label. */
+  async filter(target, column, value) {
+    const { id, column: c } = this._gridColumn(target, column, 'filter')
+    const values = (c.summary?.parts ?? []).map((p) => (p.filter === undefined ? p.label : p.filter))
+    if (!values.some((v) => JSON.stringify(v) === JSON.stringify(value))) {
+      throw new Error(`filter: no part of ${JSON.stringify(column)} stands for ${JSON.stringify(value)}`)
+    }
+    await this.emit(id, 'filter', [column, value])
+  }
+
+  /** The person opens a tile of a Treemap (a tap on the selected one): `open [id]`. */
+  async open(target, tile) {
+    const { id, type } = this.find(target)
+    if (type !== 'Treemap') throw new Error(`open: node ${id} is a ${type}`)
+    const n = this.model.nodes.get(id)
+    if (DATA_SELECT.Treemap([tile], this._reader(n))) throw new Error(`open: ${JSON.stringify(tile)} is not a tile`)
+    await this.emit(id, 'open', [tile])
   }
 
   /**
@@ -989,16 +1275,23 @@ class TestHost {
     return this.model.nodes.get(id)
   }
 
-  /** A List's items, as the host holds them. */
+  /** A List's items, or a DataGrid's rows (`{key, cells}`), as the host holds them. */
   items(target) {
-    return this.model.view(this._list(target, 'items').id).items
+    return this._rows(target, 'items').items
   }
 
-  /** The keys of a List's items, in order. */
+  /** The keys of a List's items, or of a DataGrid's rows, in order. */
   keys(target) {
-    const list = this._list(target, 'keys')
-    const keyField = list.props.get(16) ?? 'key'
-    return list.items.map((it) => it[keyField])
+    const n = this._rows(target, 'keys')
+    const keyField = this.model.keyField(n)
+    return n.items.map((it) => it[keyField])
+  }
+
+  _rows(target, what) {
+    const { id, type } = this.find(target)
+    const n = this.model.nodes.get(id)
+    if (!n.items) throw new Error(`${what}: node ${id} is a ${type}, not a List or a DataGrid`)
+    return n
   }
 
   /** A Lanes as the host draws it: `titles`, `counts` (null entries for none), `selected` and its lanes' nodes. */
