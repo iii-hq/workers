@@ -36,7 +36,9 @@ import {
   howWords,
   initialOf,
   isMessageChannel,
+  isAccepted,
   isMessageItem,
+  isRefusal,
   type MessageChannelId,
   type MessageGroup,
   type MessageRowModel,
@@ -212,15 +214,23 @@ type Phase = 'rest' | 'busy' | 'done' | 'leaving'
 export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead }: { row: MessageRowModel | PersonRow; handlers: MessageHandlers; narrow: boolean; now: number; nameCount?: boolean; indent?: boolean; lead?: 'avatar' | 'channel' }) {
   const [phase, setPhase] = useState<Phase>('rest')
   const [problem, setProblem] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
   const timers = useRef<number[]>([])
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
   const down = handlers.channelDown?.(row.channel) ?? false
   const run = async (action: string, input?: unknown) => {
     setProblem(null)
+    setNote(null)
     setPhase('busy')
     try {
       const answer = await respond(handlers.host.iii, row.itemId, action, input)
-      if (answer.status === 'completed' || answer.status == null) {
+      if (isAccepted(answer)) {
+        // The agent took it and sends when it is done: the item closes then, and the row goes with it.
+        setPhase('rest')
+        setNote(action === 'agent_reply' ? `The agent is answering. It sends in ${channelWord(row.channel ?? '')} when it is done.` : 'The agent is drafting. Open the message to read it.')
+        return
+      }
+      if (!isRefusal(answer)) {
         if (action === 'move') {
           setPhase('rest')
           handlers.onChanged()
@@ -360,6 +370,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
         </p>
       )}
       {problem && <p className="cp-ms-note is-alert">{problem}</p>}
+      {note && <p className="cp-ms-note is-warn">{note}</p>}
     </div>
   )
 }
