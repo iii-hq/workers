@@ -271,10 +271,13 @@ export function buildReadOnlyCases(): TestCase[] {
             () => ctx.call('storage::uploadChunk', { upload_id: relay.upload_id, offset: 1, body_base64: ctx.b64('s') }),
             'BUCKET_READ_ONLY',
           );
+          // Every later call is told why the session ended, not only the first.
           await ctx.expectError(
             () => ctx.call('storage::uploadFinish', { upload_id: relay.upload_id }),
-            'UPLOAD_NOT_FOUND',
+            'BUCKET_READ_ONLY',
           );
+          const aborted = await ctx.call('storage::uploadAbort', { upload_id: relay.upload_id });
+          assertEqual(aborted.aborted, false, 'nothing is left to abort');
           // Copying out of a read-only bucket is a read.
           await ctx.call('storage::copyObject', {
             source_bucket: name, source_key: 'kept.txt', bucket: 'scratch-local', key: `harness/writes/${run}/from-ro.txt`,
