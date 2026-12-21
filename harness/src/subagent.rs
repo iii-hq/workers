@@ -1,10 +1,10 @@
 //! Sub-agent spawning (harness.md § Sub-agents). A child is an ordinary
 //! harness run in a child session, seeded through the same CAS as
 //! `harness::send`. A spawn returns the child's ids at once. An in-turn spawn,
-//! or a direct one naming `parent_session_id`, first arms a harness-owned once
-//! wake for the parent (`child_report`), so the child's end wakes the parent
-//! with its final reply, or only with a failure when the parent armed its own
-//! wake in that turn. The `ParentLink` serves event filters, console nesting
+//! or a direct one naming `parent_session_id`, first adds a harness-owned once
+//! observer that notifies the parent (`child_report`), so the child's end
+//! notifies the parent with its final reply, or only with a failure when the
+//! parent created an observer of its own in that turn. The `ParentLink` serves event filters, console nesting
 //! and the stop cascade.
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::call::ResultData;
-use crate::child_report::{Armed, Mode, Report};
+use crate::child_report::{AddedReport, Mode, Report};
 use crate::clients::SessionClient;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -160,7 +160,7 @@ fn enforce_fanout(
             "{created} child sessions created this turn at or above max_children \
              {max_children} — the cap is PER TURN. Consolidate the remaining work into the \
              children already running (one child can cover several parts), or start the \
-             remainder from a later turn (e.g. your next notification-woken one); do not \
+             remainder from a later turn (e.g. the one your next notification starts); do not \
              retry this spawn in this turn."
         ),
     ))
@@ -180,28 +180,28 @@ pub fn spawned_result(child: &ChildIds) -> ResultData {
     };
     let wait = match child.report {
         Report::On(Mode::All) => {
-            "\nWhen it ends, its final reply wakes you as `[notification] child <name> finished: …` \
+            "\nWhen it ends, its final reply notifies you as `[notification] child <name> finished: …` \
              (a failed or max_turns end as `[notification] child ended: …`). End your turn once \
              every child is spawned; do not poll, and do not state its result before that \
              notification. `harness::status` gives child health; its transcript is partial \
              while status is running."
         }
         Report::On(Mode::Failures) => {
-            "\nThe wake you armed carries its result; only a failed or max_turns end also wakes \
-             you, as `[notification] child ended: …`. End your turn once every child is spawned. \
+            "\nThe observer you created carries its result; only a failed or max_turns end also \
+             notifies you, as `[notification] child ended: …`. End your turn once every child is spawned. \
              `harness::status` gives child health; its transcript is partial while status is \
              running."
         }
         Report::Capacity => {
             "\nNo report will come: this session already holds 64 observers. To wait for its \
-             result, arm a wake on the destination its task writes and read it once, or \
+             result, observe the destination its task writes and read it once, or \
              unobserve one you no longer need. `harness::status` gives child health; its \
              transcript is partial while status is running."
         }
         Report::Off => {
-            "\nTo wait for its result: arm a wake on the destination its task \
+            "\nTo wait for its result: observe the destination its task \
              writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
-             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
+             observe it now and read the destination once — then end your turn once every child is spawned. `harness::status` gives \
              child health; its transcript is partial while status is running."
         }
     };
@@ -1027,16 +1027,16 @@ async fn seed_child(
     };
 
     // The shared seeding tail: mid-stream parking, the CAS seed, and the merge
-    // double-check — identical for a user message, a wake, and a child's
+    // double-check — identical for a user message, an observer's notification, and a child's
     // opening task. Seeding by hand here is what let a spawn into an ALREADY
     // RUNNING session overwrite that session's turn record; the merge path
     // steers it instead.
-    let armed = match (parent, parent_record) {
+    let added = match (parent, parent_record) {
         (Some(link), Some(record)) => {
             let _topology = deps.topology.lock().await;
             crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
             Some(
-                crate::child_report::arm(
+                crate::child_report::add_report(
                     deps,
                     link,
                     Some(record),
@@ -1051,7 +1051,7 @@ async fn seed_child(
             Some(display) => {
                 let _topology = deps.topology.lock().await;
                 crate::functions::delete_session_tree::ensure_live(deps, &display).await?;
-                if takes_wake(deps, cfg, &display).await? {
+                if takes_notification(deps, cfg, &display).await? {
                     // No parent call id: the spawn's own entry id keeps the report id unique.
                     let link = ParentLink {
                         session_id: display,
@@ -1059,7 +1059,7 @@ async fn seed_child(
                         function_call_id: child_session_id.clone(),
                     };
                     Some(
-                        crate::child_report::arm(
+                        crate::child_report::add_report(
                             deps,
                             &link,
                             None,
@@ -1076,7 +1076,7 @@ async fn seed_child(
         },
         _ => None,
     };
-    let mut report = armed.as_ref().map_or(Report::Off, Armed::report);
+    let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
     let delivered = send::deliver(
         deps,
         cfg,
@@ -1099,8 +1099,8 @@ async fn seed_child(
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
         Err(e) => {
-            if let Some(Armed::Created(b)) = &armed {
-                crate::child_report::disarm(deps, b).await;
+            if let Some(AddedReport::Created(b)) = &added {
+                crate::child_report::roll_back_report(deps, b).await;
             }
             return Err(e);
         }
@@ -1108,7 +1108,7 @@ async fn seed_child(
     // A merge or queue joins the running turn, whose end reports to its own parent.
     if parent.is_none()
         && (outcome.merged || outcome.queued)
-        && let Some(Armed::Created(b)) = &armed
+        && let Some(AddedReport::Created(b)) = &added
     {
         let same_parent = match crate::state::get_turn_unhydrated(
             &deps.iii,
@@ -1130,7 +1130,7 @@ async fn seed_child(
             }
         };
         if !same_parent {
-            crate::child_report::disarm(deps, b).await;
+            crate::child_report::roll_back_report(deps, b).await;
             report = Report::Off;
         }
     }
@@ -1174,10 +1174,10 @@ async fn seed_child(
     })
 }
 
-/// Whether a wake reaches `session_id`: a session another harness runs, or an
+/// Whether a notification reaches `session_id`: a session another harness runs, or an
 /// iii one with a turn to run it on (`send::inject`) that was not stopped (the
 /// report gate drops a report to a stopped parent).
-async fn takes_wake(
+async fn takes_notification(
     deps: &Deps,
     cfg: &WorkerConfig,
     session_id: &str,
@@ -1578,7 +1578,7 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
-            took_wakes: Vec::new(),
+            fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: TurnOptions {
@@ -2262,7 +2262,7 @@ mod tests {
 
     #[test]
     fn parentless_child_defaults() {
-        // The parentless arms child_functions owns: an explicit request
+        // The parentless branches child_functions owns: an explicit request
         // applies as-is, and no request falls back to the configured default
         // (`*` as shipped).
         let cfg = WorkerConfig::default();
@@ -2301,7 +2301,7 @@ mod tests {
         // control-plane shapes of it. See MOT-4766.
         assert!(
             compiled.allows("harness::observe"),
-            "a leaf must be able to arm its own wake"
+            "a leaf must be able to observe its own work"
         );
     }
 
@@ -2658,7 +2658,7 @@ mod tests {
 
     #[test]
     fn spawned_result_is_compact_for_fresh_and_reused_children() {
-        const WAIT: &str = "\nWhen it ends, its final reply wakes you as `[notification] child <name> \
+        const WAIT: &str = "\nWhen it ends, its final reply notifies you as `[notification] child <name> \
              finished: …` (a failed or max_turns end as `[notification] child ended: …`). End your \
              turn once every child is spawned; do not poll, and do not state its result before \
              that notification. `harness::status` gives child health; its transcript is partial \
@@ -2703,17 +2703,17 @@ mod tests {
     #[test]
     fn spawned_result_tail_follows_the_report() {
         const IDS: &str = r#"{"child_session_id":"s_child","child_turn_id":"t_child"}"#;
-        const FAILURES: &str = "\nThe wake you armed carries its result; only a failed or \
-             max_turns end also wakes you, as `[notification] child ended: …`. End your turn once \
+        const FAILURES: &str = "\nThe observer you created carries its result; only a failed or \
+             max_turns end also notifies you, as `[notification] child ended: …`. End your turn once \
              every child is spawned. `harness::status` gives child health; its transcript is \
              partial while status is running.";
         const CAPACITY: &str = "\nNo report will come: this session already holds 64 \
-             observers. To wait for its result, arm a wake on the destination its task writes and \
+             observers. To wait for its result, observe the destination its task writes and \
              read it once, or unobserve one you no longer need. `harness::status` gives child \
              health; its transcript is partial while status is running.";
-        const OFF: &str = "\nTo wait for its result: arm a wake on the destination its task \
+        const OFF: &str = "\nTo wait for its result: observe the destination its task \
              writes (e.g. `harness::observe` on `state::on-changed`) BEFORE spawning — if you have not, \
-             arm it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
+             observe it now and read the destination once — then end your turn once every child is spawned. `harness::status` \
              gives child health; its transcript is partial while status is running.";
         for (report, tail, key) in [
             (Report::On(Mode::Failures), FAILURES, "failures"),

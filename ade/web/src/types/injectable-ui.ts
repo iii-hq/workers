@@ -349,7 +349,7 @@ export interface FunctionCallRowSummary {
 
 /**
  * A function-call renderer — the runtime version of the first-party
- * ToolView families. Dispatch order: injected renderers first (registration
+ * FunctionView families. Dispatch order: injected renderers first (registration
  * order), then the first-party families, then the JSON fallback; first
  * non-null wins, `null` always means "fall through". Host semantics stay
  * host-owned: errors parse before success, the approval bar is never

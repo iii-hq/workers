@@ -302,7 +302,7 @@ describe('run catch-up', () => {
               session_id: 'run',
               status: 'completed',
               children: [],
-              expects_wake: false,
+              observing: false,
               open_asks: 0,
             }
       }

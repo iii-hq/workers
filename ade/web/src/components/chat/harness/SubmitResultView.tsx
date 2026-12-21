@@ -15,7 +15,7 @@ function isEmpty(v: unknown): boolean {
 }
 
 /**
- * `submit_result` — the harness's synthetic output-contract tool. The call's
+ * `submit_result` — the harness's synthetic output-contract function. The call's
  * ARGUMENTS are the turn's deliverable (the agent's structured result); the
  * harness consumes the call and it has no response. So we render the submitted
  * result as the focus and never show the (always-empty) response pane that

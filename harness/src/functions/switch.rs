@@ -1,6 +1,6 @@
 //! `harness::switch`: move a started chat from one agent harness to another
 //! between turns. Every check that could make the move lose something (a
-//! running turn, a queued message, an open card, an armed wake, a working
+//! running turn, a queued message, an open card, an active observer, a working
 //! sub-agent) runs under the session lock, before anything is released or
 //! written.
 
@@ -274,10 +274,10 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         ));
     }
     let now = AgentMessage::now_ms();
-    // A spent wake still stored may be claimed and waiting on this lock to
+    // A spent observer still stored may be claimed and waiting on this lock to
     // deliver. So may an expired one: its fire was claimed before the
     // deadline, and the delivery marks it in flight until it is retired.
-    let mut wakes: Vec<_> = deps
+    let mut observers: Vec<_> = deps
         .bindings()
         .await
         .list_for_owner(id)
@@ -289,9 +289,9 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
                     || !matches!(b.lifecycle.expires_at, Some(at) if now >= at))
         })
         .collect();
-    if !wakes.is_empty() {
-        wakes.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        let mut labels = wakes
+    if !observers.is_empty() {
+        observers.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        let mut labels = observers
             .iter()
             .take(3)
             .map(|b| {
@@ -301,13 +301,13 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             })
             .collect::<Vec<_>>()
             .join(", ");
-        if wakes.len() > 3 {
-            labels.push_str(&format!(" and {} more", wakes.len() - 3));
+        if observers.len() > 3 {
+            labels.push_str(&format!(" and {} more", observers.len() - 3));
         }
         return Err(refuse(
-            "armed_wake",
+            "observing",
             format!(
-                "This chat has observers that would wake it: {labels}. Remove them in the chat's observers panel, then switch."
+                "This chat has observers that would notify it: {labels}. Remove them in the chat's observers panel, then switch."
             ),
         ));
     }

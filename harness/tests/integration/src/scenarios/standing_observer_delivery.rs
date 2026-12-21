@@ -1,4 +1,4 @@
-//! INT-016 — a standing wake binding delivers EVERY fire: each one as a
+//! INT-016 — a standing observer that notifies delivers EVERY fire: each one as a
 //! notification message AND an `observer_fired` record, on distinct entry ids.
 //!
 //! This pins the burst-loss bug chain found live with `database::on-row-changed`
@@ -7,13 +7,13 @@
 //!
 //! * the fire claim was a `get` then a `put`, so simultaneous fires shared an
 //!   ordinal (now a compare-and-set, pinned by the 40-way unit race);
-//! * the wake message and its delivery record shared ONE entry id, and
+//! * the notification message and its delivery record shared ONE entry id, and
 //!   session-manager is idempotent on entry ids, so exactly one of the two
-//!   appends survived each fire — the record on an idle session, the WAKE
+//!   appends survived each fire — the record on an idle session, the NOTIFICATION
 //!   when a turn was running.
 //!
 //! The second defect is what this scenario reproduces, deterministically: on
-//! an idle session the wake always appends first, so with shared ids the
+//! an idle session the notification always appends first, so with shared ids the
 //! record is ALWAYS swallowed — one fire suffices, no burst or race needed.
 //! Two turn-gated fires additionally pin the ordinal chain: if fire 2 reused
 //! fire 1's ordinal (a claim regression), its entry ids would dedupe against
@@ -37,7 +37,7 @@ const KEY: &str = "tick";
 
 pub(super) fn scenario() -> ScenarioFixture {
     const ID: &str = "INT-016";
-    const MESSAGE: &str = "Arm a standing wake.";
+    const MESSAGE: &str = "Observe, standing.";
 
     let model = Model::scripted("fixture-model");
     // Never called — it exists so the send policy exposes a native tool and
@@ -63,7 +63,7 @@ pub(super) fn scenario() -> ScenarioFixture {
 
     Scenario::new(
         ID,
-        "standing-wake-delivery",
+        "standing-observer-delivery",
         "A standing notify binding delivers every fire as a notification AND an observer_fired \
          record, on distinct entry ids.",
         ScenarioDriver::Direct,
@@ -77,10 +77,10 @@ pub(super) fn scenario() -> ScenarioFixture {
             .allow_id("state::on-changed")
             .allow_function(&record),
     )
-    // Arm turn + one woken turn per fire.
+    // Observe turn + one notified turn per fire.
     .terminal_turn_statuses(["completed", "completed", "completed"])
-    // Fire 1 only after the arm turn is terminal; fire 2 only after fire 1's
-    // woken turn is terminal. Every fire hits an idle session.
+    // Fire 1 only after the observe turn is terminal; fire 2 only after fire 1's
+    // notified turn is terminal. Every fire hits an idle session.
     .probe_after(
         1,
         "state::set",
@@ -102,7 +102,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 register_args,
                 8,
@@ -118,16 +118,16 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
-            .respond(Response::text("armed", 10, 2)),
+            .respond(Response::text("observing", 10, 2)),
     )
-    // Fire 1's woken turn. The notification text carries the state event
+    // Fire 1's notified turn. The notification text carries the state event
     // (nondeterministic worker id inside), so the request match stays
     // role-shaped; the verify pins the contents from the transcript.
     .generation(
@@ -145,9 +145,9 @@ pub(super) fn scenario() -> ScenarioFixture {
                     ])
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
-            .respond(Response::text("wake one", 10, 2)),
+            .respond(Response::text("notified one", 10, 2)),
     )
-    // Fire 2's woken turn — the standing binding delivering again.
+    // Fire 2's notified turn — the standing binding delivering again.
     .generation(
         Generation::new(4)
             .expect(
@@ -165,13 +165,13 @@ pub(super) fn scenario() -> ScenarioFixture {
                     ])
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
-            .respond(Response::text("wake two", 10, 2)),
+            .respond(Response::text("notified two", 10, 2)),
     )
     .verify(|run| {
-        run.expect_assistant_texts(["armed", "wake one", "wake two"])?;
+        run.expect_assistant_texts(["observing", "notified one", "notified two"])?;
 
         // Every fire's notification message, in fire order, carrying its own
-        // event. A shared wake/record id loses one of these whenever the
+        // event. A shared notification/record id loses one of these whenever the
         // record appends first; a reused ordinal dedupes the second outright.
         let notifications: Vec<String> = run
             .transcript
@@ -201,7 +201,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         );
 
         // Every fire's durable delivery record. Pre-fix, an idle-session fire
-        // ALWAYS lost this to the wake's identical entry id.
+        // ALWAYS lost this to the notification's identical entry id.
         let records: Vec<&Value> = run
             .transcript
             .iter()
@@ -230,7 +230,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                 "a standing binding must not retire on a fire: {data}"
             );
         }
-        // The record ids are the wake ids' derived twins, never the wake ids
+        // The record ids are the notification ids' derived twins, never the notification ids
         // themselves — the collision under test. Entry-id field name is the
         // session-manager's; tolerate either spelling but demand distinctness
         // when present.
@@ -279,7 +279,7 @@ mod tests {
                 .iter()
                 .all(|p| p.after_target_calls.is_none())
         );
-        // One send + one externally-initiated wake per probe.
+        // One send + one externally-initiated notification per probe.
         assert_eq!(fixture.expected_traces(), 3);
     }
 }

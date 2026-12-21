@@ -7,9 +7,9 @@ here is built into the platform — it is all in the prompt, which is the point.
 - Work goes DOWN as direct `harness::spawn` calls. No event starts an agent.
 - Each child fetches one file, analyses it, writes one database row, and stops.
   It knows nothing about the other children, the barrier, or the coordinator.
-- Work comes UP only as writes (a child that fails or hits max_turns also wakes
+- Work comes UP only as writes (a child that fails or hits max_turns also notifies
   its parent with `[notification] child ended: …`). The coordinator learns about
-  them through the one observer it armed, gated by `state::barrier` so it wakes **once** when
+  them through the one observer it created, gated by `state::barrier` so it is notified **once** when
   every file has landed — not once per file.
 
 ## Why a state key AND a database row
@@ -49,7 +49,7 @@ SETUP — do all of this in THIS turn, then stop:
    list of file keys is your expected set. Write the work list to state
    <scope>/_worklist so a later turn can resume it.
 
-3. Arm ONE wake, gated so it delivers a single time when every file has
+3. Create ONE observer, gated so it delivers a single time when every file has
    landed:
    harness::observe {
      "function_id": "state::on-changed",
@@ -106,18 +106,18 @@ SETUP — do all of this in THIS turn, then stop:
      scope, and a child inherits one only from a parent turn that has one.
 
    If N exceeds what one turn may spawn, spawn the first wave, record a cursor
-   at <scope>/_cursor, and arm ONE recurring cron to bring you back for the
+   at <scope>/_cursor, and observe ONE recurring cron to bring you back for the
    next wave. Drop that cron the moment the cursor is exhausted.
 
 5. End the turn: say what you wired and how many children you started. Do not
    poll. Do not wait.
 
-FINISH — the barrier wake carries every file's summary:
+FINISH — the barrier notification carries every file's summary:
 
-   A wake that starts with `[notification] child ended: session <run id>-w<i> …`
+   A notification that starts with `[notification] child ended: session <run id>-w<i> …`
    is NOT the barrier: one child failed or ran out of turns. Look up file i in
    <scope>/_worklist. If its marker is missing, respawn only that file with the
-   same task. Keep the armed barrier (do not re-arm it), do not query the table
+   same task. Keep the barrier observer (do not observe it again), do not query the table
    yet, and stop.
 
 6. Verify against the table, not against the notification:
@@ -126,11 +126,11 @@ FINISH — the barrier wake carries every file's summary:
              SUM(status = 'error') AS errors FROM <table>" }
    `rows` must equal N. If it does not, name the missing file keys (the
    notification's results object has the ones that did arrive), respawn ONLY
-   those, re-arm a fresh barrier for the missing set, and stop.
+   those, observe a fresh barrier for the missing set, and stop.
 
 7. Report: files scanned, total findings, per-file lines for anything with
    findings > 0 or status 'error', and the table name so the rows can be read
-   directly. Unobserve anything still armed. Stop.
+   directly. Unobserve anything still observing. Stop.
 
 RULES for every child, restated because they are what keeps this one-way:
 - one file, one analysis, two writes, stop
@@ -142,7 +142,7 @@ RULES for every child, restated because they are what keeps this one-way:
 ## Seen in the live run
 
 Three of six children wrote their state marker and never wrote their row. The
-barrier completed on six markers, the coordinator woke, queried the table,
+barrier completed on six markers, the coordinator was notified, queried the table,
 found `rows: 3` against `N = 6`, and named the three missing files instead of
 reporting success — which is the whole reason step 6 reads the table and not
 the notification. The ordering rule above is the fix for the children; the
@@ -158,8 +158,8 @@ Each rule is a failure someone has already hit:
 | Children never `CREATE TABLE` | A child that hits "no such table", creates its own unprefixed one, and writes there — the coordinator then counts an empty table forever |
 | `expect` is an explicit key list | A barrier that starves at N−1 with no way to know which producer never came |
 | Write the marker on error too | One failed file stranding the whole run |
-| Row first, marker last | A marker that means "done" while the row is missing: the coordinator wakes to a table short of N and cannot tell stalled from lost |
+| Row first, marker last | A marker that means "done" while the row is missing: the coordinator is notified about a table short of N and cannot tell stalled from lost |
 | Verify from the table, not the notification | Trusting the message instead of the record |
 | Coordinator holds every function it hands down | A child granted `coder::read-file` by a coordinator that lacks it — silently intersected away |
 | `filesystem_root` on every child | Children that cannot read the file they were sent to analyse |
-| One barrier-gated wake | N paid wake-turns to learn one fact |
+| One barrier-gated observer | N paid notification turns to learn one fact |

@@ -618,7 +618,7 @@ The full design-token stylesheet — drop this in as your global CSS entrypoint:
     -16px 4px 36px -10px rgba(0, 0, 0, 0.22);
 }
 
-/* Function/tool-call card chrome — an accent-tinted raised surface (a soft
+/* Function-call card chrome — an accent-tinted raised surface (a soft
    gradient wash over panel-raised, no border) so calls read as special
    without any outline. Derived from the accent token, so it tints blue in
    dark mode and burnt orange in light mode. */
@@ -759,7 +759,7 @@ alpha fill in both themes; it never inherits the orange/blue accent.
 | `bg`               | Application canvas — the deepest layer                     |
 | `sidebar`          | Left navigation/sidebar (one step off the canvas)          |
 | `panel`            | Main chat and traces columns                               |
-| `panel-raised`     | Composer, trace details, popovers, active tool cards       |
+| `panel-raised`     | Composer, trace details, popovers, active function-call cards |
 | `paper-2`          | Legacy alias for `panel-raised` (kept for existing code)   |
 | `surface`          | Inputs, controls, pills, chips, secondary cards            |
 | `card-highlight`   | Borderless neutral inset for related content inside a card |
@@ -969,7 +969,7 @@ every step up reads as "closer" without a single stroke.
 bg                  application canvas
  └─ sidebar            left navigation
  └─ panel              main chat / traces columns
-     └─ panel-raised      composer, trace detail, popovers, tool cards
+     └─ panel-raised      composer, trace detail, popovers, function-call cards
          └─ surface          inputs, controls, pills, secondary cards
              └─ surface-hover     hover
              └─ surface-selected  selected row / trace / conversation
@@ -991,7 +991,7 @@ may also reveal the neutral `edge`; focus remains the only chromatic stroke.
    white inset highlight so raised surfaces catch light in dark mode.
 3. **Accent-tinted chrome** — the `.fcall-chrome` utility (§0): a soft
    accent gradient wash over `panel-raised` (no border), reserved for
-   function/tool-call cards so agent actions read as special.
+   function-call cards so agent actions read as special.
 4. **Pulse + glow** — the live state uses `.pulse-dot` (1.6s expanding
    `box-shadow` ring) on a 6px accent dot. This is the only "glow" the
    system allows.
@@ -1006,7 +1006,7 @@ optional neutral selected-state edge (§4).
 
 **One radius: 6px, globally.** Every step of the Tailwind scale
 (`rounded-xs` through `rounded-xl`) resolves to 6px, so badges, chips,
-buttons, inputs, sidebar rows, cards, tool/function-call cards, popovers,
+buttons, inputs, sidebar rows, cards, function-call cards, popovers,
 dropdowns, dialogs, the composer, and the floating workspace panels all
 share the same corner. There is no per-component scale to choose from —
 write whichever step reads naturally (`rounded-sm` is the conventional

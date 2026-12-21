@@ -158,7 +158,7 @@ async fn report_binding(stack: &Stack) -> Option<crate::bindings::Binding> {
 async fn binding(stack: &Stack) -> crate::bindings::Binding {
     report_binding(stack)
         .await
-        .expect("the spawn armed the parent's report")
+        .expect("the spawn added the parent's report")
 }
 
 // Prevents: a spawn naming Claude Code refused as a send to another harness
@@ -510,7 +510,7 @@ async fn the_childs_end_reports_its_final_reply() {
 
 // Prevents: a failure the harness holds for the person's retry (its task
 // never handed over) read as the child's ending by the report's gate or its
-// catch-up, which would wake the parent before the retry ran.
+// catch-up, which would notify the parent before the retry ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failure_held_for_its_retry_is_not_the_childs_ending() {
     let stack = stack().await;
@@ -1163,7 +1163,7 @@ async fn a_re_task_cannot_move_the_child_to_another_folder() {
 }
 
 // Prevents: a sub-agent started by a spawn the person stopped while it was
-// being set up (its session made, its report armed).
+// being set up (its session made, its report added).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_the_setup_starts_no_sub_agent() {
     let stack = stack().await;

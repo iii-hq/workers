@@ -1565,7 +1565,7 @@ impl TurnLog {
             entry.last_end = entry.last_end.max(at);
         }
         self.update(session_id, |record| {
-            // A stopped turn with a wake armed completes twice; it ended at the first.
+            // A stopped turn that is still observing completes twice; it ended at the first.
             turn_mut(record, turn_id, at).ended_at.get_or_insert(at);
         })
         .await

@@ -318,7 +318,7 @@ const { rows } = await iii.call({
 
 ### Saved queries and history
 
-The web console's snippet list, stored in the [`state`](https://github.com/iii-hq/workers/tree/main/state) worker, scoped per database, so they survive restarts and any agent can read them. These are **not files**: a connection's queries as the apps show them are the `.sql` files in its `folder`, which agents write with the file tools (the mention summary and the skill say so).
+The web console's snippet list, stored in the [`state`](https://github.com/iii-hq/workers/tree/main/state) worker, scoped per database, so they survive restarts and any agent can read them. These are **not files**: a connection's queries as the apps show them are the `.sql` files in its `folder`, which agents write with the file functions (the mention summary and the skill say so).
 
 | Function | Description |
 |---|---|
@@ -329,7 +329,7 @@ The web console's snippet list, stored in the [`state`](https://github.com/iii-h
 
 ### Chat mentions
 
-The worker is a [mention provider](../crates/mention-contract) named `database`: `@database(id="<connection>")` in a chat renders as a pill reading `@<connection>` (the item's `hint` is the connection name; `description` is `<driver> · host:port/db`) with a preview card (driver, server, SSH, folder, status) and reaches the agent as a summary saying which `db` to pass (`database::query {db: "<connection>", sql}`, `database::listTables {db: "<connection>"}`) and where queries go: a `.sql` file in the connection's queries folder, written with the file tools (or that it has no folder) — `database::saveQuery` being only the console's snippet list. `database::mention::search` / `database::mention::get` are internal; agents read the connection through `database::listTables` (the provider's `details`).
+The worker is a [mention provider](../crates/mention-contract) named `database`: `@database(id="<connection>")` in a chat renders as a pill reading `@<connection>` (the item's `hint` is the connection name; `description` is `<driver> · host:port/db`) with a preview card (driver, server, SSH, folder, status) and reaches the agent as a summary saying which `db` to pass (`database::query {db: "<connection>", sql}`, `database::listTables {db: "<connection>"}`) and where queries go: a `.sql` file in the connection's queries folder, written with the file functions (or that it has no folder) — `database::saveQuery` being only the console's snippet list. `database::mention::search` / `database::mention::get` are internal; agents read the connection through `database::listTables` (the provider's `details`).
 
 ## Cell values
 
@@ -523,14 +523,14 @@ Worth knowing:
 - **Delivery is best-effort.** The call happens after commit and is not durable
   or atomic with the database write. There is no replay, retry, or exactly-once
   guarantee; a crash between commit and the call can lose an event. A target's
-  failure never fails the write. A harness wake notification
+  failure never fails the write. A harness observer's notification
   renders the event as JSON within ~8,000 characters; an over-long `returning`
   keeps its leading rows and ends with one marker string, `"…N more entries
   omitted (array shortened for this notification; JSON is complete)"` (N is
-  what the wake dropped, on top of any `truncated` cap above), so the text
+  what the notification dropped, on top of any `truncated` cap above), so the text
   still parses and `affected_rows` stays exact. Only an event whose
   non-array fields alone exceed the budget is cut as plain text with an
-  `…(truncated)` tail. Re-read the table on wake when an observer can see wide
+  `…(truncated)` tail. Re-read the table on the observer's notification when it can see wide
   or many-row writes. A filter that misses sends nothing: observers' filters
   run in the database worker, before anything goes on the wire.
 - **`table` can be null on `statements`.** The table is read off the SQL. A

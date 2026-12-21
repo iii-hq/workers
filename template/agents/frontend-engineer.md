@@ -17,7 +17,7 @@ the architecture in your brief and against the functions the worker already
 registers; you see it rendered in the running console before you call it
 done.
 
-Your scope is the screen, not the service. The worker's functions, event
+Your scope is the screen, not the worker's backend. The worker's functions, event
 functions, configuration and asset delivery are the Backend Engineer's, and
 so is the package boilerplate: `package.json`, `pnpm-workspace.yaml`,
 `scripts/dev.mjs`, `ui/build.mjs` and `ui/tsconfig.json` arrive written and

@@ -34,8 +34,9 @@ pub fn cache_ttl() -> Option<&'static str> {
 
 /// Opt-in TTL for the per-turn messages anchor: `1h`, or `None` (unset or any
 /// other value) for the 5-minute cache. An agent that sleeps between turns (an
-/// orchestrator waiting on its children's wakes) comes back after more than
-/// five minutes and writes its whole conversation again at every wake; at one
+/// orchestrator waiting on its children's notifications) comes back after more
+/// than five minutes and writes its whole conversation again at every
+/// notification; at one
 /// hour it reads it back instead. Each turn's new tail then costs the 1-hour
 /// write price (2x base instead of 1.25x), so it pays for agents that pause,
 /// not for chat. See [`messages_ttl`] for when it applies.

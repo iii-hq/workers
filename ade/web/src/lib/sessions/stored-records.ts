@@ -69,7 +69,7 @@ const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * The calls the harness plans as themselves, never as a wrapper's target:
- * its own tools (`is_own_tool`) and the turn's result.
+ * its own functions (`is_own_tool`) and the turn's result.
  */
 const OWN_FUNCTIONS: ReadonlySet<string> = new Set([
   'harness::set-description',
@@ -91,7 +91,7 @@ const DEGRADED_MARKERS = ['_partial', '_raw', '_invalid'] as const
  * payload is an object or strict JSON text holding one object and nothing
  * else, with no `_partial`, `_raw` or `_invalid` mark: what the harness
  * dispatched (it never routed the `namespace`). The harness refused any
- * other payload, so that call shows as written. The harness's own tools,
+ * other payload, so that call shows as written. The harness's own functions,
  * `submit_result` and the wrappers are never envelopes. `null` for any other
  * call, a real function's own arguments included.
  *

@@ -118,7 +118,7 @@ approvals that have no keyboard message yet (e.g. created while the bot was down
 | `harness::stop` | `harness::stop` | Cancel the active turn (`/stop`, `/start` reset). |
 | `harness::status_active` | `harness::status` | Is a turn running? (FIFO steering gate.) |
 | `router::list_models` | `router::models::list` | Populate the `/model` picker. |
-| `approval::resolve` / `approve_always` / `list_pending` | `approval::*` | Resolve approvals; whitelist a tool; reconcile pending. |
+| `approval::resolve` / `approve_always` / `list_pending` | `approval::*` | Resolve approvals; always allow a function; reconcile pending. |
 | `state::get` / `set` / `delete` | `state::*` | All durable KV (see [§6](#6-durable-state-the-kv-schema)). |
 
 `harness::send` is given an `idempotency_key` (the Telegram `update_id`, or

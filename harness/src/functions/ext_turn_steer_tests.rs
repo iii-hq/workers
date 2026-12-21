@@ -264,7 +264,7 @@ async fn a_repeated_steered_send_answers_its_first_response() {
     assert_eq!(stack.appended("s1").len(), 2);
 }
 
-// Prevents: a notification (an observer's wake) typed into a busy agent:
+// Prevents: a notification (from an observer) typed into a busy agent:
 // notifications keep waiting for the turn to end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_is_queued_not_steered() {
@@ -307,7 +307,7 @@ async fn a_send_from_the_harness_s_own_worker_is_not_steered() {
         baggage: None,
     };
 
-    let own = iii_sdk::scope(caller, send_text(&stack, "a wake", "cc_wake_1")).await;
+    let own = iii_sdk::scope(caller, send_text(&stack, "a notification", "cc_notify_1")).await;
 
     assert_eq!(own.queued, Some(true));
     assert_eq!(own.turn_id, first.turn_id);

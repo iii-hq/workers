@@ -3,7 +3,7 @@
 //! that harness, through the foreign-turn path `harness::send` takes
 //! (`ext_turn`). It is a sub-agent like an iii child: the dispatcher's parent
 //! link (never the model's arguments), the depth and fan-out guards, the
-//! report that wakes the parent with the child's final reply, the stop
+//! report that notifies the parent with the child's final reply, the stop
 //! cascade and the tree delete. Its agent works with its own permissions,
 //! so only a harness that declares `permissions` (its agent's questions
 //! reach the person as cards) and `delegation` (its worker runs a sub-agent
@@ -14,7 +14,7 @@
 
 use serde_json::{Value, json};
 
-use crate::child_report::Armed;
+use crate::child_report::AddedReport;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -388,11 +388,12 @@ pub(crate) async fn spawn(
     };
     drop(topology);
 
-    // Armed before the turn starts, so no end can miss it.
-    let armed = {
+    // Added before the turn starts, so no end can miss it.
+    let added = {
         let _topology = deps.topology.lock().await;
         crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;
-        crate::child_report::arm(deps, link, Some(parent), &child, title.unwrap_or(&child)).await?
+        crate::child_report::add_report(deps, link, Some(parent), &child, title.unwrap_or(&child))
+            .await?
     };
     let opts = TurnOpts {
         model,
@@ -409,8 +410,8 @@ pub(crate) async fn spawn(
     let turn_id = match started {
         Ok(turn_id) => turn_id,
         Err(error) => {
-            if let Armed::Created(b) = &armed {
-                crate::child_report::disarm(deps, b).await;
+            if let AddedReport::Created(b) = &added {
+                crate::child_report::roll_back_report(deps, b).await;
             }
             return Err(error);
         }
@@ -423,7 +424,7 @@ pub(crate) async fn spawn(
         session_id: child,
         turn_id,
         reused,
-        report: armed.report(),
+        report: added.report(),
     })
 }
 

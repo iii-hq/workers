@@ -8,7 +8,7 @@ product
 
 Two audiences share the console equally:
 
-- **Engine developers** building and testing iii workers, agent flows, and function registrations on a local or staging engine. They need to invoke `@` functions, switch models, approve tool calls, and confirm behavior before shipping.
+- **Engine developers** building and testing iii workers, agent flows, and function registrations on a local or staging engine. They need to invoke `@` functions, switch models, approve function calls, and confirm behavior before shipping.
 - **Operators and SREs** debugging live or near-live sessions: tracing spans, following critical paths, filtering by service or session, and correlating chat activity with OpenTelemetry output.
 
 Both use the same binary on one port. Context is usually a desk with a large monitor, long sessions, and the engine running on localhost or a reachable cluster. The UI is a work surface, not a marketing moment.

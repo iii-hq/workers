@@ -89,7 +89,7 @@ stops the turn. `F1` or `:help` lists every shortcut.
 Press `Ctrl-K` to list and search commands. In Vim mode, press `Esc`, then
 `:` and `Enter` to open the same list. An empty `:` also accepts `Tab`.
 In the transcript, the palette starts with actions for the selected message.
-Open a tool result, preview a message image, or ask a side question from there.
+Open a function result, preview a message image, or ask a side question from there.
 After a command prefix, `Tab` completes the name. You can open the list by
 name with `:commands` or `:palette`.
 

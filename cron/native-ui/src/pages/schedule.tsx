@@ -726,8 +726,8 @@ function What(props: { schedule: Schedule; compact?: boolean }) {
       <Column>
         <Fact
           testTag="does"
-          name={s().target?.kind === 'function' ? 'Function' : 'Wakes'}
-          value={s().target?.kind === 'function' ? doesOf(s()) : doesOf(s()).replace(/^wakes /, '')}
+          name={s().target?.kind === 'function' ? 'Function' : s().target?.kind === 'agent' ? 'Runs' : 'Notifies'}
+          value={s().target?.kind === 'function' ? doesOf(s()) : doesOf(s()).replace(/^(runs|notifies) /, '')}
           mono={s().target?.kind === 'function'}
         />
         <Show when={told()}>

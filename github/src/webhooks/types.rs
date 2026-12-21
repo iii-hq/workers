@@ -25,9 +25,9 @@ pub struct WebhookConfig {
     #[schemars(range(min = 1, max = 30))]
     pub max_watch_days: u32,
     /// Minutes a watch may stay without any github::pr::on-event observer
-    /// before it is stopped (0..=1440). One-shot agent wakes are disposed right
-    /// after they fire and observed again at the end of the turn, so keep this
-    /// longer than a turn. 0 stops immediately. Hot-reloaded.
+    /// before it is stopped (0..=1440). One-shot agent observers are disposed
+    /// right after they fire, and the agent observes again at the end of the
+    /// turn, so keep this longer than a turn. 0 stops immediately. Hot-reloaded.
     #[schemars(range(max = 1440))]
     pub orphan_grace_minutes: u32,
 }

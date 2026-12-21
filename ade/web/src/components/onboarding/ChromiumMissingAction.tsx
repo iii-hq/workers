@@ -17,7 +17,7 @@ export function isChromiumMissingCall(
 }
 
 /**
- * Under a browser tool error that says Chromium is missing: one button to
+ * Under a browser function call error that says Chromium is missing: one button to
  * the setup wizard's Browser step, where it downloads in a click.
  */
 export function ChromiumMissingAction() {

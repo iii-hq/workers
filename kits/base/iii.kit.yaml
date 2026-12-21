@@ -1,6 +1,6 @@
 iii: v1
 name: iii/base
-version: 0.1.1
+version: 0.1.2
 iii_engine_version: ">=0.26.0"
 description: "The base every iii engine with iii-directory starts from: the Default agent profile and the iii-backend skill. Default is the iii agent that answers and works in your project, discovers the engine's functions, and runs work as sub-agents in other harnesses (Claude Code, Codex and others) with a file-based brief, checking what they deliver. iii-backend designs lean backends from the registry's workers instead of libraries, and is installed as a Claude Code skill too. Works on any engine."
 license: Apache-2.0

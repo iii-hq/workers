@@ -1,4 +1,4 @@
-//! `approval::*` — resolve held tool calls (optional `approval-gate` worker).
+//! `approval::*` — resolve held function calls (optional `approval-gate` worker).
 
 use iii_sdk::CallRequest;
 use iii_sdk::IIIClient;
