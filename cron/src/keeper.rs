@@ -1455,6 +1455,8 @@ impl Keeper {
             let log = Log::of(&draft.id);
             Entry::new(draft, value, log, Value::Null)
         };
+        // A fire that came while State was keeping it is on time.
+        *lock(&entry.handed) = Some(now);
         self.insert(entry.clone());
         self.keep_time(&entry);
         self.changed("created", &entry);

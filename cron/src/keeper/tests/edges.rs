@@ -195,6 +195,26 @@ async fn run_once_makes_up_for_what_passed_during_a_run() {
     keeper.shutdown();
 }
 
+/// State takes long to keep a new schedule, and its first fire comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fire_that_comes_while_its_schedule_is_made_is_not_missed() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let at = (Utc::now() + TimeDelta::seconds(2)).timestamp();
+    let hourly = instant(at * 1000).format("%-S %-M * * * *").to_string();
+    let on_the_way = world.on_the_way.lock().await;
+    let (making, asked) = (keeper.keeper.clone(), wanted(&hourly));
+    let made = tokio::spawn(async move { making.create(None, asked, "Acme".into()).await });
+    passed_by(at * 1000).await;
+    drop(on_the_way);
+    let id = made.await.unwrap().ok().unwrap().kept.definition.id.clone();
+    until("it runs", || log(&keeper, &id).totals.ok == 1).await;
+    assert_eq!(log(&keeper, &id).totals.missed, 0);
+    assert_eq!(log(&keeper, &id).last_scheduled_at, Some(at * 1000));
+    keeper.shutdown();
+}
+
 /// Changes that touch no time, made right at the fires.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rename_at_the_instant_of_a_fire_does_not_lose_it() {
