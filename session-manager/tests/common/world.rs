@@ -281,37 +281,53 @@ fn out<T: serde::Serialize>(result: Result<T, SessionError>) -> Result<Value, St
 /// registers — the full production path minus the WebSocket.
 pub async fn dispatch(deps: &Deps, function: &str, payload: Value) -> Result<Value, String> {
     match function {
-        "session::create" => out(create::handle(deps, parse(payload)?).await),
-        "session::ensure" => out(ensure::handle(deps, parse(payload)?).await),
-        "session::get" => out(get::handle(deps, parse(payload)?).await),
-        "session::list" => out(list::handle(deps, parse(payload)?).await),
-        "session::set-meta" => out(set_meta::handle(deps, parse(payload)?).await),
-        "session::patch-meta" => out(patch_meta::handle(deps, parse(payload)?).await),
-        "session::archive" => out(archive::handle(deps, parse(payload)?).await),
-        "session::unarchive" => out(unarchive::handle(deps, parse(payload)?).await),
-        "session::sizes" => out(sizes::handle(deps, parse(payload)?).await),
-        "session::search" => out(search::handle(deps, parse(payload)?).await),
+        "session::create" => out(create::handle_create(deps, parse(payload)?).await),
+        "session::ensure" => out(ensure::handle_ensure(deps, parse(payload)?).await),
+        "session::get" => out(get::handle_get(deps, parse(payload)?).await),
+        "session::list" => out(list::handle_list(deps, parse(payload)?).await),
+        "session::set-meta" => out(set_meta::handle_set_meta(deps, parse(payload)?).await),
+        "session::patch-meta" => out(patch_meta::handle_patch_meta(deps, parse(payload)?).await),
+        "session::archive" => out(archive::handle_archive(deps, parse(payload)?).await),
+        "session::unarchive" => out(unarchive::handle_unarchive(deps, parse(payload)?).await),
+        "session::sizes" => out(sizes::handle_sizes(deps, parse(payload)?).await),
+        "session::search" => out(search::handle_search(deps, parse(payload)?).await),
         "session::mention::search" => out(mention::search(deps, parse(payload)?).await),
         "session::attachments::mention::search" => {
             out(attachment_mention::search(deps, parse(payload)?).await)
         }
-        "session::set-harness" => out(set_harness::handle(deps, parse(payload)?).await),
-        "session::set-draft" => out(set_draft::handle(deps, parse(payload)?).await),
-        "session::set-status" => out(set_status::handle(deps, parse(payload)?).await),
-        "session::delete" => out(delete::handle(deps, parse(payload)?).await),
-        "session::append" => out(append::handle(deps, parse(payload)?).await),
-        "session::append-many" => out(append_many::handle(deps, parse(payload)?).await),
-        "session::update-message" => out(update_message::handle(deps, parse(payload)?).await),
-        "session::messages" => out(messages::handle(deps, parse(payload)?).await),
-        "session::get-message" => out(get_message::handle(deps, parse(payload)?).await),
-        "session::messages-tail" => out(messages_tail::handle(deps, parse(payload)?).await),
-        "session::messages-range" => out(messages_range::handle(deps, parse(payload)?).await),
-        "session::fork" => out(fork::handle(deps, parse(payload)?).await),
-        "session::set-active-leaf" => out(set_active_leaf::handle(deps, parse(payload)?).await),
-        "session::put-attachment" => out(put_attachment::handle(deps, parse(payload)?).await),
-        "session::get-attachment" => out(get_attachment::handle(deps, parse(payload)?).await),
-        "session::list-attachments" => out(list_attachments::handle(deps, parse(payload)?).await),
-        "session::delete-attachment" => out(delete_attachment::handle(deps, parse(payload)?).await),
+        "session::set-harness" => out(set_harness::handle_set_harness(deps, parse(payload)?).await),
+        "session::set-draft" => out(set_draft::handle_set_draft(deps, parse(payload)?).await),
+        "session::set-status" => out(set_status::handle_set_status(deps, parse(payload)?).await),
+        "session::delete" => out(delete::handle_delete(deps, parse(payload)?).await),
+        "session::append" => out(append::handle_append(deps, parse(payload)?).await),
+        "session::append-many" => out(append_many::handle_append_many(deps, parse(payload)?).await),
+        "session::update-message" => {
+            out(update_message::handle_update_message(deps, parse(payload)?).await)
+        }
+        "session::messages" => out(messages::handle_messages(deps, parse(payload)?).await),
+        "session::get-message" => out(get_message::handle_get_message(deps, parse(payload)?).await),
+        "session::messages-tail" => {
+            out(messages_tail::handle_messages_tail(deps, parse(payload)?).await)
+        }
+        "session::messages-range" => {
+            out(messages_range::handle_messages_range(deps, parse(payload)?).await)
+        }
+        "session::fork" => out(fork::handle_fork(deps, parse(payload)?).await),
+        "session::set-active-leaf" => {
+            out(set_active_leaf::handle_set_active_leaf(deps, parse(payload)?).await)
+        }
+        "session::put-attachment" => {
+            out(put_attachment::handle_put_attachment(deps, parse(payload)?).await)
+        }
+        "session::get-attachment" => {
+            out(get_attachment::handle_get_attachment(deps, parse(payload)?).await)
+        }
+        "session::list-attachments" => {
+            out(list_attachments::handle_list_attachments(deps, parse(payload)?).await)
+        }
+        "session::delete-attachment" => {
+            out(delete_attachment::handle_delete_attachment(deps, parse(payload)?).await)
+        }
         other => Err(format!("unknown function {other}")),
     }
 }

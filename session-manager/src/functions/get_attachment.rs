@@ -24,7 +24,7 @@ pub struct GetAttachmentResponse {
     pub data: Option<String>,
 }
 
-pub async fn handle(
+pub async fn handle_get_attachment(
     deps: &Deps,
     req: GetAttachmentRequest,
 ) -> Result<Option<GetAttachmentResponse>, SessionError> {
