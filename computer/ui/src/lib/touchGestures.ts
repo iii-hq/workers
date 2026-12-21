@@ -7,7 +7,7 @@
  * - press and hold, or a quick two-finger tap: right click
  * - one finger moved: drag, from where it went down to where it lifted
  * - two fingers moved together: scroll, the content following the fingers
- * - two fingers pinching: nothing (it is neither a tap nor a scroll)
+ * - two fingers pinching or turning: nothing (neither a tap nor a scroll)
  *
  * Points are client pixels in and out; the viewport maps them into desktop
  * pixels. The clock is injectable so the tests run on a fake one.
@@ -45,7 +45,7 @@ export const DOUBLE_TAP_SLOP_PX = 30
 export const SECOND_FINGER_MS = 150
 /** A two-finger tap lifts within this. */
 export const TWO_FINGER_TAP_MS = 350
-/** The fingers' spread changing by more than this is a pinch. */
+/** A resting pair whose spread changes by more than this is pinching. */
 export const PINCH_SLOP_PX = 40
 /** Finger travel per scroll notch handed to `act`. */
 export const SCROLL_PX_PER_NOTCH = 40
@@ -91,11 +91,14 @@ export function createTouchRecognizer(
   let holdTimer: unknown
   let pair: [number, number] = [-1, -1]
   let pairStart: Point = { x: 0, y: 0 }
+  let pairFrom: [Point, Point] = [pairStart, pairStart]
   let pairLast: Point = { x: 0, y: 0 }
   let pairAt = 0
   let pairSpread = 0
+  /** The pair is scrolling: both fingers moved the same way. */
   let pairMoved = false
-  let pinched = false
+  /** The pair moved some other way (a pinch, a turn): it sends nothing. */
+  let pairStrayed = false
   let scrollCarry = 0
   let pendingTap: { at: Point; timer: unknown } | null = null
 
@@ -127,6 +130,22 @@ export function createTouchRecognizer(
   const spreadChange = (): number => {
     const both = pairPoints()
     return both ? Math.abs(distance(both[0], both[1]) - pairSpread) : 0
+  }
+  /**
+   * Both fingers moved the same way, about as far: a scroll. A pinch, or one
+   * finger anchored while the other moves, is not.
+   */
+  const movedTogether = (): boolean => {
+    const both = pairPoints()
+    if (!both) return false
+    const a = { x: both[0].x - pairFrom[0].x, y: both[0].y - pairFrom[0].y }
+    const b = { x: both[1].x - pairFrom[1].x, y: both[1].y - pairFrom[1].y }
+    const lengthA = Math.hypot(a.x, a.y)
+    const lengthB = Math.hypot(b.x, b.y)
+    return (
+      a.x * b.x + a.y * b.y > 0 &&
+      Math.min(lengthA, lengthB) >= Math.max(lengthA, lengthB) / 2
+    )
   }
 
   const settle = () => {
@@ -190,12 +209,13 @@ export function createTouchRecognizer(
       phase = 'two'
       pair = [primary, id]
       const [a, b] = pairPoints() ?? [at, at]
+      pairFrom = [a, b]
       pairSpread = distance(a, b)
       pairStart = pairCentroid()
       pairLast = pairStart
       pairAt = clock.now()
       pairMoved = false
-      pinched = false
+      pairStrayed = false
       scrollCarry = 0
     },
 
@@ -212,11 +232,15 @@ export function createTouchRecognizer(
       if (phase !== 'two' || (id !== pair[0] && id !== pair[1])) return
       const centroid = pairCentroid()
       if (!pairMoved) {
-        if (pinched || spreadChange() > PINCH_SLOP_PX) {
-          pinched = true
+        if (pairStrayed) return
+        if (spreadChange() > PINCH_SLOP_PX) {
+          pairStrayed = true
           return
         }
+        // Each finger's move arrives on its own, so one finger ahead of
+        // the other is no verdict yet: wait for the pair to move together.
         if (distance(centroid, pairStart) <= TAP_SLOP_PX) return
+        if (!movedTogether()) return
         pairMoved = true
       }
       scrollCarry += pairLast.y - centroid.y
@@ -240,8 +264,9 @@ export function createTouchRecognizer(
       } else if (phase === 'two' && (id === pair[0] || id === pair[1])) {
         const quickTap =
           !pairMoved &&
-          !pinched &&
+          !pairStrayed &&
           spreadChange() <= PINCH_SLOP_PX &&
+          distance(pairCentroid(), pairStart) <= TAP_SLOP_PX &&
           clock.now() - pairAt <= TWO_FINGER_TAP_MS
         phase = 'done'
         if (quickTap) emit({ kind: 'right_click', at: pairStart })

@@ -201,6 +201,29 @@ describe('touch recognizer: what it must not do', () => {
     assert.deepEqual(out, [])
   })
 
+  it('a fast swipe, one finger reported ahead of the other, still scrolls', () => {
+    const { out, r } = setup()
+    r.down(1, { x: 100, y: 300 })
+    r.down(2, { x: 200, y: 300 })
+    for (let dy = 25; dy <= 100; dy += 25) {
+      r.move(1, { x: 100, y: 300 - dy })
+      r.move(2, { x: 200, y: 300 - dy })
+    }
+    const total = out.reduce((sum, g) => sum + (g.kind === 'scroll' ? g.notches : 0), 0)
+    assert.equal(total, 2)
+  })
+
+  it('a pinch with one finger anchored does not scroll', () => {
+    const { clock, out, r } = setup()
+    r.down(1, { x: 100, y: 300 })
+    r.down(2, { x: 120, y: 300 })
+    for (let d = 0; d <= 240; d += 4) r.move(2, { x: 120, y: 300 - d })
+    r.up(2, { x: 120, y: 60 })
+    r.up(1, { x: 100, y: 300 })
+    clock.advance(LONG_PRESS_MS * 2)
+    assert.deepEqual(out, [])
+  })
+
   it('two fingers resting past the tap window lift without a right click', () => {
     const { clock, out, r } = setup()
     r.down(1, { x: 100, y: 100 })

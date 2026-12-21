@@ -48,7 +48,7 @@ import {
   stopSession,
 } from '../lib/computer'
 import { describeEndpoint, formatAge } from '../lib/format'
-import { createSerialQueue } from '../lib/serialQueue'
+import { createActQueue } from '../lib/actQueue'
 import { claimOnPage } from '../overlay/store'
 import { explainError } from '../lib/explain-error'
 import { Launcher, type LauncherHandle } from './Launcher'
@@ -162,18 +162,24 @@ export function ComputerPage({
   const viewportRef = useRef<ViewportHandle>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
 
-  // One act at a time, in order (see lib/serialQueue).
-  const actQueue = useMemo(
-    () => createSerialQueue((err) => setActionError(errorMessage(err))),
-    [],
-  )
+  // One queue per desktop: acts go out in order, one at a time (see
+  // lib/actQueue), and a desktop that stops answering holds up only itself.
+  const actQueuesRef = useRef(new Map<string, (payload: ActPayload) => void>())
   const runAct = useCallback(
     (payload: ActPayload) => {
       if (!selectedId) return
       const sessionId = selectedId
-      actQueue(() => act(host.iii, sessionId, payload))
+      let queue = actQueuesRef.current.get(sessionId)
+      if (!queue) {
+        queue = createActQueue(
+          (next) => act(host.iii, sessionId, next),
+          (err) => setActionError(errorMessage(err)),
+        )
+        actQueuesRef.current.set(sessionId, queue)
+      }
+      queue(payload)
     },
-    [actQueue, host, selectedId],
+    [host, selectedId],
   )
 
   const openSession = useCallback((sessionId: string) => {

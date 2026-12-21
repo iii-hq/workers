@@ -293,10 +293,13 @@ function ViewportSurface(
     // Focus is how a keyboard reaches the desktop: a hardware one on a
     // tablet or touch laptop too. While the soft keyboard is up, the hidden
     // field keeps focus instead.
-    if (mouseLike || !keyboardOpenRef.current) {
+    if (mouseLike) {
+      surfaceRef.current?.focus()
+      return
+    }
+    if (!keyboardOpenRef.current) {
       surfaceRef.current?.focus({ preventScroll: true })
     }
-    if (mouseLike) return
     // A gesture starts on the image; a first finger in the letterbox is not
     // aimed at the desktop. A second finger may land anywhere.
     if (!interactive) return
@@ -467,13 +470,23 @@ function ViewportSurface(
   // Android's back gesture hides the soft keyboard and leaves the field
   // focused: read that off the visual viewport growing back, and blur, so
   // the button shows the keyboard as closed.
-  const keyboardBaseRef = useRef({ height: 0, shown: false })
+  const keyboardBaseRef = useRef({ width: 0, height: 0, shown: false })
   useEffect(() => {
     const viewport = window.visualViewport
     if (!viewport) return
     const onResize = () => {
       const base = keyboardBaseRef.current
       if (!keyboardOpenRef.current) return
+      // A rotation changes the height for its own reason: measure again
+      // from here, and only blur on a keyboard seen opening since.
+      if (viewport.width !== base.width) {
+        keyboardBaseRef.current = {
+          width: viewport.width,
+          height: viewport.height,
+          shown: false,
+        }
+        return
+      }
       if (viewport.height < base.height - KEYBOARD_SHOWN_PX) {
         base.shown = true
       } else if (
@@ -592,6 +605,7 @@ function ViewportSurface(
         onFocus={() => {
           keyboardOpenRef.current = true
           keyboardBaseRef.current = {
+            width: window.visualViewport?.width ?? 0,
             height: window.visualViewport?.height ?? 0,
             shown: false,
           }
