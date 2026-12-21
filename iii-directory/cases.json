@@ -56,6 +56,84 @@
       "payload": {}
     },
     {
+      "function": "directory::skills::download_from_registry",
+      "name": "a bundle from the registry",
+      "payload": {
+        "worker": "fxw"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w/fxw/skills"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "name": "fxw",
+              "version": "1.0.0",
+              "skills": [
+                {
+                  "path": "skills/overview.md",
+                  "content": "---\nname: fxw\ndescription: The fxw worker.\n---\n# fxw\n\nWhat fxw does.\n"
+                },
+                {
+                  "path": "agents/fxw-helper.md",
+                  "content": "---\ndescription: A bundled agent.\n---\nYou ship with a worker.\n"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::skills::download",
+      "name": "the same through the one entry point",
+      "payload": {
+        "worker": "fxw"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "registry.fx.test",
+          "port": 8080,
+          "request": {
+            "method": "GET",
+            "path": "/w/fxw/skills"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "name": "fxw",
+              "version": "1.0.0",
+              "skills": [
+                {
+                  "path": "skills/overview.md",
+                  "content": "---\nname: fxw\ndescription: The fxw worker.\n---\n# fxw\n\nWhat fxw does.\n"
+                },
+                {
+                  "path": "agents/fxw-helper.md",
+                  "content": "---\ndescription: A bundled agent.\n---\nYou ship with a worker.\n"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "directory::skills::download_from_repo",
+      "name": "a repository clone",
+      "payload": {
+        "repo": "https://github.com/fx/none",
+        "skill": "fx"
+      }
+    },
+    {
       "function": "directory::skills::update",
       "payload": {
         "id": "fx-note",
@@ -175,7 +253,7 @@
       "payload": {}
     },
     {
-      "function": "directory::kits::plan-get",
+      "function": "directory::kits::plan",
       "payload": {
         "plan_id": "kp_none"
       }
@@ -232,6 +310,56 @@
     },
     {
       "function": "directory::hint-preview",
+      "payload": {}
+    },
+    {
+      "function": "directory::kits::plan-update",
+      "payload": {
+        "kit": "acme/fx"
+      }
+    },
+    {
+      "function": "directory::kits::apply",
+      "payload": {
+        "plan_id": "kp_none"
+      }
+    },
+    {
+      "function": "directory::download-kit",
+      "payload": {
+        "kit": "acme/fx"
+      }
+    },
+    {
+      "function": "directory::skills::on-change",
+      "payload": {
+        "op": "external"
+      }
+    },
+    {
+      "function": "directory::system-prompts::on-change",
+      "payload": {
+        "op": "external"
+      }
+    },
+    {
+      "function": "directory::agents::on-change",
+      "payload": {
+        "op": "external"
+      }
+    },
+    {
+      "function": "directory::kits::on-change",
+      "payload": {
+        "op": "external"
+      }
+    },
+    {
+      "function": "directory::on-config-change",
+      "payload": {}
+    },
+    {
+      "function": "directory::on-functions-change",
       "payload": {}
     }
   ]
