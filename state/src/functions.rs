@@ -839,9 +839,13 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                         limit: named.unwrap_or(limit).clamp(1, entries::MAX_LIMIT),
                         reverse: input.reverse,
                     };
-                    ctx.adapter.entries(&input.scope, &page).await.map_err(|e| {
-                        Error::Handler(format!("ENTRIES_ERROR: Failed to read entries: {e}"))
-                    })
+                    ctx.adapter
+                        .entries(&input.scope, &page)
+                        .await
+                        .fx::<Read<Entry>>()
+                        .map_err(|e| {
+                            Error::Handler(format!("ENTRIES_ERROR: Failed to read entries: {e}"))
+                        })
                 }
             })
             .description(
@@ -850,7 +854,9 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                  in the scope comes exactly once, whatever is written meanwhile. A page also \
                  ends at about 1 MB; `prefix` selects keys by how they start, `keys` reads \
                  only the ones it names, and `reverse` gives the greatest keys first.",
-            ),
+            )
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 
@@ -867,7 +873,9 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                     Ok(StateScopesResult { scopes })
                 }
             })
-            .description("List every state scope with how many keys it holds, in one call"),
+            .description("List every state scope with how many keys it holds, in one call")
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 
@@ -916,7 +924,9 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 "The scopes with the most keys, as the options of a widget's parameter: \
                  { options: [{ value, label, detail }] }",
             )
-            .metadata(serde_json::json!({ "internal": true })),
+            .metadata(serde_json::json!({ "internal": true }))
+            .fx::<Idempotent>()
+            .fx::<Commutative>(),
         );
     }
 }
@@ -931,6 +941,7 @@ async fn public_scopes(ctx: &StateCtx) -> Result<Vec<StateScope>, Error> {
         .adapter
         .scopes()
         .await
+        .fx::<Read<Entry>>()
         .map_err(|e| Error::Handler(format!("SCOPES_ERROR: Failed to list scopes: {e}")))?;
     scopes.retain(|scope| !ctx.private.is_reserved(&scope.name));
     Ok(scopes)
