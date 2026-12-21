@@ -16,8 +16,8 @@ two ways.
 **Saved**: `cron::schedules::create { name, expression, timezone, target: {
 function_id, input } }`. The worker keeps it, calls the function at each time
 with `input`, and records how each run went (`cron::runs::list`). Use it when a
-person, or you, want something to happen on a schedule and the function already
-exists.
+person wants something to happen on a schedule and the function already exists.
+An agent needs a harness that checks it: see [Save a schedule](#save-a-schedule).
 
 **In code**: a schedule is an observer of `cron::on-tick`: the args hold the
 expression, and the target is the function that runs on it. Use it when the
@@ -88,6 +88,14 @@ Reach for it when:
 
 ### Save a schedule
 
+**An agent can save a schedule only through a harness that checks it, and no
+released harness does yet.** Until yours does, do not call `create`, `update`,
+`resume` or `run`. For something you do yourself, observe `cron::on-tick` with
+`harness::observe` ([below](#how-to-observe)). For anything else, work out the
+definition with `preview` and give it to the person, who saves it in the iii
+app or with the CLI. An app, a worker and the CLI save theirs as follows, and so
+does an agent whose harness checks it:
+
 1. `cron::schedules::preview { expression, timezone }` and read the dates: they
    are what the person asked for, or the expression is wrong.
 2. `cron::schedules::create`. Write the person's hours in their own `timezone`
@@ -103,10 +111,10 @@ Reach for it when:
 }
 ```
 
-You may schedule only what you may call without asking: the target is checked
-when you save it and again at each run. A target that needs approval is refused,
-since nobody is there to approve it at 3 am. To be woken yourself, use
-`harness::observe` on `cron::on-tick`. `update`, `pause`, `resume`, `skip` and
+That harness lets an agent schedule only what it may call without asking: it
+checks the target when you save it and again at each run. A target that needs
+approval is refused, since nobody is there to approve it at 3 am. To be woken
+yourself, use `harness::observe` on `cron::on-tick`, with any harness. `update`, `pause`, `resume`, `skip` and
 `delete` change a schedule that may be a person's, so the person is asked.
 
 "Not tonight" is `cron::schedules::skip { id, scheduled_at }` with the

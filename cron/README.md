@@ -273,7 +273,10 @@ and the target with `cron::schedules::get`, why a run failed and the chat it
 went to, and who skipped one, with `cron::runs::list`. Filter them to hear of less:
 `{ 'input.schedule_id': { $eq: id }, 'input.run.status': { $eq: 'failed' } }`.
 
-**Agents.** A schedule fires long after whoever made it left. One an agent makes
+**Agents.** This part needs a harness that checks schedules, which no released
+one does yet: until then an agent uses `harness::observe` on `cron::on-tick`.
+
+A schedule fires long after whoever made it left. One an agent makes
 from its turn carries an `authority: { via: 'harness', grant }` that the harness
 writes, and its fires go through `harness::schedules::fire`, which checks the
 agent's permissions again and makes the call. The authority follows the target: a
@@ -412,13 +415,18 @@ runs the first time.
 
 ### Agents' permissions
 
+An agent can save a schedule only through a harness that checks it, as told in
+[Saved schedules](#saved-schedules), and no released harness does yet. Until then an
+agent reads the schedules, and to do something at a time it observes
+`cron::on-tick` with `harness::observe`: its own chat is woken at each one.
+
 `iii-permissions.yaml` allows the functions that read: `cron::schedules::list`,
 `get`, `fires`, `preview` and `cron::runs::list`. It has no rule for the ones
 that write, so a person is asked, except where the harness checks the target
 itself (`create` and `run`, in its own rules). It denies `cron::state::*`, this
 worker's own records, and `cron::native-ui`, `cron::schedules::options` and
-`cron::schedules::agents`, which only the iii app needs. `cron::on-tick` is private to the worker; an agent
-observes it with `harness::observe`.
+`cron::schedules::agents`, which only the iii app needs. `cron::on-tick` is
+private to the worker: it is observed, never called.
 
 ## Configuration
 
