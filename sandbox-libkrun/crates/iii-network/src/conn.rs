@@ -13,7 +13,7 @@ use bytes::Bytes;
 use crate::observe::TcpRoute;
 use smoltcp::iface::{SocketHandle, SocketSet};
 use smoltcp::socket::tcp;
-use smoltcp::wire::IpListenEndpoint;
+use smoltcp::wire::{IpEndpoint, IpListenEndpoint};
 use tokio::sync::mpsc;
 
 const TCP_RX_BUF_SIZE: usize = 65536;
@@ -114,7 +114,8 @@ impl ConnectionTracker {
     ///
     /// The socket is put into LISTEN state on the destination IP + port so
     /// smoltcp will complete the three-way handshake when it processes the
-    /// SYN frame. Returns `false` if at `max_connections` limit.
+    /// SYN frame. At the `max_connections` limit a finished connection makes
+    /// room; returns `false` when none is finished.
     pub fn create_tcp_socket(
         &mut self,
         src: SocketAddr,
@@ -143,7 +144,12 @@ impl ConnectionTracker {
         target: TcpTarget,
         sockets: &mut SocketSet<'_>,
     ) -> bool {
-        if self.connections.len() >= self.max_connections {
+        let listen_addr: smoltcp::wire::IpAddress = match dst.ip() {
+            std::net::IpAddr::V4(v4) => v4.into(),
+            std::net::IpAddr::V6(_) => return false,
+        };
+        if self.connections.len() >= self.max_connections && !self.evict_finished(sockets) {
+            tracing::debug!(%src, %dst, "SYN: connection limit reached; refused");
             return false;
         }
 
@@ -175,10 +181,6 @@ impl ConnectionTracker {
         // gains nothing from coalescing ACKs.
         socket.set_ack_delay(None);
 
-        let listen_addr: smoltcp::wire::IpAddress = match dst.ip() {
-            std::net::IpAddr::V4(v4) => v4.into(),
-            std::net::IpAddr::V6(_) => return false,
-        };
         let listen_endpoint = IpListenEndpoint {
             addr: Some(listen_addr),
             port: dst.port(),
@@ -333,6 +335,60 @@ impl ConnectionTracker {
         });
     }
 
+    /// At the limit, remove one finished connection (Closed first, else the
+    /// first opened of those in TIME-WAIT): a TIME-WAIT socket held a slot
+    /// for 10 s, so more than `max_connections` short connections in 10 s
+    /// got a RST for each new SYN.
+    fn evict_finished(&mut self, sockets: &mut SocketSet<'_>) -> bool {
+        let victim = self
+            .connections
+            .iter()
+            .filter(|&(&handle, conn)| is_finished(sockets.get::<tcp::Socket>(handle), conn))
+            .min_by_key(|&(&handle, conn)| {
+                let closed = sockets.get::<tcp::Socket>(handle).state() == tcp::State::Closed;
+                (!closed, conn.created_at)
+            })
+            .map(|(&handle, _)| handle);
+        let Some(handle) = victim else {
+            return false;
+        };
+        if let Some(conn) = self.connections.remove(&handle) {
+            tracing::debug!(src = %conn.src, dst = %conn.dst, "connection limit: finished connection removed");
+            self.connection_keys.remove(&(conn.src, conn.dst));
+        }
+        sockets.remove(handle);
+        true
+    }
+
+    /// Remove the finished connection of `src -> dst` before a new SYN on
+    /// that pair is admitted. The guest reuses a source port once its own
+    /// side is closed; the old socket dropped that SYN in TIME-WAIT and,
+    /// once Closed until the next cleanup, answered it with a RST
+    /// (ECONNREFUSED). The socket can be tracked under another key: smoltcp
+    /// hands a SYN to any listener on its endpoint.
+    pub(crate) fn retire_finished(
+        &mut self,
+        src: SocketAddr,
+        dst: SocketAddr,
+        sockets: &mut SocketSet<'_>,
+    ) {
+        let tuple = endpoint(src).zip(endpoint(dst));
+        let keys = &mut self.connection_keys;
+        self.connections.retain(|&handle, conn| {
+            let socket = sockets.get::<tcp::Socket>(handle);
+            let same = (conn.src, conn.dst) == (src, dst)
+                || (tuple.is_some()
+                    && socket.remote_endpoint().zip(socket.local_endpoint()) == tuple);
+            if !same || !is_finished(socket, conn) {
+                return true;
+            }
+            tracing::debug!(%src, %dst, key_src = %conn.src, state = ?socket.state(), "SYN on a finished pair; old socket removed");
+            keys.remove(&(conn.src, conn.dst));
+            sockets.remove(handle);
+            false
+        });
+    }
+
     /// Collect legacy connections for the public direct/forward proxy interface.
     /// Pinned connections are dispatched by the poll loop, never as a direct substitute.
     pub fn take_new_connections(&mut self, sockets: &mut SocketSet<'_>) -> Vec<NewConnection> {
@@ -430,6 +486,20 @@ impl ConnectionTracker {
                 true
             }
         });
+    }
+}
+
+/// Closed or TIME-WAIT, with no proxy task left: until it ends an upload can
+/// still be on its way to the server, or a dial still pending.
+fn is_finished(socket: &tcp::Socket<'_>, conn: &Connection) -> bool {
+    matches!(socket.state(), tcp::State::Closed | tcp::State::TimeWait)
+        && (!conn.proxy_spawned || conn.from_proxy.is_closed())
+}
+
+fn endpoint(addr: SocketAddr) -> Option<IpEndpoint> {
+    match addr.ip() {
+        std::net::IpAddr::V4(v4) => Some(IpEndpoint::new(v4.into(), addr.port())),
+        std::net::IpAddr::V6(_) => None,
     }
 }
 
@@ -589,6 +659,82 @@ mod tests {
         assert!(tracker.has_socket_for(&addr(1002), &dst_addr(443)));
         assert_eq!(tracker.connections.len(), 1);
         assert_eq!(sockets.iter().count(), 1);
+    }
+
+    fn abort(tracker: &mut ConnectionTracker, sockets: &mut SocketSet<'_>, src: SocketAddr) {
+        for (&handle, conn) in &tracker.connections {
+            if conn.src == src {
+                sockets.get_mut::<tcp::Socket>(handle).abort();
+            }
+        }
+    }
+
+    /// As if the proxy task of `src` were running: it holds the channels.
+    fn start_proxy(tracker: &mut ConnectionTracker, src: SocketAddr) {
+        for conn in tracker.connections.values_mut() {
+            if conn.src == src {
+                conn.proxy_spawned = true;
+            }
+        }
+    }
+
+    /// As if the proxy task of `src` had ended.
+    fn end_proxy(tracker: &mut ConnectionTracker, src: SocketAddr) {
+        for conn in tracker.connections.values_mut() {
+            if conn.src == src {
+                conn.proxy_channels = None;
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_syn_retires_only_a_finished_socket_of_its_tuple() {
+        let mut tracker = ConnectionTracker::new(None);
+        let mut sockets = SocketSet::new(vec![]);
+        assert!(tracker.create_tcp_socket(addr(1000), dst_addr(80), &mut sockets));
+        assert!(tracker.create_tcp_socket(addr(1001), dst_addr(80), &mut sockets));
+
+        // Still handshaking: a retransmitted SYN must keep it.
+        tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
+        assert!(tracker.has_socket_for(&addr(1000), &dst_addr(80)));
+
+        start_proxy(&mut tracker, addr(1000));
+        abort(&mut tracker, &mut sockets, addr(1000));
+        // Closed, but its proxy may still relay: kept.
+        tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
+        assert!(tracker.has_socket_for(&addr(1000), &dst_addr(80)));
+
+        end_proxy(&mut tracker, addr(1000));
+        tracker.retire_finished(addr(1000), dst_addr(80), &mut sockets);
+        assert!(!tracker.has_socket_for(&addr(1000), &dst_addr(80)));
+        assert!(tracker.has_socket_for(&addr(1001), &dst_addr(80)));
+        assert_eq!(tracker.connections.len(), 1);
+        assert_eq!(sockets.iter().count(), 1);
+    }
+
+    #[test]
+    fn at_the_limit_a_finished_socket_makes_room() {
+        let mut tracker = ConnectionTracker::new(Some(2));
+        let mut sockets = SocketSet::new(vec![]);
+        assert!(tracker.create_tcp_socket(addr(1000), dst_addr(80), &mut sockets));
+        assert!(tracker.create_tcp_socket(addr(1001), dst_addr(80), &mut sockets));
+        start_proxy(&mut tracker, addr(1000));
+        abort(&mut tracker, &mut sockets, addr(1000));
+        // Closed, but its proxy may still relay or dial: no room.
+        assert!(!tracker.create_tcp_socket(addr(1002), dst_addr(80), &mut sockets));
+
+        end_proxy(&mut tracker, addr(1000));
+        assert!(tracker.create_tcp_socket(addr(1002), dst_addr(80), &mut sockets));
+        assert!(!tracker.has_socket_for(&addr(1000), &dst_addr(80)));
+        assert!(tracker.has_socket_for(&addr(1001), &dst_addr(80)));
+        assert!(tracker.has_socket_for(&addr(1002), &dst_addr(80)));
+        assert_eq!(sockets.iter().count(), 2);
+        // No finished socket left: the limit refuses.
+        assert!(!tracker.create_tcp_socket(addr(1003), dst_addr(80), &mut sockets));
+        // Closed with no proxy ever (reset before dispatch): finished.
+        abort(&mut tracker, &mut sockets, addr(1001));
+        assert!(tracker.create_tcp_socket(addr(1003), dst_addr(80), &mut sockets));
+        assert!(!tracker.has_socket_for(&addr(1001), &dst_addr(80)));
     }
 
     #[test]
