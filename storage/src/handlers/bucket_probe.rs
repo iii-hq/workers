@@ -13,6 +13,7 @@
 //! that bucket sends it. Error texts are returned with every credential the
 //! probe used scrubbed.
 
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +25,7 @@ use crate::backend::factory::{self, Purpose};
 use crate::binding;
 use crate::config::{BucketConfig, WorkerConfig, parse_bucket};
 use crate::configuration::StorageRuntime;
+use crate::fx::{LiveBuckets, LocalObjects};
 use crate::material::{self, BucketError, Material, Stage};
 use crate::redaction::{at, template_paths};
 
@@ -234,7 +236,13 @@ async fn run(
         }
     }
 
-    let snapshot = state.catalog.read().await.config.clone();
+    let snapshot = state
+        .catalog
+        .read()
+        .await
+        .config
+        .clone()
+        .fx::<Read<LiveBuckets>>();
     match tokio::time::timeout(budget, probe(state, &label, &bucket, &snapshot)).await {
         Ok(resp) => resp,
         Err(_) => TestBucketResp::failed(
@@ -314,7 +322,8 @@ async fn probe(
 
 /// A local bucket works when its storage directory can be written: the
 /// bucket's directory when it exists, else the nearest existing parent
-/// (the save creates the rest). Nothing is left behind.
+/// (the save creates the rest). Nothing is left behind. That parent can be out
+/// of the folder of `LocalObjects`: a known gap, see `crate::fx`.
 async fn probe_local(
     label: &str,
     bucket: &BucketConfig,
@@ -330,15 +339,16 @@ async fn probe_local(
     let target = root.join("buckets").join(bucket.underlying(label));
     let result = tokio::task::spawn_blocking(move || {
         let mut dir = target.as_path();
-        while !dir.exists() {
+        while !dir.exists().fx::<Read<LocalObjects>>() {
             dir = dir
                 .parent()
                 .ok_or_else(|| "no existing parent directory".to_string())?;
         }
         let probe = dir.join(format!(".iii-storage-probe-{:016x}", rand::random::<u64>()));
         std::fs::write(&probe, b"probe")
+            .fx::<Write<LocalObjects>>()
             .map_err(|e| format!("{} is not writable: {e}", dir.display()))?;
-        let _ = std::fs::remove_file(&probe);
+        let _ = std::fs::remove_file(&probe).fx::<Delete<LocalObjects>>();
         Ok::<_, String>(())
     })
     .await

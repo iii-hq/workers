@@ -12,13 +12,18 @@
 //! changes the provider (PUT, POST, DELETE).
 //!
 //! Not typed (known gaps):
-//! - the AWS credential chain, and the endpoints that the AWS libraries take
-//!   from their own env or profile (`AWS_ENDPOINT_URL*`);
+//! - the AWS credential chain of an `s3` bucket with no keys, which the AWS
+//!   library reads on a request and to sign a URL, and the endpoints that it
+//!   takes from its own env or profile (`AWS_ENDPOINT_URL*`);
 //! - the regions of the other AWS partitions (`amazonaws.com.cn`, ...);
 //! - a token endpoint taken from a credentials JSON (the `token_uri` of a
 //!   `credentials_json` or of an ADC file); the types have Google's;
 //! - `GCE_METADATA_HOST`, which replaces the metadata server, and
-//!   `PUBSUB_EMULATOR_HOST`, which replaces the Pub/Sub host.
+//!   `PUBSUB_EMULATOR_HOST`, which replaces the Pub/Sub host;
+//! - the file of `--config`, which the start reads;
+//! - `storage::testBucket` of a `local` bucket when `data_dir` does not exist
+//!   yet: it writes and deletes its probe file in the nearest parent that
+//!   exists, out of [`LocalObjects`].
 //!
 //! A bucket served by another worker calls `<worker>::storage::<op>`: the
 //! worker is a value of the bucket entry, so the call has no type.
@@ -35,6 +40,17 @@ impl Resource for LocalObjects {
             key: "providers.local.data_dir",
             default: Some("data/storage"), // `default_local_data_dir`
         },
+    };
+}
+
+/// The live buckets that the worker keeps in memory: the configuration that
+/// it applied, the client of each bucket, and the errors. A configuration
+/// change writes them; each function that takes a bucket reads them.
+pub struct LiveBuckets;
+
+impl Resource for LiveBuckets {
+    const PLACE: Place = Place::Memory {
+        name: "live-buckets",
     };
 }
 
@@ -90,25 +106,16 @@ impl Resource for GcsKeyFile {
 }
 
 /// Google's token endpoint: of a `credentials_file` key (the code accepts
-/// only Google's), and of an ADC file.
+/// only Google's), of a `credentials_json` key and of an ADC file. A client
+/// gets its first token when it is built, and a new one on the first request
+/// after the token ended: each Google request line has this type, and
+/// [`GceMetadata`] for the token of the machine.
 pub struct GoogleOauth;
 
 impl Host for GoogleOauth {
     const ADDRESS: Address = Address::Fixed {
         host: "oauth2.googleapis.com",
         port: 443,
-    };
-}
-
-/// The token endpoint of a `credentials_json` key: the `token_uri` in that
-/// JSON (not checked by the code; not typed), else Google's, the default of
-/// the auth library.
-pub struct GcsJsonToken;
-
-impl Host for GcsJsonToken {
-    const ADDRESS: Address = Address::Config {
-        key: "buckets.*.credentials_json",
-        default: Some("https://oauth2.googleapis.com"),
     };
 }
 

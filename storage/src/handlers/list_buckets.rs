@@ -5,7 +5,9 @@
 use super::AppState;
 use crate::backend::Backend;
 use crate::config::{BucketConfig, BucketDisplay, InvalidBucket, redact_url};
+use crate::fx::LiveBuckets;
 use crate::material::Stage;
+use iii_sdk::fx::{Fx, Read};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -72,8 +74,13 @@ pub async fn handle_list_buckets(
     let (catalog, backends) = {
         let _gate = state.reconfigure_gate.read().await;
         (
-            state.catalog.read().await.clone(),
-            state.backends.read().await.clone(),
+            state.catalog.read().await.clone().fx::<Read<LiveBuckets>>(),
+            state
+                .backends
+                .read()
+                .await
+                .clone()
+                .fx::<Read<LiveBuckets>>(),
         )
     };
     let mut buckets: Vec<BucketSummary> = Vec::new();

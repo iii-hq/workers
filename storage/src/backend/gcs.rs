@@ -8,9 +8,7 @@
 //! (no process-wide env mutation — see review CRITICAL #1).
 
 use super::*;
-use crate::fx::{
-    AdcFile, GceMetadata, GceMetadataName, Gcs, GcsJsonToken, GcsKeyFile, GoogleIam, GoogleOauth,
-};
+use crate::fx::{AdcFile, GceMetadata, GceMetadataName, Gcs, GcsKeyFile, GoogleIam, GoogleOauth};
 use chrono::TimeZone;
 use gcloud_storage::client::{Client, ClientConfig};
 use gcloud_storage::http::Error as GcsHttpError;
@@ -70,7 +68,7 @@ impl GcsBackend {
                 })?;
             ClientConfig::default()
                 .with_credentials(creds)
-                .fx::<Post<GcsJsonToken>>()
+                .fx::<Post<GoogleOauth>>()
                 .await
                 .map_err(|e| {
                     BackendError::AuthFailed(format!("gcs auth (credentials_json): {e}"))
@@ -172,6 +170,8 @@ impl Backend for GcsBackend {
                 &upload,
             )
             .fx::<Post<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
         Ok(PutResp {
@@ -196,6 +196,8 @@ impl Backend for GcsBackend {
             .client
             .get_object(&get_req)
             .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
         let size = if object.size < 0 {
@@ -224,6 +226,8 @@ impl Backend for GcsBackend {
             self.client
                 .download_object(&download_req, &range)
                 .fx::<Get<Gcs>>()
+                .fx::<Post<GoogleOauth>>()
+                .fx::<Get<GceMetadata>>()
                 .await
                 .map_err(|e| self.map_error(e))?
         };
@@ -262,6 +266,8 @@ impl Backend for GcsBackend {
             .client
             .get_object(&get_req)
             .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
         let size = if object.size < 0 {
@@ -296,7 +302,14 @@ impl Backend for GcsBackend {
         if let Some(v) = req.version_id.as_deref() {
             del_req.generation = v.parse::<i64>().ok();
         }
-        match self.client.delete_object(&del_req).fx::<Post<Gcs>>().await {
+        match self
+            .client
+            .delete_object(&del_req)
+            .fx::<Post<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
+            .await
+        {
             Ok(()) => Ok(DeleteResp { deleted: true }),
             Err(e) => match self.map_error(e) {
                 BackendError::NotFound => Ok(DeleteResp { deleted: false }),
@@ -317,6 +330,8 @@ impl Backend for GcsBackend {
                 ..Default::default()
             })
             .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
         let objects = resp
@@ -373,7 +388,10 @@ impl Backend for GcsBackend {
         let url = self
             .client
             .signed_url(&self.bucket, &req.key, None, None, opts)
-            .fx::<Post<GoogleIam>>() // signs through the IAM API when the key cannot sign
+            // Signs through the IAM API when the key cannot sign.
+            .fx::<Post<GoogleIam>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| BackendError::PresignUnsupported(format!("gcs signed_url: {e}")))?;
         let expires_at = Utc::now() + chrono::Duration::seconds(req.expires_in_seconds as i64);
@@ -404,6 +422,8 @@ impl Backend for GcsBackend {
                 ..Default::default()
             })
             .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await;
         match result {
             Ok(_) => Ok(()),

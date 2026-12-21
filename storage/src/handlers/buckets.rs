@@ -13,6 +13,7 @@
 //! as `"__redacted__"`, and a save keeps the stored value wherever the
 //! request still holds the placeholder (see `crate::redaction`).
 
+use iii_sdk::fx::{Fx, Read};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -24,6 +25,7 @@ use crate::config::{
 };
 use crate::configuration::{ConfigStore, StorageRuntime};
 use crate::error::StorageError;
+use crate::fx::LiveBuckets;
 use crate::material::{self, Stage};
 use crate::redaction;
 use crate::secrets::Refetch;
@@ -609,7 +611,14 @@ async fn reload(
     name: &str,
 ) -> (Option<String>, Option<Stage>) {
     match runtime.reload(state).await {
-        Ok(()) => match state.catalog.read().await.errors.get(name) {
+        Ok(()) => match state
+            .catalog
+            .read()
+            .await
+            .errors
+            .get(name)
+            .fx::<Read<LiveBuckets>>()
+        {
             Some(e) => (Some(e.message.clone()), Some(e.stage)),
             None => (None, None),
         },

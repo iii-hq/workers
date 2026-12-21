@@ -4,8 +4,10 @@ use crate::backend::Backend;
 use crate::backend::worker::FunctionCaller;
 use crate::config::WorkerConfig;
 use crate::error::StorageError;
+use crate::fx::LiveBuckets;
 use crate::material::BucketError;
 use crate::secrets::SecretCache;
+use iii_sdk::fx::{Fx, Read};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -103,10 +105,23 @@ impl AppState {
     /// configured.
     pub async fn backend(&self, bucket: &str) -> Result<Arc<dyn Backend>, StorageError> {
         let _gate = self.reconfigure_gate.read().await;
-        if let Some(backend) = self.backends.read().await.get(bucket) {
+        if let Some(backend) = self
+            .backends
+            .read()
+            .await
+            .get(bucket)
+            .fx::<Read<LiveBuckets>>()
+        {
             return Ok(backend.clone());
         }
-        match self.catalog.read().await.errors.get(bucket) {
+        match self
+            .catalog
+            .read()
+            .await
+            .errors
+            .get(bucket)
+            .fx::<Read<LiveBuckets>>()
+        {
             Some(error) => Err(StorageError::BucketUnavailable {
                 bucket: bucket.to_string(),
                 stage: error.stage.as_str().to_string(),
@@ -120,12 +135,12 @@ impl AppState {
 
     pub async fn catalog_snapshot(&self) -> Catalog {
         let _gate = self.reconfigure_gate.read().await;
-        self.catalog.read().await.clone()
+        self.catalog.read().await.clone().fx::<Read<LiveBuckets>>()
     }
 
     pub async fn backends_snapshot(&self) -> HashMap<String, Arc<dyn Backend>> {
         let _gate = self.reconfigure_gate.read().await;
-        self.backends.read().await.clone()
+        self.backends.read().await.clone().fx::<Read<LiveBuckets>>()
     }
 }
 

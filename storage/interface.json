@@ -3,17 +3,17 @@
   "source": {
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
-    "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
+    "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:547a37bc11ea3b04979b612c4f16002ae7a14b3dae9121d9dbc4d75f97d2f7b5",
-    "Cargo.toml": "sha256:f405300c8348094654a833b64432c47b81d368799d5ac62130e71b4f91aa0bdb",
+    "Cargo.lock": "sha256:dd2f8d99ddf6b9dcc40682f37e86201364f0c76c5a3d7dedcfe112fb35623f52",
+    "Cargo.toml": "sha256:e9d9e9f6485223c8b6a89027807acbb918752ae71c05a817dff83f0537725f69",
     "build.rs": "sha256:072b04fcc6f374752e0a0c401ed5d46f1202011ee39d9299b111687c07747867",
     "cases.json": "sha256:e461fe15825fba1e09aa964eab90d3738bd80e55750a76b8d9cc96d3bf421ec4",
     "iii.worker.yaml": "sha256:5483481d11e998791cf46af82c9bc5157b9a9a75aa7ee79a557672e97c18f28f",
     "src/backend/factory.rs": "sha256:8e7c1ee4ebf15140ff777e8493583dc4d0041a3e8d6710fdf8f97272d84ad0bf",
-    "src/backend/gcs.rs": "sha256:d84a676cafd3543ddf9b5a674b49f07021045ace6dbdbcb3f2921e6e698f8671",
+    "src/backend/gcs.rs": "sha256:71ae260e5cbf639d15acdd15f52203edc10c025da692b6f9971dd430f03f85a7",
     "src/backend/local.rs": "sha256:ddb077e15c3c4067d0f7a754764570ace1fd24931d7b1afbeb85cf42aca7655e",
     "src/backend/mod.rs": "sha256:e0b055889fdd165ee48eaa4e9798adbbf9350e2589038e87a5f63c7b5e33f74e",
     "src/backend/r2.rs": "sha256:8194b8a3b7802b52103644bf1cff5e5ea0f904fde0dc0bb2ef4ab793f2d75783",
@@ -21,7 +21,7 @@
     "src/backend/worker.rs": "sha256:95ab598a4945950abbe669660b2e0e6660eb2d81dadc218e03bc65e0905278ac",
     "src/binding.rs": "sha256:ab5780816ce3c4f98b8d3db81b5c0f07ac5df31dff7d4aee55d384f04f8b32dc",
     "src/config.rs": "sha256:e8201f32501b5d360d09d401c50972ea138863bdd4581ebaaa5c95fda942ef17",
-    "src/configuration.rs": "sha256:6bd983cf3886acc92f60399902331ccb1b6d8d591f75c794f7a47f9755660798",
+    "src/configuration.rs": "sha256:136cc41289270d1255e564af5efd05e5dc28bfa0f0a597f8629e6c3b1cf70b0d",
     "src/error.rs": "sha256:c480f98ef3a193ec5769fe3741245db80da4a3f62fb88b0b96f3548ed3d7c71b",
     "src/events/dispatcher.rs": "sha256:f22a2cf53ef31fc7c9833989f8278c1201ecb9295d1959dec4b42b93941f1fd1",
     "src/events/mod.rs": "sha256:6472e6485f4b54c3c353df032f27d87cecf28759e3d93bca47d457421f20215b",
@@ -30,19 +30,19 @@
     "src/events/object_deleted.rs": "sha256:0474afbfab68ff3a780db6c0982090d7995c534e9e28fd56cc1f3929ab158a44",
     "src/events/pollers/cf_queue.rs": "sha256:aa7420bb9eba97614651bea79d11b8bc3fab6ca96698d4a9f61530ebd220194f",
     "src/events/pollers/mod.rs": "sha256:0428da514b6b86209b0c24a71e345317614e5dd300d16d3dcf2becf9fc10774c",
-    "src/events/pollers/pubsub.rs": "sha256:4d5bd9961b07438dd9b28a8719b1d263641bdb5901aa2b3b8216fe04759c5af4",
+    "src/events/pollers/pubsub.rs": "sha256:5263542abbda94b0d349bb542ef55b84dd5b67e98d9167a7ee3cd894167e9168",
     "src/events/pollers/sqs.rs": "sha256:8ed427b2b9c47fb8d02e5f080d060e889ae52436410084345efb899984b16ceb",
     "src/events/source.rs": "sha256:05c088799d3978233752423b6cdaeef5d21fc22aeda8fac87fbbe93c2354eed8",
-    "src/fx.rs": "sha256:71e2a408908c3e2d2cd0220f56673cbd4b4c4fbea1da10142a14159d22557cbe",
-    "src/handlers/bucket_probe.rs": "sha256:d5a85cea66b2e005022d3ba09e7a5d5cedd6e7799d6228e837abe91f384ac3ee",
-    "src/handlers/buckets.rs": "sha256:f9da3e820ac37287ebdd9eead40573daae87837784009e2fd8e68712f906ecb6",
+    "src/fx.rs": "sha256:b0143ddef88364a76fdb65daf7f9f8ac2c855d9f77457c07a506c6dbadedc9d2",
+    "src/handlers/bucket_probe.rs": "sha256:8b7b392efbf6d09c5d97f971dca9896c6c31e12a4d85b9e55d54b76065eae740",
+    "src/handlers/buckets.rs": "sha256:d13fc88a4330817cf455da6ed793c810298f24b56b01acd88307dfe1c7bfd30a",
     "src/handlers/copy_object.rs": "sha256:777b0f43d47193460e8732c9ed873eba8dce07401ddad33fce041af3072e7e7f",
     "src/handlers/delete_object.rs": "sha256:9b75f416ae13f8ee61dfe483093d752c2bcabd60b93e120f30fae66cd1efc2b0",
     "src/handlers/get_object.rs": "sha256:e69cde3742633e3c12c3c04f054b2264733522ad58ff2643d0fb8c3882bced41",
     "src/handlers/head_object.rs": "sha256:cd7509bf53b43c49af0d6531582ed34194f614fd8f73b013bd8f59ba9cbfc42d",
-    "src/handlers/list_buckets.rs": "sha256:f4deba0995044a5399fb6993acb2af5972247f3333c77a83722bbc49edc0f7f6",
+    "src/handlers/list_buckets.rs": "sha256:2b28a7aa44a0cd4a97b905b421f8b14b821883199e932dca9696e81c5105b6a3",
     "src/handlers/list_objects.rs": "sha256:d67cb02c24f68993e1dead342137655e9c4f7484b47fa6570f85fab23118a20d",
-    "src/handlers/mod.rs": "sha256:6ffc389a2118c2a4f9497558e5fac77dd0c6c71e455d9b44ae66157b1bc160bd",
+    "src/handlers/mod.rs": "sha256:c2498c04ed224b6b0a4786f5ee028ef3e277b566da925b5c7816d59fa44c0af1",
     "src/handlers/multipart.rs": "sha256:59c35d97541c22acd7111cfdf8de5fe4d789c1a6e8f3393e19dd3135abd0e8e4",
     "src/handlers/presign_post.rs": "sha256:643acb74ee89b14084016276cd57e8641c925b7727f6bc5996184119fe5eb5a2",
     "src/handlers/presign_url.rs": "sha256:896852a18c36c82f839b042eeaa4c611c54919fcbe81c895f133aaf5c0375448",
@@ -122,6 +122,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         }
       ]
     },
@@ -219,6 +227,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         }
       ]
     },
@@ -284,6 +300,24 @@
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
         {
           "kind": "post",
           "name": "storage:buckets.*.endpoint_url",
@@ -390,24 +424,6 @@
           "grade": "in code"
         },
         {
-          "kind": "get",
-          "name": "storage:GceMetadata",
-          "place": {
-            "host": "169.254.169.254",
-            "port": 80
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "storage:GoogleOauth",
-          "place": {
-            "host": "oauth2.googleapis.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "read",
           "name": "storage:AdcFile",
           "place": {
@@ -434,6 +450,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "call",
@@ -509,6 +533,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         }
       ]
     },
@@ -541,17 +573,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.credentials_json",
-          "place": {
-            "config": "buckets.*.credentials_json",
-            "default": "https://oauth2.googleapis.com",
-            "host": "oauth2.googleapis.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
         {
           "kind": "post",
           "name": "storage:GoogleOauth",
@@ -626,6 +647,22 @@
             "default": "data/storage"
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "post",
@@ -724,6 +761,24 @@
       "laws": [],
       "effects": [
         {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "post",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
@@ -786,24 +841,6 @@
           "grade": "in code"
         },
         {
-          "kind": "get",
-          "name": "storage:GceMetadata",
-          "place": {
-            "host": "169.254.169.254",
-            "port": 80
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "storage:GoogleOauth",
-          "place": {
-            "host": "oauth2.googleapis.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "read",
           "name": "storage:AdcFile",
           "place": {
@@ -830,6 +867,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "call",
@@ -966,6 +1011,24 @@
       "effects": [
         {
           "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
             "config": "buckets.*.endpoint_url",
@@ -1006,6 +1069,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "unknown",
@@ -1082,6 +1153,24 @@
       "effects": [
         {
           "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
             "config": "buckets.*.endpoint_url",
@@ -1122,6 +1211,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "unknown",
@@ -1284,12 +1381,18 @@
         "title": "ListBucketsResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "storage::listBuckets: src/config.rs:315 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "declared",
       "laws": ["commutative", "idempotent"],
-      "effects": []
+      "effects": [
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        }
+      ]
     },
     {
       "id": "storage::listMultipartParts",
@@ -1374,6 +1477,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         }
       ]
     },
@@ -1466,6 +1577,24 @@
       "effects": [
         {
           "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
             "config": "buckets.*.endpoint_url",
@@ -1506,6 +1635,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "unknown",
@@ -1567,6 +1704,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         }
       ]
     },
@@ -1598,17 +1743,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "post",
-          "name": "storage:buckets.*.credentials_json",
-          "place": {
-            "config": "buckets.*.credentials_json",
-            "default": "https://oauth2.googleapis.com",
-            "host": "oauth2.googleapis.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
         {
           "kind": "post",
           "name": "storage:GoogleOauth",
@@ -1683,6 +1817,22 @@
             "default": "data/storage"
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "post",
@@ -2044,17 +2194,6 @@
       "effects": [
         {
           "kind": "post",
-          "name": "storage:buckets.*.credentials_json",
-          "place": {
-            "config": "buckets.*.credentials_json",
-            "default": "https://oauth2.googleapis.com",
-            "host": "oauth2.googleapis.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
           "name": "storage:GoogleOauth",
           "place": {
             "host": "oauth2.googleapis.com",
@@ -2125,6 +2264,22 @@
             "folder": "data/storage",
             "config": "providers.local.data_dir",
             "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
           },
           "grade": "in code"
         },
@@ -2238,12 +2393,18 @@
         "title": "PresignPostResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "storage::presignPost: src/backend/mod.rs:74 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        }
+      ]
     },
     {
       "id": "storage::presignUploadPart",
@@ -2305,12 +2466,18 @@
         "title": "PresignResp",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "storage::presignUploadPart: src/backend/s3.rs:512 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        }
+      ]
     },
     {
       "id": "storage::presignUrl",
@@ -2374,6 +2541,24 @@
       "laws": [],
       "effects": [
         {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "post",
           "name": "storage:GoogleIam",
           "place": {
@@ -2381,6 +2566,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         }
       ]
     },
@@ -2445,6 +2638,24 @@
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
         {
           "kind": "post",
           "name": "storage:buckets.*.endpoint_url",
@@ -2518,24 +2729,6 @@
           "grade": "in code"
         },
         {
-          "kind": "get",
-          "name": "storage:GceMetadata",
-          "place": {
-            "host": "169.254.169.254",
-            "port": 80
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "storage:GoogleOauth",
-          "place": {
-            "host": "oauth2.googleapis.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "read",
           "name": "storage:AdcFile",
           "place": {
@@ -2562,6 +2755,14 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "call",
@@ -2682,17 +2883,6 @@
       "effects": [
         {
           "kind": "post",
-          "name": "storage:buckets.*.credentials_json",
-          "place": {
-            "config": "buckets.*.credentials_json",
-            "default": "https://oauth2.googleapis.com",
-            "host": "oauth2.googleapis.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
           "name": "storage:GoogleOauth",
           "place": {
             "host": "oauth2.googleapis.com",
@@ -2809,6 +2999,22 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
         },
         {
           "kind": "post",
@@ -2990,17 +3196,6 @@
       "effects": [
         {
           "kind": "post",
-          "name": "storage:buckets.*.credentials_json",
-          "place": {
-            "config": "buckets.*.credentials_json",
-            "default": "https://oauth2.googleapis.com",
-            "host": "oauth2.googleapis.com",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
           "name": "storage:GoogleOauth",
           "place": {
             "host": "oauth2.googleapis.com",
@@ -3063,7 +3258,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "read",
@@ -3073,7 +3268,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "get",
@@ -3096,6 +3291,24 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
         },
         {
           "kind": "unknown",
