@@ -386,7 +386,10 @@ export const BRIEFING_SCOPES: { value: BriefingScope; label: string }[] = [
 export interface SentenceInput {
   needYou: number
   running: number
+  /** Projects with something running; rows without a project count in `other`. */
   projects: number
+  /** Running rows that belong to no project ("Other work"). */
+  other?: number
   heavy: number
   filteredProject: string | null
   kindFilter: string | null
@@ -407,7 +410,15 @@ export function countSentence(i: SentenceInput): SentencePart[] {
   else if (i.running > 0) parts.push({ id: 'quiet', text: 'Nothing needs you', tone: 'ok' })
   if (i.running === 0 && i.needYou === 0) return [{ id: 'idle', text: 'Nothing is running', tone: 'ok' }]
   if (i.running > 0) {
-    const where = i.filteredProject ? `in ${i.filteredProject}` : `in ${i.projects} ${i.projects === 1 ? 'project' : 'projects'}`
+    const other = i.other ?? 0
+    const inProjects = `${i.projects} ${i.projects === 1 ? 'project' : 'projects'}`
+    const where = i.filteredProject
+      ? `in ${i.filteredProject}`
+      : other === 0
+        ? `in ${inProjects}`
+        : i.projects === 0
+          ? 'in Other work'
+          : `in ${inProjects} and Other work`
     parts.push({ id: 'running', text: `${i.running} running ${where}` })
   }
   if (i.heavy > 0) parts.push({ id: 'heavy', text: `${i.heavy} using a lot of CPU` })

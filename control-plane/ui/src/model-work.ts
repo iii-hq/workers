@@ -165,6 +165,8 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
   }
   if (ctx.orphan && !ended) return base('ink', 'Orphan', 'session ended')
   if (a.management === 'observed' && !ended) return base('ghost', 'Running', 'observed')
+  // A saved schedule's record waits for its next run: say when, not "Waiting".
+  if (kind === 'schedule' && (a.observed_state === 'waiting' || a.observed_state === 'running')) return base('ink', 'Scheduled', nextRun(a, ctx.now), { hollow: true })
   switch (a.observed_state) {
     case 'pending':
       return base('ink', 'Queued', a.queue_position != null ? `waits for a slot · ${a.queue_position}` : 'waits for a slot', { hollow: true })
@@ -187,7 +189,6 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
       break
   }
   // Running.
-  if (kind === 'schedule') return base('ink', 'Scheduled', nextRun(a, ctx.now), { hollow: true })
   if (kind === 'worker') return base('ok', 'Connected')
   if (ctx.heavy) return base('warn', 'Using a lot of CPU')
   if (kind === 'devserver') return base('accent', 'Listening', a.used_by_count ? `used by ${a.used_by_count}` : null)
@@ -198,7 +199,9 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
 export function nextRun(a: Pick<ActivitySummary, 'next_run_at'>, now: number): string | null {
   if (a.next_run_at == null) return null
   const minutes = Math.max(0, Math.round((a.next_run_at - now) / 60000))
-  return minutes < 60 ? `next run in ${minutes} min` : `next run in ${Math.round(minutes / 60)} h`
+  if (minutes < 60) return `next run in ${minutes} min`
+  const hours = Math.round(minutes / 60)
+  return hours < 24 ? `next run in ${hours} h` : `next run in ${Math.round(hours / 24)} d`
 }
 
 export function disconnectedSince(a: Pick<ActivitySummary, 'last_seen_at'>, now: number): string | null {
@@ -222,7 +225,6 @@ export function startedByCell(a: ActivitySummary, parent: ActivitySummary | null
   if (rk === 'worker') return { glyph: 'iii', word: 'iii', narrow: 'by iii', ended: false }
   if (a.management === 'observed' && !isTerminalAgent(a.kind)) return { glyph: 'seen', word: 'Seen by iii', narrow: 'seen by iii', ended: false }
   if (rk === 'terminal') return { glyph: 'terminal', word: 'Terminal', narrow: 'by Terminal', ended: false }
-  if (rk === 'schedule') return { glyph: 'schedule', word: 'Schedule', narrow: 'by Schedule', ended: false }
   if (parent) {
     const prk = rowKindOf(parent, null)
     if (prk === 'ticket') {
@@ -237,7 +239,8 @@ export function startedByCell(a: ActivitySummary, parent: ActivitySummary | null
     return { glyph: 'parent', word: 'Ended', narrow: 'by an ended session', ended: true }
   }
   const key = originKey(a.started_from)
-  if (!key) return null
+  // A schedule says who saved it like any root; "Schedule" only when nothing says (an observed cron tick).
+  if (!key) return rk === 'schedule' ? { glyph: 'schedule', word: 'Schedule', narrow: 'by Schedule', ended: false } : null
   return { glyph: key, word: ORIGIN_WORD[key], narrow: key === 'you' ? 'by you' : `by ${ORIGIN_WORD[key]}`, ended: false }
 }
 
@@ -678,6 +681,16 @@ export function filterActive(rows: ActivitySummary[], f: Filters, ctx: FilterCon
     if (!searchMatches(a, f.search, ctx.projectName(a.project_id))) return false
     return true
   })
+}
+
+/**
+ * The filters over what runs and what finished: a finished row that matches stays in its fold,
+ * and a finished child follows its root for Started by, so the lookup holds both.
+ */
+export function filterWork(active: ActivitySummary[], completed: ActivitySummary[], f: Filters, ctx: FilterContext): { active: ActivitySummary[]; finished: ActivitySummary[] } {
+  const byId = new Map([...ctx.byId, ...completed.map((a) => [a.id, a] as const)])
+  const withAll = { ...ctx, byId }
+  return { active: filterActive(active, f, withAll), finished: filterActive(completed, f, withAll) }
 }
 
 export function isFiltered(f: Filters): boolean {

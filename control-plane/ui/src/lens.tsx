@@ -108,17 +108,20 @@ export function Lens({
   blast,
   label,
   hideOrigin,
+  originName,
 }: {
   lens: LensModel
   onOpen: (id: string) => void
   blast?: Map<string, BlastClass>
   label: string
   hideOrigin?: boolean
+  /** Names the origin pill (the schedule that started it) in place of its kind. */
+  originName?: string | null
 }) {
   const selfBlast = blast ? (blast.get(lens.self.id) ?? null) : null
   return (
     <div className={`cp-ui-lens ${blast ? 'is-blast' : ''}`} role="group" aria-label={label}>
-      {!hideOrigin && <Pill pill={{ name: lens.origin.label }} icon={ORIGIN_ICON[lens.origin.key]} role="origin" />}
+      {!hideOrigin && <Pill pill={{ name: originName ?? lens.origin.label }} icon={ORIGIN_ICON[lens.origin.key]} role="origin" />}
       {lens.steps.map((s, i) => {
         const last = i === lens.steps.length - 1
         return (

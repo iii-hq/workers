@@ -24,6 +24,7 @@ import { activityCommands, AskBar, focusAskBar, openConversationOf, useActivityC
 import { Briefing } from './briefing'
 import { setChatSession, setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
+import { ownActivityId } from './model-detail'
 import { contextOf, isTerminalAgent, isTicket, ticketKey } from './company'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { useMarkSeen } from './live-company'
@@ -108,6 +109,14 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const unresponsive = isUnresponsive(load)
   const phone = useIsPhone()
   const known = useMemo(() => new Map<string, ActivitySummary>(active.map((a) => [a.id, a])), [active])
+  // Names of what the Console already loaded, finished rows too: an origin that is a schedule shows its name.
+  const nameOf = useCallback(
+    (id: string) => {
+      const row = known.get(id) ?? snapshot?.completed.find((a) => a.id === id)
+      return row ? row.name || row.label : null
+    },
+    [known, snapshot],
+  )
   const strip = stripView(machine.summary, active, unresponsive)
   const projects = snapshot?.projects ?? []
   const projectName = useCallback((id: string | null) => projects.find((p) => p.id === id)?.name ?? null, [projects])
@@ -156,12 +165,14 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
 
   const openLink = useCallback(
     (link: NonNullable<OriginLink['link']>) => {
+      const own = ownActivityId(link, PAGE_ID)
       if (link.url) window.open(link.url, '_blank', 'noopener')
+      else if (own) onOpen(own)
       else if (link.page_id === 'chat' && typeof link.context?.session_id === 'string') openConversationOf(host, link.context.session_id)
       else if (link.page_id) host.panels?.openScreen?.({ screen: `ext:${link.page_id}`, relativeTo: `ext:${PAGE_ID}` }) ??
         host.panels?.open({ pageId: link.page_id, context: (link.context ?? {}) as never })
     },
-    [host],
+    [host, onOpen],
   )
 
   const openPane = useCallback(
@@ -257,6 +268,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         cpuCount={machine.summary?.machine?.cpu_count ?? null}
         onOpenChat={openChatOf}
         onOpenLink={openLink}
+        nameOf={nameOf}
         pane={pane}
       />
     )
@@ -334,6 +346,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         cpuCount={machine.summary?.machine?.cpu_count ?? null}
         onOpenChat={openChatOf}
         onOpenLink={openLink}
+        nameOf={nameOf}
       />
     ) : null
     const preview = (
