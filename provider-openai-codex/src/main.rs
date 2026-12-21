@@ -6,6 +6,8 @@
 //! engine passes it when an operator sets a config block); keys found there
 //! are warned about instead of silently dropped.
 
+use std::time::Duration;
+
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
@@ -39,19 +41,52 @@ fn has_config_keys(contents: &str) -> bool {
         .any(|line| line != "{}")
 }
 
+/// How long the worker has to stop: a CLI that signs somebody in gets a
+/// moment to go.
+const STOP_WITHIN: Duration = Duration::from_secs(30);
+
 /// Ctrl-C, or SIGTERM: how a worker is stopped by whoever runs it.
-async fn stop_signal() -> std::io::Result<()> {
+struct Signals {
     #[cfg(unix)]
-    {
+    term: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    int: tokio::signal::unix::Signal,
+}
+
+impl Signals {
+    fn new() -> std::io::Result<Self> {
+        #[cfg(unix)]
         use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate())?;
+        Ok(Self {
+            #[cfg(unix)]
+            term: signal(SignalKind::terminate())?,
+            #[cfg(unix)]
+            int: signal(SignalKind::interrupt())?,
+        })
+    }
+
+    /// The next one.
+    async fn next(&mut self) {
+        #[cfg(unix)]
         tokio::select! {
-            stopped = tokio::signal::ctrl_c() => stopped,
-            _ = term.recv() => Ok(()),
+            _ = self.term.recv() => {}
+            _ = self.int.recv() => {}
+        }
+        #[cfg(not(unix))]
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
         }
     }
-    #[cfg(not(unix))]
-    tokio::signal::ctrl_c().await
+}
+
+/// Whether `stopping` came to its end, within `cap` and before anybody asked
+/// `again`.
+async fn stops(stopping: impl Future<Output = ()>, again: impl Future, cap: Duration) -> bool {
+    tokio::select! {
+        () = stopping => true,
+        _ = again => false,
+        () = tokio::time::sleep(cap) => false,
+    }
 }
 
 #[tokio::main]
@@ -105,16 +140,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     provider_openai_codex::ui::register(&iii);
     tracing::info!(url = %cli.url, "provider-openai-codex registered");
 
-    stop_signal().await?;
-    // First the sign-ins under way, with their CLIs.
-    accounts.shutdown().await;
-    iii.shutdown_async().await;
+    let mut signals = Signals::new()?;
+    signals.next().await;
+    let stopping = async {
+        // First the sign-ins under way, with their CLIs.
+        accounts.shutdown().await;
+        iii.shutdown_async().await;
+    };
+    if !stops(stopping, signals.next(), STOP_WITHIN).await {
+        tracing::warn!("provider-openai-codex stopped before everything of it had");
+        std::process::exit(1);
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::has_config_keys;
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn it_stops_whatever_hangs() {
+        let hangs = std::future::pending::<()>;
+        assert!(stops(async {}, hangs(), STOP_WITHIN).await);
+        assert!(!stops(hangs(), async {}, STOP_WITHIN).await);
+        let began = tokio::time::Instant::now();
+        assert!(!stops(hangs(), hangs(), STOP_WITHIN).await);
+        assert_eq!(began.elapsed(), STOP_WITHIN);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_signal_is_heard() {
+        let mut signals = Signals::new().unwrap();
+        for signal in ["-TERM", "-INT"] {
+            let me = std::process::id().to_string();
+            let mut kill = std::process::Command::new("kill");
+            assert!(kill.args([signal, &me]).status().unwrap().success());
+            signals.next().await;
+        }
+    }
 
     #[test]
     fn empty_and_comment_only_contents_have_no_keys() {
