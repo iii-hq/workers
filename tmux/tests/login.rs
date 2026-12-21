@@ -620,6 +620,53 @@ fn a_codes_input_cannot_be_printed() {
     const { assert!(!Of::<account_fns::LoginCodeInput>::DEBUG) };
 }
 
+/// An entry says where its sign-in landed, and goes on saying so once
+/// another switch takes `last_switch`; and that nobody can tell yet, while
+/// a switch left half-way keeps the worker from taking it in.
+#[tokio::test]
+async fn an_entry_names_the_account_it_landed_on() {
+    let w = world("landed", &["personal", "side-project"]).await;
+    let started = w.start("default", None).await;
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!((entry.landed_on, entry.unreadable), (None, false));
+    w.code(&started.login_id, "demo-ok:personal#demo-state")
+        .await
+        .unwrap();
+    account_fns::global(
+        &w.ctx,
+        account_fns::GlobalInput {
+            account: "side-project".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.ctx.collector.accounts().registry().global, "side-project");
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!(entry.account, "default");
+    assert_eq!(entry.state, LoginState::Done);
+    assert_eq!(entry.landed_on.as_deref(), Some("personal"));
+
+    let started = w.start("side-project", None).await;
+    let journal = w.paths.root.join(tmux::accounts::slot::JOURNAL);
+    std::fs::write(
+        &journal,
+        r#"{"from": "side-project", "to": "personal", "step": 4}"#,
+    )
+    .unwrap();
+    let held = w.ctx.collector.accounts().stores().unwrap().hold_swap();
+    let error = w
+        .code(&started.login_id, "demo-ok:personal#demo-state")
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "failed", "{error}");
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!(entry.state, LoginState::Failed);
+    assert!(entry.unreadable, "{entry:?}");
+    assert_eq!(entry.landed_on, None);
+    drop(held);
+    std::fs::remove_file(&journal).unwrap();
+}
+
 /// The link works for its time only; then Claude Code is stopped.
 #[tokio::test]
 async fn a_link_expires() {
