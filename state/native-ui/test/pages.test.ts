@@ -292,6 +292,17 @@ describe('go to any key', () => {
     expect(fake.calls('list_keys').length).toBeGreaterThan(asked + 2)
   })
 
+  it('reads as many as fit of the scopes that come at once, and leaves out the rest', async () => {
+    const { host, fake } = await start({ fake: new FakeState().put('first', { k: 1 }), page: 'search' })
+    const asked = fake.calls('list_keys').length
+    for (let i = 0; i < 1000; i++) await fake.write(`new-${i}`, 'k', 1)
+    await host.tick(10_000)
+    expect(host.prop('searched', 'text')).toBe(
+      'Searched 300 keys in 300 scopes. 701 scopes not searched: open one to search it.',
+    )
+    expect(fake.calls('list_keys')).toHaveLength(asked + 299)
+  })
+
   it('leaves out a scope whose keys do not fit anymore', async () => {
     const fake = new FakeState().put('small', { k: 1 })
     fake.overrides.list_keys = (p) =>

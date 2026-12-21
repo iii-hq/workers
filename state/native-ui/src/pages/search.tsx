@@ -207,6 +207,8 @@ export function SearchPage() {
     }
     const had = new Map(names().map(({ scope, keys }) => [scope, keys]))
     const left = new Set(skipped().map(({ name }) => name))
+    // The ones on their way have their places too.
+    let free = MAX_SCOPES - new Set([...had.keys(), ...coming]).size
     const again: string[] = []
     const over: Scope[] = []
     batch(() => {
@@ -214,7 +216,7 @@ export function SearchPage() {
         if (coming.has(scope)) continue
         const was = had.get(scope)
         const enough = was && changes && !left.has(scope)
-        const asks = !enough && (was || (!left.has(scope) && had.size < MAX_SCOPES))
+        const asks = !enough && (was || (!left.has(scope) && free-- > 0))
         if (asks && now < rested) {
           patchSoon()
           continue
