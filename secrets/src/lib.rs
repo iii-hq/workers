@@ -21,6 +21,7 @@ pub mod error;
 pub mod events;
 pub mod fsutil;
 pub mod functions;
+pub mod fx;
 pub mod keys;
 pub mod names;
 pub mod secret;
