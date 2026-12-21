@@ -114,7 +114,11 @@ async fn claude_code(deps: &Deps) -> Family {
         let value = tmux::call(&deps.iii, tmux::LIST_ID, json!({}), OWNER_MS).await?;
         Ok(super::parse::<Snapshot>(tmux::LIST_ID, value))
     };
-    let (read, runs) = tokio::join!(read, runs(deps, tmux::CLAUDE_CODE));
+    let (read, runs, conversations) = tokio::join!(
+        read,
+        runs(deps, tmux::CLAUDE_CODE),
+        conversations::counts(deps)
+    );
     let mut frame = FamilyFrame {
         runs,
         ..FamilyFrame::default()
@@ -135,7 +139,6 @@ async fn claude_code(deps: &Deps) -> Family {
         Ok(Err(error)) => failed(error),
         Ok(Ok(snapshot)) => {
             sign_in::follow_tmux(deps, &snapshot, Some(asked));
-            let conversations = conversations::counts(&deps.iii);
             let mut family = tmux::claude_family(
                 &snapshot,
                 &frame,
@@ -323,7 +326,7 @@ pub(super) async fn update(deps: &Deps, request: UpdateRequest) -> Result<Accoun
     }
     let answer = ask(deps, tmux::UPDATE_ID, Value::Object(payload), OWNER_MS).await?;
     let updated: TmuxAccount = super::parse(tmux::UPDATE_ID, answer["account"].clone())?;
-    let conversations = conversations::counts(&deps.iii);
+    let conversations = conversations::counts(deps).await;
     Ok(tmux::account(
         &updated,
         conversations.get(&updated.id).copied().unwrap_or(0),

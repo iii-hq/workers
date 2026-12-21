@@ -13,6 +13,7 @@ use std::time::Duration;
 use iii_sdk::IIIClient;
 use serde_json::Value;
 
+use super::OWNER_MS;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::ExtTurnRecord;
@@ -90,21 +91,26 @@ struct Book {
     /// Written or deleted while their kind isn't read: what a read under
     /// way has of them may be older.
     touched: BTreeSet<Key>,
-    /// How many writes may or may not have landed: a read under way since
-    /// before one proves nothing.
-    doubts: u64,
+    /// Written or deleted by a call that failed, and may have landed all the
+    /// same, since that moment: as known before until the stored record is
+    /// read ([`settle`]).
+    doubted: BTreeMap<Key, u64>,
     /// The accounts whose folder is being deleted.
     removing: BTreeMap<String, u32>,
+    /// The moments above: they only grow.
+    moment: u64,
 }
 
 impl Book {
     fn note(&mut self, turn: Turn) {
         self.touch(&turn.key);
+        self.doubted.remove(&turn.key);
         self.turns.insert(turn.key.clone(), turn);
     }
 
     fn forget(&mut self, key: &Key) {
         self.touch(key);
+        self.doubted.remove(key);
         self.turns.remove(key);
     }
 
@@ -115,15 +121,26 @@ impl Book {
     }
 
     fn doubt(&mut self, key: &Key) {
-        self.doubts += 1;
-        self.turns.remove(key);
-        self.touched.remove(key);
-        self.read.remove(&key.0);
+        self.touch(key);
+        self.moment += 1;
+        self.doubted.insert(key.clone(), self.moment);
     }
 
-    /// Every stored record of `kind`, read since `doubts` was `asked`.
-    fn fill(&mut self, kind: Kind, turns: impl Iterator<Item = Turn>, asked: u64) {
-        if self.read.contains(&kind) || self.doubts != asked {
+    /// The stored record of `key`, read since it was `doubted`.
+    fn settle(&mut self, key: &Key, doubted: u64, stored: Option<Turn>) {
+        // Written since, or in doubt once more.
+        if self.doubted.get(key) != Some(&doubted) {
+            return;
+        }
+        match stored {
+            Some(turn) => self.note(turn),
+            None => self.forget(key),
+        }
+    }
+
+    /// Every stored record of `kind`.
+    fn fill(&mut self, kind: Kind, turns: impl Iterator<Item = Turn>) {
+        if self.read.contains(&kind) {
             return;
         }
         let touched = std::mem::take(&mut self.touched);
@@ -201,36 +218,30 @@ pub(crate) fn forget(iii: &IIIClient, kind: Kind, session_id: &str) {
 }
 
 /// A write or a deletion failed, and may have landed all the same: the
-/// stored records are read again before an account's folder goes.
+/// stored record is read before it counts again.
 pub(crate) fn doubt(iii: &IIIClient, kind: Kind, session_id: &str) {
     with(iii.address(), |book| {
         book.doubt(&(kind, session_id.to_string()))
     });
 }
 
-/// A read of every record of a kind, from before it is asked for.
-pub(crate) struct Reading {
-    engine: String,
-    doubts: u64,
+/// Every stored record of a kind was read: `turns`, parsed or not.
+pub(crate) fn all(iii: &IIIClient, kind: Kind, turns: impl Iterator<Item = Turn>) {
+    with(iii.address(), |book| book.fill(kind, turns));
 }
 
-pub(crate) fn reading(iii: &IIIClient) -> Reading {
-    Reading {
-        engine: iii.address().to_string(),
-        doubts: with(iii.address(), |book| book.doubts),
+/// Conversations per account id. A record in doubt that can't be read now
+/// counts as it was known.
+pub(super) async fn counts(deps: &Deps) -> BTreeMap<String, u64> {
+    let settled = tokio::time::timeout(Duration::from_millis(OWNER_MS), settle(deps));
+    match settled.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "a turn record in doubt could not be read; counted as known");
+        }
+        Err(_) => tracing::debug!("the turn records in doubt took too long; counted as known"),
     }
-}
-
-impl Reading {
-    /// It came back with `turns`: every record, parsed or not.
-    pub(crate) fn done(self, kind: Kind, turns: impl Iterator<Item = Turn>) {
-        with(&self.engine, |book| book.fill(kind, turns, self.doubts));
-    }
-}
-
-/// Conversations per account id.
-pub(super) fn counts(iii: &IIIClient) -> BTreeMap<String, u64> {
-    with(iii.address(), |book| book.counts())
+    with(deps.iii.address(), |book| book.counts())
 }
 
 /// Why an account's folder can't go now.
@@ -286,7 +297,7 @@ pub(crate) async fn reserve(deps: &Deps, account: &str) -> Result<Reserved, Take
         .map_err(|error| Taken::Unread(error.to_string()))?;
     let engine = deps.iii.address();
     with(engine, |book| {
-        if book.read.len() < 2 {
+        if book.read.len() < 2 || !book.doubted.is_empty() {
             return Err(Taken::Unread("a turn was being written".into()));
         }
         match book.running_on(account) {
@@ -305,8 +316,8 @@ pub(crate) async fn reserve(deps: &Deps, account: &str) -> Result<Reserved, Take
     })
 }
 
-/// Read the stored records of the kinds not known here: the ones from
-/// before this process, and those a failed write left in doubt.
+/// Read the stored records not known here: the kinds from before this
+/// process, and the ones in doubt.
 async fn read(deps: &Deps) -> Result<(), HarnessError> {
     let missing = |kind| with(deps.iii.address(), |book| !book.read.contains(&kind));
     if missing(Kind::Iii) {
@@ -314,6 +325,23 @@ async fn read(deps: &Deps) -> Result<(), HarnessError> {
     }
     if missing(Kind::Foreign) {
         crate::functions::ext_turn::list_records(deps).await?;
+    }
+    settle(deps).await
+}
+
+/// Read the stored record of every turn in doubt.
+async fn settle(deps: &Deps) -> Result<(), HarnessError> {
+    let doubted = with(deps.iii.address(), |book| book.doubted.clone());
+    let timeout = deps.cfg().await.session_timeout_ms;
+    for (key, since) in doubted {
+        let (kind, session_id) = &key;
+        let stored = match kind {
+            Kind::Iii => crate::state::stored_turn(&deps.iii, session_id, timeout).await?,
+            Kind::Foreign => crate::functions::ext_turn::stored_turn(deps, session_id).await?,
+        };
+        with(deps.iii.address(), |book| {
+            book.settle(&key, since, stored);
+        });
     }
     Ok(())
 }
@@ -353,8 +381,7 @@ mod tests {
     }
 
     fn fill(book: &mut Book, records: &[TurnRecord]) {
-        let doubts = book.doubts;
-        book.fill(Kind::Iii, records.iter().map(Turn::from), doubts);
+        book.fill(Kind::Iii, records.iter().map(Turn::from));
     }
 
     fn expected(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
@@ -441,7 +468,7 @@ mod tests {
             Turn::from(&record("s1", 0, Some("studio"))),
             unparsed("s2", json!({ "account": { "id": "studio" }, "shape": 2 })),
         ];
-        book.fill(Kind::Iii, read.into_iter(), 0);
+        book.fill(Kind::Iii, read.into_iter());
         assert!(book.unknown_on("studio") && !book.unknown_on("personal"));
         assert_eq!(book.running_on("studio"), 0);
         assert_eq!(book.counts(), expected(&[("studio", 1)]));
@@ -454,27 +481,49 @@ mod tests {
         assert!(!book.unknown_on("studio") && !book.unknown_on("personal"));
     }
 
-    // Prevents: a read that began before a write or a deletion undoing it.
+    // Prevents: a read that began before a write or a deletion undoing it, or
+    // a turn lost from the counts by a deletion the state worker refused.
     #[test]
     fn what_changed_during_a_read_stays_as_written() {
         let mut running = record("s1", 0, Some("studio"));
         running.status = serde_json::from_value(json!("running")).unwrap();
+        let key = (Kind::Iii, "s1".to_string());
+        let turn = || Turn::from(&running);
         let mut book = Book::default();
-        let asked = book.doubts;
-        book.note((&running).into());
-        book.forget(&(Kind::Iii, "s1".into()));
-        let read = [Turn::from(&running)];
-        book.fill(Kind::Iii, read.clone().into_iter(), asked);
+        book.note(turn());
+        book.forget(&key);
+        book.fill(Kind::Iii, [turn()].into_iter());
         assert_eq!(book.running_on("studio"), 0);
         assert!(book.counts().is_empty());
 
-        // A write that failed may have landed: only a read asked for after
-        // it settles that.
-        book.doubt(&(Kind::Iii, "s1".into()));
-        book.fill(Kind::Iii, read.clone().into_iter(), asked);
-        assert!(!book.read.contains(&Kind::Iii));
-        book.fill(Kind::Iii, read.into_iter(), book.doubts);
-        assert!(book.read.contains(&Kind::Iii));
+        // As known, until the stored record says.
+        book.note(turn());
+        book.doubt(&key);
+        let first = book.doubted[&key];
         assert_eq!(book.running_on("studio"), 1);
+        book.doubt(&key);
+        // Read before the second one.
+        book.settle(&key, first, None);
+        assert_eq!(book.running_on("studio"), 1);
+        book.settle(&key, book.doubted[&key], None);
+        assert!(book.doubted.is_empty() && book.counts().is_empty());
+
+        // Written since the read was asked for.
+        book.doubt(&key);
+        let asked = book.doubted[&key];
+        book.note(turn());
+        book.settle(&key, asked, None);
+        assert_eq!(book.running_on("studio"), 1);
+    }
+
+    // Prevents: a read of all the records settling one in doubt with what
+    // was there before the write that failed.
+    #[test]
+    fn a_read_under_way_settles_no_doubt() {
+        let key = (Kind::Iii, "s1".to_string());
+        let mut book = Book::default();
+        book.doubt(&key);
+        fill(&mut book, &[record("s1", 0, Some("studio"))]);
+        assert!(book.counts().is_empty() && book.doubted.contains_key(&key));
     }
 }

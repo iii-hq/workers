@@ -107,8 +107,10 @@ struct World {
     lands_on: Option<&'static str>,
     /// The state worker's store, by scope and key.
     state: BTreeMap<(String, String), Value>,
-    /// Its writes answer an error, having written.
+    /// Its writes and deletions answer an error, having done it.
     state_fails: bool,
+    /// They answer one, and nothing is done.
+    state_refuses: bool,
     link_ms: u64,
     /// When each sign-in was first seen over: tmux forgets it in a while.
     ended: BTreeMap<String, Instant>,
@@ -151,6 +153,7 @@ impl Tmux {
             lands_on: None,
             state: BTreeMap::new(),
             state_fails: false,
+            state_refuses: false,
             link_ms: 600_000,
             ended: BTreeMap::new(),
             broken: Vec::new(),
@@ -188,6 +191,7 @@ impl Tmux {
         }
         for id in [
             "state::set",
+            "state::delete",
             "state::get",
             "state::list_keys",
             "harness::state::get",
@@ -296,11 +300,19 @@ impl Tmux {
         let text = |field: &str| payload[field].as_str().unwrap_or_default().to_string();
         let (scope, key) = (text("scope"), text("key"));
         let mut world = self.world();
+        let writes = matches!(id, "state::set" | "state::delete");
+        if writes && world.state_refuses {
+            return Err(Error::Handler("the state is read-only".into()));
+        }
         let in_scope = world.state.iter().filter(|((of, _), _)| *of == scope);
         Ok(match id {
-            "state::set" => {
-                let value = payload["value"].clone();
-                world.state.insert((scope, key), value);
+            "state::set" | "state::delete" => {
+                if id == "state::set" {
+                    let value = payload["value"].clone();
+                    world.state.insert((scope, key), value);
+                } else {
+                    world.state.remove(&(scope, key));
+                }
                 if world.state_fails {
                     return Err(Error::Handler("the disk is full".into()));
                 }
@@ -2092,6 +2104,35 @@ async fn an_account_a_turn_runs_on_keeps_its_folder() {
         stack.tmux.calls("tmux::accounts::remove"),
         [json!({ "account": "client", "delete_files": false })]
     );
+    stack.finish();
+}
+
+// Prevents: a conversation out of its account's count, for good, because
+// the state worker refused to delete its record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_that_failed_counts_as_what_is_stored() {
+    let Some(stack) = stack().await else { return };
+    let iii = &stack.harness.iii;
+    let turn = json!({ "turn_id": "t_1", "session_id": "s_1", "status": "completed", "step": 0,
+        "turn_count": 0, "depth": 0, "account": { "id": "client", "source": "session" },
+        "options": { "model": "m", "max_turns": 16 }, "created_at": 1, "updated_at": 1 });
+    let turn = serde_json::from_value(turn).unwrap();
+    harness::state::put_turn(iii, &turn, 2_000).await.unwrap();
+    let counted = async || {
+        stack.family().await["accounts"][2]["used_by"]["conversations"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(counted().await, 1);
+
+    let deleted = async || harness::state::delete_turn(iii, "s_1", 2_000).await;
+    stack.tmux.world().state_refuses = true;
+    deleted().await.unwrap_err();
+    assert_eq!(counted().await, 1, "refused: still there");
+    stack.tmux.world().state_refuses = false;
+    stack.tmux.world().state_fails = true;
+    deleted().await.unwrap_err();
+    assert_eq!(counted().await, 0, "it landed all the same");
     stack.finish();
 }
 

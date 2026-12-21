@@ -329,26 +329,44 @@ pub async fn get_record(
 
 pub async fn list_records(deps: &Deps) -> Result<Vec<ExtTurnRecord>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let reading = conversations::reading(&deps.iii);
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
     let mut records = Vec::with_capacity(rows.len());
     let mut turns = Vec::with_capacity(rows.len());
     for row in rows.iter().filter(|row| !row.is_null()) {
-        match ExtTurnRecord::deserialize(row) {
-            Ok(record) => {
-                turns.push(conversations::Turn::from(&record));
-                records.push(record);
-            }
-            Err(error) => {
-                let session_id = row["session_id"].as_str().unwrap_or_default();
-                tracing::warn!(session_id, %error, "skipping an unparseable {SCOPE} row");
-                let kind = conversations::Kind::Foreign;
-                turns.push(conversations::Turn::unparsed(kind, session_id, row));
-            }
+        let session_id = row["session_id"].as_str().unwrap_or_default();
+        let (record, turn) = read_row(session_id, row);
+        records.extend(record);
+        turns.push(turn);
+    }
+    conversations::all(&deps.iii, conversations::Kind::Foreign, turns.into_iter());
+    Ok(records)
+}
+
+/// A stored row, `None` when it doesn't parse here, and what counts of it
+/// for its account all the same.
+fn read_row(session_id: &str, row: &Value) -> (Option<ExtTurnRecord>, conversations::Turn) {
+    match ExtTurnRecord::deserialize(row) {
+        Ok(record) => {
+            let turn = conversations::Turn::from(&record);
+            (Some(record), turn)
+        }
+        Err(error) => {
+            tracing::warn!(session_id, %error, "skipping an unparseable {SCOPE} row");
+            let kind = conversations::Kind::Foreign;
+            let turn = conversations::Turn::unparsed(kind, session_id, row);
+            (None, turn)
         }
     }
-    reading.done(conversations::Kind::Foreign, turns.into_iter());
-    Ok(records)
+}
+
+/// The stored record of a session, in what counts for its account.
+pub(crate) async fn stored_turn(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<conversations::Turn>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let row = crate::state::state_get(&deps.iii, SCOPE, session_id, timeout).await?;
+    Ok((!row.is_null()).then(|| read_row(session_id, &row).1))
 }
 
 /// Replace `before` with `after` only if the row still holds `before`
