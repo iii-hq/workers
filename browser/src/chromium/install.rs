@@ -558,6 +558,7 @@ pub fn extract_zip(
         .canonicalize()
         .map_err(|e| format!("cannot read {}: {e}", dest.display()))?;
     let mut done = 0u64;
+    let mut links = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -579,6 +580,7 @@ pub fn extract_zip(
             std::io::Read::read_to_string(&mut entry, &mut target)
                 .map_err(|e| format!("cannot read a link in the zip: {e}"))?;
             write_symlink(&target, &out, &rel)?;
+            links.push((out, rel));
             continue;
         }
         // A new file: never one an earlier entry made, nor through a link
@@ -598,6 +600,27 @@ pub fn extract_zip(
         }
         done += entry.size();
         progress(done, total);
+    }
+    // Each link again from where it really is, now that every entry is out:
+    // an earlier link can move a later one's folder, and a chain of links can
+    // climb out though each looks inside from its archive path.
+    for (out, rel) in links {
+        let target = std::fs::read_link(&out)
+            .map_err(|e| format!("cannot read link {}: {e}", out.display()))?;
+        let from_real = out
+            .parent()
+            .and_then(|folder| folder.canonicalize().ok())
+            .is_some_and(|folder| resolves_inside(&folder, &target, &root));
+        let leads_out = out
+            .canonicalize()
+            .is_ok_and(|real| !real.starts_with(&root));
+        if !from_real || leads_out {
+            return Err(format!(
+                "refusing a link that leaves the archive: {} -> {}",
+                rel.display(),
+                target.display()
+            ));
+        }
     }
     Ok(())
 }
@@ -655,6 +678,28 @@ fn write_symlink(target: &str, out: &Path, rel: &Path) -> Result<(), String> {
             rel.display()
         ))
     }
+}
+
+/// Whether `target`, a link in the real folder `folder`, names a place under
+/// `base` (both real paths), read without touching the filesystem.
+pub(crate) fn resolves_inside(folder: &Path, target: &Path, base: &Path) -> bool {
+    if target.is_absolute() {
+        return false;
+    }
+    let mut at = folder.to_path_buf();
+    for component in target.components() {
+        match component {
+            std::path::Component::Normal(part) => at.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !at.pop() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    at.starts_with(base)
 }
 
 /// Whether a link at `rel` (inside an archive) pointing at `target` leaves
@@ -1057,6 +1102,49 @@ mod tests {
         let err = extract_zip(&zip_path, &dir.join("out"), |_, _| {}).unwrap_err();
         assert!(err.contains("unsafe path"), "{err}");
         assert!(!dir.join("evil").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zip_link_is_checked_from_where_it_really_is() {
+        use std::io::Write;
+        let dir = tmp_dir("linkplace");
+        let opts = zip::write::SimpleFileOptions::default();
+        let zip_of = |name: &str, build: &dyn Fn(&mut zip::ZipWriter<std::fs::File>)| {
+            let path = dir.join(name);
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            build(&mut w);
+            w.finish().unwrap();
+            path
+        };
+        std::fs::write(dir.join("q"), b"outside").unwrap();
+        // `x` is the root, so `x/y/l` is really `y/l`, and two levels up
+        // from there is outside, though not from its archive path.
+        let moved = zip_of("moved.zip", &|w| {
+            w.add_symlink("x", ".", opts).unwrap();
+            w.add_symlink("x/y/l", "../../q", opts).unwrap();
+        });
+        let err = extract_zip(&moved, &dir.join("out-moved"), |_, _| {}).unwrap_err();
+        assert!(err.contains("leaves the archive"), "{err}");
+        // `d/x` is the root, so `x/..` from `d` is the root's parent.
+        let chain = zip_of("chain.zip", &|w| {
+            w.add_symlink("d/x", "..", opts).unwrap();
+            w.add_symlink("d/l", "x/../q", opts).unwrap();
+        });
+        let err = extract_zip(&chain, &dir.join("out-chain"), |_, _| {}).unwrap_err();
+        assert!(err.contains("leaves the archive"), "{err}");
+        // A link to a sibling, before or after its target, stays.
+        let fine = zip_of("fine.zip", &|w| {
+            w.add_symlink("v/current", "1", opts).unwrap();
+            w.start_file("v/1/f", opts).unwrap();
+            w.write_all(b"in").unwrap();
+        });
+        extract_zip(&fine, &dir.join("out-fine"), |_, _| {}).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("out-fine/v/current/f")).unwrap(),
+            b"in"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

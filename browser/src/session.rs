@@ -2648,11 +2648,11 @@ impl Sessions {
         // the build it names may need a download first (see
         // `crate::chromium::provider`). Any failure leaves `provided` empty and
         // the launch below uses the browser's own Chromium.
+        let asked_headless = headful.map(|headful| !headful).unwrap_or(cfg.headless);
         let provided = match (&cfg.chromium_provider, cfg.engine) {
             (Some(provider), BrowserEngine::Chromium) => {
-                let headless = headful.map(|headful| !headful).unwrap_or(cfg.headless);
                 let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
-                crate::chromium::provider::prepare(&caller, provider, headless).await
+                crate::chromium::provider::prepare(&caller, provider, asked_headless).await
             }
             _ => None,
         };
@@ -2661,13 +2661,15 @@ impl Sessions {
             return Ok(shared.clone());
         }
         let cfg = self.config.load_full();
-        // The setting may have changed while the provider was asked.
+        // The setting, or the mode the provider answered for, may have changed
+        // while it was asked: this launch is then the browser's own Chromium.
         let provided = provided.filter(|prepared| {
             cfg.engine == BrowserEngine::Chromium
                 && cfg
                     .chromium_provider
                     .as_ref()
                     .is_some_and(|provider| provider.worker == prepared.launch.worker)
+                && headful.map(|headful| !headful).unwrap_or(cfg.headless) == asked_headless
         });
         let frame_density = match cfg.engine {
             BrowserEngine::Chromium => cfg.frame_density(),

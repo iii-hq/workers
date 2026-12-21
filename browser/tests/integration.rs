@@ -3645,9 +3645,11 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
         .map(|b| format!("{b:02x}"))
         .collect();
     let (url, downloads) = serve_bytes(archive);
-    let seed = "browser:\n  chromium_provider:\n    worker: vendor-chromium\n";
-    // The worker shares this run's cache (the private-HOME helper hands it the
-    // real one, for the stock Chromium): its provided builds go whatever happens.
+    // A name of this run's own: the worker shares the real cache (the
+    // private-HOME helper hands it over, for the stock Chromium), so only this
+    // run's provided builds go, whatever happens.
+    let worker = format!("vendor-chromium-{}", uuid::Uuid::new_v4().simple());
+    let seed = format!("browser:\n  chromium_provider:\n    worker: {worker}\n");
     struct RemoveOnDrop(PathBuf);
     impl Drop for RemoveOnDrop {
         fn drop(&mut self) {
@@ -3656,9 +3658,9 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
     }
     let _provided = RemoveOnDrop(browser::chromium::provided::dir_for(
         &browser::chromium::provided::root(),
-        "vendor-chromium",
+        &worker,
     ));
-    let Some(h) = boot_seeded(seed).await else {
+    let Some(h) = boot_seeded(&seed).await else {
         eprintln!("skipping: `iii` or Chromium not available");
         return;
     };
@@ -3668,7 +3670,7 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
         &h.engine_ws,
         InitOptions {
             metadata: Some(iii_sdk::runtime::WorkerMetadata {
-                name: "vendor-chromium".to_string(),
+                name: worker.clone(),
                 ..Default::default()
             }),
             ..InitOptions::default()
@@ -3679,7 +3681,7 @@ async fn a_chromium_provider_supplies_the_launch_and_its_absence_falls_back() {
         let asked = asked.clone();
         let (url, sha256) = (url.clone(), sha256.clone());
         provider.register_function(
-            "vendor-chromium::browser::launch",
+            format!("{worker}::browser::launch"),
             RegisterFunction::new_async(move |request: serde_json::Value| {
                 asked.lock().unwrap().push(request);
                 let reply = json!({

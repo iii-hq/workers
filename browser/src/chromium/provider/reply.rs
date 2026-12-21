@@ -382,6 +382,8 @@ fn check_build(build: BuildReply) -> Result<Build, Refusal> {
     let exe_ok = (1..=256).contains(&build.executable.len())
         && !build.executable.starts_with('/')
         && !build.executable.contains('\\')
+        // A drive (`C:/…`, `C:chrome.exe`) or a stream name on Windows.
+        && !build.executable.contains(':')
         && build
             .executable
             .split('/')
@@ -629,6 +631,8 @@ pub(super) mod tests {
             ("executable", json!("../chrome")),
             ("executable", json!("a//chrome")),
             ("executable", json!("a\\chrome")),
+            ("executable", json!("C:/Program Files/Chromium/chrome.exe")),
+            ("executable", json!("C:chrome.exe")),
         ];
         for (field, value) in cases {
             let mut reply = good_reply();

@@ -26,7 +26,7 @@ use futures::future::{BoxFuture, Shared};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::install::{Cleanup, InstallLock, extract_zip, link_escapes};
+use super::install::{Cleanup, InstallLock, extract_zip, link_escapes, resolves_inside};
 use super::is_executable;
 use super::provider::{ArchiveFormat, Build, MAX_ARCHIVE_BYTES, is_loopback};
 
@@ -81,8 +81,10 @@ pub fn dir_for(root: &Path, worker: &str) -> PathBuf {
 
 type Install = Shared<BoxFuture<'static, Result<PathBuf, String>>>;
 
-/// An install is one build: its folder and the hash it is held to.
-type Key = (PathBuf, String);
+/// An install is one build: its folder, the hash it is held to and the
+/// executable it answers with (a folder's marker holds one, so two callers
+/// naming different executables in the same build never share an answer).
+type Key = (PathBuf, String, String);
 
 static RUNNING: LazyLock<Mutex<HashMap<Key, Install>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -119,6 +121,7 @@ pub async fn ensure_with(
     let key: Key = (
         dir_for(&root, &worker).join(&build.id),
         build.sha256.clone(),
+        build.executable.clone(),
     );
     // On disk already (another worker sharing the cache installed it): a
     // failure remembered here no longer stands in its way.
@@ -568,28 +571,6 @@ pub fn check_links(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `target`, a link in the real folder `folder`, names a place under
-/// `base` (both real paths), read without touching the filesystem.
-fn resolves_inside(folder: &Path, target: &Path, base: &Path) -> bool {
-    if target.is_absolute() {
-        return false;
-    }
-    let mut at = folder.to_path_buf();
-    for component in target.components() {
-        match component {
-            std::path::Component::Normal(part) => at.push(part),
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !at.pop() {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    at.starts_with(base)
-}
-
 /// Unpack a `.tar.gz`, keeping modes, refusing anything that would land
 /// outside `dest` and links that point outside it, and stopping past
 /// [`MAX_UNPACKED_BYTES`].
@@ -642,7 +623,9 @@ pub fn unpack_tar_gz(archive: &Path, dest: &Path) -> Result<(), String> {
                 ));
             }
         }
-        total = total.saturating_add(entry.header().size().unwrap_or(0));
+        // What it really writes: a PAX header can give a size the plain
+        // header does not.
+        total = total.saturating_add(entry.size());
         if total > MAX_UNPACKED_BYTES {
             return Err(format!(
                 "the archive unpacks to more than {} GiB",
@@ -1342,6 +1325,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn callers_naming_other_executables_never_share_an_answer() {
+        let root = temp("two-executables");
+        let archive = tar_gz(
+            &[
+                ("vendor-2/chrome", b"#!/bin/sh\n", 0o755),
+                ("vendor-2/headless-shell", b"#!/bin/sh\n", 0o755),
+            ],
+            &[],
+        );
+        let (url, _seen) = serve(archive.clone()).await;
+        let headful = build_at(&url, &archive);
+        let headless = Build {
+            executable: "headless-shell".into(),
+            ..headful.clone()
+        };
+        // The second asks while the first is still installing.
+        let (first, second) = tokio::join!(
+            ensure(root.clone(), "vendor".into(), headful),
+            ensure(root.clone(), "vendor".into(), headless),
+        );
+        assert!(first.unwrap().ends_with("chrome"));
+        // On Linux it installs again for its own executable; elsewhere the
+        // folder is refused. Never the other caller's executable.
+        match second {
+            Ok(exe) => assert!(exe.ends_with("headless-shell"), "{}", exe.display()),
+            Err(why) if !cfg!(target_os = "linux") => {
+                assert!(why.contains("does not hold the build"), "{why}");
+            }
+            Err(why) => panic!("{why}"),
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_remembered_failure_does_not_hide_a_build_on_disk() {
         let root = temp("failed-then-there");
         let archive = tar_gz(&[("vendor-2/chrome", b"#!/bin/sh\n", 0o755)], &[]);
@@ -1349,7 +1366,11 @@ mod tests {
         let good = build_at(&url, &archive);
         // Another worker sharing the cache installed it after this one failed.
         FAILED.lock().unwrap().insert(
-            (dir_for(&root, "vendor").join(&good.id), good.sha256.clone()),
+            (
+                dir_for(&root, "vendor").join(&good.id),
+                good.sha256.clone(),
+                good.executable.clone(),
+            ),
             (std::time::Instant::now(), "an earlier failure".into()),
         );
         let dest = dir_for(&root, "vendor").join(&good.id);
