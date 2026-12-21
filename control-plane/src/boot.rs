@@ -108,11 +108,14 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
             providers::WORKERS_CHANGED_FN,
         ),
     ];
+    let mut observers = observers;
     for observer in &observers {
         if let Err(error) = observer.ready().await {
             tracing::error!(%error, "could not observe the engine's changes; providers will only be found at start");
         }
     }
+
+    observers.push(crate::messages::brief::observe(&iii));
 
     // 3-9. Discover, observe before the snapshot, merge, reconcile.
     ctx.set_state(RunState::Reconciling);
@@ -121,6 +124,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     recovery::startup(&ctx, &discovery, &internal).await;
     ctx.record_reconcile(now_ms(), began.elapsed().as_millis() as u64);
     ctx.set_state(RunState::Ready);
+    crate::messages::start(&ctx);
     ctx.resources.kick.notify_one();
 
     let mut tasks = Vec::new();

@@ -427,6 +427,7 @@ pub async fn maintenance(ctx: &Arc<Ctx>, hourly: bool) {
         .with_conn(|c| crate::leases::release_disconnected(c, now, grace));
     crate::admission::promote(ctx).await;
     crate::policies::evaluate(ctx).await;
+    crate::messages::maintain(ctx).await;
     if hourly {
         let policy = crate::config::current(&ctx.policy).retention;
         match ctx

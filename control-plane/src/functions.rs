@@ -107,6 +107,7 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
     federation(iii, ctx);
     company(iii, ctx);
     crate::channels::register(iii, ctx);
+    crate::messages::register(iii, ctx);
     crate::federation::chat::register(iii, ctx);
     events(iii);
 }

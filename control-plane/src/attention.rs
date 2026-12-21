@@ -32,7 +32,7 @@ fn db(error: impl std::fmt::Display) -> Error {
     remote("database_error", error.to_string())
 }
 
-fn action(id: &str, label: &str, style: Option<&str>) -> AttentionAction {
+pub(crate) fn action(id: &str, label: &str, style: Option<&str>) -> AttentionAction {
     AttentionAction {
         id: id.into(),
         label: label.into(),
@@ -42,7 +42,7 @@ fn action(id: &str, label: &str, style: Option<&str>) -> AttentionAction {
     }
 }
 
-fn item(
+pub(crate) fn item(
     id: String,
     activity: Option<String>,
     kind: &str,
@@ -98,6 +98,40 @@ pub async fn raise(ctx: &Ctx, record: AttentionRecord) -> Result<(), StoreError>
         .await;
     }
     Ok(())
+}
+
+/// An open item of ours changed (a burst of messages in one thread): a new
+/// revision and a `set`, so every view reads it again.
+pub async fn touch(ctx: &Ctx, id: &str) {
+    let event = ctx.store.with_tx(|conn| {
+        let rev = rows::next_rev(conn)?;
+        let changed = conn.execute(
+            "UPDATE attention SET cp_rev = ?2 WHERE id = ?1 AND state = 'open'",
+            params![id, rev],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let (kind, severity): (String, String) = conn.query_row(
+            "SELECT COALESCE(kind,''), COALESCE(severity,'') FROM attention WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(Some(AttentionEvent {
+            item_id: id.to_owned(),
+            op: "set".into(),
+            cp_rev: rev,
+            kind,
+            severity,
+        }))
+    });
+    if let Ok(Some(event)) = event {
+        ctx.send(vec![Emit {
+            function: ATTENTION,
+            payload: json!(event),
+        }])
+        .await;
+    }
 }
 
 /// An agent asked for something outside its tree: a person decides.
@@ -781,6 +815,7 @@ pub async fn respond_as(
             close_and_tell(ctx, &request.item_id, &by, "resolved").await;
             Ok(json!({ "status": "completed" }))
         }
+        ("message", _) => crate::messages::actions::respond(ctx, &request, &by).await,
         (_, "dismiss") => {
             close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
             Ok(json!({ "status": "completed" }))
