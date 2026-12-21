@@ -7,7 +7,39 @@ use std::collections::BTreeSet;
 
 use common::*;
 use iii_activity::testing::FakeProvider;
+use iii_activity::{AttentionRecord, AttentionSeverity, AttentionState};
 use serde_json::json;
+
+/// An agent's wait, as a terminal agent's provider raises it.
+fn wait_of(activity_id: &str) -> AttentionRecord {
+    AttentionRecord {
+        id: format!("fake:waiting:{activity_id}"),
+        activity_id: Some(activity_id.to_owned()),
+        project_id: None,
+        source: "fake".into(),
+        kind: "action_required".into(),
+        severity: AttentionSeverity::Warning,
+        title: "The agent waits for you".into(),
+        description: String::new(),
+        subject: None,
+        actions: vec![],
+        state: AttentionState::Open,
+        created_at: 1,
+        resolved_at: None,
+        resolved_by: None,
+    }
+}
+
+async fn item_state(caller: &iii_sdk::IIIClient, id: &str) -> String {
+    call(
+        caller,
+        "control-plane::attention::get",
+        json!({ "item_id": id }),
+    )
+    .await
+    .map(|item| item["state"].as_str().unwrap_or_default().to_owned())
+    .unwrap_or_default()
+}
 
 fn active_ids(rows: &[serde_json::Value]) -> BTreeSet<String> {
     rows.iter()
@@ -27,10 +59,18 @@ async fn a_restart_after_changes_made_while_it_was_down_ends_with_the_providers_
     let caller = connect(&engine.url, "test-caller").await;
     wait_ready(&caller).await;
     assert_eq!(list(&caller, "fake", "active").await.len(), 5);
+    // One of them waits for the person.
+    let ids = fake.external_ids();
+    let waits = wait_of(&id_of("fake", &ids[1]));
+    fake.runtime().emit_attention_set(waits.clone()).await;
+    until(10, || async {
+        (item_state(&caller, &waits.id).await == "open").then_some(())
+    })
+    .await
+    .expect("the wait is in Needs you");
 
     // The control plane goes down hard; the provider keeps living.
     plane.kill();
-    let ids = fake.external_ids();
     let added = fake.add(2).await; // events nobody observes: a gap
     fake.finish(&ids[0]).await; // ended while it was down
     fake.remove(&ids[1]).await; // gone from the provider altogether
@@ -74,6 +114,9 @@ async fn a_restart_after_changes_made_while_it_was_down_ends_with_the_providers_
     .await
     .unwrap();
     assert_eq!(removed["activity"]["reason"], "removed_while_unobserved");
+    // Its wait went with it: nobody can answer an agent that is gone, though
+    // its provider never cleared the item.
+    assert_eq!(item_state(&caller, &waits.id).await, "resolved");
     assert_eq!(all.len(), 7, "one row per activity id, none twice");
 
     // The status says it reconciled, and how long it took.

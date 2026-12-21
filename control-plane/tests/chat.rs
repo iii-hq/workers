@@ -1453,10 +1453,16 @@ async fn a_conversation_opens_reads_sends_watches_and_answers_what_waits_on_the_
     {
         let mut all = w.transcript.lock().unwrap();
         for i in 0..5 {
+            // The first message carries the block this machine put on top of it.
+            let text = if i == 0 {
+                iii_control_plane::chat::context_block("shared", None, None) + "\n\nline 0"
+            } else {
+                format!("line {i}")
+            };
             all.push(message(
                 &format!("m{i}"),
                 if i % 2 == 0 { "person" } else { "agent" },
-                &format!("line {i}"),
+                &text,
                 i,
             ));
         }
@@ -1467,6 +1473,10 @@ async fn a_conversation_opens_reads_sends_watches_and_answers_what_waits_on_the_
     let page = w.reply(&a, &msg).await;
     assert_eq!(page[0]["type"], "messages");
     assert_eq!(page[0]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        page[0]["messages"][0]["text"], "line 0",
+        "iii cloud gets what the person wrote, not the block"
+    );
     let cursor = page.last().unwrap()["cursor"].as_str().unwrap().to_owned();
     let (msg, _) = w
         .chat(

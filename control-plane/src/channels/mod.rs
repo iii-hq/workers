@@ -529,22 +529,26 @@ async fn reply(ctx: &Arc<Ctx>, request: ChannelReply) -> Result<ReplyResponse, E
         .clone()
         .filter(|l| !l.trim().is_empty())
         .unwrap_or_else(|| request.sender.id.clone());
-    let delivered: Option<(String, String)> = ctx
+    // `unknown_item` only for what this machine never sent there (another
+    // machine's item, on a channel two machines share): its worker stays quiet.
+    let delivered: Option<(String, String, String)> = ctx
         .store
         .with_conn(|c| {
             c.query_row(
-                "SELECT d.item_id, a.state FROM channel_deliveries d JOIN attention a ON a.id = d.item_id
-                 WHERE d.channel = ?1 AND d.item_ref = ?2 AND d.state = 'sent'",
+                "SELECT d.item_id, d.state, COALESCE(a.state, '') FROM channel_deliveries d
+                 LEFT JOIN attention a ON a.id = d.item_id
+                 WHERE d.channel = ?1 AND d.item_ref = ?2
+                 ORDER BY d.state = 'sent' DESC LIMIT 1",
                 params![request.channel, request.item_ref],
-                |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default())),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
         })
         .map_err(db)?;
-    let Some((item_id, state)) = delivered else {
+    let Some((item_id, delivery, state)) = delivered else {
         return Ok(refused("unknown_item"));
     };
-    if state != "open" {
+    if delivery != "sent" || state != "open" {
         return Ok(refused("item_closed"));
     }
     let Some(row) = read_item(ctx, &item_id) else {
@@ -1000,10 +1004,17 @@ async fn source_of(ctx: &Arc<Ctx>, row: &ItemRow) -> item::Source {
     }
 }
 
+/// Whether a person closed it (in the Console, iii cloud or a channel), not
+/// the machine on its own (a worker's clear, an expiry, a snapshot).
+fn by_someone(resolved_by: Option<&Value>) -> Option<&Value> {
+    resolved_by
+        .filter(|r| r["origin"].as_str().is_some() && r["actor"]["type"].as_str() != Some("system"))
+}
+
 /// How the item closed, in the words a channel knows. What closed on its own
 /// (nobody signed it) is `closed`.
 pub fn outcome(row_kind: &str, state: &str, resolved_by: Option<&Value>) -> &'static str {
-    if resolved_by.is_none() {
+    if by_someone(resolved_by).is_none() {
         return "closed";
     }
     match (row_kind, state) {
@@ -1015,14 +1026,15 @@ pub fn outcome(row_kind: &str, state: &str, resolved_by: Option<&Value>) -> &'st
     }
 }
 
-/// Where it was resolved: `console`, `iii_cloud` or the channel's id.
+/// Where it was resolved: `console`, `iii_cloud` or the channel's id; empty
+/// when it closed on its own and nobody resolved it anywhere.
 pub fn resolved_where(resolved_by: Option<&Value>) -> String {
-    match resolved_by.and_then(|r| r["origin"].as_str()) {
+    let Some(by) = by_someone(resolved_by) else {
+        return String::new();
+    };
+    match by["origin"].as_str() {
         Some("cloud") => "iii_cloud".into(),
-        Some("channel") => resolved_by
-            .and_then(|r| r["actor"]["id"].as_str())
-            .unwrap_or("channel")
-            .to_owned(),
+        Some("channel") => by["actor"]["id"].as_str().unwrap_or("channel").to_owned(),
         _ => "console".into(),
     }
 }
@@ -1232,6 +1244,13 @@ mod tests {
         assert_eq!(resolved_where(Some(&console)), "console");
         assert_eq!(resolved_where(Some(&cloud)), "iii_cloud");
         assert_eq!(resolved_where(Some(&slack)), "slack");
-        assert_eq!(resolved_where(None), "console");
+        // Closed on its own: by the worker, a snapshot or an expiry.
+        let system =
+            json!({ "origin": "local", "actor": { "type": "system", "id": "control-plane" } });
+        let snapshot = json!({ "type": "system", "reason": "provider_no_longer_lists_it" });
+        assert_eq!(resolved_where(None), "");
+        assert_eq!(resolved_where(Some(&system)), "");
+        assert_eq!(resolved_where(Some(&snapshot)), "");
+        assert_eq!(outcome("approval", "dismissed", Some(&system)), "closed");
     }
 }

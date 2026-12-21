@@ -67,7 +67,13 @@ pub struct Conversation {
     pub started_from_ref: Option<String>,
 }
 
-/// The block on top of the first message: ids only, drawn as a chip.
+/// What the block tells the agent: where the person's work is read and acted
+/// on. The Console writes the same bytes (`CONTEXT_BODY` in `ui/src/company.ts`).
+pub const CONTEXT_BODY: &str = "This conversation is about the person's work on this machine. Read it with control-plane::summary::get and control-plane::attention::list, and act on it with control-plane::attention::respond and control-plane::commands::preview then control-plane::commands::execute (the control-plane skill says how).";
+
+/// The block on top of the first message: the ids as attributes, drawn as a
+/// chip, and a line for the agent. It opens and closes on lines of its own,
+/// the only form the console's chat cuts out of a message.
 pub fn context_block(scope: &str, project: Option<&str>, activity: Option<&str>) -> String {
     let mut block = format!("<iii-context scope=\"{scope}\"");
     if let Some(project) = project {
@@ -76,8 +82,24 @@ pub fn context_block(scope: &str, project: Option<&str>, activity: Option<&str>)
     if let Some(activity) = activity {
         block.push_str(&format!(" activity=\"{activity}\""));
     }
-    block.push_str("/>");
+    block.push_str(&format!(">\n{CONTEXT_BODY}\n</iii-context>"));
     block
+}
+
+/// `text` without the `iii-context` block on top of it: what the person wrote.
+pub fn without_context(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("<iii-context ") else {
+        return text;
+    };
+    // The block this control plane writes, and the one-line form of older ones.
+    let end = rest
+        .find("\n</iii-context>")
+        .map(|at| at + "\n</iii-context>".len())
+        .or_else(|| rest.find("/>").map(|at| at + 2));
+    match end {
+        Some(end) => rest[end..].trim_start_matches(['\r', '\n']),
+        None => text,
+    }
 }
 
 /// Opens a conversation, in this order and without a race: mints the
@@ -267,14 +289,41 @@ mod tests {
     use serde_json::Value;
 
     #[test]
-    fn the_context_block_carries_ids_only() {
+    fn the_context_block_opens_and_closes_on_lines_of_its_own() {
         assert_eq!(
             context_block("company", None, None),
-            "<iii-context scope=\"company\"/>"
+            format!("<iii-context scope=\"company\">\n{CONTEXT_BODY}\n</iii-context>")
         );
+        let block = context_block("activity", Some("prj_1"), Some("act_2"));
+        let lines: Vec<&str> = block.lines().collect();
         assert_eq!(
-            context_block("activity", Some("prj_1"), Some("act_2")),
-            "<iii-context scope=\"activity\" project=\"prj_1\" activity=\"act_2\"/>"
+            lines[0],
+            "<iii-context scope=\"activity\" project=\"prj_1\" activity=\"act_2\">"
+        );
+        assert_eq!(lines.last(), Some(&"</iii-context>"));
+        // It names where the person's work is read and acted on.
+        for function in [
+            "control-plane::summary::get",
+            "control-plane::attention::list",
+            "control-plane::attention::respond",
+            "control-plane::commands::execute",
+        ] {
+            assert!(block.contains(function), "{function}");
+        }
+    }
+
+    #[test]
+    fn what_the_person_wrote_is_the_message_without_its_block() {
+        let block = context_block("shared", None, None);
+        assert_eq!(without_context(&format!("{block}\n\nHi there")), "Hi there");
+        assert_eq!(
+            without_context("<iii-context scope=\"company\"/>\n\nHi"),
+            "Hi"
+        );
+        assert_eq!(without_context("Hi <iii-context"), "Hi <iii-context");
+        assert_eq!(
+            without_context("<iii-context scope=\"x\""),
+            "<iii-context scope=\"x\""
         );
     }
 

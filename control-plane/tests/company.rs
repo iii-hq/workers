@@ -274,7 +274,7 @@ async fn a_conversation_has_its_scope_before_its_session_starts() {
     assert_eq!(seen[0].context.started_from.as_deref(), Some("chat"));
     let message = seen[0].request.input["message"].as_str().unwrap();
     assert!(
-        message.starts_with("<iii-context scope=\"project\" project=\"p1\"/>"),
+        message.starts_with("<iii-context scope=\"project\" project=\"p1\">\n"),
         "{message}"
     );
     assert!(message.ends_with("What is stuck?"));
@@ -593,6 +593,59 @@ async fn the_persons_conversation_starts_and_messages_work_itself() {
     .unwrap_err()
     .to_string();
     assert!(empty.contains("Write the message"), "{empty}");
+
+    // An agent between turns (`completed`) takes the message; a stopped one
+    // does not, and the command says so instead of "done".
+    for (external, state) in [
+        ("s-idle", ObservedState::Completed),
+        ("s-gone", ObservedState::Stopped),
+    ] {
+        let mut ended = record("agent.session", external, Some("p1"));
+        ended.capabilities = vec!["message".into()];
+        ended.observed_state = state;
+        w.put(ended).await;
+    }
+    let send = |external: &'static str| {
+        let id = iii_activity::activity_id("default", "harness", "agent.session", external);
+        let person = w.person.clone();
+        async move {
+            let preview = call(
+                &person,
+                "control-plane::commands::preview",
+                json!({ "action": "message", "target": { "activity_id": id }, "args": { "text": "Go on" } }),
+            )
+            .await
+            .unwrap();
+            call(
+                &person,
+                "control-plane::commands::execute",
+                json!({ "preview_id": preview["preview_id"], "idempotency_key": format!("m-{external}") }),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    w.wait_for(&iii_activity::activity_id(
+        "default",
+        "harness",
+        "agent.session",
+        "s-gone",
+    ))
+    .await;
+    let idle = send("s-idle").await;
+    assert_eq!(idle["status"], "completed", "{idle}");
+    assert!(
+        w.messages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.external_id == "s-idle"),
+        "the idle agent got it"
+    );
+    let gone = send("s-gone").await;
+    assert_ne!(gone["status"], "completed", "{gone}");
+    assert_eq!(gone["results"][0]["status"], "refused", "{gone}");
+    assert_eq!(gone["results"][0]["reason"], "terminal", "{gone}");
 }
 
 #[tokio::test]

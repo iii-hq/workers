@@ -369,8 +369,10 @@ fn attention_set(
     if !(beats(stored) && beats(stone)) {
         return Ok(());
     }
-    // The provider owns the item's content; an item answered or cleared
-    // never reopens from a late repeat of the same event.
+    // The provider owns the item's content while it is open; an item answered
+    // or cleared never reopens from a late repeat of the same event, and how
+    // it closed (who answered, where) is never overwritten by the provider's
+    // own close that comes after.
     let closed: bool = conn
         .query_row(
             "SELECT state != 'open' FROM attention WHERE id = ?1",
@@ -379,7 +381,7 @@ fn attention_set(
         )
         .unwrap_or(false);
     let incoming_open = enum_str(&item.state) == "open";
-    if closed && incoming_open {
+    if closed {
         return Ok(());
     }
     let rev = rows::next_rev(conn)?;
@@ -448,6 +450,50 @@ fn attention_clear(
         out.changed += 1;
     }
     Ok(())
+}
+
+/// Closes what an activity that ended still asked (its provider's approvals,
+/// questions and waits): nobody waits for the answer any more. Its provider's
+/// clear never came (the worker restarted, the machine rebooted). Failures and
+/// the control plane's own items stay.
+pub fn close_asks_of(
+    conn: &Connection,
+    activity_id: &str,
+    now: i64,
+) -> std::result::Result<Vec<Emit>, rusqlite::Error> {
+    let mut statement = conn.prepare(
+        "SELECT id, COALESCE(kind,''), COALESCE(severity,'') FROM attention
+         WHERE activity_id = ?1 AND state = 'open' AND source != 'control-plane'
+           AND kind IN ('approval', 'question', 'action_required')",
+    )?;
+    let open: Vec<(String, String, String)> = statement
+        .query_map([activity_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut emits = Vec::new();
+    for (id, kind, severity) in open {
+        let rev = rows::next_rev(conn)?;
+        conn.execute(
+            "UPDATE attention SET state = 'resolved', resolved_at = ?2, resolved_by = ?3, cp_rev = ?4
+             WHERE id = ?1 AND state = 'open'",
+            params![
+                id,
+                now,
+                json!({ "type": "system", "reason": "activity_ended" }).to_string(),
+                rev
+            ],
+        )?;
+        emits.push(Emit {
+            function: ATTENTION,
+            payload: json!(AttentionEvent {
+                item_id: id,
+                op: "clear".into(),
+                cp_rev: rev,
+                kind,
+                severity,
+            }),
+        });
+    }
+    Ok(emits)
 }
 
 /// Closes the open attention items of `source` that a complete snapshot did

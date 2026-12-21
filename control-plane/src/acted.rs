@@ -287,6 +287,10 @@ pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
         if message["role"] != "agent" || calls.is_empty() {
             continue;
         }
+        // A call through another function (`agent_call`, `fp::batch`) may
+        // have reached the control plane: what it did in this message's time
+        // is this message's.
+        let through = calls.iter().any(|c| !c.starts_with("control-plane::"));
         let start = message["at"].as_i64().unwrap_or(0);
         let rows = store
             .with_conn(|conn| {
@@ -309,7 +313,7 @@ pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
             .unwrap_or_default();
         let results: Vec<Value> = rows
             .into_iter()
-            .filter(|(function_id, ..)| calls.contains(function_id))
+            .filter(|(function_id, ..)| through || calls.contains(function_id))
             .map(|(function_id, ok, text, target)| {
                 let target = target
                     .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -416,6 +420,32 @@ mod tests {
         assert!(messages[1].get("results").is_none());
         assert_eq!(texts(&messages[2]), ["Paused C."]);
         assert!(messages[3].get("results").is_none(), "a read has no result");
+    }
+
+    #[test]
+    fn an_action_reached_through_another_function_goes_to_the_message_that_called_it() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO chat_results (conversation, at, function_id, ok, text) VALUES
+                       ('c', 12, 'control-plane::attention::respond', 1, 'Answered what B asked.'),
+                       ('c', 22, 'control-plane::commands::execute', 1, 'Stopped C.')",
+                    [],
+                )
+            })
+            .unwrap();
+        let mut messages = vec![
+            // A transcript from before the harness named the target, and a batch.
+            json!({ "id": "m1", "role": "agent", "text": "", "at": 10, "calls": ["agent_call"] }),
+            json!({ "id": "m2", "role": "agent", "text": "", "at": 20, "calls": ["fp::batch"] }),
+            json!({ "id": "m3", "role": "agent", "text": "Done.", "at": 30 }),
+        ];
+        for_messages(&store, "c", &mut messages);
+        assert_eq!(messages[0]["results"][0]["text"], "Answered what B asked.");
+        assert_eq!(messages[0]["results"].as_array().unwrap().len(), 1);
+        assert_eq!(messages[1]["results"][0]["text"], "Stopped C.");
+        assert!(messages[2].get("results").is_none());
     }
 
     #[test]

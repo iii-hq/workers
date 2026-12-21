@@ -101,10 +101,10 @@ pub(crate) fn set_state(
     reason: &str,
     management: Option<&str>,
     now: i64,
-) -> Option<ingest::Emit> {
+) -> Vec<ingest::Emit> {
     ctx.store
         .with_tx(|conn| {
-            let Some(before) = rows::meta(conn, id)? else { return Ok(None) };
+            let Some(before) = rows::meta(conn, id)? else { return Ok(Vec::new()) };
             let rev = rows::next_rev(conn)?;
             let finished = matches!(state, "stopped" | "completed" | "failed").then_some(now);
             conn.execute(
@@ -114,8 +114,10 @@ pub(crate) fn set_state(
                 params![id, state, health, reason, management, finished, rev, now],
             )?;
             rows::history(conn, id, now, "state", Some(&before.observed_state), Some(state), Some(reason))?;
+            let mut emits = Vec::new();
             if finished.is_some() {
                 crate::leases::release_activity(conn, id, now)?;
+                emits.extend(ingest::close_asks_of(conn, id, now)?);
             }
             let kind: String = conn.query_row("SELECT COALESCE(kind,'') FROM activities WHERE id = ?1", [id], |r| r.get(0))?;
             let event = crate::types::ActivityEvent {
@@ -126,13 +128,13 @@ pub(crate) fn set_state(
                 observed_state: state.to_owned(),
                 health: health.to_owned(),
             };
-            Ok(Some(ingest::Emit {
+            emits.insert(0, ingest::Emit {
                 function: if finished.is_some() { ingest::FINISHED } else { ingest::CHANGED },
                 payload: serde_json::json!(event),
-            }))
+            });
+            Ok(emits)
         })
-        .ok()
-        .flatten()
+        .unwrap_or_default()
 }
 
 /// Ask the `system` worker about processes; `None` when it does not answer.

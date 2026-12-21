@@ -771,6 +771,11 @@ async fn anybody_in_the_channel_answers_an_item_it_was_sent_and_only_what_fits()
         assert_eq!(by["actor"]["type"], "user");
         assert_eq!(by["actor"]["person"], "@U2");
     }
+    // The worker did it: the item closes at once, signed by who answered and where,
+    // without waiting for the worker's own clear (which carries nobody).
+    let denied = w.item("ap").await;
+    assert_eq!(denied["state"], "dismissed", "{denied}");
+    assert_eq!(denied["resolved_by"]["channel"], "slack", "{denied}");
 
     // A question is answered with an option it offers.
     w.raise(item("q2", "question", "a")).await;
@@ -857,9 +862,14 @@ async fn anybody_in_the_channel_answers_an_item_it_was_sent_and_only_what_fits()
         .await;
     assert_eq!(
         reason(&late),
-        "unknown_item",
-        "a withdrawn delivery is no longer an item of the channel"
+        "item_closed",
+        "this machine sent it and it closed: the channel says so"
     );
+    // A ref this machine never sent (another machine's, on a shared app) is unknown.
+    let elsewhere = w
+        .reply("slack", "r_of_another_machine", "approve", None, "U1", true)
+        .await;
+    assert_eq!(reason(&elsewhere), "unknown_item");
 }
 
 fn row<'a>(listed: &'a Value, channel: &str) -> &'a Value {

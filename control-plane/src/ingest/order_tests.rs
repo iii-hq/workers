@@ -127,3 +127,36 @@ fn an_event_below_the_newest_seen_is_applied_and_the_newer_record_stands() {
     let again = apply(&store, &upsert_event(14, "k", ObservedState::Completed));
     assert_eq!(again.changed, 0);
 }
+
+#[test]
+fn the_providers_own_close_never_erases_who_answered() {
+    let store = store();
+    apply(&store, &attention_event(EventOp::AttentionSet, 5, "x"));
+    // The control plane closed it when the person answered (attention::respond).
+    store
+        .with_conn(|c| {
+            c.execute(
+                "UPDATE attention SET state = 'dismissed', resolved_by = '{\"origin\":\"channel\"}' WHERE id = 'x'",
+                [],
+            )
+        })
+        .unwrap();
+    // Then the provider's close arrives, as a set of a closed item, then a clear.
+    let mut closed = attention_event(EventOp::AttentionSet, 6, "x");
+    if let Some(item) = closed.attention.as_mut() {
+        item.state = AttentionState::Resolved;
+    }
+    apply(&store, &closed);
+    apply(&store, &attention_event(EventOp::AttentionClear, 7, "x"));
+    let (state, by): (String, Option<String>) = store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT state, resolved_by FROM attention WHERE id = 'x'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(state, "dismissed");
+    assert_eq!(by.as_deref(), Some("{\"origin\":\"channel\"}"));
+}

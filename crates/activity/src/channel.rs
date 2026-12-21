@@ -172,7 +172,9 @@ pub struct WithdrawRequest {
     pub item_ref: String,
     /// `approved`, `denied`, `answered`, `dismissed` or `closed`.
     pub outcome: String,
-    /// `console`, `iii_cloud`, `slack`, `telegram`, ... where it was resolved.
+    /// `console`, `iii_cloud`, `slack`, `telegram`, ... where it was resolved;
+    /// empty when nobody resolved it (it closed on its own: the work ended, it
+    /// expired), and then the message says only that it closed.
     #[serde(rename = "where")]
     pub resolved_in: String,
     /// The option the person chose, sent only to the channel where they
