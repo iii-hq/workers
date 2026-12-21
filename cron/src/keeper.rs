@@ -1105,12 +1105,14 @@ impl Keeper {
         let mut retry = Retry::new();
         let mut perhaps_written = false;
         loop {
-            run.started_at = Some(now_ms());
             let looked = self.look_again(entry).await;
-            let definition = entry.definition();
-            run.session_id = chat_of(&definition);
-            let durable = claims_on_disk(&definition);
+            let durable = claims_on_disk(&entry.definition());
             let write = self.write_log(entry, durable, |definition, log| {
+                let run = Run {
+                    started_at: Some(now_ms()),
+                    session_id: chat_of(definition),
+                    ..run.clone()
+                };
                 // Also the one an earlier try wrote: the last fire of a
                 // schedule ends it.
                 let Some(at) = at.filter(|_| !log.holds(&run.id)) else {
@@ -1344,6 +1346,9 @@ impl Keeper {
     ) -> Outcomes<Written> {
         let entry = self.entry(id)?;
         let _one_at_a_time = entry.editing.lock().await;
+        // No run is claimed from here until State has the change: one that was
+        // before it is of whoever had the schedule, one after it is not.
+        let _no_claim = entry.logging.lock().await;
         for _ in 0..SWAPS {
             if entry.is_deleted() {
                 return not_found(id);

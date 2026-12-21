@@ -204,10 +204,10 @@ fn owner_of_others(owner: Owner) -> Owner {
 }
 
 /// A run as the agent whose schedule it is now may see it: whole, unless it
-/// was made for who had the schedule before; who asked for it not to run
+/// was claimed for who had the schedule before; who asked for it not to run
 /// named only when it was their chat.
 fn run_of_the_owners(run: Run, since: Option<i64>, reader: &Reader) -> Run {
-    match since.is_some_and(|since| run.started_at.unwrap_or(run.at()) < since) {
+    match since.is_some_and(|since| run.started_at.unwrap_or(run.at()) <= since) {
         true => run_of_others(run),
         false => Run {
             skipped_by: run.skipped_by.map(|by| reader.asker(by)),
@@ -778,13 +778,12 @@ mod tests {
     fn of_its_runs_an_owner_reads_whole_those_since_it_has_it() {
         let mut row = row("s-1");
         row.owner.since = Some(4);
-        let (before, after) = (
-            run(),
-            Run {
-                started_at: Some(4),
-                ..run()
-            },
-        );
+        // One that started in the very moment was claimed before the change.
+        let started = |at: i64| Run {
+            started_at: Some(at),
+            ..run()
+        };
+        let (before, after) = (started(4), started(5));
         row.saved.as_mut().unwrap().last = Some(after.clone());
         row.saved.as_mut().unwrap().last_failed = Some(before.clone());
         let own = Reader::Agent(Some("s-1".into()));

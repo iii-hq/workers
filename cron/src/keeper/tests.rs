@@ -231,6 +231,9 @@ impl Bus for Wire {
             if id.starts_with("cron::state::") || id == "state::claim-namespace" {
                 // As over the wire: never in the same instant.
                 tokio::time::sleep(Duration::from_millis(2)).await;
+                if id == "cron::state::compare-and-set" && call.payload["scope"] == SCHEDULES {
+                    drop(world.on_the_way.lock().await);
+                }
                 let state = *lock(&world.state);
                 return match state {
                     StateIs::Up => world.answer_of_state(&id, &call.payload),
@@ -1550,6 +1553,45 @@ async fn a_grant_another_schedule_carries_is_not_released() {
 
 /// Whoever wins, the stored authority is the stored target's, and each grant
 /// that is not stored is released once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_belongs_to_whoever_had_the_schedule_when_it_was_claimed() {
+    let world = with_harness("ok", None);
+    world.serves("acme::other", Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let id = create(&keeper, by_an_agent(HOURLY)).await;
+    // It is given to a person. State is slow to write that down, and a run is
+    // asked for meanwhile.
+    let on_the_way = world.on_the_way.lock().await;
+    let change = tokio::spawn({
+        let (keeper, id) = (keeper.keeper.clone(), id.clone());
+        async move {
+            let taken = Wanted {
+                target: calling("acme::other", Value::Null),
+                authority: Some(None),
+                ..Wanted::default()
+            };
+            keeper.update(&id, None, taken).await.is_ok()
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let run = tokio::spawn({
+        let (keeper, id) = (keeper.keeper.clone(), id.clone());
+        async move { keeper.run_now(&id, None).await.is_ok() }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(on_the_way);
+    assert!(change.await.unwrap() && run.await.unwrap());
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    let kept = keeper.get(&id).unwrap();
+    let started = kept.log.latest.as_ref().unwrap().started_at;
+    let of_the_person = started > kept.definition.owned_since;
+    assert_eq!(
+        world.calls_of("acme::other").len(),
+        usize::from(of_the_person)
+    );
+    keeper.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_target_change_racing_a_resume_never_mixes_them_up() {
     let purge = "acme::purge";
