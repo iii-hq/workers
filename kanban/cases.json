@@ -440,6 +440,27 @@
           "settled_at": 1700000001000
         }
       }
+    },
+    {
+      "function": "kanban::ui-content",
+      "name": "the page script",
+      "payload": {
+        "path": "kanban/page.js"
+      }
+    },
+    {
+      "function": "kanban::ui-content",
+      "name": "the stylesheet",
+      "payload": {
+        "path": "kanban/styles.css"
+      }
+    },
+    {
+      "function": "kanban::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": {
+        "path": "kanban/nope.js"
+      }
     }
   ]
 }
