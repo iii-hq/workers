@@ -86,7 +86,7 @@ pub const SIGN_IN_INPUT_DESC: &str = "Internal (the person's client): give a sig
      showed (the code) and answer once it is checked. Errors invalid_code (it still waits), \
      rejected (get a new link), expired, gone. The value is never logged or kept.";
 pub const SIGN_IN_CANCEL_DESC: &str = "Internal (the person's client): stop a sign-in; answers how \
-     it ended ({ state }).";
+     it ended ({ state }): cancelled, or done when it finished first.";
 pub const SET_DEFAULT_DESC: &str = "Internal (the person's client): make an account its family's \
      default. { state: switched | waiting | unchanged, default, following, restarted, after_turn, \
      waiting_for, waiting_for_sessions }: waiting means the switch waits for the agents on the new \
@@ -98,8 +98,8 @@ pub const PIN_DESC: &str = "Internal (the person approves): pin a conversation, 
 pub const UPDATE_DESC: &str = "Internal (the person approves): rename or recolour an account, or \
      change what its folder shares. Answers the account.";
 pub const REMOVE_DESC: &str = "Internal (the person approves): remove an account (delete_files \
-     deletes its folder too). Not the built-in account, the default one, or one a switch waits \
-     for. { removed: false } when it was already gone.";
+     deletes its folder too: in_use while a conversation runs on it). Not the built-in account, \
+     the default one, or one a switch waits for. { removed: false } when it was already gone.";
 pub const RULES_DESC: &str = "Internal (the person approves): change the rules for when the \
      default account runs low (mode, at, five_hour, back_after_reset, order) and answer them.";
 pub const DISMISS_DESC: &str =
@@ -138,8 +138,9 @@ pub struct Timings {
     pub removal_retries: Vec<Duration>,
     /// How often `sign_in::status` asks tmux while it waits.
     pub status_poll: Duration,
-    /// How often tmux is asked about a sign-in past its link's end.
-    pub ended_poll: Duration,
+    /// How often tmux is asked about a sign-in under way, whether or not a
+    /// client asks: well within the minute it lists one that ended.
+    pub watch_poll: Duration,
 }
 
 impl Default for Timings {
@@ -150,7 +151,7 @@ impl Default for Timings {
             // A cancelled sign-in's Claude Code is gone in a second or two.
             removal_retries: [2, 15, 60].map(Duration::from_secs).to_vec(),
             status_poll: Duration::from_secs(2),
-            ended_poll: Duration::from_secs(15),
+            watch_poll: Duration::from_secs(15),
         }
     }
 }
@@ -257,6 +258,45 @@ pub(crate) fn owner_error(function_id: &str, error: tmux::CallError) -> HarnessE
     }
 }
 
+/// [`owner_error`] for a tmux that may be there and lack only this
+/// function: one too old for it, which trying again won't change.
+pub(crate) async fn owner_failed(
+    deps: &Deps,
+    function_id: &str,
+    error: tmux::CallError,
+) -> HarnessError {
+    if error == tmux::CallError::Absent && too_old(&*deps.functions().await, function_id) {
+        return refused(
+            "not_supported",
+            format!("The tmux worker on this engine has no {function_id}: update it."),
+        );
+    }
+    owner_error(function_id, error)
+}
+
+/// Whether the registry has a tmux that holds the accounts, but not
+/// `function_id`. A registry without that tmux says nothing: it is read
+/// again a moment after a worker joins.
+fn too_old(snapshot: &FunctionsSnapshot, function_id: &str) -> bool {
+    let known = |id: &str| {
+        snapshot.internal_ids.contains(id) || snapshot.functions.iter().any(|f| f.function_id == id)
+    };
+    known(tmux::LIST_ID) && !known(function_id)
+}
+
+/// A call to tmux, its failure as the client reads it.
+pub(crate) async fn ask(
+    deps: &Deps,
+    function_id: &str,
+    payload: Value,
+    timeout_ms: u64,
+) -> Result<Value, HarnessError> {
+    match tmux::call(&deps.iii, function_id, payload, timeout_ms).await {
+        Ok(value) => Ok(value),
+        Err(error) => Err(owner_failed(deps, function_id, error).await),
+    }
+}
+
 /// The family a request names, checked: `claude-code` is the only one the
 /// facade drives in F2a; `codex` is listed (its usage) and can do nothing
 /// else yet.
@@ -271,18 +311,29 @@ pub(crate) fn driven_family(harness: &str, what: &str) -> Result<(), HarnessErro
     }
 }
 
-/// An owner's answer in the facade's types. An answer of another shape is
-/// the owner's fault, said without the answer: it may carry a link.
+/// An answer of another shape is the owner's fault, said without the
+/// answer: it may carry a link.
+pub(crate) fn unreadable(function_id: &str) -> HarnessError {
+    refused(
+        "failed",
+        format!("The tmux worker answered {function_id} in a shape this harness can't read."),
+    )
+}
+
+/// An owner's answer in the facade's types, else [`unreadable`]. The log
+/// gets no more than the client: serde's message may quote a value.
 pub(crate) fn parse<T: serde::de::DeserializeOwned>(
     function_id: &str,
     value: Value,
 ) -> Result<T, HarnessError> {
     serde_json::from_value(value).map_err(|error| {
-        tracing::warn!(function_id, %error, "an answer the accounts facade cannot read");
-        refused(
-            "failed",
-            format!("The tmux worker answered {function_id} in a shape this harness can't read."),
-        )
+        tracing::warn!(
+            function_id,
+            kind = ?error.classify(),
+            wanted = std::any::type_name::<T>(),
+            "an answer the accounts facade cannot read"
+        );
+        unreadable(function_id)
     })
 }
 

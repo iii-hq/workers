@@ -290,11 +290,9 @@ pub(super) async fn on_tmux_changed(
     let usage = overview
         .usage
         .and_then(|usage| serde_json::from_value::<UsageSnapshot>(usage).ok());
-    if let Some(claude) = usage.as_ref().and_then(|usage| usage.claude.as_ref()) {
-        super::sign_in::follow_tmux(deps, claude);
-    }
     let changes = {
         let mut state = deps.accounts_facade.feed().state();
+        // Delivered late: what it shows is over, for the sign-ins as well.
         if at_ms < state.newest_ms {
             return Ok(Ack { ok: true });
         }
@@ -316,6 +314,17 @@ pub(super) async fn on_tmux_changed(
         state.seen = Some(now);
         changes
     };
+    if let Some(claude) = usage.as_ref().and_then(|usage| usage.claude.as_ref())
+        && super::sign_in::follow_tmux(deps, claude, None)
+    {
+        // Gone from tmux, or not there yet when this was written: ask.
+        let deps = deps.clone();
+        tokio::spawn(async move {
+            if let Err(error) = super::sign_in::look(&deps).await {
+                tracing::debug!(%error, "a sign-in tmux's feed no longer shows could not be read");
+            }
+        });
+    }
     for (family, kind, subject) in changes {
         changed(deps, family, kind, subject);
     }

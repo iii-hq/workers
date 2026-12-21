@@ -45,7 +45,7 @@
       },
       "client_ref": {
         "default": null,
-        "description": "Required for a new account: a start with the `client_ref` of a live sign-in answers that sign-in.",
+        "description": "Required for a new account: a start with the `client_ref` of a live sign-in answers that sign-in. Once that one is over it starts another (and, with no `account`, makes another account): to try again on the same account, name it.",
         "type": [
           "string",
           "null"

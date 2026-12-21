@@ -3,19 +3,20 @@
 //! `internal`, and `iii-permissions.yaml` denies it or asks the person.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use iii_sdk::IIIClient;
 use serde_json::{Map, Value, json};
 
-use super::tmux::{self, CallError, FamilyFrame, Snapshot, TmuxAccount, UsageSnapshot};
+use super::tmux::{self, CallError, CodexUsage, FamilyFrame, Snapshot, TmuxAccount, UsageSnapshot};
 use super::wire::{
     Account, AccountUsageRow, CONTRACT, DismissRequest, Empty, Family, FamilyUsage, ListRequest,
     ListResponse, RemoveRequest, RemoveResponse, RulesRequest, RulesResponse, SetDefaultRequest,
     SetDefaultResponse, SwitchState, UpdateRequest, UsageReadRequest, UsageReadResponse,
 };
 use super::{
-    OWNER_MS, REFRESH_MS, SWITCH_MS, conversations, driven_family, listed, now_ms, owner_error,
-    pins, runs, sign_in, unknown_account, unknown_harness,
+    OWNER_MS, REFRESH_MS, SWITCH_MS, ask, conversations, driven_family, now_ms, owner_error,
+    owner_failed, pins, runs, sign_in, too_old, unknown_account, unknown_harness,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -33,9 +34,7 @@ fn named(harness: Option<&String>) -> Option<&str> {
 }
 
 async fn read_snapshot(deps: &Deps) -> Result<Snapshot, HarnessError> {
-    let value = tmux::call(&deps.iii, tmux::LIST_ID, json!({}), OWNER_MS)
-        .await
-        .map_err(|error| owner_error(tmux::LIST_ID, error))?;
+    let value = ask(deps, tmux::LIST_ID, json!({}), OWNER_MS).await?;
     super::parse(tmux::LIST_ID, value)
 }
 
@@ -69,13 +68,13 @@ pub(super) async fn list(deps: &Deps, request: ListRequest) -> Result<ListRespon
     };
     let codex = async {
         if wants(harness, tmux::CODEX) {
-            codex(deps).await
+            codex(deps, harness.is_some()).await
         } else {
-            None
+            Ok(None)
         }
     };
     let (claude, codex) = tokio::join!(claude, codex);
-    let harnesses: Vec<Family> = [claude, codex]
+    let harnesses: Vec<Family> = [claude, codex?]
         .into_iter()
         .flatten()
         .map(|family| counted(deps, family))
@@ -96,32 +95,41 @@ fn counted(deps: &Deps, mut family: Family) -> Family {
     family
 }
 
+/// An error's code and words, for a family's `error`.
+fn told(error: &HarnessError) -> (String, String) {
+    let text = error.to_string();
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let field = |field: &str| body[field].as_str().map(str::to_string);
+    (
+        field("code").unwrap_or_else(|| "failed".into()),
+        field("message").unwrap_or(text),
+    )
+}
+
 async fn claude_code(deps: &Deps) -> Family {
+    let asked = Instant::now();
     let read = async {
         let value = tmux::call(&deps.iii, tmux::LIST_ID, json!({}), OWNER_MS).await?;
         Ok(super::parse::<Snapshot>(tmux::LIST_ID, value))
     };
     let (read, runs) = tokio::join!(read, runs(deps, tmux::CLAUDE_CODE));
+    let functions = deps.functions().await;
     let frame = FamilyFrame {
         runs,
         revision: 0,
-        windows: listed(&*deps.functions().await, tmux::PANE_ACCOUNT_ID),
+        windows: !too_old(&functions, tmux::PANE_ACCOUNT_ID),
+        sign_in: !too_old(&functions, tmux::LOGIN_START_ID),
     };
     let failed = |error: HarnessError| {
-        let text = error.to_string();
-        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        tmux::claude_failing(
-            &frame,
-            body["code"].as_str().unwrap_or("failed"),
-            body["message"].as_str().unwrap_or(&text),
-        )
+        let (code, message) = told(&error);
+        tmux::claude_failing(&frame, &code, &message)
     };
     match read {
         Err(CallError::Absent) => tmux::claude_without_tmux(&frame),
         Err(error) => failed(owner_error(tmux::LIST_ID, error)),
         Ok(Err(error)) => failed(error),
         Ok(Ok(snapshot)) => {
-            sign_in::follow_tmux(deps, &snapshot);
+            sign_in::follow_tmux(deps, &snapshot, Some(asked));
             let conversations = conversations::counts();
             let mut family = tmux::claude_family(
                 &snapshot,
@@ -135,16 +143,32 @@ async fn claude_code(deps: &Deps) -> Family {
     }
 }
 
-/// Codex's usage as tmux reads it; no family while tmux has none (§6.2).
-async fn codex(deps: &Deps) -> Option<Family> {
-    let value = read_usage(deps, false).await.ok()?;
-    let usage: UsageSnapshot = super::parse(tmux::USAGE_READ_ID, value).ok()?;
+/// Codex's usage as tmux reads it; no family while tmux has none (§6.2),
+/// and a family with its `error` when tmux couldn't say. Without tmux it is
+/// an error only for who `named` it.
+async fn codex(deps: &Deps, named: bool) -> Result<Option<Family>, HarnessError> {
+    let read = match read_usage(deps, false).await {
+        Err(CallError::Absent) if !named => return Ok(None),
+        Err(error @ CallError::Absent) => return Err(owner_error(tmux::USAGE_READ_ID, error)),
+        Err(error) => Err(owner_error(tmux::USAGE_READ_ID, error)),
+        Ok(value) => super::parse::<Option<CodexUsage>>(
+            tmux::USAGE_READ_ID,
+            value.get("codex").cloned().unwrap_or_default(),
+        ),
+    };
+    let usage = match read {
+        Ok(None) => return Ok(None),
+        Ok(Some(usage)) => Ok(usage),
+        Err(error) => Err(told(&error)),
+    };
     let frame = FamilyFrame {
         runs: runs(deps, tmux::CODEX).await,
-        revision: 0,
-        windows: false,
+        ..FamilyFrame::default()
     };
-    Some(tmux::codex_family(&usage.codex?, &frame, now_ms()))
+    Ok(Some(match usage {
+        Ok(usage) => tmux::codex_family(&usage, &frame, now_ms()),
+        Err((code, message)) => tmux::codex_failing(&frame, &code, &message),
+    }))
 }
 
 pub(super) async fn usage_read(
@@ -166,7 +190,8 @@ pub(super) async fn usage_read(
                 harnesses: Vec::new(),
             });
         }
-        read => read.map_err(|error| owner_error(tmux::USAGE_READ_ID, error))?,
+        Ok(value) => value,
+        Err(error) => return Err(owner_failed(deps, tmux::USAGE_READ_ID, error).await),
     };
     let usage: UsageSnapshot = super::parse(tmux::USAGE_READ_ID, value)?;
     let mut harnesses = Vec::new();
@@ -236,12 +261,14 @@ pub(super) async fn set_default(
         });
     }
     let payload = json!({ "account": account });
-    let answer = tmux::call(&deps.iii, tmux::GLOBAL_ID, payload, SWITCH_MS)
-        .await
-        .map_err(|error| owner_error(tmux::GLOBAL_ID, error))?;
-    let default = answer["global"].as_str().unwrap_or_default().to_string();
+    let answer = ask(deps, tmux::GLOBAL_ID, payload, SWITCH_MS).await?;
+    let waiting = answer["state"] == "waiting";
+    let default = answer["global"]
+        .as_str()
+        .unwrap_or(if waiting { &before.global } else { account })
+        .to_string();
     let state = match answer["state"].as_str() {
-        Some("waiting") => SwitchState::Waiting,
+        _ if waiting => SwitchState::Waiting,
         _ if default == before.global => SwitchState::Unchanged,
         _ => SwitchState::Switched,
     };
@@ -280,9 +307,7 @@ pub(super) async fn update(deps: &Deps, request: UpdateRequest) -> Result<Accoun
     if let Some(shared) = request.shared {
         payload.insert("shared".into(), json!(shared));
     }
-    let answer = tmux::call(&deps.iii, tmux::UPDATE_ID, Value::Object(payload), OWNER_MS)
-        .await
-        .map_err(|error| owner_error(tmux::UPDATE_ID, error))?;
+    let answer = ask(deps, tmux::UPDATE_ID, Value::Object(payload), OWNER_MS).await?;
     let updated: TmuxAccount = super::parse(tmux::UPDATE_ID, answer["account"].clone())?;
     let conversations = conversations::counts();
     Ok(tmux::account(
@@ -301,14 +326,50 @@ pub(super) async fn remove(
     if read_snapshot(deps).await?.account(account).is_none() {
         return Ok(RemoveResponse { removed: false });
     }
-    let payload = json!({
-        "account": account,
-        "delete_files": request.delete_files.unwrap_or(false),
-    });
-    tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS)
-        .await
-        .map_err(|error| owner_error(tmux::REMOVE_ID, error))?;
+    let delete_files = request.delete_files.unwrap_or(false);
+    if delete_files {
+        refuse_while_turns_run(deps, account).await?;
+    }
+    let payload = json!({ "account": account, "delete_files": delete_files });
+    ask(deps, tmux::REMOVE_ID, payload, SWITCH_MS).await?;
     Ok(RemoveResponse { removed: true })
+}
+
+/// `in_use` while a Chat turn runs on `account`: its Claude Code runs in
+/// that folder (or on the sign-in kept there), and tmux, which refuses for
+/// its panes, does not see it.
+async fn refuse_while_turns_run(deps: &Deps, account: &str) -> Result<(), HarnessError> {
+    let refused = |code: &str, message: String| {
+        Err(HarnessError::rejected(
+            code,
+            message,
+            json!({ "retry": true }),
+        ))
+    };
+    if !conversations::filled()
+        && let Err(error) = crate::inflight::read_all_turns(deps).await
+    {
+        return refused(
+            "failed",
+            format!("The conversations could not be looked at ({error}); the folder was kept."),
+        );
+    }
+    match conversations::running_on(account) {
+        0 => Ok(()),
+        1 => refused(
+            "in_use",
+            "A conversation is working on this account: wait for it or stop it, or remove the \
+             account and keep its folder."
+                .into(),
+        ),
+        n => refused(
+            "in_use",
+            format!(
+                "{n} conversations are working on this account: wait for them or stop them, or \
+                 remove the account and keep its folder."
+            ),
+        ),
+    }
 }
 
 pub(super) async fn rules(
@@ -328,18 +389,14 @@ pub(super) async fn rules(
         .filter(|(_, value)| !value.is_null())
         .map(|(field, value)| (field.to_string(), value))
         .collect();
-    let answer = tmux::call(&deps.iii, tmux::RULES_ID, Value::Object(payload), OWNER_MS)
-        .await
-        .map_err(|error| owner_error(tmux::RULES_ID, error))?;
+    let answer = ask(deps, tmux::RULES_ID, Value::Object(payload), OWNER_MS).await?;
     Ok(RulesResponse(answer["rules"].clone()))
 }
 
 pub(super) async fn dismiss(deps: &Deps, request: DismissRequest) -> Result<Empty, HarnessError> {
     driven_family(&request.harness, "suggest an account")?;
     let payload = json!({ "suggestion": request.suggestion });
-    tmux::call(&deps.iii, tmux::DISMISS_ID, payload, OWNER_MS)
-        .await
-        .map_err(|error| owner_error(tmux::DISMISS_ID, error))?;
+    ask(deps, tmux::DISMISS_ID, payload, OWNER_MS).await?;
     Ok(Empty {})
 }
 

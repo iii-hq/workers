@@ -471,7 +471,9 @@ pub struct SignInStartRequest {
     #[serde(default)]
     pub make_default: Option<bool>,
     /// Required for a new account: a start with the `client_ref` of a live
-    /// sign-in answers that sign-in.
+    /// sign-in answers that sign-in. Once that one is over it starts another
+    /// (and, with no `account`, makes another account): to try again on the
+    /// same account, name it.
     #[serde(default)]
     pub client_ref: Option<String>,
 }
@@ -781,8 +783,9 @@ pub struct ChangedEvent {
 }
 
 /// What the facade's tmux feed target receives: tmux's overview, read
-/// leniently (only `usage` and the panes matter here).
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+/// leniently (only `usage` and the panes matter here). No `Debug`: a
+/// sign-in in `usage` carries its link.
+#[derive(Clone, Default, Deserialize, JsonSchema)]
 pub struct TmuxOverview {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]

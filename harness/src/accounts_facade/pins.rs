@@ -12,8 +12,7 @@ use super::wire::{
     ResolveSource,
 };
 use super::{
-    OWNER_MS, SWITCH_MS, driven_family, invalid_input, listed, owner_error, refused,
-    unknown_account,
+    OWNER_MS, SWITCH_MS, ask, driven_family, invalid_input, listed, refused, unknown_account,
 };
 use crate::accounts::{AccountSource, SESSION_KEY, pinned_account};
 use crate::clients::session::MetaPatch;
@@ -57,9 +56,8 @@ pub(super) async fn pin(deps: &Deps, request: PinRequest) -> Result<PinResponse,
     }
     // The default account, to say what the target runs on now; only an
     // account id needs tmux to answer.
-    let snapshot = tmux::call(&deps.iii, tmux::LIST_ID, json!({}), OWNER_MS)
+    let snapshot = ask(deps, tmux::LIST_ID, json!({}), OWNER_MS)
         .await
-        .map_err(|error| owner_error(tmux::LIST_ID, error))
         .and_then(|value| super::parse::<tmux::Snapshot>(tmux::LIST_ID, value));
     let default = match (&account, snapshot) {
         (Some(id), snapshot) if id != tmux::GLOBAL => {
@@ -205,9 +203,7 @@ async fn pin_project(
 }
 
 async fn read_sessions(deps: &Deps) -> Result<Value, HarnessError> {
-    tmux::call(&deps.iii, tmux::SESSIONS_LIST_ID, json!({}), OWNER_MS)
-        .await
-        .map_err(|error| owner_error(tmux::SESSIONS_LIST_ID, error))
+    ask(deps, tmux::SESSIONS_LIST_ID, json!({}), OWNER_MS).await
 }
 
 async fn pin_window(
@@ -220,9 +216,7 @@ async fn pin_window(
         return Err(unknown_target("tmux window with this pane"));
     }
     let payload = tmux::pane_account_payload(pane, account.as_deref());
-    let answer = tmux::call(&deps.iii, tmux::PANE_ACCOUNT_ID, payload, SWITCH_MS)
-        .await
-        .map_err(|error| owner_error(tmux::PANE_ACCOUNT_ID, error))?;
+    let answer = ask(deps, tmux::PANE_ACCOUNT_ID, payload, SWITCH_MS).await?;
     let state: PinState = super::parse(tmux::PANE_ACCOUNT_ID, answer["state"].clone())?;
     let runs_on = answer["account"].as_str().unwrap_or(tmux::GLOBAL);
     let pinned = account

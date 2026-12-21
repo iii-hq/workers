@@ -495,14 +495,15 @@ pub fn summary(login: &TmuxLogin) -> SignInSummary {
 }
 
 /// What the family can do with this tmux: windows are pinned only when
-/// `tmux::panes::account` is there.
-pub fn claude_can(windows: bool) -> Can {
+/// `tmux::panes::account` is there, accounts added only when it can sign
+/// them in.
+pub fn claude_can(windows: bool, sign_in: bool) -> Can {
     let mut pin = vec![PinKind::Conversation, PinKind::Project];
     if windows {
         pin.push(PinKind::Window);
     }
     Can {
-        add: true,
+        add: sign_in,
         set_default: true,
         update: true,
         remove: true,
@@ -514,10 +515,14 @@ pub fn claude_can(windows: bool) -> Can {
 }
 
 /// The parts of a family that are the same whatever tmux answered.
+#[derive(Default)]
 pub struct FamilyFrame {
     pub runs: Vec<String>,
     pub revision: u64,
+    /// tmux can pin a window (`tmux::panes::account`).
     pub windows: bool,
+    /// tmux can sign an account in (`tmux::accounts::login_start`).
+    pub sign_in: bool,
 }
 
 fn claude_frame(frame: &FamilyFrame) -> Family {
@@ -529,7 +534,11 @@ fn claude_frame(frame: &FamilyFrame) -> Family {
         detail: None,
         runs: frame.runs.clone(),
         multi: true,
-        sign_in: vec![Shape::PasteCode],
+        sign_in: if frame.sign_in {
+            vec![Shape::PasteCode]
+        } else {
+            Vec::new()
+        },
         can: Can::default(),
         default: None,
         revision: frame.revision,
@@ -555,6 +564,10 @@ pub fn claude_without_tmux(frame: &FamilyFrame) -> Family {
 
 /// The family when tmux failed to answer (`failed`, `owner_unavailable`).
 pub fn claude_failing(frame: &FamilyFrame, code: &str, message: &str) -> Family {
+    failing(claude_frame(frame), code, message)
+}
+
+fn failing(family: Family, code: &str, message: &str) -> Family {
     Family {
         state: FamilyState::Unavailable,
         detail: Some(message.to_string()),
@@ -562,7 +575,7 @@ pub fn claude_failing(frame: &FamilyFrame, code: &str, message: &str) -> Family 
             code: code.into(),
             message: message.into(),
         }),
-        ..claude_frame(frame)
+        ..family
     }
 }
 
@@ -595,7 +608,7 @@ pub fn claude_family(
         can: if state == FamilyState::Install {
             Can::default()
         } else {
-            claude_can(frame.windows)
+            claude_can(frame.windows, frame.sign_in)
         },
         state,
         detail,
@@ -621,20 +634,12 @@ pub fn codex_family(usage: &CodexUsage, frame: &FamilyFrame, now_ms: u64) -> Fam
     let usage = codex_usage(usage);
     let state = account_state(true, false, Some(&usage), now_ms);
     Family {
-        id: CODEX.into(),
-        name: "Codex".into(),
-        owner: OWNER.into(),
         state: FamilyState::Ready,
-        detail: None,
-        runs: frame.runs.clone(),
-        multi: false,
-        sign_in: Vec::new(),
         can: Can {
             usage: true,
             ..Can::default()
         },
         default: Some(BUILTIN.into()),
-        revision: frame.revision,
         accounts: vec![Account {
             id: BUILTIN.into(),
             name: "Codex".into(),
@@ -651,12 +656,22 @@ pub fn codex_family(usage: &CodexUsage, frame: &FamilyFrame, now_ms: u64) -> Fam
             folder: None,
             shared: None,
         }],
-        sign_ins: Vec::new(),
-        switch: None,
-        rules: None,
-        suggestion: None,
-        runs_as_root: None,
-        error: None,
+        ..codex_frame(frame)
+    }
+}
+
+/// The family when tmux couldn't say whether it has a reading.
+pub fn codex_failing(frame: &FamilyFrame, code: &str, message: &str) -> Family {
+    failing(codex_frame(frame), code, message)
+}
+
+fn codex_frame(frame: &FamilyFrame) -> Family {
+    Family {
+        id: CODEX.into(),
+        name: "Codex".into(),
+        multi: false,
+        sign_in: Vec::new(),
+        ..claude_frame(frame)
     }
 }
 

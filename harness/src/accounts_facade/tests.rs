@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::tmux::*;
 use super::wire::*;
-use super::{HarnessError, driven_family, owner_error};
+use super::{HarnessError, driven_family, owner_error, too_old};
 
 const NOW: u64 = 1_766_300_000_000;
 
@@ -53,6 +53,7 @@ fn frame() -> FamilyFrame {
         runs: vec!["iii".into(), "claude-code".into(), "tmux".into()],
         revision: 7,
         windows: true,
+        sign_in: true,
     }
 }
 
@@ -218,6 +219,18 @@ fn codex_is_a_family_of_one_with_its_usage() {
         json!({ "balance": "12.50", "unlimited": false })
     );
     assert_eq!(usage["windows"].as_array().unwrap().len(), 2);
+
+    // tmux couldn't say: the family says why, with nothing to read or do.
+    let failing = codex_failing(&frame(), "owner_unavailable", "Try again.");
+    let failing = serde_json::to_value(failing).unwrap();
+    assert_eq!(failing["id"], "codex");
+    assert_eq!(failing["state"], "unavailable");
+    assert_eq!(
+        failing["error"],
+        json!({ "code": "owner_unavailable", "message": "Try again." })
+    );
+    assert_eq!(failing["accounts"], json!([]));
+    assert_eq!(failing["can"]["usage"], false);
 }
 
 #[test]
@@ -262,6 +275,33 @@ fn tmuxs_errors_reach_the_client_with_a_code() {
         assert_eq!(error["code"], "owner_unavailable");
         assert_eq!(error["retry"], true);
     }
+}
+
+// Prevents: a person told to try again, for ever, on a tmux too old to sign
+// in, or offered it.
+#[test]
+fn a_tmux_too_old_is_told_from_none() {
+    let registry = |ids: &[&str]| {
+        let mut snapshot = crate::discovery::snapshot_of(Vec::new());
+        snapshot.internal_ids = ids.iter().map(|id| id.to_string()).collect();
+        snapshot
+    };
+    assert!(too_old(&registry(&[LIST_ID]), LOGIN_START_ID));
+    assert!(!too_old(
+        &registry(&[LIST_ID, LOGIN_START_ID]),
+        LOGIN_START_ID
+    ));
+    // No tmux, or one that joined after the registry was read.
+    assert!(!too_old(&registry(&[]), LOGIN_START_ID));
+
+    let old = FamilyFrame {
+        sign_in: false,
+        ..frame()
+    };
+    let family = claude_family(&snapshot(list_fixture()), &old, |_| 0, NOW);
+    assert!(family.sign_in.is_empty());
+    assert!(!family.can.add);
+    assert!(family.can.set_default);
 }
 
 #[test]
@@ -358,6 +398,7 @@ fn types_with_secrets_have_no_debug() {
         assert!(!<Is<SignInInputRequest>>::DEBUG);
         assert!(!<Is<TmuxLogin>>::DEBUG);
         assert!(!<Is<Snapshot>>::DEBUG);
+        assert!(!<Is<TmuxOverview>>::DEBUG);
         assert!(!<Is<LoginStarted>>::DEBUG);
     }
 }

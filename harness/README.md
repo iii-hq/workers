@@ -1910,13 +1910,19 @@ provider refused its renewal), `at_limit` (a five-hour or week window is full
 and its reset is ahead) and `ok`; `used_by` counts the top-level
 conversations whose last turn ran on it, and the tmux windows on it now. A
 family that fails answers `state: "unavailable"` and an `error`; the others
-still answer. With no tmux worker Claude Code's state is `install`.
+still answer. That is so for Codex too, whether it was asked for by name or
+not: it is left out only where tmux has no reading of it. With no tmux worker
+Claude Code's state is `install`, and `list` of `codex` alone fails with
+`owner_unavailable`. A tmux worker too old to sign in leaves `sign_in` empty
+and `can.add` false.
 
 **Signing in.** `start` with `account` signs that account in again. Without
 it, a new account is made at once (`Account <n>` and the next free colour,
 unless named), listed as `signed_out` meanwhile; it needs a `client_ref`, and
 a start with the `client_ref` of a live sign-in answers that sign-in, so a
-retry makes no second account. A sign-in is `{ login_id, harness, account,
+retry makes no second account. Once that sign-in is over the same
+`client_ref` starts another, on another new account: to try again on the
+account it made, name it. A sign-in is `{ login_id, harness, account,
 new, shape, state, version, expires_at_ms, url?, problem?, result?, … }`;
 open `url`, then hand what the page shows to `input`. `status` answers once
 the sign-in's `version` is above the one given, or when `wait_ms` (at most
@@ -1924,12 +1930,25 @@ the sign-in's `version` is above the one given, or when `wait_ms` (at most
 waits) or `rejected` / `expired` (`retry: "new_link"`: start again with the
 same `account`). An ended sign-in is kept a minute, then `gone`.
 
-An account made for a sign-in goes with it: a cancel removes it at once, any
+A second sign-in of an account ends the first as `cancelled`. `cancel`
+answers how the sign-in ended: `done` when it finished before the cancel
+reached Claude Code. The account is then signed in, and made the default (when
+`start` asked) only if tmux had said `done` before the cancel. A sign-in
+finished in the browser of the engine's computer is completed (`make_default`
+included) within 15 s when no client asks.
+
+An account made for a sign-in goes with it: a cancel removes it at once (even
+when Claude Code still saved the sign-in whose code it was checking), any
 other end without `done` after that minute, unless another sign-in of it
 started. It is removed with its folder only once tmux lets it go (never while
 Claude Code runs there): tried again after 2 s, 15 s and 60 s, then left as a
 signed-out account the person can remove. Which accounts are like that is
 kept in memory: a harness that restarts mid sign-in leaves one behind.
+
+**Removing.** `remove` keeps the account's folder unless `delete_files`. With
+it, it is refused with `in_use` (`retry: true`) while a turn of the Chat, a
+sub-agent's included, runs on the account: Claude Code runs in that folder.
+tmux refuses for its own panes and sign-ins, in plain words (`failed`).
 
 **The default account.** `set_default` answers `switched`, `unchanged`, or
 `waiting` when the switch waits for the agents on the new account's folder
@@ -1956,7 +1975,9 @@ compare it for inequality only.
 
 **Errors** are one JSON object, `{ code, message, retry?, … }`:
 `invalid_input`, `unknown_harness`, `owner_unavailable`, `not_supported`,
-`unknown_account`, `unknown_target`, `gone`, `busy` and `failed`. tmux's own
+`unknown_account`, `unknown_target`, `gone`, `in_use`, `busy` and `failed`.
+`owner_unavailable` is worth trying again; a function a too old tmux worker
+lacks is `not_supported`, and asks for an update. tmux's own
 codes (`not_signed_in`, `blocked`, `owner_check_on`, `signing_in`,
 `invalid_code`, `rejected`, `expired`, `no_browser`) pass through with their
 fields; its plain sentences come as `failed`.
