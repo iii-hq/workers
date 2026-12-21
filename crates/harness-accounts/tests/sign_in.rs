@@ -1166,7 +1166,7 @@ async fn accounts_are_added_renamed_defaulted_and_removed() {
     };
     assert_eq!(remove(DEFAULT).await.unwrap_err().code, "is_builtin");
     assert_eq!(remove("client").await.unwrap_err().code, "is_default");
-    demo.sign_in_on_disk(DEFAULT);
+    // The only account signed in can go too: nobody is in the built-in one.
     default(DEFAULT).await.unwrap();
     std::fs::write(demo.folder("client").join("busy"), "").unwrap();
     let refusal = remove("client").await.unwrap_err();
@@ -1184,6 +1184,7 @@ async fn accounts_are_added_renamed_defaulted_and_removed() {
             account: account.into(),
         })
     };
+    demo.sign_in_on_disk(DEFAULT);
     assert!(credential(DEFAULT).await.is_ok());
     assert!(credential("client").await.is_err());
 }
