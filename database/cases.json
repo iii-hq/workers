@@ -1,7 +1,15 @@
 {
   "config": {
     "databases": {
-      "primary": { "driver": "sqlite", "database": "/tmp/fx-database.db" }
+      "primary": {
+        "driver": "sqlite",
+        "database": "/tmp/fx-database.db",
+        "tls": {
+          "ca_cert": "/tmp/fx-ca.pem",
+          "client_cert": "/tmp/fx-client.pem",
+          "client_key": "/tmp/fx-client.key"
+        }
+      }
     },
     "history_max_entries": 20
   },
@@ -40,7 +48,7 @@
     },
     {
       "function": "database::query",
-      "payload": { "sql": "SELECT id, name FROM items ORDER BY id", "record_history": true }
+      "payload": { "sql": "SELECT id, name FROM items ORDER BY id" }
     },
     {
       "function": "database::query",
@@ -170,7 +178,7 @@
     },
     {
       "function": "database::saveTableView",
-      "payload": { "table": "items", "view": { "hidden": ["id"] } }
+      "payload": { "table": "items", "hidden": ["id"] }
     },
     {
       "function": "database::getTableView",
