@@ -18,7 +18,7 @@ dependencies:
   state: "latest"
   configuration: "latest"
   # The terminal half: shell::pty runs the CLI, shell::exec installs it and
-  # equips the workspace, coder::read-file reads the files back.
+  # resolves the session folder.
   ide: "latest"
   # The page this worker injects.
   ade: "latest"

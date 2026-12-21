@@ -66,8 +66,8 @@ interface AgentList {
 }
 
 const LIST_TIMEOUT_MS = 20_000;
-// Describe prepares the session in its folder, installing the iii plugin there
-// when it is missing (a marketplace clone): longer than a listing.
+// Describe prepares the session in its folder (compose::list and the terminal
+// host): longer than a listing.
 const DESCRIBE_TIMEOUT_MS = 180_000;
 const ACTION_TIMEOUT_MS = 30_000;
 /** Above what claude::agents::stop may take: its listing plus `claude stop`. */

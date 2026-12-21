@@ -22,7 +22,6 @@ import {
 } from './configuration.js';
 import { registerAgentFeeds } from './agent-feed.js';
 import { registerAgents } from './agents.js';
-import { pluginSourceLine } from './iii-plugin/install.js';
 import { resolveClaudeExecutable } from './executable.js';
 import { ranSinceStart, register, startupScanDone } from './run.js';
 import { startStatusRecovery } from './session-link.js';
@@ -72,19 +71,16 @@ try {
 // to it (or an empty value) re-runs the PATH lookup.
 const holder: ConfigHolder = { current: bootConfig };
 
-// The terminal host: the CLI (installed when missing), the `iii` CLI, the
-// user. It talks to the `ide` worker and can take minutes on a cold host, so
-// it is chained off the config reload rather than awaited: `claude::*` must
+// The terminal host: the CLI (installed when missing) and the user. It talks
+// to the `ide` worker and can take minutes on a cold host, so it is chained
+// off the config reload rather than awaited: `claude::*` must
 // register whether or not there is a terminal host to prepare. Everything a
-// SESSION depends on (its folder, the plugin there, the http address,
-// the default profile) is prepared when the session starts, by
+// SESSION depends on (its folder) is prepared when the session starts, by
 // claude::terminal::describe.
 let prepared: HostPrepared = {
-  home: bootConfig.terminal.workspace_dir,
   executable: '',
   env: {},
   detail: 'the terminal host has not been prepared yet',
-  bridge: '',
 };
 let preparing: Promise<void> = Promise.resolve();
 // A queued reconcile must not let a slower, superseded preparation overwrite
@@ -166,7 +162,6 @@ registerAuth(iii, () => prepared);
 registerUi(iii);
 
 console.log(`claude-code worker connected to ${url}`);
-console.log(pluginSourceLine());
 
 const shutdown = async () => {
   try {
