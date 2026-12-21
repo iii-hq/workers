@@ -178,10 +178,10 @@ pub enum SwitchError {
 
 /// What waits for a swap left half-way (G7) that could not be settled yet.
 pub const SWAP_UNSETTLED: &str =
-    "A switch of the global account left half-way is being settled; try again in a moment.";
+    "A switch of the default account left half-way is being settled; try again in a moment.";
 
 pub const RULES_STALE: &str =
-    "The global account changed while the rules decided; nothing was switched.";
+    "The default account changed while the rules decided; nothing was switched.";
 
 impl SwitchError {
     /// `not_signed_in`, `busy`, `blocked`, `owner_check_on`, `stale`,
@@ -1203,6 +1203,7 @@ pub async fn switch_locked(
     for (pane, why) in stay_on_slot {
         let id = pane.pane_id.clone();
         let note = format!(
+            // The apps look for these words: they stay as released.
             "{from_name} is no longer global and this Claude Code could not be moved to its folder ({why}); it follows the global account ({to_name}) now."
         );
         match moves::set_marks(

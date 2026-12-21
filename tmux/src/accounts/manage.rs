@@ -13,7 +13,7 @@ use crate::model::now_ms;
 
 /// An account a swap involves is not removed until the swap is over.
 pub const SWAP_UNDER_WAY: &str =
-    "A switch of the global account involving it is under way; try again once it is over.";
+    "A switch of the default account involving it is under way; try again once it is over.";
 
 /// `remove` with `delete_files` while the account signs in.
 pub const SIGNING_IN_THERE: &str = "A sign-in runs on it: cancel it (tmux::accounts::login_cancel) and let Claude Code stop, or remove the account and keep its folder.";
@@ -218,7 +218,7 @@ impl Accounts {
     ) -> Result<(), String> {
         let paths = self.paths_or_err()?;
         if id == DEFAULT {
-            return Err("The default account can't be removed.".into());
+            return Err("The built-in account can't be removed.".into());
         }
         // A swap that involves it, running or left half-way (its journal):
         // its sign-in may be on its way into or out of its folder.
@@ -234,14 +234,14 @@ impl Accounts {
                 return Err(no_account(id));
             }
             if registry.global == id {
-                return Err("It is the global account: make another account global first.".into());
+                return Err("It is the default account: make another account the default first.".into());
             }
             if registry
                 .pending_global
                 .as_ref()
                 .is_some_and(|pending| pending.account == id)
             {
-                return Err("A switch waits to make it global: cancel it first.".into());
+                return Err("A switch waits to make it the default: cancel it first.".into());
             }
             if delete_files && running > 0 {
                 let (panes, run, them) = if running == 1 {
@@ -487,7 +487,10 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert!(accounts.remove(&id, false, 0).is_err(), "the global one");
+        assert_eq!(
+            accounts.remove(&id, false, 0),
+            Err("It is the default account: make another account the default first.".into())
+        );
         accounts
             .update_registry(|registry| {
                 registry.global = DEFAULT.into();

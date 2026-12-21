@@ -102,7 +102,7 @@ impl CredentialError {
         if id == GLOBAL {
             return Self::new(
                 "unknown_account",
-                "Name the account itself: tmux::accounts::list's `global` says which one is global now.",
+                "Name the account itself: tmux::accounts::list's `global` says which one is the default now.",
             );
         }
         Self::new("unknown_account", super::manage::no_account(id))
@@ -136,7 +136,7 @@ impl CredentialError {
 }
 
 const BUSY: &str =
-    "Claude Code or a switch of the global account holds the sign-in; try again in a moment.";
+    "Claude Code or a switch of the default account holds the sign-in; try again in a moment.";
 const BY_HAND: &str = "Someone signed ~/.claude in to another account; the worker takes it in within seconds, try again then.";
 const NOTHING_TO_RENEW: &str = "Its sign-in expired and holds nothing to renew it with.";
 const NOT_RENEWABLE: &str = "Its sign-in expired, and Claude Code renews only a Claude.ai sign-in.";

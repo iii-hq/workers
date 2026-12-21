@@ -2738,7 +2738,7 @@ async fn a_switch_whose_caller_goes_away_finishes_holding_the_gate() {
     )
     .await
     .unwrap_err();
-    assert!(refused.contains("global account"), "{refused}");
+    assert!(refused.contains("default account"), "{refused}");
     assert_eq!(w.accounts().registry().global, "personal");
     assert!(w.paths.account_dir("personal").is_dir());
     let info = w.settled_on_slot(&p, "personal").await;
