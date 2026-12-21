@@ -201,8 +201,8 @@ came after the person's last value.
   a link and also through one made later, gets no accounts at all.
 - **What couldn't be deleted is tried again.** The account is off the list,
   `remove` answers `failed` and says that its folder is still there and why, and
-  every look at the accounts (at most one in 30 s) tries again. So it is while a
-  process of an earlier sign-in may still write in it. Nobody gets its id
+  every look at the accounts (at most one in 30 s) tries again, once nothing
+  runs on it. So it is while a process of an earlier sign-in may still write in it. Nobody gets its id
   meanwhile.
 - **Nothing secret leaves.** Links, codes, keys and tokens are in no log, no
   event, no `list`, and their types have no `Debug`. A CLI's own words reach

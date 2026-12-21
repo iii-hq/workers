@@ -1876,6 +1876,13 @@ async fn a_folder_that_could_not_be_deleted_is_tried_again() {
     let namesake = demo.accounts.add(named("Client")).await.unwrap();
     assert_eq!(namesake.id, "client-2");
     mode(0o700).unwrap();
+    // Nor is it deleted under a CLI somebody started in it since.
+    let busy = demo.folder("client").join("busy");
+    std::fs::write(&busy, "").unwrap();
+    let looks = accounts_in(demo.root.path(), clocks());
+    assert_eq!(ids(&looks).await, [DEFAULT, "client-2"]);
+    assert!(kept.join("file").exists());
+    std::fs::remove_file(&busy).unwrap();
     let until = Instant::now() + SOON;
     let after = accounts_in(demo.root.path(), clocks());
     while demo.folder("client").exists() {
@@ -2360,26 +2367,81 @@ async fn while_the_list_cannot_be_read_nobody_guesses_the_default() {
     assert_eq!(place(&apart, None).await.unwrap(), DEFAULT);
 }
 
-/// Nor on whoever was the default one before.
-#[tokio::test]
-async fn what_was_read_before_another_was_made_the_default_is_forgotten() {
-    let demo = demo();
-    demo.accounts.add(named("Client")).await.unwrap();
-    demo.sign_in_on_disk("client");
-    let mut before = Box::pin(demo.accounts.place(None));
-    // It reads the list, and has no turn to say what is in it for a while.
+/// What touches the disk is done one after the other, in the order it was asked
+/// for: once [`done`] is, so is all that was asked before.
+fn in_order(test: impl Future<Output = ()>) {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().max_blocking_threads(1).build();
+    runtime.unwrap().block_on(test);
+}
+
+async fn done() {
+    tokio::task::spawn_blocking(|| ()).await.unwrap();
+}
+
+/// One step of it, up to what it waits for: nothing it asks of the disk is done
+/// before the step is.
+async fn step<T>(future: &mut (impl Future<Output = T> + Unpin)) {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || wait.recv());
     tokio::select! {
         biased;
-        _ = &mut before => panic!("it waits for the disk"),
+        _ = future => panic!("it is through"),
         () = std::future::ready(()) => {}
     }
-    std::thread::sleep(Duration::from_millis(200));
-    let default = demo.accounts.set_default(to_default("client"));
-    default.await.unwrap();
-    assert_eq!(before.await.unwrap().account, DEFAULT);
-    std::fs::write(demo.root.path().join("accounts/accounts.json"), "{ half").unwrap();
-    let place = demo.accounts.place(None).await.unwrap();
-    assert_eq!(place.account, "client");
+    drop(go);
+}
+
+/// Nor on whoever was the default one before.
+#[test]
+fn what_was_read_before_another_was_made_the_default_is_forgotten() {
+    in_order(async {
+        let demo = demo();
+        demo.accounts.add(named("Client")).await.unwrap();
+        demo.sign_in_on_disk("client");
+        let mut before = Box::pin(demo.accounts.place(None));
+        // It reads the list, and says what is in it only later.
+        step(&mut before).await;
+        let default = demo.accounts.set_default(to_default("client"));
+        default.await.unwrap();
+        assert_eq!(before.await.unwrap().account, DEFAULT);
+        std::fs::write(demo.root.path().join("accounts/accounts.json"), "{ half").unwrap();
+        let place = demo.accounts.place(None).await.unwrap();
+        assert_eq!(place.account, "client");
+    });
+}
+
+#[test]
+fn of_two_defaults_at_once_the_one_in_the_list_is_known() {
+    in_order(async {
+        let demo = demo();
+        for (name, id) in [("Client", "client"), ("Team", "team")] {
+            demo.accounts.add(named(name)).await.unwrap();
+            demo.sign_in_on_disk(id);
+        }
+        let list = demo.root.path().join("accounts/accounts.json");
+        let in_the_list = || {
+            let list = std::fs::read_to_string(&list).unwrap();
+            let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+            list["default"].as_str().unwrap_or_default().to_string()
+        };
+        let mut client = Box::pin(demo.accounts.set_default(to_default("client")));
+        while in_the_list() != "client" {
+            step(&mut client).await;
+            done().await;
+        }
+        // The list has it, and nobody was told yet when the other one comes.
+        let mut team = Box::pin(demo.accounts.set_default(to_default("team")));
+        let early = tokio::time::timeout(Duration::from_millis(500), &mut team).await;
+        client.await.unwrap();
+        if early.is_err() {
+            team.await.unwrap();
+        }
+        assert_eq!(in_the_list(), "team");
+        std::fs::write(&list, "{ half").unwrap();
+        let place = demo.accounts.place(None).await.unwrap();
+        assert_eq!(place.account, "team");
+    });
 }
 
 #[tokio::test]

@@ -118,6 +118,9 @@ pub(crate) struct Inner<H> {
     swept: Mutex<Option<Instant>>,
     /// The default account as the list named it last.
     last_default: Mutex<LastDefault>,
+    /// Held while another is made that, until it is told here too: of two at
+    /// once the later in the list is the later here.
+    making_default: tokio::sync::Mutex<()>,
     /// Who each account was when that could be told last.
     known: Mutex<HashMap<String, Identity>>,
     readings: Mutex<HashMap<String, Arc<Reading>>>,
@@ -177,6 +180,7 @@ impl<H: Harness> Accounts<H> {
             gates: Mutex::default(),
             swept: Mutex::default(),
             last_default: Mutex::default(),
+            making_default: Default::default(),
             known: Mutex::default(),
             readings: Mutex::default(),
             changes: broadcast::Sender::new(64),
@@ -459,19 +463,15 @@ impl<H: Harness> Accounts<H> {
         }
         let default = book.default() == id;
         let delete = request.delete_files.unwrap_or(false);
-        if delete && !place.builtin && !default {
-            let in_use = inner.ask(inner.clocks.answer, |inner| async move {
-                inner.harness.in_use(&place).await
+        if delete
+            && !place.builtin
+            && !default
+            && let Some(why) = inner.in_use(place).await
+        {
+            return Err(Refusal {
+                code: "in_use".into(),
+                ..Refusal::busy(why)
             });
-            let why = in_use.await.unwrap_or_else(|| {
-                Some("Nobody could tell whether something runs on this account: try again.".into())
-            });
-            if let Some(why) = why {
-                return Err(Refusal {
-                    code: "in_use".into(),
-                    ..Refusal::busy(why)
-                });
-            }
         }
         let went = {
             let id = id.clone();
@@ -1107,15 +1107,29 @@ impl<H: Harness> Inner<H> {
         }
     }
 
+    /// What runs on an account whose folder is to be deleted.
+    async fn in_use(self: &Arc<Self>, place: Place) -> Option<String> {
+        let in_use = self.ask(self.clocks.answer, |inner| async move {
+            inner.harness.in_use(&place).await
+        });
+        in_use.await.unwrap_or_else(|| {
+            Some("Nobody could tell whether something runs on this account: try again.".into())
+        })
+    }
+
     /// Delete the folder of an account a person removed, which could not be
     /// deleted then.
-    async fn finish(&self, id: &str) {
+    async fn finish(self: &Arc<Self>, id: &str) {
         let Ok(_one) = self.alone(id).await else {
             return;
         };
         let Ok(hold) = self.hold(id).await else {
             return;
         };
+        // Somebody may have started the CLI in it since.
+        if self.in_use(self.place_of(id)).await.is_some() {
+            return;
+        }
         let account = id.to_string();
         let finished = self
             .registry(move |registry| registry.finish(&account, &hold))
@@ -1133,6 +1147,7 @@ impl<H: Harness> Inner<H> {
     /// Whether another account was the default.
     pub async fn make_default(&self, id: &str) -> Result<bool, Refusal> {
         let account = id.to_string();
+        let _one = self.making_default.lock().await;
         let moved = self
             .registry(move |registry| registry.set_default(&account))
             .await?;
