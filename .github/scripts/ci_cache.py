@@ -16,7 +16,9 @@ A key covers the git trees of:
   - the toolchain, the build recipe and profile, and the runner image.
 
 It reads committed trees (`git ls-tree`), never the working copy: a dirty
-checkout must not publish under a clean key, so `store` refuses one.
+checkout must not publish under a clean key, so `store` refuses one. It also
+refuses a binary whose dep-info (the files Cargo says it was built from) names
+a tracked file its key does not cover.
 
 Trust: a push to main reads and writes `main`; anything else reads `main`
 and `pr` and writes `pr`. Without credentials (a fork's pull request) every
@@ -26,7 +28,7 @@ Release builds (_deploy-build.yml) do not read this cache.
 Usage:
     ci_cache.py key    --profile ci queue state
     ci_cache.py fetch  --profile ci --bin-dir DIR queue state   (misses on stdout)
-    ci_cache.py store  --profile ci --bin-dir DIR queue state
+    ci_cache.py store  --profile ci --bin-dir DIR --target-dir DIR queue state
 """
 from __future__ import annotations
 
@@ -64,7 +66,8 @@ FRONTEND_COMMON = ("package.json", "pnpm-workspace.yaml")
 SOURCES = (".rs", ".ts", ".tsx", ".js", ".mjs", ".jsx", ".css", ".json", ".html")
 # Never compiled into a binary: a string in a test must not widen a key.
 NOT_BUILT = re.compile(r"(^|/)(tests?|e2e|__tests__|benches|examples|stories)/|\.(test|spec|stories)\.[a-z]+$")
-ESCAPES = re.compile(r"""["'`(]((?:\.\./)+[^"'`)\n?]+)""")
+# The leading slash: concat!(env!("CARGO_MANIFEST_DIR"), "/../other/file").
+ESCAPES = re.compile(r"""["'`(]/?((?:\.\./)+[^"'`)\n?]+)""")
 
 
 def git(*args: str) -> str:
@@ -301,18 +304,36 @@ class Keys:
             queue |= {project for project in projects if project not in paths}
         return paths, projects
 
-    def describe(self, worker: str) -> dict[str, str]:
+    def files(self, worker: str) -> tuple[dict[str, list[str]], set[str]]:
+        """(files by input path, pnpm projects) `worker` is built from."""
         paths, projects = self.inputs(worker)
         common = COMMON + (FRONTEND_COMMON if projects else ())
+        paths |= {path for path in common if self.tree.exists(path)}
+        return {path: sorted(built_files(self.tree, path)) for path in sorted(paths)}, projects
+
+    def describe(self, worker: str) -> dict[str, str]:
+        files, projects = self.files(worker)
         described = {}
-        for path in sorted(paths | {path for path in common if self.tree.exists(path)}):
+        for path, names in files.items():
             digest = hashlib.sha256()
-            for name in sorted(built_files(self.tree, path)):
+            for name in names:
                 digest.update(f"{name}\0{self.tree.blobs[name]}\n".encode())
             described[path] = digest.hexdigest()[:16]
         if projects:
             described["pnpm-lock.yaml"] = hashlib.sha256(lock_closure(self.lock, projects).encode()).hexdigest()[:16]
         return described
+
+    def uncovered(self, worker: str, dep_info: str) -> list[str]:
+        """Tracked files Cargo built `worker` from that its key leaves out."""
+        files, projects = self.files(worker)
+        covered = {name for names in files.values() for name in names}
+        covered |= {"pnpm-lock.yaml"} if projects else set()
+        root = f"{pathlib.Path.cwd().resolve()}/"
+        # `target: file file ...`, a space inside a name escaped by a backslash.
+        named = re.split(r"(?<!\\)\s+", dep_info.replace("\\\n", " "))
+        used = {posixpath.normpath(name.replace("\\ ", " ").rstrip(":")) for name in named if name.startswith(root)}
+        used = {name.removeprefix(root) for name in used if name.startswith(root)}
+        return sorted({name for path in used for name in self.tree.files(path)} - covered)
 
     def key(self, worker: str) -> str:
         body = json.dumps({**self.context, "inputs": self.describe(worker)}, sort_keys=True)
@@ -461,6 +482,13 @@ def command_store(args: argparse.Namespace, keys: Keys) -> int:
 
     def store(worker: str) -> None:
         key = keys.key(worker)
+        reports = sorted(args.target_dir.glob(f"**/release/{worker}.d"), key=lambda path: path.stat().st_mtime)
+        if not reports:
+            return warn(f"{worker} has no dep-info under {args.target_dir}; not publishing it")
+        left_out = keys.uncovered(worker, reports[-1].read_text())
+        if left_out:
+            return warn(f"{worker} is built from files its cache key does not cover "
+                        f"({', '.join(left_out[:5])}); not publishing it. Fix ci_cache.py")
         try:
             data = pack(args.bin_dir, worker, key, keys.describe(worker))
             bucket.request("PUT", object_name(writable_scope(), args.profile, worker, key), data)
@@ -488,6 +516,8 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("workers", nargs="*")
         if name != "key":
             command.add_argument("--bin-dir", type=pathlib.Path, required=True)
+        if name == "store":
+            command.add_argument("--target-dir", type=pathlib.Path, required=True)
         command.set_defaults(function=function)
     args = parser.parse_args(argv)
     # The image decides the glibc and the C toolchain a binary is linked with.

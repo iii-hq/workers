@@ -117,4 +117,6 @@ runs:
         CI_CACHE_BUCKET: ${{ inputs.bucket }}
         CI_CACHE_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         CI_CACHE_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
-      run: python3 .github/scripts/ci_cache.py store --profile "$PROFILE" --bin-dir "$BIN_DIR" $MISSING
+      run: >-
+        python3 .github/scripts/ci_cache.py store --profile "$PROFILE" --bin-dir "$BIN_DIR"
+        --target-dir target/integration-build $MISSING

@@ -77,7 +77,9 @@ def repository(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathl
         "pnpm-lock.yaml": LOCK,
         "README.md": "docs\n",
         "alpha/Cargo.toml": '[package]\nname = "alpha"\n[dependencies]\nlib = { path = "../crates/lib" }\n',
-        "alpha/src/main.rs": '#[path = "../../beta/src/borrowed.rs"]\nmod borrowed;\nfn main() {}\n',
+        "alpha/src/main.rs": '#[path = "../../beta/src/borrowed.rs"]\nmod borrowed;\nfn main() {}\n'
+                             'const S: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../gamma/schema.json"));\n',
+        "gamma/schema.json": "{}",
         "alpha/tests/e2e.rs": 'const X: &str = include_str!("../../gamma/fixture.txt");\n',
         "alpha/ui/package.json": '{"name": "@iii-workers/alpha-ui", "dependencies": {"@iii-dev/shared": "workspace:*"}}',
         "alpha/ui/src/index.ts": 'import icon from "../../../gamma/icon.svg?raw"\n',
@@ -131,6 +133,7 @@ def change(repository: pathlib.Path, name: str, old: str = "", new: str = "\n// 
     "crates/lib/src/lib.rs",           # a path dependency
     "crates/leaf/src/lib.rs",          # a path dependency's own
     "beta/src/borrowed.rs",            # a file it compiles from another worker
+    "gamma/schema.json",               # a file it embeds by its manifest's folder
     "gamma/icon.svg",                  # a file its UI bundles from another worker
     "packages/shared/src/index.ts",    # a workspace package of its UI
     "rust-toolchain.toml",
@@ -231,12 +234,17 @@ def as_main(monkeypatch):
 
 
 def run(command: str, bin_dir: pathlib.Path, *workers: str) -> None:
-    assert ci_cache.main([command, "--profile", "ci", "--bin-dir", str(bin_dir), *workers]) == 0
+    extra = ["--target-dir", str(bin_dir)] if command == "store" else []
+    assert ci_cache.main([command, "--profile", "ci", "--bin-dir", str(bin_dir), *extra, *workers]) == 0
 
 
-def binary(directory: pathlib.Path, worker: str, content: bytes = b"\x7fELF") -> pathlib.Path:
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / worker).write_bytes(content)
+def binary(directory: pathlib.Path, worker: str, *sources: str) -> pathlib.Path:
+    """A built binary, and the dep-info Cargo writes about it."""
+    release = directory / "build/release"
+    release.mkdir(parents=True, exist_ok=True)
+    (directory / worker).write_bytes(b"\x7fELF")
+    names = " ".join(str(pathlib.Path.cwd() / name) for name in sources or (f"{worker}/src/main.rs",))
+    (release / f"{worker}.d").write_text(f"{release}/{worker}: {names}\n")
     return directory
 
 
@@ -289,6 +297,20 @@ def test_a_dirty_checkout_does_not_publish_under_a_clean_key(repository, bucket,
     (repository / "alpha/src/main.rs").write_text("fn main() { panic!() }\n")
     run("store", binary(tmp_path / "target", "alpha"), "alpha")
     assert bucket.objects == {}
+
+
+def test_a_binary_built_from_a_file_its_key_leaves_out_is_not_published(
+    repository, bucket, monkeypatch, tmp_path, capsys
+):
+    as_pull_request(monkeypatch)
+    covered = ("alpha/src/main.rs", "crates/leaf/src/lib.rs", "gamma/schema.json", "packages/shared/src", "pnpm-lock.yaml")
+    # A walked directory counts for its files; a missing or generated one for none.
+    run("store", binary(tmp_path / "target", "alpha", *covered, "alpha/ui/dist/page.js"), "alpha")
+    assert len(bucket.objects) == 1
+    bucket.objects.clear()
+    run("store", binary(tmp_path / "target", "alpha", *covered, "beta/src/main.rs"), "alpha")
+    assert bucket.objects == {}
+    assert "beta/src/main.rs" in capsys.readouterr().err
 
 
 def test_the_signature_is_sigv4(monkeypatch):
