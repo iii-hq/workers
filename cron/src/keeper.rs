@@ -370,6 +370,23 @@ impl Entry {
         Some(Due::new(self, passed.last))
     }
 
+    /// Leaves a fire that finds a run in progress to the late run that waits
+    /// for that one to end, which is then made for this fire and the ones
+    /// before it. Hands it back when none waits, or has anything to make up.
+    fn left_to_late(&self, due: Due) -> Option<Due> {
+        let mut late = lock(&self.late);
+        let alone = lock(&self.due).first() == Some(&due.at);
+        let before = instant(due.at - 1);
+        if late.is_none() || !alone || gap(&self.definition(), &self.log(), before).is_none() {
+            return Some(due);
+        }
+        *late = Some(instant(due.at));
+        // Before the late run can have its turn, for which this one is not on
+        // its way any more.
+        drop(due);
+        None
+    }
+
     fn stop(&self) {
         if let Some(timer) = lock(&self.timer).take() {
             timer.abort();
@@ -995,7 +1012,9 @@ impl Keeper {
             Overlap::Skip => match entry.turn.try_lock() {
                 Ok(turn) => (turn, give_up),
                 Err(_) => {
-                    self.pass_busy(&entry, at).await;
+                    if let Some(_due) = entry.left_to_late(due) {
+                        self.pass_busy(&entry, at).await;
+                    }
                     return;
                 }
             },
@@ -1018,6 +1037,12 @@ impl Keeper {
         let (id, gap_id) = (new_id(), new_id());
         let written = self
             .write_log(entry, claims_on_disk, |definition, log| {
+                // One before it is about to be claimed, and is not missed. This
+                // one is found missing when the next is claimed.
+                let from = since(definition, log).saturating_add(1);
+                if from < at && lock(&entry.due).range(from..at).next().is_some() {
+                    return None;
+                }
                 entry.expects(definition, log, at).then(|| {
                     let missed = gap(definition, log, instant(at - 1));
                     log.skipped(
@@ -1246,7 +1271,12 @@ impl Keeper {
                 if log.skips(at) {
                     return log.passed_over(missed.map(|gap| (gap, gap_id.as_str())));
                 }
-                log.claimed(&run, missed, &gap_id)
+                let claimed = log.claimed(&run, missed, &gap_id)?;
+                // The time after it may be past too, and one not to run.
+                let skip_past = run
+                    .late
+                    .then(|| past_skip(definition, &claimed, Utc::now()));
+                Some(skip_past.flatten().unwrap_or(claimed))
             };
             let claimed = match held {
                 Ok(no_change) => {

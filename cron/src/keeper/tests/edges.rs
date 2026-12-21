@@ -738,3 +738,142 @@ async fn a_change_through_another_worker_is_found_when_state_is_read_again() {
     assert_eq!((of(&resumed), of(&ruined), of(&same)), (1, 1, 0));
     keeper.shutdown();
 }
+
+/// An hourly schedule that missed five fires and has the next at the time
+/// that is answered, in a few seconds. The late run waits behind one made by
+/// hand, which goes on past that time.
+async fn late_behind_a_long_run(world: &Arc<World>) -> (Worker, String, i64) {
+    let at = (Utc::now() + TimeDelta::seconds(4)).timestamp();
+    let hourly = instant(at * 1000).format("%-S %-M * * * *").to_string();
+    let once = Wanted {
+        missed: Some(Missed::RunOnce),
+        ..wanted(&hourly)
+    };
+    let id = left_behind(world, once, TimeDelta::hours(5), None);
+    let keeper = start(world).await;
+    let entry = keeper.entry(&id).unwrap();
+    until("the late run waits", || lock(&entry.late).is_some()).await;
+    // The first call takes long, and the others do not.
+    let slow_once = |nth| {
+        let delay = Duration::from_secs(if nth == 0 { 6 } else { 0 });
+        (delay, Ok(Value::Null))
+    };
+    world.serves_with(SYNC, Arc::new(slow_once));
+    keeper.run_now(&id, None).await.ok().unwrap();
+    assert!(now_ms() < at * 1000, "the fire is still to come");
+    (keeper, id, at * 1000)
+}
+
+async fn passed_by(at: i64) {
+    let left = at + 300 - now_ms();
+    tokio::time::sleep(Duration::from_millis(left.max(0) as u64)).await;
+}
+
+/// A fire that comes meanwhile is made up for with the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_run_is_made_once_the_run_in_front_ends() {
+    let world = World::new();
+    let (keeper, id, at) = late_behind_a_long_run(&world).await;
+    passed_by(at).await;
+    assert_eq!(world.calls_of(SYNC).len(), 1, "one at a time");
+    until("both ran", || log(&keeper, &id).totals.ok == 2).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(world.calls_of(SYNC).len(), 2);
+    let log = log(&keeper, &id);
+    assert_eq!((log.totals.missed, log.totals.skipped), (5, 0));
+    let late: Vec<_> = log.runs.iter().filter(|run| run.late).collect();
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0].scheduled_at, Some(at));
+    keeper.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_run_behind_another_is_made_once_after_a_restart() {
+    let world = World::new();
+    let (keeper, id, at) = late_behind_a_long_run(&world).await;
+    passed_by(at).await;
+    keeper.kill();
+    let keeper = start(&world).await;
+    until("it ran", || log(&keeper, &id).totals.ok == 1).await;
+    assert_eq!(log(&keeper, &id).totals.interrupted, 1, "the one in front");
+    keeper.kill();
+    let keeper = start(&world).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(world.calls_of(SYNC).len(), 2);
+    let totals = &log(&keeper, &id).totals;
+    assert_eq!((totals.ok, totals.missed, totals.skipped), (1, 5, 0));
+    keeper.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_run_behind_another_is_not_made_after_a_change() {
+    async fn changed(what: &str) -> usize {
+        let world = World::new();
+        let (keeper, id, at) = late_behind_a_long_run(&world).await;
+        passed_by(at).await;
+        let yearly = Wanted {
+            expression: Some("0 0 0 1 1 *".to_string()),
+            ..Wanted::default()
+        };
+        match what {
+            "other times" => drop(keeper.update(&id, None, yearly).await.unwrap()),
+            "deleted" => keeper.delete(&id).await.unwrap(),
+            _ => drop(keeper.pause(&id).await.unwrap()),
+        }
+        if what == "resumed" {
+            keeper.resume(&id, None).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        keeper.shutdown();
+        world.calls_of(SYNC).len()
+    }
+    let (times, paused, resumed, deleted) = tokio::join!(
+        changed("other times"),
+        changed("paused"),
+        changed("resumed"),
+        changed("deleted")
+    );
+    assert_eq!([times, paused, resumed, deleted], [1; 4]);
+}
+
+/// The time that comes meanwhile is one somebody asked to skip.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_run_behind_another_leaves_a_skip_as_asked() {
+    let world = World::new();
+    let (keeper, id, at) = late_behind_a_long_run(&world).await;
+    let ask = Ask {
+        at,
+        undo: false,
+        by: Asker {
+            name: Some("Ana".to_string()),
+            session_id: None,
+        },
+    };
+    keeper.skip(&id, &ask).await.unwrap();
+    until("both ran", || log(&keeper, &id).totals.ok == 2).await;
+    let log = log(&keeper, &id);
+    assert_eq!((log.totals.missed, log.totals.skipped), (4, 1));
+    assert!(log.skip.is_none(), "another time can be skipped");
+    let late = log.runs.iter().find(|run| run.late).unwrap();
+    assert_eq!(late.scheduled_at, Some(at - 3_600_000));
+    keeper.shutdown();
+}
+
+/// State is slow to take a claim, and the next fire comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fire_on_its_way_is_not_missed_for_the_one_after_it() {
+    let world = World::new();
+    world.serves(SYNC, Duration::ZERO, Ok(Value::Null));
+    let keeper = start(&world).await;
+    let id = create(&keeper, wanted("0 0 * * * *")).await;
+    let entry = keeper.entry(&id).unwrap();
+    let hour = 3_600_000;
+    let first = (now_ms() / hour + 1) * hour;
+    let claimed = Due::new(&entry, first);
+    let turn = entry.turn.lock().await;
+    let next = Due::new(&entry, first + hour);
+    keeper.on_time(next, Utc::now()).await;
+    assert_eq!(*log(&keeper, &id), Log::of(&id));
+    drop((turn, claimed));
+    keeper.shutdown();
+}
