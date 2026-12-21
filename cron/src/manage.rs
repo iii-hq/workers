@@ -44,7 +44,7 @@ pub const CREATE_DESCRIPTION: &str = "Save a schedule that calls a function, or 
      OUTCOME_UNKNOWN. The expression has 6 fields \
      (sec min hour day month weekday; a 7th year field is accepted) and is read in timezone (an \
      IANA name, default UTC). It is kept in the state worker and survives restarts; each \
-     scheduled time runs at most once. durable is false when State keeps everything in memory. \
+     scheduled time runs at most once, unless the clock is put back. durable is false when State keeps everything in memory. \
      Check the times first with cron::schedules::preview.";
 
 pub const UPDATE_DESCRIPTION: &str = "Change some fields of a saved schedule: { id, revision?, …the fields of \

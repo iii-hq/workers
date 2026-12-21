@@ -141,7 +141,8 @@ The event, the function's input and what its observers observe:
   fires once per scheduled time. Run one instance: a second one is refused the
   function, and one started under the name a live worker holds is refused
   (`WORKER_NAMESPACE_CONFLICT`) and exits. When the instance restarts, the
-  engine hands it the observers back.
+  engine hands it the observers back. A clock put back before that brings the
+  same times again: see [At most once](#saved-schedules).
 
 A target that needs to know which schedule fired reads `observer_id` from the
 envelope, or observes with its own target per schedule.
@@ -221,13 +222,27 @@ its failures there and counts the rest in `hours`, for a week. For a schedule in
 code or from a chat, `runs` are the ticks sent since this worker started, with
 status `sent`: an observer's target does not say how it went.
 
-**At most once.** A scheduled time never runs twice. Before the target is
-called, the fire is claimed in State with a compare-and-set that is on disk when
-it answers (a schedule of more than one fire a minute claims in memory, unless it has a
-`max_fires` or makes up for what it missed, since after a restart it only runs
-times still to come). A crash after that leaves an
-`interrupted` run, not a second one. A target whose work must be done at least
-once says so by its own means, or is run again by hand.
+**At most once.** While the computer's clock goes forward, a scheduled time
+never runs twice, whatever crashes. Before the target is called, the fire is
+claimed in State with a compare-and-set that is on disk when it answers, and a
+crash after that leaves an `interrupted` run, not a second one. A schedule of
+more than one fire a minute claims in memory, unless it has a `max_fires` or
+makes up for what it missed: after a restart it only runs times still to come.
+A target whose work must be done at least once says so by its own means, or is
+run again by hand.
+
+A clock that is put back brings its times again, and these may run twice:
+
+- of a saved schedule, the ones that ran while the clock was more than a minute
+  ahead of the right time;
+- of one that claims in memory, also the ones that State had not saved when the
+  computer crashed, however little the clock went back;
+- of one in code, the ones ticked before this worker restarted: it remembers
+  none.
+
+A target that must not do the same work twice, even then, sees to it by itself.
+One that observes `cron::on-tick` can keep the last `scheduled_time` it dealt
+with.
 
 Times are the computer's clock. A time written while the clock was more than a
 minute ahead counts from now on when it is put right, so no schedule waits for

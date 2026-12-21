@@ -61,8 +61,12 @@ fires a day early. Names avoid the whole question.
   functions as the target.
 - A schedule in code does not catch up missed runs after downtime. A saved one
   records them, and with `missed: 'run_once'` runs once for all of them.
-- A scheduled time runs at most once, whatever crashes. Make a target that must
-  not lose one able to see what is left to do.
+- A scheduled time runs at most once, whatever crashes, while the computer's
+  clock goes forward. Make a target that must not lose one able to see what is
+  left to do. When the clock is put back, times may come again: always for an
+  observer whose worker restarted since. A target that must not do the same
+  work twice keeps the last `scheduled_time` it dealt with, or checks what is
+  done.
 - Five-field crontab expressions are refused (`INVALID_CRON_EXPRESSION`).
   Include the seconds field.
 - `cron::on-tick` has one host per namespace, so each expression fires once
@@ -114,8 +118,9 @@ does an agent whose harness checks it:
 That harness lets an agent schedule only what it may call without asking: it
 checks the target when you save it and again at each run. A target that needs
 approval is refused, since nobody is there to approve it at 3 am. To be woken
-yourself, use `harness::observe` on `cron::on-tick`, with any harness. `update`, `pause`, `resume`, `skip` and
-`delete` change a schedule that may be a person's, so the person is asked.
+yourself, use `harness::observe` on `cron::on-tick`, with any harness. `update`,
+`pause`, `resume`, `skip` and `delete` change a schedule that may be a person's,
+so the person is asked.
 
 "Not tonight" is `cron::schedules::skip { id, scheduled_at }` with the
 schedule's `next_at`: that one time does not run and the ones after it do.
@@ -148,9 +153,14 @@ adding one, to not schedule a job twice.
 
 `cron::schedules::preview { expression, timezone, count }` answers the next
 fires of an expression and what starts in the same second. Use it to check an
-expression before observing with it, and to convert a person's local time:
-observers' expressions are UTC. `cron::schedules::fires { from, to }` gives
-every schedule's fires in a window.
+expression before saving it or observing with it. `cron::schedules::fires
+{ from, to }` gives every schedule's fires in a window.
+
+Observers' expressions are UTC and do not follow daylight saving: 09:00 in New
+York is `0 0 14 * * *` in winter and `0 0 13 * * *` in summer. For a local time
+that comes again and again, have the person save a schedule with their
+`timezone`. If you observe instead, tell them that it moves by an hour when
+their clock changes, until somebody observes with the other expression.
 
 ### How to observe
 
