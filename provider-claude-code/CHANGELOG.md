@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **`provider::claude-code::auth::status`** says who the Claude Code sign-in
+  belongs to: `{signed_in, email?, organization?, plan?}`, read from the
+  `oauthAccount` block in Claude Code's own config
+  (`${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json`), the way its `/status` shows
+  it. The ADE's model details popover shows the email, organization and
+  plan. No token is read or returned.
+
 ### Changed
+
+- **The provider's display name is "Claude Code" again** (was "Claude
+  (subscription)"). The model picker names the provider on every model row,
+  and "Claude Code" is the name people know the subscription by.
 
 - **The Chat's `/compact` reaches Claude Code by default.** `harness.compact`
   is now on unless `config.yaml` says `compact: false`, so the description

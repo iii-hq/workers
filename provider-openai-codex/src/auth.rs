@@ -45,6 +45,59 @@ pub fn account_id_from_access_token(token: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The profile claim namespace in Codex OAuth access tokens (`email`).
+const PROFILE_CLAIM: &str = "https://api.openai.com/profile";
+
+/// Who a ChatGPT sign-in belongs to, for the status a person reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountProfile {
+    pub email: Option<String>,
+    /// `plus`, `pro`, `team`, … (`chatgpt_plan_type`).
+    pub plan: Option<String>,
+}
+
+/// A non-empty string claim.
+fn text_claim(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The email and plan from a ChatGPT sign-in's id/access tokens (unsigned
+/// decode, display only): the first token that carries each one wins.
+pub fn account_profile(tokens: &[&str]) -> AccountProfile {
+    let mut profile = AccountProfile::default();
+    for claims in tokens.iter().filter_map(|t| decode_jwt_payload(t)) {
+        if profile.email.is_none() {
+            // An empty or null top-level email still leaves the profile
+            // namespace's to read.
+            profile.email = text_claim(claims.get("email"))
+                .or_else(|| text_claim(claims.get(PROFILE_CLAIM).and_then(|p| p.get("email"))));
+        }
+        if profile.plan.is_none() {
+            profile.plan = claims
+                .get(AUTH_CLAIM)
+                .and_then(|c| c.get("chatgpt_plan_type"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+    }
+    profile
+}
+
+/// The profile of a resolved credential value (`credential` wrapper or bare).
+pub fn account_profile_of(value: &Value) -> AccountProfile {
+    let inner = value.get("credential").unwrap_or(value);
+    let tokens: Vec<&str> = ["id_token", "access_token"]
+        .iter()
+        .filter_map(|key| inner.get(*key).and_then(Value::as_str))
+        .collect();
+    account_profile(&tokens)
+}
+
 /// Access-token expiry (`exp`, seconds since epoch) from the JWT payload.
 pub fn expires_at_from_access_token(token: &str) -> Option<i64> {
     decode_jwt_payload(token)?
@@ -159,6 +212,41 @@ mod tests {
     fn jwt_with(payload: Value) -> String {
         let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string());
         format!("h.{b}.s")
+    }
+
+    #[test]
+    fn account_profile_falls_back_past_an_empty_email() {
+        let token = jwt_with(json!({
+            "email": "",
+            "https://api.openai.com/profile": { "email": "ns@b.dev" }
+        }));
+        assert_eq!(
+            account_profile(&[&token]).email.as_deref(),
+            Some("ns@b.dev")
+        );
+        let token = jwt_with(json!({
+            "email": null,
+            "https://api.openai.com/profile": { "email": "ns@b.dev" }
+        }));
+        assert_eq!(
+            account_profile(&[&token]).email.as_deref(),
+            Some("ns@b.dev")
+        );
+    }
+
+    #[test]
+    fn account_profile_reads_email_and_plan() {
+        let id = jwt_with(json!({ "email": "a@b.dev" }));
+        let access = jwt_with(json!({
+            "https://api.openai.com/profile": { "email": "other@b.dev" },
+            "https://api.openai.com/auth": { "chatgpt_plan_type": "pro" }
+        }));
+        let profile = account_profile(&[&id, &access]);
+        assert_eq!(profile.email.as_deref(), Some("a@b.dev"));
+        assert_eq!(profile.plan.as_deref(), Some("pro"));
+        let only_access = account_profile_of(&json!({ "access_token": access }));
+        assert_eq!(only_access.email.as_deref(), Some("other@b.dev"));
+        assert_eq!(account_profile(&["not-a-jwt"]), AccountProfile::default());
     }
 
     #[test]
