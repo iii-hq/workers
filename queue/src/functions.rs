@@ -180,8 +180,7 @@ pub fn register_all(
             let adapter = redrive_adapter.clone();
             async move { redrive(adapter, input).await }
         })
-        .description("Redrive all DLQ messages back to the main queue")
-        .fx::<Idempotent>(),
+        .description("Redrive all DLQ messages back to the main queue"),
     );
 
     let redrive_message_adapter = adapter.clone();
@@ -191,8 +190,7 @@ pub fn register_all(
             let adapter = redrive_message_adapter.clone();
             async move { redrive_message(adapter, input).await }
         })
-        .description("Redrive a single DLQ message by ID back to the main queue")
-        .fx::<Idempotent>(),
+        .description("Redrive a single DLQ message by ID back to the main queue"),
     );
 
     let discard_adapter = adapter.clone();

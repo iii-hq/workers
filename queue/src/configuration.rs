@@ -212,7 +212,7 @@ async fn swap_adapter(
     let new_adapter = boot::build_adapter(next, invoker).await?;
     let old_adapter = adapter.current().await;
     adapter
-        .replace(new_adapter, boot::adapter_identity_name(next))
+        .replace_adapter(new_adapter, boot::adapter_identity_name(next))
         .await;
     old_adapter.shutdown().await;
     subscribers.resubscribe_all().await;

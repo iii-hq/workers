@@ -296,7 +296,7 @@ impl OnMessageObservers {
     /// Unsubscribe the observer `id`: its consumer stops at once, and its
     /// queue stays for a later observer with the same id
     /// ([`Subscribers::unregister`]).
-    pub async fn remove(&self, id: &str) {
+    pub async fn remove_observer(&self, id: &str) {
         self.subscribers.unregister(id).await;
     }
 }
@@ -309,7 +309,7 @@ impl AddedHook for OnMessageObservers {
 
 impl RemovedHook for OnMessageObservers {
     async fn on_removed(&self, obs: Observer) {
-        self.remove(obs.id()).await;
+        self.remove_observer(obs.id()).await;
     }
 }
 
@@ -462,7 +462,7 @@ mod tests {
 
         async fn remove(&self, id: &str) {
             self.engine.observers.lock().unwrap().remove(id);
-            self.observers.remove(id).await;
+            self.observers.remove_observer(id).await;
         }
     }
 
@@ -941,7 +941,7 @@ mod tests {
         let next: Arc<dyn QueueAdapter> =
             Arc::new(BuiltinAdapter::new(next_store, f.engine.clone()));
         let previous = f.adapter.current().await;
-        f.adapter.replace(next, "builtin").await;
+        f.adapter.replace_adapter(next, "builtin").await;
         previous.shutdown().await;
         f.subscribers.resubscribe_all().await;
 

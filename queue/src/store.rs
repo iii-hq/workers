@@ -10,14 +10,14 @@
 //! background task folds the journal into the snapshot every `save_interval_ms`,
 //! so a mutation costs the same at any queue depth. A compaction renames the
 //! active journal to a segment named after the snapshot revision it leads to,
-//! and `FileStore::open` replays the snapshot, the segments in numeric order
+//! and `FileStore::open_dir` replays the snapshot, the segments in numeric order
 //! and the active journal, applying only entries newer than what it already
 //! has. Like the snapshot rename, this survives process death but not power
 //! loss: nothing is fsynced.
 //!
 //! An entry starts with its newline, so a line that a failed write cut short
 //! ends at the next entry instead of swallowing it, and replay skips it. A
-//! complete entry that replay cannot read stops `FileStore::open`, as an
+//! complete entry that replay cannot read stops `FileStore::open_dir`, as an
 //! unreadable snapshot does, and the journal stays on disk.
 //!
 //! Consumers never poll the store. Every mutation that can make a job
@@ -46,7 +46,7 @@ use crate::fx::Jobs;
 const STORE_FILE_NAME: &str = "queue_store.json";
 const JOURNAL_FILE_NAME: &str = "queue_store.journal";
 
-/// Held by a compaction from start to finish and by `FileStore::open` while it
+/// Held by a compaction from start to finish and by `FileStore::open_dir` while it
 /// reads the directory: the last compaction of a dropped store outlives the drop.
 static DIRECTORY_CHANGES: Mutex<()> = Mutex::const_new(());
 
@@ -78,10 +78,10 @@ pub trait QueueStore: Send + Sync + 'static {
     /// Acknowledge an in-flight job. An error means the ACK was not recorded:
     /// the job stays in flight (redelivered after a restart) and the
     /// `delivered` counter is unchanged.
-    async fn ack(&self, topic: &str, job_id: &str) -> anyhow::Result<()>;
+    async fn ack_job(&self, topic: &str, job_id: &str) -> anyhow::Result<()>;
     /// Schedule an in-flight job for retry, or dead-letter it once its attempts
     /// are exhausted. An error means nothing changed: the job stays in flight.
-    async fn nack(
+    async fn nack_job(
         &self,
         topic: &str,
         job: Job,
@@ -92,7 +92,7 @@ pub trait QueueStore: Send + Sync + 'static {
     /// retry attempt. Used when a function-queue consumer is replaced or
     /// shut down before it can acknowledge buffered deliveries. An error means
     /// the job was not returned and stays in flight.
-    async fn requeue(&self, topic: &str, job: Job) -> anyhow::Result<()>;
+    async fn requeue_job(&self, topic: &str, job: Job) -> anyhow::Result<()>;
     /// Wake-up signal for `topic`. The store calls `notify_waiters` on it after
     /// every mutation that can make a job dequeueable or move the queue's
     /// earliest due time: enqueue, a retrying nack, requeue, and DLQ redrive.
@@ -248,7 +248,7 @@ impl Default for InMemoryStore {
 }
 
 impl FileStore {
-    pub async fn open(path: impl AsRef<Path>, save_interval_ms: u64) -> anyhow::Result<Self> {
+    pub async fn open_dir(path: impl AsRef<Path>, save_interval_ms: u64) -> anyhow::Result<Self> {
         let dir = path.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir).fx::<Write<Jobs>>()?;
         let data = {
@@ -277,11 +277,11 @@ impl QueueStore for InMemoryStore {
         dequeue(&self.shared, topic).await
     }
 
-    async fn ack(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {
+    async fn ack_job(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {
         ack(&self.shared, topic, job_id).await
     }
 
-    async fn nack(
+    async fn nack_job(
         &self,
         topic: &str,
         job: Job,
@@ -291,7 +291,7 @@ impl QueueStore for InMemoryStore {
         nack(&self.shared, topic, job, max_retries, backoff_ms).await
     }
 
-    async fn requeue(&self, topic: &str, job: Job) -> anyhow::Result<()> {
+    async fn requeue_job(&self, topic: &str, job: Job) -> anyhow::Result<()> {
         requeue(&self.shared, topic, job).await
     }
 
@@ -342,11 +342,11 @@ impl QueueStore for FileStore {
         dequeue(&self.shared, topic).await
     }
 
-    async fn ack(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {
+    async fn ack_job(&self, topic: &str, job_id: &str) -> anyhow::Result<()> {
         ack(&self.shared, topic, job_id).await
     }
 
-    async fn nack(
+    async fn nack_job(
         &self,
         topic: &str,
         job: Job,
@@ -356,7 +356,7 @@ impl QueueStore for FileStore {
         nack(&self.shared, topic, job, max_retries, backoff_ms).await
     }
 
-    async fn requeue(&self, topic: &str, job: Job) -> anyhow::Result<()> {
+    async fn requeue_job(&self, topic: &str, job: Job) -> anyhow::Result<()> {
         requeue(&self.shared, topic, job).await
     }
 
@@ -951,7 +951,7 @@ mod tests {
     {
         test(Arc::new(InMemoryStore::new())).await;
         let dir = temp_store_dir();
-        let store = Arc::new(FileStore::open(&dir, 5).await.unwrap());
+        let store = Arc::new(FileStore::open_dir(&dir, 5).await.unwrap());
         test(store).await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -964,7 +964,7 @@ mod tests {
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 assert_eq!(job.id, id);
                 assert_eq!(job.payload, json!({"x": 1}));
-                store.ack("demo", &job.id).await.unwrap();
+                store.ack_job("demo", &job.id).await.unwrap();
                 assert!(store.dequeue("demo").await.unwrap().is_none());
                 assert_eq!(store.topic_stats("demo").await.delivered, 1);
                 store
@@ -983,7 +983,7 @@ mod tests {
                 // stalls: the store reads the wall clock, so if more than the
                 // backoff elapses between nack and the next dequeue, the job
                 // is already ready and the is_none assert flakes.
-                store.nack("demo", job, 3, 500).await.unwrap();
+                store.nack_job("demo", job, 3, 500).await.unwrap();
                 assert!(store.dequeue("demo").await.unwrap().is_none());
                 sleep(Duration::from_millis(600)).await;
                 let retry = store.dequeue("demo").await.unwrap().unwrap();
@@ -1000,7 +1000,7 @@ mod tests {
             Box::pin(async move {
                 store.enqueue("demo", json!("job")).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
-                store.nack("demo", job, 1, 1).await.unwrap();
+                store.nack_job("demo", job, 1, 1).await.unwrap();
                 assert!(store.dequeue("demo").await.unwrap().is_none());
                 let messages = store.dlq_messages("demo", 10).await;
                 assert_eq!(messages.len(), 1);
@@ -1021,7 +1021,7 @@ mod tests {
                 for n in 0..2 {
                     store.enqueue("demo", json!(n)).await.unwrap();
                     let job = store.dequeue("demo").await.unwrap().unwrap();
-                    store.nack("demo", job, 1, 1).await.unwrap();
+                    store.nack_job("demo", job, 1, 1).await.unwrap();
                 }
                 assert_eq!(store.redrive_dlq("demo").await.unwrap(), 2);
                 assert!(store.dlq_messages("demo", 10).await.is_empty());
@@ -1041,7 +1041,7 @@ mod tests {
             Box::pin(async move {
                 store.enqueue("demo", json!("a")).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
-                store.nack("demo", job, 1, 1).await.unwrap();
+                store.nack_job("demo", job, 1, 1).await.unwrap();
                 let id = store.dlq_messages("demo", 10).await[0].id.clone();
                 assert!(!store.redrive_dlq_message("demo", "missing").await.unwrap());
                 assert!(store.redrive_dlq_message("demo", &id).await.unwrap());
@@ -1058,7 +1058,7 @@ mod tests {
             Box::pin(async move {
                 store.enqueue("demo", json!("a")).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
-                store.nack("demo", job, 1, 1).await.unwrap();
+                store.nack_job("demo", job, 1, 1).await.unwrap();
                 let id = store.dlq_messages("demo", 10).await[0].id.clone();
                 assert!(!store.discard_dlq_message("demo", "missing").await.unwrap());
                 assert!(store.discard_dlq_message("demo", &id).await.unwrap());
@@ -1077,7 +1077,7 @@ mod tests {
                 store.enqueue("demo", json!("still-ready")).await.unwrap();
                 store.enqueue("other", json!("ready")).await.unwrap();
                 let job = store.dequeue("demo").await.unwrap().unwrap();
-                store.nack("demo", job, 1, 1).await.unwrap();
+                store.nack_job("demo", job, 1, 1).await.unwrap();
                 assert_eq!(store.list_topics().await, vec!["demo", "other"]);
                 assert_eq!(store.dlq_topics().await, vec![("demo".to_string(), 1)]);
                 let demo = store.topic_stats("demo").await;
@@ -1115,7 +1115,7 @@ mod tests {
                 .await;
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 assert_signals(&store, "retrying nack", async {
-                    store.nack("demo", job, 3, 10_000).await.unwrap();
+                    store.nack_job("demo", job, 3, 10_000).await.unwrap();
                 })
                 .await;
 
@@ -1124,19 +1124,19 @@ mod tests {
                 let job = store.dequeue("demo").await.unwrap().unwrap();
                 assert_eq!(job.payload, json!("b"));
                 assert_signals(&store, "requeue", async {
-                    store.requeue("demo", job).await.unwrap();
+                    store.requeue_job("demo", job).await.unwrap();
                 })
                 .await;
 
                 let job = store.dequeue("demo").await.unwrap().unwrap();
-                store.nack("demo", job, 1, 1).await.unwrap();
+                store.nack_job("demo", job, 1, 1).await.unwrap();
                 assert_signals(&store, "dlq redrive", async {
                     assert_eq!(store.redrive_dlq("demo").await.unwrap(), 1);
                 })
                 .await;
 
                 let job = store.dequeue("demo").await.unwrap().unwrap();
-                store.nack("demo", job, 1, 1).await.unwrap();
+                store.nack_job("demo", job, 1, 1).await.unwrap();
                 let id = store.dlq_messages("demo", 1).await[0].id.clone();
                 assert_signals(&store, "single-message redrive", async {
                     assert!(store.redrive_dlq_message("demo", &id).await.unwrap());
@@ -1157,7 +1157,7 @@ mod tests {
                 assert_eq!(store.next_ready_delay("demo").await, Some(Duration::ZERO));
 
                 let job = store.dequeue("demo").await.unwrap().unwrap();
-                store.nack("demo", job, 3, 10_000).await.unwrap();
+                store.nack_job("demo", job, 3, 10_000).await.unwrap();
                 let due_in = store.next_ready_delay("demo").await.unwrap();
                 assert!(
                     due_in > Duration::from_secs(9) && due_in <= Duration::from_secs(10),
@@ -1180,13 +1180,13 @@ mod tests {
     async fn file_store_message_survives_restart() {
         let dir = temp_store_dir();
         {
-            let store = FileStore::open(&dir, 5).await.unwrap();
+            let store = FileStore::open_dir(&dir, 5).await.unwrap();
             store
                 .enqueue("demo", json!({"survives": true}))
                 .await
                 .unwrap();
         }
-        let reopened = FileStore::open(&dir, 5).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, 5).await.unwrap();
         let job = reopened.dequeue("demo").await.unwrap().unwrap();
         assert_eq!(job.payload, json!({"survives": true}));
         let _ = std::fs::remove_dir_all(dir);
@@ -1196,7 +1196,7 @@ mod tests {
     async fn file_store_restores_unacknowledged_jobs_ahead_of_waiting_jobs() {
         let dir = temp_store_dir();
         let first_id = {
-            let store = FileStore::open(&dir, 5).await.unwrap();
+            let store = FileStore::open_dir(&dir, 5).await.unwrap();
             let first_id = store.enqueue("demo", json!("first")).await.unwrap();
             store.enqueue("demo", json!("second")).await.unwrap();
             let delivery = store.dequeue("demo").await.unwrap().unwrap();
@@ -1204,7 +1204,7 @@ mod tests {
             first_id
         };
 
-        let reopened = FileStore::open(&dir, 5).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, 5).await.unwrap();
         let first = reopened.dequeue("demo").await.unwrap().unwrap();
         let second = reopened.dequeue("demo").await.unwrap().unwrap();
         assert_eq!(first.id, first_id);
@@ -1216,7 +1216,7 @@ mod tests {
     #[tokio::test]
     async fn file_store_failed_enqueue_does_not_leave_runnable_job() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, 5).await.unwrap();
+        let store = FileStore::open_dir(&dir, 5).await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::write(&dir, b"not a directory").unwrap();
 
@@ -1252,23 +1252,23 @@ mod tests {
     #[tokio::test]
     async fn every_mutation_replayed_from_the_journal_alone_matches_the_live_store() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         for payload in ["acked", "retried", "requeued", "one", "discarded", "all"] {
             store.enqueue("demo", json!(payload)).await.unwrap();
         }
         store.enqueue("other", json!("untouched")).await.unwrap();
 
         let acked = store.dequeue("demo").await.unwrap().unwrap();
-        store.ack("demo", &acked.id).await.unwrap();
+        store.ack_job("demo", &acked.id).await.unwrap();
         let retried = store.dequeue("demo").await.unwrap().unwrap();
-        store.nack("demo", retried, 3, 60_000).await.unwrap();
+        store.nack_job("demo", retried, 3, 60_000).await.unwrap();
         let requeued = store.dequeue("demo").await.unwrap().unwrap();
-        store.requeue("demo", requeued).await.unwrap();
+        store.requeue_job("demo", requeued).await.unwrap();
         let mut dead = Vec::new();
         for _ in 0..4 {
             let job = store.dequeue("demo").await.unwrap().unwrap();
             dead.push(job.id.clone());
-            store.nack("demo", job, 1, 1).await.unwrap();
+            store.nack_job("demo", job, 1, 1).await.unwrap();
         }
         assert!(store.redrive_dlq_message("demo", &dead[1]).await.unwrap());
         assert!(store.discard_dlq_message("demo", &dead[2]).await.unwrap());
@@ -1295,7 +1295,7 @@ mod tests {
         assert_eq!(snapshot_on_disk(&dir).revision, 0, "nothing was compacted");
         drop(store);
 
-        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(state(&reopened).await, live);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1303,7 +1303,7 @@ mod tests {
     #[tokio::test]
     async fn torn_final_journal_line_is_ignored_and_the_store_stays_usable() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         store.enqueue("demo", json!("first")).await.unwrap();
         store.enqueue("demo", json!("second")).await.unwrap();
         drop(store);
@@ -1314,12 +1314,12 @@ mod tests {
         journal.write_all(CUT_SHORT_ENTRY).unwrap();
         drop(journal);
 
-        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(reopened.topic_stats("demo").await.depth, 2);
         reopened.enqueue("demo", json!("third")).await.unwrap();
         drop(reopened);
 
-        let again = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let again = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(
             payloads_in_order(&again, "demo").await,
             vec![json!("first"), json!("second"), json!("third")],
@@ -1354,7 +1354,7 @@ mod tests {
 }"#;
         std::fs::write(dir.join(STORE_FILE_NAME), fixture).unwrap();
 
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(state(&store).await.revision, 7);
         assert_eq!(snapshot_on_disk(&dir), state(&store).await);
         assert_eq!(store.dlq_messages("demo", 10).await[0].id, "dead");
@@ -1370,7 +1370,7 @@ mod tests {
     async fn segments_and_active_journal_replay_in_numeric_order_after_a_crash_before_the_snapshot()
     {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         for n in 0..9 {
             store.enqueue("demo", json!(n)).await.unwrap();
         }
@@ -1380,7 +1380,7 @@ mod tests {
         store.enqueue("demo", json!(10)).await.unwrap();
         drop(store);
 
-        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(state(&reopened).await.revision, 11);
         assert_eq!(
             payloads_in_order(&reopened, "demo").await,
@@ -1392,14 +1392,14 @@ mod tests {
     #[tokio::test]
     async fn entries_at_or_below_the_snapshot_revision_are_not_applied_twice() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         store.enqueue("demo", json!("in snapshot")).await.unwrap();
         // A crash between the snapshot rename and the journal delete.
         write_snapshot(&dir, &state(&store).await).unwrap();
         store.enqueue("demo", json!("journal only")).await.unwrap();
         drop(store);
 
-        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(
             payloads_in_order(&reopened, "demo").await,
             vec![json!("in snapshot"), json!("journal only")]
@@ -1412,7 +1412,7 @@ mod tests {
     #[tokio::test]
     async fn enqueues_leave_the_snapshot_untouched_and_grow_only_the_journal() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let snapshot = std::fs::read(dir.join(STORE_FILE_NAME)).unwrap();
         for n in 0..1000 {
             store.enqueue("demo", json!(n)).await.unwrap();
@@ -1426,7 +1426,7 @@ mod tests {
     #[tokio::test]
     async fn compaction_folds_the_journal_into_the_snapshot_and_skips_when_nothing_moved() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         store.enqueue("demo", json!("job")).await.unwrap();
         store.dequeue("demo").await.unwrap().unwrap();
 
@@ -1445,7 +1445,7 @@ mod tests {
     #[tokio::test]
     async fn failed_snapshot_keeps_the_segment_and_the_next_compaction_recovers() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         store.enqueue("demo", json!("kept")).await.unwrap();
         let blocker = dir.join(format!("{STORE_FILE_NAME}.tmp"));
         std::fs::create_dir(&blocker).unwrap();
@@ -1458,7 +1458,7 @@ mod tests {
         assert_eq!(compact(&store.shared, &dir, 0).await.unwrap(), 1);
         assert!(journal_segments(&dir).unwrap().is_empty());
         drop(store);
-        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(
             payloads_in_order(&reopened, "demo").await,
             vec![json!("kept")]
@@ -1472,7 +1472,7 @@ mod tests {
     #[tokio::test]
     async fn retried_compaction_keeps_the_segment_a_failed_snapshot_left() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         store.enqueue("demo", json!("kept")).await.unwrap();
         let blocker = dir.join(format!("{STORE_FILE_NAME}.tmp"));
         std::fs::create_dir(&blocker).unwrap();
@@ -1484,7 +1484,7 @@ mod tests {
         drop(store);
         std::fs::remove_dir(&blocker).unwrap();
 
-        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(
             payloads_in_order(&reopened, "demo").await,
             vec![json!("kept"), json!("later")]
@@ -1497,7 +1497,7 @@ mod tests {
     #[tokio::test]
     async fn acknowledged_entries_after_a_write_cut_short_survive_a_restart() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         store.enqueue("demo", json!("before")).await.unwrap();
         let mut journal = OpenOptions::new()
             .append(true)
@@ -1509,7 +1509,7 @@ mod tests {
         store.enqueue("demo", json!("last")).await.unwrap();
         drop(store);
 
-        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(
             payloads_in_order(&reopened, "demo").await,
             vec![json!("before"), json!("after"), json!("last")]
@@ -1551,7 +1551,7 @@ mod tests {
     #[tokio::test]
     async fn a_complete_entry_replay_cannot_read_refuses_to_open_and_keeps_the_journal() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let mut beyond_the_parser_limit = json!(1);
         for _ in 0..128 {
             beyond_the_parser_limit = json!([beyond_the_parser_limit]);
@@ -1565,7 +1565,7 @@ mod tests {
         drop(store);
         let journal = std::fs::read(dir.join(JOURNAL_FILE_NAME)).unwrap();
 
-        assert!(FileStore::open(&dir, HUGE_INTERVAL_MS).await.is_err());
+        assert!(FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.is_err());
         assert_eq!(std::fs::read(dir.join(JOURNAL_FILE_NAME)).unwrap(), journal);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1585,13 +1585,13 @@ mod tests {
         });
         std::fs::write(dir.join(STORE_FILE_NAME), snapshot.to_string()).unwrap();
 
-        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let first = store.dequeue("demo").await.unwrap().unwrap();
         assert_eq!(first.id, "r1");
-        store.requeue("demo", first).await.unwrap();
+        store.requeue_job("demo", first).await.unwrap();
         drop(store);
 
-        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         assert_eq!(
             payloads_in_order(&reopened, "demo").await,
             vec![json!("r1"), json!("r2"), json!("r3"), json!("waiting")]
@@ -1605,7 +1605,7 @@ mod tests {
     async fn reopen_right_after_a_drop_waits_for_the_last_compaction() {
         for iteration in 0..200 {
             let dir = temp_store_dir();
-            let store = FileStore::open(&dir, 1).await.unwrap();
+            let store = FileStore::open_dir(&dir, 1).await.unwrap();
             for n in 0..10 {
                 store.enqueue("demo", json!(n)).await.unwrap();
             }
@@ -1619,7 +1619,7 @@ mod tests {
             }
             drop(store);
 
-            let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+            let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
             assert_eq!(reopened.topic_stats("demo").await.depth, 20);
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -1628,7 +1628,7 @@ mod tests {
     #[tokio::test]
     async fn open_starts_a_compactor_that_honours_the_interval() {
         let dir = temp_store_dir();
-        let store = FileStore::open(&dir, 1).await.unwrap();
+        let store = FileStore::open_dir(&dir, 1).await.unwrap();
         store.enqueue("demo", json!("job")).await.unwrap();
         tokio::time::timeout(Duration::from_secs(30), async {
             while snapshot_on_disk(&dir).revision == 0 {

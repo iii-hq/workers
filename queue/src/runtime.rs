@@ -88,7 +88,7 @@ impl ConsumerHandle {
         self.task.is_finished()
     }
 
-    async fn abort(self) {
+    async fn abort_task(self) {
         self.task.abort();
         let _ = self.task.await;
     }
@@ -478,7 +478,9 @@ impl FunctionQueueRuntime {
                     "cannot stop previous queue consumers before adapter replacement: {error}; consumer restart: {restart_summary}"
                 );
             }
-            self.adapter.replace(new_adapter.clone(), name).await;
+            self.adapter
+                .replace_adapter(new_adapter.clone(), name)
+                .await;
 
             match self
                 .start_consumers(new_adapter.clone(), &next.queue_configs)
@@ -493,7 +495,7 @@ impl FunctionQueueRuntime {
                 }
                 Err(error) => {
                     self.adapter
-                        .replace(
+                        .replace_adapter(
                             old_adapter.clone(),
                             crate::boot::adapter_identity_name(&old),
                         )
@@ -754,7 +756,7 @@ impl FunctionQueueRuntime {
         name: &str,
         handle: ConsumerHandle,
     ) -> anyhow::Result<()> {
-        handle.abort().await;
+        handle.abort_task().await;
         adapter.stop_function_queue_consumer(name).await
     }
 
