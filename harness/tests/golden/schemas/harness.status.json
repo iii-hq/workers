@@ -1084,6 +1084,17 @@
             "default": null,
             "description": "The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4). Verbose only."
           },
+          "armed_wakes": {
+            "default": null,
+            "description": "Deprecated alias of `observers`, with the same value, kept for workers built before the rename. Declared here so the response schema still lists it; the report always serializes `observers`' value under it.",
+            "items": {
+              "$ref": "#/definitions/ActiveObserver"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "children": {
             "items": {
               "$ref": "#/definitions/ChildRef"
@@ -1109,6 +1120,11 @@
               "integer",
               "null"
             ]
+          },
+          "expects_wake": {
+            "default": false,
+            "description": "Deprecated alias of `observing`, with the same value, kept for workers built before the rename. Declared here so the response schema still lists it; the report always serializes `observing`'s value under it.",
+            "type": "boolean"
           },
           "failure": {
             "anyOf": [

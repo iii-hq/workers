@@ -2074,8 +2074,10 @@ pub async fn status(
         skip_permissions: record.skip_permissions.filter(|_| req.verbose),
         children: Vec::new(),
         observing: false,
+        expects_wake: false,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         observers: None,
+        armed_wakes: None,
         queued,
         result: None,
         // A Claude Code turn's own sign-in words reach no agent (`child_report`).

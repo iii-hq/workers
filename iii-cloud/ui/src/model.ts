@@ -473,7 +473,7 @@ const localEngineFix = (title: string) => {
 }
 
 const AGENT_SENTENCE =
-  /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
+  /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|\bcall's input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
 /** An UPPER_CASE word that is not a variable's name is a code (`MISSING_WORKER_DIRECTORY`): no person's word. */
 const CODE_WORD = /\b(?!\w*_(?:URL|KEY|SECRET|TOKEN|ID|NAME|PASSWORD|HOST|PORT)\b)[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/
 /** A fix's sentences that a person can read: the agent's instructions, checks and warnings are dropped. */

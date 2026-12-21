@@ -77,6 +77,16 @@ pub struct StatusReport {
     /// Serialized under `observers` and, as a deprecated alias of `observers`
     /// kept for workers built before the rename, under `armed_wakes`.
     pub observers: Option<Vec<crate::bindings::ActiveObserver>>,
+    /// Deprecated alias of `observing`, with the same value, kept for workers
+    /// built before the rename. Declared here so the response schema still
+    /// lists it; the report always serializes `observing`'s value under it.
+    #[serde(default)]
+    pub expects_wake: bool,
+    /// Deprecated alias of `observers`, with the same value, kept for workers
+    /// built before the rename. Declared here so the response schema still
+    /// lists it; the report always serializes `observers`' value under it.
+    #[serde(default)]
+    pub armed_wakes: Option<Vec<crate::bindings::ActiveObserver>>,
     /// Messages queued while a step streams, in arrival order; they land in
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
@@ -393,7 +403,9 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
         failure: record.failure.clone(),
         observing,
+        expects_wake: observing,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
+        armed_wakes: observers.clone(),
         observers,
         context,
         todo,

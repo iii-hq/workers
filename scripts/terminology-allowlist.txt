@@ -69,8 +69,10 @@ telegram-bot/architecture/internals.md:are woken by a per-chat
 # --- Compatibility with harnesses and transcripts from before the rename ------
 
 # The harness still sends `expects_wake` / `armed_wakes` as deprecated mirrors
-# of `observing` / `observers`, and reads `took_wakes` from stored turns.
+# of `observing` / `observers` (declared on StatusReport so the response
+# schema keeps listing them), and reads `took_wakes` from stored turns.
 harness/src/functions/status.rs:expects_wake|armed_wakes
+harness/src/functions/ext_turn.rs:expects_wake|armed_wakes
 harness/src/types/turn.rs:took_wakes
 harness/tests/golden/schemas/harness.status.json:expects_wake|armed_wakes
 harness/tests/quickstart/run-ci.sh:expects_wake

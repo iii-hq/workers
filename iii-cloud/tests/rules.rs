@@ -1199,7 +1199,10 @@ fn no_table_row_of_the_codes_has_a_pipe_inside_a_cell() {
         fix.starts_with("Edit the file at the issue's line"),
         "{fix}"
     );
-    assert!(fix.contains("Never put the value in a tool input"), "{fix}");
+    assert!(
+        fix.contains("Never put the value in a call's input"),
+        "{fix}"
+    );
 }
 
 #[test]
