@@ -1486,17 +1486,10 @@ mod tests {
             .await
             .unwrap();
 
-        // Both writes mark their scope dirty; the 100ms save loop flushes
-        // them to disk as one file per scope.
-        for _ in 0..50 {
-            if std::fs::read_dir(&dir)
-                .map(|d| d.count() >= 2)
-                .unwrap_or(false)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        // Both writes mark their scope dirty. Counting files would not tell
+        // when both are on disk: the folder also keeps the last place and the
+        // temporary files of a save in flight.
+        store.flush().await.unwrap();
 
         let reloaded = KvStore::new(Some(config));
         assert_eq!(

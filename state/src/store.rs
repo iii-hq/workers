@@ -1202,6 +1202,10 @@ mod test {
             again.get("s".into(), "k".into()).await.as_deref(),
             Some(&serde_json::json!(2))
         );
+        // The save loop's first tick can come late on a busy machine and write
+        // while the folder is removed; once flushed, it has nothing to write.
+        again.flush().await.unwrap();
+        drop(again);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
