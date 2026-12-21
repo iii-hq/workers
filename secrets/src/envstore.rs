@@ -10,13 +10,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use iii_sdk::fx::{Fx, Read, Write};
 use zeroize::Zeroizing;
 
 use crate::detect::{PROCESS_ENV_LOCATION, scan_dotenv};
 use crate::error::SecretsError;
 use crate::fsutil;
-use crate::fx::EnvFile;
 use crate::secret::SecretString;
 
 /// A variable's current value and where it was read from.
@@ -46,7 +44,7 @@ impl EnvSource {
             return out;
         }
         if let Some(path) = &self.dotenv
-            && let Ok(text) = std::fs::read_to_string(path).fx::<Read<EnvFile>>()
+            && let Ok(text) = std::fs::read_to_string(path)
         {
             let text = Zeroizing::new(text);
             let location = path.display().to_string();
@@ -99,7 +97,7 @@ impl EnvSource {
         let line = Zeroizing::new(assignment(name, value.expose())?);
         // Write through a symlink to the file it points at.
         let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let current = match std::fs::read_to_string(&target).fx::<Read<EnvFile>>() {
+        let current = match std::fs::read_to_string(&target) {
             Ok(text) => Zeroizing::new(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Zeroizing::new(String::new())
@@ -113,15 +111,13 @@ impl EnvSource {
             }
         };
         let next = Zeroizing::new(upsert(&current, name, &line));
-        fsutil::write_private_atomic(&target, next.as_bytes())
-            .fx::<Write<EnvFile>>()
-            .map_err(|error| {
-                SecretsError::vault(format!(
-                    "{} could not be written: {}",
-                    target.display(),
-                    error.kind()
-                ))
-            })?;
+        fsutil::write_private_atomic(&target, next.as_bytes()).map_err(|error| {
+            SecretsError::vault(format!(
+                "{} could not be written: {}",
+                target.display(),
+                error.kind()
+            ))
+        })?;
         Ok(path.display().to_string())
     }
 

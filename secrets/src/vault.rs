@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use iii_sdk::fx::{Fx, Read, Write};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{SecretMeta, StoreKind};
@@ -15,7 +14,6 @@ use crate::crypto::{self, NONCE_LEN, Sealed};
 use crate::envstore::EnvValue;
 use crate::error::SecretsError;
 use crate::fsutil;
-use crate::fx::VaultFolder;
 use crate::names::{is_valid_name, mask, reference_for};
 
 pub const VAULT_FILE: &str = "vault.json";
@@ -120,7 +118,7 @@ impl Vault {
     /// cannot be parsed is an error, never an empty vault: the next write
     /// would otherwise destroy every stored value.
     pub fn load(path: &Path) -> Result<Option<Self>, SecretsError> {
-        let raw = match std::fs::read(path).fx::<Read<VaultFolder>>() {
+        let raw = match std::fs::read(path) {
             Ok(raw) => raw,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
@@ -165,15 +163,13 @@ impl Vault {
         let mut json = serde_json::to_vec_pretty(self)
             .map_err(|_| SecretsError::vault("vault could not be serialized"))?;
         json.push(b'\n');
-        fsutil::write_private_atomic(path, &json)
-            .fx::<Write<VaultFolder>>()
-            .map_err(|error| {
-                SecretsError::vault(format!(
-                    "vault {} could not be written: {}",
-                    path.display(),
-                    error.kind()
-                ))
-            })
+        fsutil::write_private_atomic(path, &json).map_err(|error| {
+            SecretsError::vault(format!(
+                "vault {} could not be written: {}",
+                path.display(),
+                error.kind()
+            ))
+        })
     }
 
     fn validate(&self, path: &Path) -> Result<(), SecretsError> {

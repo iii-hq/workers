@@ -6,11 +6,9 @@ use std::sync::Arc;
 
 use iii_config_client::{EntrySpec, Reload};
 use iii_sdk::IIIClient;
-use iii_sdk::fx::{Call, Fx};
 
 use crate::config::{CONFIG_DESCRIPTION, CONFIG_ID, CONFIG_NAME, SecretsConfig};
 use crate::functions::Ctx;
-use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 use crate::store::StorePaths;
 
 pub const RELOAD_FN_ID: &str = "secrets::on-config-change";
@@ -38,16 +36,12 @@ pub async fn register(iii: &IIIClient) -> Result<(), String> {
         default_value: SecretsConfig::default().to_json(),
     };
     iii_config_client::ensure(iii, &spec, None)
-        .fx::<Call<ConfigurationEnsure>>()
-        .fx::<Call<ConfigurationGet>>()
-        .fx::<Call<ConfigurationRegister>>()
         .await
         .map_err(|_| "secrets configuration registration failed".to_owned())
 }
 
 pub async fn fetch(iii: &IIIClient) -> Result<SecretsConfig, String> {
     match iii_config_client::fetch(iii, config_id())
-        .fx::<Call<ConfigurationGet>>()
         .await
         .map_err(|_| "secrets configuration fetch failed".to_owned())?
     {

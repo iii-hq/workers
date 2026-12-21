@@ -13,12 +13,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use iii_sdk::fx::{Fx, Read};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::fx::EnvFile;
 use crate::names::is_valid_name;
 use crate::secret::SecretString;
 
@@ -130,7 +128,7 @@ fn read_process_env(names: &[String]) -> Vec<Found> {
 }
 
 async fn read_dotenv(path: &std::path::Path, names: &[String]) -> Vec<Found> {
-    let text = match tokio::fs::read_to_string(path).fx::<Read<EnvFile>>().await {
+    let text = match tokio::fs::read_to_string(path).await {
         Ok(text) => Zeroizing::new(text),
         Err(_) => return Vec::new(),
     };

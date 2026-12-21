@@ -113,7 +113,6 @@ impl From<SecretsError> for iii_sdk::errors::Error {
             code: error.code.to_string(),
             message: error.message,
             stacktrace: None,
-            details: None,
         }
     }
 }
