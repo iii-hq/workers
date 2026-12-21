@@ -46,6 +46,17 @@
           "null"
         ]
       },
+      "provider": {
+        "description": "The `chromium_provider` worker's part in the latest launch, when one is set: whether its build runs, or why the browser's own Chromium was launched instead. `path` above stays the browser's own Chromium.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ProviderStatus"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "sandboxed": {
         "description": "False when sessions launch this Chromium with `--no-sandbox` (a cache copy on a Linux that blocks the user-namespace sandbox).",
         "type": [
@@ -229,6 +240,111 @@
             ]
           }
         ]
+      },
+      "ProviderState": {
+        "description": "Where the provider stands, for `browser::chromium::status`.",
+        "oneOf": [
+          {
+            "description": "Set, and no launch has asked it yet.",
+            "type": "string",
+            "enum": [
+              "unasked"
+            ]
+          },
+          {
+            "description": "Asking the provider what to launch.",
+            "type": "string",
+            "enum": [
+              "asking"
+            ]
+          },
+          {
+            "description": "Downloading or checking the build it named.",
+            "type": "string",
+            "enum": [
+              "installing"
+            ]
+          },
+          {
+            "description": "The build is installed; the launch follows.",
+            "type": "string",
+            "enum": [
+              "ready"
+            ]
+          },
+          {
+            "description": "The browser runs the provider's build.",
+            "type": "string",
+            "enum": [
+              "launched"
+            ]
+          },
+          {
+            "description": "Not used (`code` says why); the launch used the browser's own Chromium.",
+            "type": "string",
+            "enum": [
+              "failed"
+            ]
+          }
+        ]
+      },
+      "ProviderStatus": {
+        "description": "The provider's part in the latest launch.",
+        "type": "object",
+        "required": [
+          "state",
+          "timestamp",
+          "worker"
+        ],
+        "properties": {
+          "build": {
+            "description": "The build the provider named, once it answered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "Why it was not used (failed): `provider_unavailable`, `provider_not_named_worker`, `provider_not_configured`, `provider_unsupported_platform`, `provider_refused`, `provider_unrecognized`, `provider_invalid_<part>`, `install_failed`, `install_pending` (still downloading after two minutes) or `launch_failed`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "The same in words, the browser's own.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "description": "For `launch_failed`: the build's exit status, when it exited.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "path": {
+            "description": "The installed executable of that build.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/ProviderState"
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "worker": {
+            "description": "The worker `chromium_provider` names.",
+            "type": "string"
+          }
+        }
       },
       "Source": {
         "description": "Where the resolved binary came from.",

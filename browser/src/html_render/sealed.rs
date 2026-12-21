@@ -325,7 +325,7 @@ impl Sealed {
         let launched = match Self::start(&resolved.path, no_sandbox, turn).await {
             Err(error)
                 if !no_sandbox
-                    && crate::session::sandbox_abort_on_cache_copy(&resolved, &error) =>
+                    && crate::session::sandbox_abort_on_cache_copy(&resolved, &error, true) =>
             {
                 tracing::warn!(%error, "chromium has no usable sandbox here; relaunching without it");
                 Self::start(&resolved.path, true, turn).await
