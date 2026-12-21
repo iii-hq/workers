@@ -91,16 +91,23 @@ impl Demo {
 
     /// Somebody signs in through the accounts.
     async fn signs_in(&self, account: &str, email: &str, chatgpt: &str) {
+        let auth = signed_in(email, chatgpt, LONG);
+        let (_, done) = self.codex_signs_in_and_writes(account, &auth).await;
+        assert_eq!(done.state, SignInState::Done);
+        assert_eq!(done.result.unwrap().email.as_deref(), Some(email));
+    }
+
+    /// How that began and ended.
+    async fn codex_signs_in_and_writes(&self, account: &str, auth: &Value) -> (SignIn, SignIn) {
         let sign_in = self.start(Some(account)).await.ok().unwrap();
         let (part, approved) = (
             self.home(account).join("part"),
             self.home(account).join("approved"),
         );
-        std::fs::write(&part, signed_in(email, chatgpt, LONG).to_string()).unwrap();
+        std::fs::write(&part, auth.to_string()).unwrap();
         std::fs::rename(part, approved).unwrap();
-        let done = self.ended(&sign_in).await;
-        assert_eq!(done.state, SignInState::Done);
-        assert_eq!(done.result.unwrap().email.as_deref(), Some(email));
+        let ended = self.ended(&sign_in).await;
+        (sign_in, ended)
     }
 
     /// Somebody signs in to the provider, in the console.
@@ -381,6 +388,27 @@ async fn the_built_in_account_is_one_person() {
     // Both the same person.
     demo.signs_in_to_the_provider(ANA, "acc-ana").await;
     demo.is(Some(ANA)).await;
+}
+
+#[tokio::test]
+async fn a_sign_in_that_did_not_hold_changes_nobody() {
+    let demo = demo();
+    demo.signs_in_to_the_provider(BIA, "acc-bia").await;
+    let ana = signed_in(ANA, "acc-ana", LONG);
+    let token = ana["tokens"]["access_token"].as_str().unwrap().to_string();
+    let codex = demo.accounts().harness();
+    locked(&codex.calls.refused).insert(DEFAULT.into(), token);
+    // Codex says it signed in, and there is no sign-in, an API key, or one
+    // OpenAI refuses.
+    let key = json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "k" });
+    for auth in [json!({}), key, ana] {
+        let (sign_in, ended) = demo.codex_signs_in_and_writes(DEFAULT, &auth).await;
+        // Whom the row shows, not who the CLI's file is.
+        assert_eq!(sign_in.email.as_deref(), Some(BIA));
+        assert_eq!(ended.state, SignInState::Failed, "{auth}");
+        assert_eq!(codex.notes.signed_in().await, None, "{auth}");
+        demo.is(Some(BIA)).await;
+    }
 }
 
 #[tokio::test]

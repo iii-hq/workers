@@ -90,11 +90,11 @@ async fn ask_the_cli(codex: &Codex, place: &Place, token: Option<String>) -> &'s
     ];
     let answered = timeout(codex.renew_within, async {
         for ask in asks {
-            if !cli.say(&ask.to_string()).await {
+            if cli.say(&ask.to_string()).await.is_err() {
                 return false;
             }
         }
-        while let Some(line) = cli.hear().await {
+        while let Ok(Some(line)) = cli.hear().await {
             let line: Value = serde_json::from_str(&line).unwrap_or_default();
             if line["id"] == 2 {
                 return true;

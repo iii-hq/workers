@@ -118,6 +118,31 @@ impl Codex {
         }
     }
 
+    /// Who `account` is by its file.
+    fn holds(&self, account: &str, read: AuthFile) -> Identity {
+        match read {
+            AuthFile::Nothing => Identity::signed_out(),
+            AuthFile::Unreadable | AuthFile::Keyring => Identity::default(),
+            // It does for a terminal, and no chat runs on it (D309).
+            AuthFile::ApiKey => Identity {
+                held: Held::Refused,
+                ..Identity::default()
+            },
+            AuthFile::ChatGpt(chatgpt) => {
+                let refused = chatgpt
+                    .token()
+                    .is_some_and(|token| self.calls.refused(account, &token));
+                Identity {
+                    held: if refused { Held::Refused } else { Held::SignIn },
+                    token_expired: chatgpt.expired(),
+                    email: chatgpt.person.email,
+                    plan: chatgpt.person.plan,
+                    ..Identity::default()
+                }
+            }
+        }
+    }
+
     fn builtin(&self) -> Place {
         Place {
             account: DEFAULT.into(),
@@ -231,47 +256,31 @@ impl Harness for Codex {
     }
 
     async fn identity(&self, place: &Place) -> Identity {
-        let read = match (place.builtin, &place.folder) {
-            (true, _) => match self.who_soon().await {
-                Some(Who::Cli(read)) => read,
-                Some(Who::Provider(stored)) => return self.providers_identity(&stored),
-                None => return Identity::default(),
-            },
-            (false, Some(home)) => file::read(home).await,
-            (false, None) => AuthFile::Nothing,
-        };
-        match read {
-            AuthFile::Nothing => Identity::signed_out(),
-            AuthFile::Unreadable | AuthFile::Keyring => Identity::default(),
-            // It does for a terminal, and no chat runs on it (D309).
-            AuthFile::ApiKey => Identity {
-                held: Held::Refused,
-                ..Identity::default()
-            },
-            AuthFile::ChatGpt(chatgpt) => {
-                let refused = chatgpt
-                    .token()
-                    .is_some_and(|token| self.calls.refused(&place.account, &token));
-                Identity {
-                    held: if refused { Held::Refused } else { Held::SignIn },
-                    token_expired: chatgpt.expired(),
-                    email: chatgpt.person.email,
-                    plan: chatgpt.person.plan,
-                    ..Identity::default()
-                }
-            }
+        if !place.builtin {
+            return self.cli_identity(place).await;
+        }
+        match self.who_soon().await {
+            Some(Who::Cli(read)) => self.holds(&place.account, read),
+            Some(Who::Provider(stored)) => self.providers_identity(&stored),
+            None => Identity::default(),
+        }
+    }
+
+    async fn cli_identity(&self, place: &Place) -> Identity {
+        match &place.folder {
+            Some(home) => self.holds(&place.account, file::read(home).await),
+            None => Identity::signed_out(),
         }
     }
 
     async fn signed_in(&self, place: &Place) {
+        if place.builtin {
+            self.notes.just_signed_in().await;
+        }
         let Some(home) = &place.folder else {
             return;
         };
-        let read = file::read(home).await;
-        if place.builtin && !matches!(read, AuthFile::Nothing | AuthFile::ApiKey) {
-            self.notes.just_signed_in().await;
-        }
-        if let AuthFile::ChatGpt(chatgpt) = read {
+        if let AuthFile::ChatGpt(chatgpt) = file::read(home).await {
             let account = &place.account;
             self.notes.just_became(account, &chatgpt.person).await;
         }
