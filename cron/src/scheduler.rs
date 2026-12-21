@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use cron::{Schedule, TimeUnitSpec};
@@ -36,8 +37,9 @@ pub struct Sent {
     pub at: DateTime<Utc>,
 }
 
-/// The latest ticks of an expression, the newest first.
-type SentTicks = Arc<std::sync::Mutex<VecDeque<Sent>>>;
+/// The latest ticks of an expression, the newest first, each with when it went
+/// on the clock that is never put back.
+type SentTicks = Arc<std::sync::Mutex<VecDeque<(Instant, Sent)>>>;
 
 /// One running job and the observers that retain it.
 struct Job {
@@ -57,6 +59,8 @@ struct Held {
     expression: String,
     /// When this worker began to run it for the observer.
     since: DateTime<Utc>,
+    /// The same, on the clock that is never put back.
+    began: Instant,
 }
 
 pub struct Scheduler {
@@ -124,6 +128,7 @@ impl Scheduler {
             Held {
                 expression: expression.to_string(),
                 since: Utc::now(),
+                began: Instant::now(),
             },
         );
         if let Some(job) = jobs.by_expression.get_mut(expression) {
@@ -202,8 +207,8 @@ impl Scheduler {
         let sent = sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         Some(
             sent.iter()
-                .take_while(|tick| tick.at >= held.since)
-                .copied()
+                .take_while(|(went, _)| *went >= held.began)
+                .map(|(_, tick)| *tick)
                 .collect(),
         )
     }
@@ -261,10 +266,11 @@ fn spawn_job(
             });
             if went {
                 let mut sent = sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                sent.push_front(Sent {
+                let tick = Sent {
                     scheduled: next,
                     at,
-                });
+                };
+                sent.push_front((Instant::now(), tick));
                 sent.truncate(REMEMBERED_TICKS);
             }
         }
@@ -482,6 +488,27 @@ pub(crate) mod tests {
         let fires: std::collections::BTreeSet<_> =
             ticks.iter().map(|t| t.scheduled_time.clone()).collect();
         assert_eq!(fires.len(), ticks.len(), "one tick per fire: {ticks:?}");
+    }
+
+    #[tokio::test]
+    async fn an_observer_has_its_ticks_also_when_the_clock_is_put_back() {
+        let (s, _) = recording_scheduler();
+        s.retain("before", EVERY_SECOND).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        s.retain("after", EVERY_SECOND).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        // It began while the clock was an hour ahead.
+        let ahead = Utc::now() + Duration::hours(1);
+        s.jobs.lock().await.held.get_mut("after").unwrap().since = ahead;
+        let (all, own) = (
+            s.sent("before").await.unwrap(),
+            s.sent("after").await.unwrap(),
+        );
+        assert!(
+            !own.is_empty() && own.len() < all.len(),
+            "{own:?} of {all:?}"
+        );
+        s.shutdown().await;
     }
 
     #[tokio::test]

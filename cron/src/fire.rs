@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::bus::{Bus, Outgoing};
 use crate::definition::{AgentWork, Authority, Definition, FunctionWork, Work};
@@ -188,8 +189,10 @@ impl Firing<'_> {
     }
 
     /// Sends the prompt to the schedule's chat, and follows the chat until it
-    /// stops working.
+    /// stops working: all of it within the run's timeout.
     async fn wake(&self, bus: &dyn Bus, agent: &AgentWork) -> Outcome {
+        let deadline = Instant::now() + self.timeout();
+        let within = |most: Duration| most.min(deadline.duration_since(Instant::now()));
         let Some(session_id) = chat_of(self.definition) else {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
@@ -215,27 +218,40 @@ impl Firing<'_> {
             request["options"] = json!({ "functions": { "allow": ["*"] } });
             // A chat takes a profile when it is made, and only then.
             if let Some(profile) = &agent.profile
-                && status(bus, &session_id).await.is_none_or(|s| s.is_null())
+                && status(bus, &session_id, within(STATUS_TIMEOUT))
+                    .await
+                    .is_none_or(|s| s.is_null())
             {
                 request["options"]["agent"] = json!(profile);
             }
         }
+        let patience = within(SEND_TIMEOUT);
+        // The engine counts in milliseconds.
+        if patience.as_millis() == 0 {
+            return Outcome::Failed(no_answer(self.timeout()));
+        }
         let sent = bus
-            .call(Outgoing::new(HARNESS_SEND_FN, request, SEND_TIMEOUT).traced(self.run_id))
+            .call(Outgoing::new(HARNESS_SEND_FN, request, patience).traced(self.run_id))
             .await;
         if let Err(error) = sent {
-            return failed(&error, SEND_TIMEOUT);
+            let out_of_time = patience < SEND_TIMEOUT;
+            let waited = if out_of_time {
+                self.timeout()
+            } else {
+                patience
+            };
+            return failed(&error, waited);
         }
         let follow = async {
             loop {
                 tokio::time::sleep(FOLLOW_EVERY).await;
-                let status = status(bus, &session_id).await;
+                let status = status(bus, &session_id, STATUS_TIMEOUT).await;
                 if let Some(outcome) = status.as_ref().and_then(ended) {
                     return outcome;
                 }
             }
         };
-        tokio::time::timeout(self.timeout(), follow)
+        tokio::time::timeout_at(deadline, follow)
             .await
             .unwrap_or_else(|_| {
                 Outcome::Failed(format!(
@@ -246,9 +262,9 @@ impl Firing<'_> {
     }
 }
 
-async fn status(bus: &dyn Bus, session_id: &str) -> Option<Value> {
+async fn status(bus: &dyn Bus, session_id: &str, patience: Duration) -> Option<Value> {
     let request = json!({ "session_id": session_id });
-    bus.call(Outgoing::new(HARNESS_STATUS_FN, request, STATUS_TIMEOUT))
+    bus.call(Outgoing::new(HARNESS_STATUS_FN, request, patience))
         .await
         .ok()
 }
@@ -361,6 +377,8 @@ mod tests {
         sends: Result<Value, &'static str>,
         statuses: Mutex<VecDeque<Value>>,
         calls: Mutex<Vec<Outgoing>>,
+        /// How long each answer takes.
+        slow: Duration,
     }
 
     impl Harness {
@@ -369,6 +387,7 @@ mod tests {
                 sends: Ok(json!({ "accepted": true })),
                 statuses: Mutex::new(statuses.iter().cloned().collect()),
                 calls: Mutex::default(),
+                slow: Duration::ZERO,
             }
         }
 
@@ -399,8 +418,12 @@ mod tests {
                     stacktrace: None,
                 })
             };
+            let (slow, timeout) = (self.slow, call.timeout);
             self.calls.lock().unwrap().push(call);
-            Box::pin(async move { answer })
+            Box::pin(async move {
+                let answered = tokio::time::timeout(timeout, tokio::time::sleep(slow)).await;
+                answered.map_or(Err(Error::Timeout), |()| answer)
+            })
         }
 
         fn emit(&self, _: &'static str, _: Value) {}
@@ -516,6 +539,46 @@ mod tests {
             outcome,
             Outcome::Failed("INVALID_REQUEST: no model".to_string())
         );
+    }
+
+    /// The time a run may take is of all of it, the asking included.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_harness_takes_no_longer_than_the_run_may() {
+        let started = tokio::time::Instant::now();
+        let slow = |seconds| Harness {
+            slow: Duration::from_secs(seconds),
+            ..Harness::with(&[json!({ "status": "running" })])
+        };
+        let mut schedule = schedule(None, Some("ops"));
+        schedule.timeout_ms = 20_000;
+        // 8 s to look for the chat, 8 s to send, and 4 s to follow it.
+        let outcome = run(&slow(8), &schedule).await;
+        assert_eq!(started.elapsed(), Duration::from_secs(20));
+        let Outcome::Failed(why) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(
+            why,
+            "the agent was still working after 20 s; its chat goes on"
+        );
+        // The prompt is not sent once the time is up.
+        schedule.timeout_ms = 5_000;
+        let harness = slow(8);
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            run(&harness, &schedule).await,
+            Outcome::Failed("no answer after 5 s".to_string())
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+        assert_eq!(harness.calls.lock().unwrap().len(), 1);
+        // 10 s for a look without an answer, and what is left for sending.
+        schedule.timeout_ms = 35_000;
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            run(&slow(26), &schedule).await,
+            Outcome::Failed("no answer after 35 s".to_string())
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(35));
     }
 
     /// Only an answer from before the target is called may say that nothing
