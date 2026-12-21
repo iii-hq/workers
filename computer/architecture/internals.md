@@ -190,9 +190,15 @@ never displaces a session that started while it was running. Callers should be
 ready to start a new session rather than assume an id survives.
 
 The screencast pump is one task per session. It captures at `screencast_fps`
-and stores each frame in the session's single `latest_frame` slot, replacing
-(and freeing) the previous one: resident frame memory is at most one frame per
-live session (`max_sessions` caps sessions), and there is no frame history.
+and stores each frame that differs from the stored one (by a hash of the
+encoded bytes; the same pixels encode to the same bytes) in the session's
+single `latest_frame` slot, replacing (and freeing) the previous one. A
+capture equal to the stored frame is dropped unannounced, so a still screen
+costs viewers nothing; after 2 s without a change the pump polls at most 4
+times a second, and every `computer::act` wakes it (`Session::frame_soon`) to
+capture about 30 ms later, never faster than the fps. Resident frame memory
+is at most one frame per live session (`max_sessions` caps sessions), and
+there is no frame history.
 Only AFTER the slot holds the new frame does it call `computer::on-frame-changed`
 (`frames.rs`), so a viewer that reads `computer::frame` on a notification
 always finds that frame or a newer one. The notification is ~200 bytes and

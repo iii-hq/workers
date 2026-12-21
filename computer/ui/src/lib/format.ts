@@ -11,8 +11,14 @@ export function formatAge(unixMs: number): string {
  * the remote host:port (the raw endpoint stays in tooltips). */
 export function describeEndpoint(endpoint: string): string {
   if (!endpoint || endpoint === 'native') return 'This machine'
-  if (endpoint.startsWith('sandbox:')) return 'Sandbox'
+  if (isSandbox(endpoint)) return 'Sandbox'
   return shortEndpoint(endpoint)
+}
+
+/** A sandbox desktop is thrown away when its session stops; others only
+ * disconnect. */
+export function isSandbox(endpoint: string): boolean {
+  return endpoint.startsWith('sandbox:')
 }
 
 /** `native` stays as-is; a url is trimmed to host:port for the rail. */
