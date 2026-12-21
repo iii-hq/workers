@@ -487,7 +487,8 @@ pub fn claude_failing(frame: &FamilyFrame, code: &str, message: &str) -> Family 
     failing(claude_frame(frame), code, message)
 }
 
-fn failing(family: Family, code: &str, message: &str) -> Family {
+/// `family` when whoever holds it failed to answer.
+pub fn failing(family: Family, code: &str, message: &str) -> Family {
     Family {
         state: FamilyState::Unavailable,
         detail: Some(message.to_string()),

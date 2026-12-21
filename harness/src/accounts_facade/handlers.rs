@@ -14,12 +14,14 @@ use super::conversations::{Reserved, Taken};
 use super::tmux::{self, CodexUsage, FamilyFrame, Snapshot, TmuxAccount, UsageSnapshot};
 use super::wire::{
     Account, AccountUsageRow, CONTRACT, DismissRequest, Empty, Family, FamilyUsage, ListRequest,
-    ListResponse, RemoveRequest, RemoveResponse, RulesRequest, RulesResponse, SetDefaultRequest,
-    SetDefaultResponse, SwitchState, UpdateRequest, UsageReadRequest, UsageReadResponse,
+    ListResponse, PinKind, RemoveRequest, RemoveResponse, RulesRequest, RulesResponse,
+    SetDefaultRequest, SetDefaultResponse, SwitchState, UpdateRequest, UsageReadRequest,
+    UsageReadResponse,
 };
 use super::{
-    OWNER_MS, Offered, REFRESH_MS, SWITCH_MS, ask, conversations, driven_family, now_ms,
-    owner_error, owner_failed, pins, runs, sign_in, unknown_account, unknown_harness, unreadable,
+    OWNER_MS, Offered, REFRESH_MS, SWITCH_MS, Served, ask, conversations, not_supported, now_ms,
+    owner_error, owner_failed, owners, pins, runs, served, sign_in, unknown_account,
+    unknown_harness, unreadable,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -56,12 +58,6 @@ async fn read_usage(deps: &Deps, refresh: bool) -> Result<Value, CallError> {
 
 pub(super) async fn list(deps: &Deps, request: ListRequest) -> Result<ListResponse, HarnessError> {
     let harness = named(request.harness.as_ref());
-    if let Some(harness) = harness
-        && harness != tmux::CLAUDE_CODE
-        && harness != tmux::CODEX
-    {
-        return Err(unknown_harness(harness));
-    }
     let claude = async {
         if wants(harness, tmux::CLAUDE_CODE) {
             Some(claude_code(deps).await)
@@ -69,17 +65,10 @@ pub(super) async fn list(deps: &Deps, request: ListRequest) -> Result<ListRespon
             None
         }
     };
-    let codex = async {
-        if wants(harness, tmux::CODEX) {
-            codex(deps, harness.is_some()).await
-        } else {
-            Ok(None)
-        }
-    };
-    let (claude, codex) = tokio::join!(claude, codex);
-    let harnesses: Vec<Family> = [claude, codex?]
+    let (claude, others) = tokio::join!(claude, others(deps, harness));
+    let harnesses: Vec<Family> = claude
         .into_iter()
-        .flatten()
+        .chain(others?)
         .map(|family| counted(deps, family))
         .collect();
     if let (Some(harness), true) = (harness, harnesses.is_empty()) {
@@ -89,6 +78,72 @@ pub(super) async fn list(deps: &Deps, request: ListRequest) -> Result<ListRespon
         contract: CONTRACT,
         harnesses,
     })
+}
+
+/// Every family wanted but Claude Code's, all asked at the same time: the
+/// ones a worker holds, and Codex's usage from tmux while none holds that.
+async fn others(deps: &Deps, harness: Option<&str>) -> Result<Vec<Family>, HarnessError> {
+    if harness == Some(tmux::CLAUDE_CODE) {
+        return Ok(Vec::new());
+    }
+    let owned = owners::owned(deps).await;
+    let wanted: Vec<&owners::Owned> = owned
+        .iter()
+        .filter(|owned| wants(harness, &owned.info.id))
+        .collect();
+    let unowned = || async {
+        if wants(harness, tmux::CODEX) {
+            codex(deps, harness.is_some()).await
+        } else {
+            Ok(None)
+        }
+    };
+    let held = wanted.iter().any(|owned| owned.info.id == tmux::CODEX);
+    let read = wanted.iter().map(|owned| owned_family(deps, owned));
+    let (codex, read) = tokio::join!(
+        async { if held { Ok(None) } else { unowned().await } },
+        futures_util::future::join_all(read)
+    );
+    let mut families: Vec<Family> = read.into_iter().flatten().collect();
+    // Its worker left just now.
+    let left = held && !families.iter().any(|family| family.id == tmux::CODEX);
+    let codex = if left { unowned().await } else { codex };
+    if let Some(codex) = codex? {
+        families.insert(0, codex);
+    }
+    Ok(families)
+}
+
+/// A family as the worker that holds it lists it, with what the harness
+/// knows of it; `None` when no worker holds it any more.
+async fn owned_family(deps: &Deps, owned: &owners::Owned) -> Option<Family> {
+    let (read, runs, conversations) = tokio::join!(
+        owners::read(deps, owned),
+        runs(deps, &owned.info.id),
+        conversations::counts(deps)
+    );
+    let mut family = match read {
+        Ok(family) => family,
+        Err(error) => {
+            let id = &owned.info.id;
+            let held = deps.accounts_facade.owners().known().unwrap_or_default();
+            if !held.iter().any(|held| held.info.id == *id) {
+                return None;
+            }
+            let (code, message) = told(&error);
+            tmux::failing(owned.frame(), &code, &message)
+        }
+    };
+    let more = runs.into_iter().filter(|id| !family.runs.contains(id));
+    let more: Vec<String> = more.collect();
+    family.runs.extend(more);
+    // The windows' accounts are tmux's to pin.
+    family.can.pin.retain(|kind| *kind != PinKind::Window);
+    // Of several accounts, a turn doesn't say yet which one it ran on.
+    if let ([account], false) = (&mut family.accounts[..], family.multi) {
+        account.used_by.conversations = conversations.by(&family.runs);
+    }
+    Some(family)
 }
 
 /// The family with its revision.
@@ -143,7 +198,7 @@ async fn claude_code(deps: &Deps) -> Family {
             let mut family = tmux::claude_family(
                 &snapshot,
                 &frame,
-                |account| conversations.get(account).copied().unwrap_or(0),
+                |account| conversations.on(account),
                 now_ms(),
             );
             family.sign_ins = deps.accounts_facade.book().summaries(&snapshot);
@@ -185,20 +240,92 @@ pub(super) async fn usage_read(
     request: UsageReadRequest,
 ) -> Result<UsageReadResponse, HarnessError> {
     let harness = named(request.harness.as_ref());
+    let owned = match harness {
+        Some(tmux::CLAUDE_CODE) => Arc::default(),
+        _ => owners::owned(deps).await,
+    };
+    let holds = |id: &str| owned.iter().any(|owned| owned.info.id == id);
+    let codex = !holds(tmux::CODEX) && wants(harness, tmux::CODEX);
     if let Some(harness) = harness
         && harness != tmux::CLAUDE_CODE
-        && harness != tmux::CODEX
+        && !codex
+        && !holds(harness)
     {
         return Err(unknown_harness(harness));
     }
-    let value = match read_usage(deps, request.refresh == Some(true)).await {
-        // No tmux: no family has a reading. One asked for by name can't
-        // answer.
-        Err(CallError::Absent) if harness.is_none() => {
-            return Ok(UsageReadResponse {
-                harnesses: Vec::new(),
-            });
+    let of_tmux = async {
+        if codex || wants(harness, tmux::CLAUDE_CODE) {
+            let refresh = request.refresh == Some(true);
+            tmux_usage(deps, harness, codex, refresh).await
+        } else {
+            Ok(Vec::new())
         }
+    };
+    let wanted = owned.iter().filter(|owned| wants(harness, &owned.info.id));
+    let of_owners = wanted.map(|owned| owned_usage(deps, owned, &request));
+    let (of_tmux, of_owners) = tokio::join!(of_tmux, futures_util::future::join_all(of_owners));
+    let mut harnesses = Vec::new();
+    let mut failed = None;
+    for families in std::iter::once(of_tmux).chain(of_owners) {
+        match families {
+            Ok(families) => harnesses.extend(families),
+            // The others still answer; `list` says what this one's error is.
+            Err(error) => {
+                tracing::debug!(%error, "a family's usage could not be read");
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(account) = named(request.account.as_ref()) {
+        for family in &mut harnesses {
+            family.accounts.retain(|row| row.id == account);
+        }
+        harnesses.retain(|family| !family.accounts.is_empty());
+        if harnesses.is_empty() {
+            return Err(failed.unwrap_or_else(|| unknown_account(account)));
+        }
+    }
+    match failed {
+        Some(error) if harnesses.is_empty() => Err(error),
+        _ => Ok(UsageReadResponse { harnesses }),
+    }
+}
+
+/// A family's usage from the worker that holds it.
+async fn owned_usage(
+    deps: &Deps,
+    owned: &owners::Owned,
+    request: &UsageReadRequest,
+) -> Result<Vec<FamilyUsage>, HarnessError> {
+    let timeout = if request.refresh == Some(true) {
+        REFRESH_MS
+    } else {
+        OWNER_MS
+    };
+    let answer = owners::pass(deps, owned, "usage::read", request, timeout).await;
+    match answer {
+        Ok(UsageReadResponse { mut harnesses }) => {
+            harnesses.retain(|family| family.id == owned.info.id);
+            Ok(harnesses)
+        }
+        // The account asked for is another family's.
+        Err(error) if told(&error).0 == "unknown_account" => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The usage tmux reads: Claude Code's, and Codex's when `codex` is wanted
+/// from there.
+async fn tmux_usage(
+    deps: &Deps,
+    harness: Option<&str>,
+    codex: bool,
+    refresh: bool,
+) -> Result<Vec<FamilyUsage>, HarnessError> {
+    let value = match read_usage(deps, refresh).await {
+        // No tmux: no family of its has a reading. One asked for by name
+        // can't answer.
+        Err(CallError::Absent) if harness.is_none() => return Ok(Vec::new()),
         Ok(value) => value,
         Err(error) => return Err(owner_failed(deps, tmux::USAGE_READ_ID, error).await),
     };
@@ -219,9 +346,7 @@ pub(super) async fn usage_read(
                 .collect(),
         });
     }
-    if wants(harness, tmux::CODEX)
-        && let Some(codex) = &usage.codex
-    {
+    if codex && let Some(codex) = &usage.codex {
         harnesses.push(FamilyUsage {
             id: tmux::CODEX.into(),
             accounts: vec![AccountUsageRow {
@@ -230,16 +355,7 @@ pub(super) async fn usage_read(
             }],
         });
     }
-    if let Some(account) = named(request.account.as_ref()) {
-        for family in &mut harnesses {
-            family.accounts.retain(|row| row.id == account);
-        }
-        harnesses.retain(|family| !family.accounts.is_empty());
-        if harnesses.is_empty() {
-            return Err(unknown_account(account));
-        }
-    }
-    Ok(UsageReadResponse { harnesses })
+    Ok(harnesses)
 }
 
 // ── writes ──
@@ -251,7 +367,10 @@ pub(super) async fn set_default(
     deps: &Deps,
     request: SetDefaultRequest,
 ) -> Result<SetDefaultResponse, HarnessError> {
-    driven_family(&request.harness, "change the default account")?;
+    let what = "change the default account";
+    if let Served::Owner(owned) = served(deps, &request.harness, what).await? {
+        return owners::pass(deps, &owned, "set_default", &request, SWITCH_MS).await;
+    }
     let account = request.account.trim();
     let before = read_snapshot(deps).await?;
     if before.account(account).is_none() {
@@ -309,7 +428,9 @@ pub(super) async fn default_after(deps: &Deps, answer: &Value) -> Result<String,
 }
 
 pub(super) async fn update(deps: &Deps, request: UpdateRequest) -> Result<Account, HarnessError> {
-    driven_family(&request.harness, "change an account")?;
+    if let Served::Owner(owned) = served(deps, &request.harness, "change an account").await? {
+        return owners::pass(deps, &owned, "update", &request, OWNER_MS).await;
+    }
     let account = request.account.trim();
     if read_snapshot(deps).await?.account(account).is_none() {
         return Err(unknown_account(account));
@@ -330,7 +451,7 @@ pub(super) async fn update(deps: &Deps, request: UpdateRequest) -> Result<Accoun
     let conversations = conversations::counts(deps).await;
     Ok(tmux::account(
         &updated,
-        conversations.get(&updated.id).copied().unwrap_or(0),
+        conversations.on(&updated.id),
         now_ms(),
     ))
 }
@@ -339,7 +460,9 @@ pub(super) async fn remove(
     deps: &Deps,
     request: RemoveRequest,
 ) -> Result<RemoveResponse, HarnessError> {
-    driven_family(&request.harness, "remove an account")?;
+    if let Served::Owner(owned) = served(deps, &request.harness, "remove an account").await? {
+        return owners::pass(deps, &owned, "remove", &request, SWITCH_MS).await;
+    }
     let account = request.account.trim();
     if read_snapshot(deps).await?.account(account).is_none() {
         return Ok(RemoveResponse { removed: false });
@@ -435,7 +558,9 @@ pub(super) async fn rules(
     deps: &Deps,
     request: RulesRequest,
 ) -> Result<RulesResponse, HarnessError> {
-    driven_family(&request.harness, "have rules")?;
+    if let Served::Owner(owned) = served(deps, &request.harness, "have rules").await? {
+        return Err(not_supported(&owned.info.name, "have rules"));
+    }
     let fields = [
         ("mode", json!(request.mode)),
         ("at", json!(request.at)),
@@ -453,7 +578,9 @@ pub(super) async fn rules(
 }
 
 pub(super) async fn dismiss(deps: &Deps, request: DismissRequest) -> Result<Empty, HarnessError> {
-    driven_family(&request.harness, "suggest an account")?;
+    if let Served::Owner(owned) = served(deps, &request.harness, "suggest an account").await? {
+        return Err(not_supported(&owned.info.name, "suggest an account"));
+    }
     let payload = json!({ "suggestion": request.suggestion });
     ask(deps, tmux::DISMISS_ID, payload, OWNER_MS).await?;
     Ok(Empty {})
@@ -569,5 +696,12 @@ pub(super) fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         super::ON_TMUX_CHANGED_ID,
         super::ON_TMUX_CHANGED_DESC,
         |d, r| async move { super::feed::on_tmux_changed(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        super::ON_OWNER_CHANGED_ID,
+        super::ON_OWNER_CHANGED_DESC,
+        |d, r| async move { super::feed::on_owner_changed(&d, r).await },
     );
 }

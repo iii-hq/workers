@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::calls::{CallError, refusal};
 use super::tmux::*;
 use super::wire::*;
-use super::{HarnessError, Offered, driven_family, owner_error};
+use super::{HarnessError, Offered, owner_error};
 
 const NOW: u64 = 1_766_300_000_000;
 
@@ -301,20 +301,6 @@ fn a_tmux_too_old_is_told_from_none() {
     assert!(family.sign_in.is_empty());
     assert!(!family.can.add);
     assert!(family.can.set_default);
-}
-
-#[test]
-fn only_a_known_family_is_driven() {
-    assert!(driven_family("claude-code", "sign in").is_ok());
-    let code = |harness: &str| {
-        code_of(&driven_family(harness, "sign in").unwrap_err())["code"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
-    assert_eq!(code("codex"), "not_supported");
-    assert_eq!(code("iii"), "unknown_harness");
-    assert_eq!(code(""), "invalid_input");
 }
 
 // Prevents: a payload tmux refuses, or "the default account, even in a

@@ -30,9 +30,9 @@ use super::wire::{
     SignInStatusRequest, SignInSummary,
 };
 use super::{
-    Hub, INPUT_MS, OWNER_MS, START_MS, STATUS_WAIT_MAX_MS, SWITCH_MS, Timings, ask, conversations,
-    driven_family, handlers, invalid_input, now_ms, owner_failed, owner_unavailable, refused,
-    unknown_account,
+    Hub, INPUT_MS, OWNER_MS, START_MS, STATUS_WAIT_MAX_MS, SWITCH_MS, Served, Timings, ask,
+    conversations, handlers, invalid_input, now_ms, owner_failed, owner_unavailable, owners,
+    refused, served, unknown_account,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -46,6 +46,8 @@ const LOST_AFTER: usize = 20;
 const SWITCH_IN_SIGN_IN: Duration = Duration::from_secs(60);
 /// How many times tmux is asked for the account a sign-in landed on.
 const READ_TRIES: usize = 3;
+/// How long after the wait asked of it an owner has to answer a status.
+const STATUS_ANSWER_MS: u64 = 3_000;
 /// How long a sign-in's link works (tmux's `LINK_TTL_MS`).
 const LINK_MS: u64 = 600_000;
 
@@ -491,7 +493,9 @@ pub(super) async fn start(
     deps: &Deps,
     request: SignInStartRequest,
 ) -> Result<SignIn, HarnessError> {
-    driven_family(&request.harness, "sign in")?;
+    if let Served::Owner(owned) = served(deps, &request.harness, "sign in").await? {
+        return owners::pass(deps, &owned, "sign_in::start", &request, START_MS).await;
+    }
     if request.shape.is_some_and(|shape| shape != Shape::PasteCode) {
         return Err(refused(
             "not_supported",
@@ -1256,12 +1260,19 @@ pub(super) async fn status(
     deps: &Deps,
     request: SignInStatusRequest,
 ) -> Result<SignIn, HarnessError> {
-    driven_family(&request.harness, "sign in")?;
-    let login_id = request.login_id.trim();
     let wait = match request.version {
         Some(_) => request.wait_ms.unwrap_or(0).min(STATUS_WAIT_MAX_MS),
         None => 0,
     };
+    if let Served::Owner(owned) = served(deps, &request.harness, "sign in").await? {
+        let request = SignInStatusRequest {
+            wait_ms: Some(wait),
+            ..request
+        };
+        let timeout = OWNER_MS.max(wait + STATUS_ANSWER_MS);
+        return owners::pass(deps, &owned, "sign_in::status", &request, timeout).await;
+    }
+    let login_id = request.login_id.trim();
     let deadline = Instant::now() + Duration::from_millis(wait);
     loop {
         // What is known here may already be newer than what the client has,
@@ -1301,7 +1312,9 @@ pub(super) async fn input(
     deps: &Deps,
     request: SignInInputRequest,
 ) -> Result<SignIn, HarnessError> {
-    driven_family(&request.harness, "sign in")?;
+    if let Served::Owner(owned) = served(deps, &request.harness, "sign in").await? {
+        return owners::pass(deps, &owned, "sign_in::input", &request, INPUT_MS).await;
+    }
     if !matches!(request.input_as, None | Some(InputAs::Code)) {
         return Err(invalid_input(
             "This sign-in takes the code its page shows (`as: \"code\"`).",
@@ -1436,7 +1449,9 @@ pub(super) async fn cancel(
     deps: &Deps,
     request: SignInCancelRequest,
 ) -> Result<SignInCancelResponse, HarnessError> {
-    driven_family(&request.harness, "sign in")?;
+    if let Served::Owner(owned) = served(deps, &request.harness, "sign in").await? {
+        return owners::pass(deps, &owned, "sign_in::cancel", &request, OWNER_MS).await;
+    }
     let login_id = request.login_id.trim();
     let answered = |deps: &Deps| {
         let mut book = deps.accounts_facade.book();

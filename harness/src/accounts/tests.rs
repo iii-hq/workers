@@ -121,7 +121,7 @@ fn the_session_pins_before_its_project_and_the_project_before_the_global() {
         ),
         project("prj_b", json!({ "mode": "global" })),
     ];
-    let pin = |meta: Value| pin_of(&metadata(meta), &projects);
+    let pin = |meta: Value| pin_of(PROVIDER, &metadata(meta), &projects);
 
     assert_eq!(
         pin(json!({ "project_id": "prj_a", "claude_account": "work" })),

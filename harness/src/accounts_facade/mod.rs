@@ -1,30 +1,35 @@
 //! `harness::accounts::*` (harness-hub W1, contract §2): one place for the
 //! accounts every agent harness runs on, grouped in account families
-//! (D101). The facade holds no accounts: each family has an owner, and in
-//! F2a the `claude-code` family's owner is the tmux worker, read and driven
-//! through its `tmux::accounts::*` with an adapter ([`tmux`]). tmux and its
-//! wire do not change; released clients keep calling it. The decisions
-//! (Dnnn), problems (Pnn) and sections (§) cited in this module are
-//! harness-hub's (iii-hq/app, `projects/harness-hub`).
+//! (D101). The facade holds no accounts: each family has an owner. The
+//! `claude-code` family's is the tmux worker, read and driven through its
+//! `tmux::accounts::*` with an adapter ([`tmux`]); tmux and its wire do not
+//! change, and released clients keep calling it. Every other family's is the
+//! worker that describes it ([`owners`]), which speaks this same contract.
+//! Until one does, Codex shows the usage tmux reads. The decisions (Dnnn),
+//! problems (Pnn) and sections (§) cited in this module are harness-hub's
+//! (iii-hq/app, `projects/harness-hub`).
 //!
 //! - **Reads** (`list`, `usage::read`, `pins`) are agents' (D105): no
 //!   link, code or key ever reaches them.
 //! - **Sign-ins** (`sign_in::*`) run one state machine (§5); a new account
 //!   is made when its sign-in starts and removed when it ends without
-//!   `done`, unless it holds a sign-in all the same (D108, D154). Which
-//!   accounts are provisional is kept here, in memory.
+//!   `done`, unless it holds a sign-in all the same (D108, D154). Which of
+//!   Claude Code's accounts are provisional is kept here, in memory; the
+//!   other owners run their own sign-ins.
 //! - **Writes** (`set_default`, `pin`, `update`, `remove`, `rules`,
 //!   `dismiss`) and sign-ins are internal; an agent's call to one waits
 //!   for the person (`iii-permissions.yaml`).
 //! - **`resolve`** answers tmux which account a window opened in a folder
 //!   takes (§4.3).
 //! - **`harness::accounts::on-changed`** is a hint to read `list` again,
-//!   coalesced per family; tmux's feed is observed only while it is (P48).
+//!   coalesced per family; tmux's feed and the owners' events are observed
+//!   only while it is (P48).
 
 mod calls;
 pub mod conversations;
 mod feed;
 mod handlers;
+mod owners;
 mod pins;
 mod sign_in;
 pub mod tmux;
@@ -63,9 +68,11 @@ pub const RESOLVE_ID: &str = "harness::accounts::resolve";
 pub const ON_CHANGED_ID: &str = "harness::accounts::on-changed";
 /// The facade's target for tmux's feed: internal, denied to agents.
 pub const ON_TMUX_CHANGED_ID: &str = "harness::accounts::on-tmux-changed";
+/// Its target for the owners' events: internal, denied to agents.
+pub const ON_OWNER_CHANGED_ID: &str = "harness::accounts::on-owner-changed";
 
 pub const LIST_DESC: &str = "The accounts the Chat's agent harnesses run on, by account family \
-     (claude-code, codex): { contract: 1, harnesses: [{ id, name, owner, state, runs, multi, \
+     (claude-code, codex, antigravity, ...): { contract: 1, harnesses: [{ id, name, owner, state, runs, multi, \
      sign_in, can, default, revision, accounts: [{ id, name, color, builtin, email?, plan?, state: \
      ok | signed_out | needs_sign_in | at_limit, usage, used_by: { conversations, windows } }], \
      sign_ins, switch?, rules?, suggestion?, error? }] }. Takes { harness? } for one family. \
@@ -74,25 +81,26 @@ pub const USAGE_READ_DESC: &str = "How much of each account's usage windows is u
      [{ id, accounts: [{ id, usage: { as_of_ms, windows: [{ kind: five_hour | week, model?, \
      used_percent, resets_at_ms }], extra?, credits?, error? } | null }] }] }. Takes { harness?, \
      account?, refresh? }; refresh reads now, at most once a minute per account.";
-pub const PINS_DESC: &str = "The projects and tmux windows pinned to an account: { pins: [{ \
+pub const PINS_DESC: &str = "The projects and tmux windows pinned to an account of any family: { pins: [{ \
      harness, target: { kind: project | window, id, name, folder?, session? }, account }] }. Takes \
      { harness? }. Pinned conversations are counted in list's used_by, not listed here.";
 pub const SIGN_IN_START_DESC: &str = "Internal (the person approves): start signing an account in \
      and answer the sign-in with its page's link. { harness, account? } signs that account in \
-     again; without account a new account is made now (name?, color?; client_ref required: a start \
-     with the client_ref of a live sign-in answers that sign-in) and removed if the sign-in ends \
-     without done and left it signed out. browser: host opens the engine computer's browser; make_default makes the \
-     account the default once signed in.";
+     again; without account a new account is made now (name?, color?; client_ref required) and \
+     removed if the sign-in ends without done and left it signed out. shape is one of the family's \
+     sign_in, its first by default. client_ref is new for each sign-in asked for: a start with the \
+     client_ref of a sign-in still told answers that one. browser: host opens the engine computer's \
+     browser; make_default makes the account the default once signed in.";
 pub const SIGN_IN_STATUS_DESC: &str = "Internal (the person approves): a sign-in, as soon as its \
      version is above the one given or wait_ms (at most 25000) runs out. gone a minute after it \
      ended.";
 pub const SIGN_IN_INPUT_DESC: &str = "Internal (the person approves): give a sign-in what its page \
-     showed, the code, as secret_value, and answer once it is checked. Errors invalid_code (it \
+     showed (or what it takes), as secret_value, and answer once it is checked. Errors invalid_code (it \
      still waits), rejected (get a new link), expired, gone. The value is never logged or kept, and \
      iii's traces mask it.";
 pub const SIGN_IN_CANCEL_DESC: &str = "Internal (the person approves): stop a sign-in; answers how \
-     it ended ({ state }): cancelled, or done when it finished first. checking: Claude Code was \
-     still checking its code and may save the sign-in all the same; sign_in::status and the event \
+     it ended ({ state }): cancelled, or done when it finished first. checking: its code was \
+     still being checked and it may be saved all the same; sign_in::status and the event \
      say, within about 20 seconds, whether it ended done or cancelled.";
 pub const SET_DEFAULT_DESC: &str = "Internal (the person approves): make an account its family's \
      default. { state: switched | waiting | unchanged, default, following, restarted, after_turn, \
@@ -121,6 +129,8 @@ pub const ON_CHANGED_DESC: &str = "Private event: something in a family's accoun
      code or a key.";
 pub const ON_TMUX_CHANGED_DESC: &str = "Internal: tmux's feed (tmux::on-changed) while \
      harness::accounts::on-changed is observed.";
+pub const ON_OWNER_CHANGED_DESC: &str = "Internal: the event of a worker that holds a family's \
+     accounts (<prefix>::accounts::on-changed) while harness::accounts::on-changed is observed.";
 
 // ── timeouts (contract §1.3: shorter than the clients', D129) ──
 
@@ -157,8 +167,8 @@ pub struct Timings {
     /// The same for a cancelled sign-in with no check under way: tmux kills
     /// a Claude Code that hasn't stopped after 3 s.
     pub stop_grace: Duration,
-    /// How soon the Chat's harnesses are asked again what they run on when
-    /// one of them did not answer.
+    /// How soon the Chat's harnesses are asked again what they run on, and
+    /// the accounts' owners what they hold, when one of them did not answer.
     pub describe_again: Duration,
 }
 
@@ -189,6 +199,10 @@ struct HubInner {
     sign_ins: Mutex<sign_in::Book>,
     /// Held while a new account is named and added.
     adding: tokio::sync::Mutex<()>,
+    /// Held while a conversation's `accounts` are read and written: the
+    /// families share that field.
+    pinning: tokio::sync::Mutex<()>,
+    owners: owners::Owners,
     feed: feed::Feed,
     runs: Mutex<RunsCache>,
 }
@@ -219,6 +233,10 @@ impl Hub {
 
     fn feed(&self) -> &feed::Feed {
         &self.0.feed
+    }
+
+    fn owners(&self) -> &owners::Owners {
+        &self.0.owners
     }
 }
 
@@ -257,19 +275,27 @@ pub(crate) fn unknown_account(account: &str) -> HarnessError {
     )
 }
 
-/// A call to the owner that did not answer as the facade needs, as the
-/// client reads it: tmux's own `{code, …}` passes through (P47), a plain
-/// sentence is `failed`, no answer is `owner_unavailable`.
+/// [`call_failed`] for tmux.
 pub(crate) fn owner_error(function_id: &str, error: calls::CallError) -> HarnessError {
-    match error {
-        calls::CallError::Absent => owner_unavailable(
+    if error == calls::CallError::Absent {
+        return owner_unavailable(
             "The tmux worker, which holds Claude Code's accounts, is not on this engine.",
-        ),
+        );
+    }
+    call_failed("The tmux worker", function_id, error)
+}
+
+/// A call to an owner (`who`) that did not answer as the facade needs, as
+/// the client reads it: the owner's own `{code, …}` passes through (P47), a
+/// plain sentence is `failed`, no answer is `owner_unavailable`.
+pub(crate) fn call_failed(who: &str, function_id: &str, error: calls::CallError) -> HarnessError {
+    match error {
+        calls::CallError::Absent => owner_unavailable(format!("{who} is not on this engine.")),
         calls::CallError::Timeout => owner_unavailable(format!(
-            "The tmux worker did not answer {function_id} in time: try again."
+            "{who} did not answer {function_id} in time: try again."
         )),
         calls::CallError::Bus(message) => owner_unavailable(format!(
-            "The tmux worker could not be reached ({message}): try again."
+            "{who} could not be reached ({message}): try again."
         )),
         calls::CallError::Refused(object) => {
             let mut object = object;
@@ -347,18 +373,36 @@ pub(crate) async fn ask(
     }
 }
 
-/// The family a request names, checked: `claude-code` is the only one the
-/// facade drives in F2a; `codex` is listed (its usage) and can do nothing
-/// else yet.
-pub(crate) fn driven_family(harness: &str, what: &str) -> Result<(), HarnessError> {
-    match harness.trim() {
-        tmux::CLAUDE_CODE => Ok(()),
-        tmux::CODEX => Err(not_supported("Codex", what)),
-        "" => Err(invalid_input(
-            "`harness` names the account family, e.g. claude-code.",
-        )),
-        other => Err(unknown_harness(other)),
+/// Who serves a family.
+enum Served {
+    /// `claude-code`, over tmux.
+    Tmux,
+    Owner(owners::Owned),
+}
+
+/// Who serves the family a request names. `codex` with no owner is only
+/// listed (its usage), and can't do `what` was asked.
+async fn served(deps: &Deps, harness: &str, what: &str) -> Result<Served, HarnessError> {
+    let harness = harness.trim();
+    match harness {
+        tmux::CLAUDE_CODE => return Ok(Served::Tmux),
+        "" => {
+            return Err(invalid_input(
+                "`harness` names the account family, e.g. claude-code.",
+            ));
+        }
+        _ => {}
     }
+    match owners::find(deps, harness).await {
+        Some(owned) => Ok(Served::Owner(owned)),
+        None if harness == tmux::CODEX => Err(not_supported("Codex", what)),
+        None => Err(unknown_harness(harness)),
+    }
+}
+
+/// Whether `id` can name an account family.
+pub(crate) fn is_family(id: &str) -> bool {
+    owners::named(id)
 }
 
 /// An answer of another shape is the owner's fault, said without the
@@ -366,7 +410,7 @@ pub(crate) fn driven_family(harness: &str, what: &str) -> Result<(), HarnessErro
 pub(crate) fn unreadable(function_id: &str) -> HarnessError {
     refused(
         "failed",
-        format!("The tmux worker answered {function_id} in a shape this harness can't read."),
+        format!("The answer of {function_id} is in a shape this harness can't read."),
     )
 }
 

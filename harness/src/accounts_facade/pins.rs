@@ -1,18 +1,23 @@
-//! Pins (contract §2.5, D112, D113) and `resolve` (§4.3). A conversation's
-//! pin is its session's `claude_account`, a project's is its `account`,
-//! both the harness's own; a window's is tmux's mark on the pane.
+//! Pins (contract §2.5, D112, D113) and `resolve` (§4.3). Claude Code's are
+//! a session's `claude_account` and a project's `account`; every other
+//! family's are its entry in the `accounts` of both. Those are the harness's
+//! own, whoever holds the family; a window's is tmux's mark on the pane.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::feed::{Subject, changed};
-use super::tmux;
 use super::wire::{
-    ChangeKind, Effective, EffectiveSource, Pin, PinRequest, PinResponse, PinState, PinTarget,
-    PinnedKind, PinnedTarget, PinsRequest, PinsResponse, ResolveRequest, ResolveResponse,
-    ResolveSource,
+    ChangeKind, Effective, EffectiveSource, Family, Pin, PinKind, PinRequest, PinResponse,
+    PinState, PinTarget, PinnedKind, PinnedTarget, PinsRequest, PinsResponse, ResolveRequest,
+    ResolveResponse, ResolveSource,
 };
-use super::{OWNER_MS, SWITCH_MS, ask, driven_family, invalid_input, refused, unknown_account};
-use crate::accounts::{AccountSource, SESSION_KEY, pinned_account};
+use super::{
+    OWNER_MS, SWITCH_MS, Served, ask, invalid_input, not_supported, owners, refused, served, tmux,
+    unknown_account, unknown_harness,
+};
+use crate::accounts::{
+    AccountSource, SESSION_ACCOUNTS_KEY, SESSION_KEY, pinned_in, session_choice,
+};
 use crate::clients::session::MetaPatch;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -42,7 +47,7 @@ fn failed(error: HarnessError) -> HarnessError {
 }
 
 pub(super) async fn pin(deps: &Deps, request: PinRequest) -> Result<PinResponse, HarnessError> {
-    driven_family(&request.harness, "pin")?;
+    let served = served(deps, &request.harness, "pin").await?;
     let Some(account) = request.account else {
         return Err(invalid_input(
             "`account` is an account id, \"global\" for the default account, or null to remove the pin.",
@@ -52,54 +57,99 @@ pub(super) async fn pin(deps: &Deps, request: PinRequest) -> Result<PinResponse,
     if account.as_deref() == Some("") {
         return Err(invalid_input("`account` is empty: null removes the pin."));
     }
+    let target = request.target;
+    let (kind, id) = match (&target.conversation, &target.project, &target.window) {
+        (Some(session), None, None) => (PinKind::Conversation, session.trim().to_string()),
+        (None, Some(project), None) => (PinKind::Project, project.trim().to_string()),
+        (None, None, Some(pane)) => (PinKind::Window, pane.trim().to_string()),
+        _ => {
+            return Err(invalid_input(
+                "`target` is one of { conversation }, { project } or { window }.",
+            ));
+        }
+    };
     // The default account, to say what the target runs on now; only an
-    // account id needs tmux to answer.
-    let snapshot = ask(deps, tmux::LIST_ID, json!({}), OWNER_MS)
-        .await
-        .and_then(|value| super::parse::<tmux::Snapshot>(tmux::LIST_ID, value));
-    let default = match (&account, snapshot) {
-        (Some(id), snapshot) if id != tmux::GLOBAL => {
-            let snapshot = snapshot?;
-            if snapshot.account(id).is_none() {
+    // account id needs the owner to answer.
+    let (family, read) = match &served {
+        Served::Tmux => (tmux::CLAUDE_CODE, tmux_accounts(deps).await),
+        Served::Owner(owned) => {
+            let read = owners::read(deps, owned).await;
+            let can = match &read {
+                Ok(family) => &family.can,
+                Err(_) => &owned.info.can,
+            };
+            if kind == PinKind::Window || !can.pin.contains(&kind) {
+                // It never said what it can: that is why.
+                if owned.failing.is_some() {
+                    read?;
+                }
+                let what = "be pinned to that";
+                return Err(not_supported(&owned.info.name, what));
+            }
+            (owned.info.id.as_str(), read.map(known))
+        }
+    };
+    let default = match (&account, read) {
+        (Some(id), read) if id != tmux::GLOBAL => {
+            let (accounts, default) = read?;
+            if !accounts.contains(id) {
                 return Err(unknown_account(id));
             }
-            snapshot.global
+            default
         }
-        (_, snapshot) => snapshot.map(|snapshot| snapshot.global).unwrap_or_default(),
+        (_, read) => read.ok().and_then(|(_, default)| default),
     };
-    let default = if default.is_empty() {
-        tmux::GLOBAL.to_string()
-    } else {
-        default
+    let pinning = Pinning {
+        family,
+        target,
+        account,
+        default: default.unwrap_or_else(|| tmux::GLOBAL.into()),
     };
-    let target = request.target;
-    match (&target.conversation, &target.project, &target.window) {
-        (Some(session), None, None) => {
-            let session = session.trim().to_string();
-            pin_conversation(deps, target, &session, account, default).await
-        }
-        (None, Some(project), None) => {
-            let project = project.trim().to_string();
-            pin_project(deps, target, &project, account, default).await
-        }
-        (None, None, Some(pane)) => {
-            let pane = pane.trim().to_string();
-            pin_window(deps, target, &pane, account).await
-        }
-        _ => Err(invalid_input(
-            "`target` is one of { conversation }, { project } or { window }.",
-        )),
+    match kind {
+        PinKind::Conversation => pin_conversation(deps, pinning, &id).await,
+        PinKind::Project => pin_project(deps, pinning, &id).await,
+        PinKind::Window => pin_window(deps, pinning, &id).await,
     }
+}
+
+/// A family's account ids, and its default one.
+type Known = (Vec<String>, Option<String>);
+
+async fn tmux_accounts(deps: &Deps) -> Result<Known, HarnessError> {
+    let value = ask(deps, tmux::LIST_ID, json!({}), OWNER_MS).await?;
+    let snapshot: tmux::Snapshot = super::parse(tmux::LIST_ID, value)?;
+    let accounts = snapshot.accounts.into_iter().map(|account| account.id);
+    let default = Some(snapshot.global).filter(|id| !id.is_empty());
+    Ok((accounts.collect(), default))
+}
+
+fn known(family: Family) -> Known {
+    let accounts = family.accounts.into_iter().map(|account| account.id);
+    (accounts.collect(), family.default)
+}
+
+/// A pin asked for, checked.
+struct Pinning<'a> {
+    family: &'a str,
+    target: PinTarget,
+    account: Option<String>,
+    /// The family's default account, or [`tmux::GLOBAL`] when it isn't known.
+    default: String,
 }
 
 async fn pin_conversation(
     deps: &Deps,
-    target: PinTarget,
+    pinning: Pinning<'_>,
     session_id: &str,
-    account: Option<String>,
-    default: String,
 ) -> Result<PinResponse, HarnessError> {
+    let Pinning {
+        family,
+        target,
+        account,
+        default,
+    } = pinning;
     let session = deps.session().await;
+    let _one = deps.accounts_facade.0.pinning.lock().await;
     let mut metadata = session
         .metadata_of(session_id)
         .await
@@ -107,30 +157,30 @@ async fn pin_conversation(
         .ok_or_else(|| unknown_target("conversation with this id"))?;
     // Read before the write: a call that fails changes nothing.
     let projects = read_projects(deps).await?;
-    let wanted = account.as_ref().map(|account| json!(account));
-    if metadata.get(SESSION_KEY) != wanted.as_ref() {
-        let patch = match &wanted {
-            Some(account) => MetaPatch::set(SESSION_KEY, account.clone()),
-            None => MetaPatch::unset(SESSION_KEY),
+    if session_choice(&metadata, family) != account.as_deref() {
+        let (key, value) = stored(&metadata, family, account.as_deref());
+        let patch = match &value {
+            Some(value) => MetaPatch::set(key, value.clone()),
+            None => MetaPatch::unset(key),
         };
         // Choosing an account is not activity: the lists keep their order.
         session
             .patch_meta(session_id, &patch.quiet())
             .await
             .map_err(failed)?;
-        match wanted {
-            Some(account) => metadata.insert(SESSION_KEY.into(), account),
-            None => metadata.remove(SESSION_KEY),
+        match value {
+            Some(value) => metadata.insert(key.into(), value),
+            None => metadata.remove(key),
         };
         changed(
             deps,
-            tmux::CLAUDE_CODE,
+            family,
             ChangeKind::Pins,
             account.as_deref().map(Subject::account).unwrap_or_default(),
         );
     }
     // The order a turn takes its account in (D139).
-    let pin = crate::accounts::pin_of(&metadata, &projects);
+    let pin = crate::accounts::pin_of(family, &metadata, &projects);
     let effective = match pin.account {
         Some((account, source)) => Effective {
             account,
@@ -155,13 +205,39 @@ async fn pin_conversation(
     })
 }
 
+/// The metadata field that keeps a conversation's account in `family`, and
+/// its value with `account` there; `None` to remove it.
+fn stored(
+    metadata: &Map<String, Value>,
+    family: &str,
+    account: Option<&str>,
+) -> (&'static str, Option<Value>) {
+    if family == tmux::CLAUDE_CODE {
+        return (SESSION_KEY, account.map(|account| json!(account)));
+    }
+    let all = metadata
+        .get(SESSION_ACCOUNTS_KEY)
+        .and_then(Value::as_object);
+    let mut all = all.cloned().unwrap_or_default();
+    match account {
+        Some(account) => all.insert(family.into(), json!(account)),
+        None => all.remove(family),
+    };
+    let all = (!all.is_empty()).then_some(Value::Object(all));
+    (SESSION_ACCOUNTS_KEY, all)
+}
+
 async fn pin_project(
     deps: &Deps,
-    target: PinTarget,
+    pinning: Pinning<'_>,
     project_id: &str,
-    account: Option<String>,
-    default: String,
 ) -> Result<PinResponse, HarnessError> {
+    let Pinning {
+        family,
+        target,
+        account,
+        default,
+    } = pinning;
     if !read_projects(deps)
         .await?
         .iter()
@@ -176,8 +252,14 @@ async fn pin_project(
         Some(id) => json!({ "mode": "pinned", "account_id": id }),
         None => projects::default_account(),
     };
-    let request = serde_json::from_value(json!({ "id": project_id, "account": value }))
-        .map_err(|error| refused("failed", error.to_string()))?;
+    let field = match family {
+        tmux::CLAUDE_CODE => json!({ "account": value }),
+        other => json!({ "accounts": { other: value } }),
+    };
+    let mut request = field;
+    request["id"] = json!(project_id);
+    let request =
+        serde_json::from_value(request).map_err(|error| refused("failed", error.to_string()))?;
     // It tells its own observers, and through them this event's
     // ([`super::projects_changed`]).
     crate::functions::projects::update(deps, request)
@@ -206,10 +288,12 @@ async fn read_sessions(deps: &Deps) -> Result<Value, HarnessError> {
 
 async fn pin_window(
     deps: &Deps,
-    target: PinTarget,
+    pinning: Pinning<'_>,
     pane: &str,
-    account: Option<String>,
 ) -> Result<PinResponse, HarnessError> {
+    let Pinning {
+        target, account, ..
+    } = pinning;
     if !tmux::has_pane(&read_sessions(deps).await?, pane) {
         return Err(unknown_target("tmux window with this pane"));
     }
@@ -239,31 +323,46 @@ async fn pin_window(
 /// The projects and windows pinned to an account. Without tmux there are no
 /// windows to list.
 pub(super) async fn pins(deps: &Deps, request: PinsRequest) -> Result<PinsResponse, HarnessError> {
-    if let Some(harness) = &request.harness {
-        match harness.trim() {
-            tmux::CLAUDE_CODE => {}
-            tmux::CODEX => return Ok(PinsResponse { pins: Vec::new() }),
-            other => return Err(super::unknown_harness(other)),
-        }
+    let harness = request.harness.as_deref().map(str::trim);
+    let harness = harness.filter(|harness| !harness.is_empty());
+    let mut families = Vec::new();
+    if harness.is_none_or(|harness| harness == tmux::CLAUDE_CODE) {
+        families.push(tmux::CLAUDE_CODE.to_string());
     }
-    let mut pins: Vec<Pin> = read_projects(deps)
-        .await?
-        .into_iter()
-        .filter_map(|project| {
-            let account = pinned_account(&project.account)?.to_string();
+    if harness != Some(tmux::CLAUDE_CODE) {
+        let owned = owners::owned(deps).await;
+        let held = owned.iter().map(|owned| owned.info.id.clone());
+        families.extend(held.filter(|id| harness.is_none_or(|harness| harness == id)));
+    }
+    match harness {
+        // Its usage is all there is of it while no worker holds it.
+        Some(tmux::CODEX) if families.is_empty() => {
+            return Ok(PinsResponse { pins: Vec::new() });
+        }
+        Some(harness) if families.is_empty() => return Err(unknown_harness(harness)),
+        _ => {}
+    }
+    let projects = read_projects(deps).await?;
+    let pinned = |family: &String| {
+        let pins = projects.iter().filter_map(|project| {
             Some(Pin {
-                harness: tmux::CLAUDE_CODE.into(),
+                harness: family.clone(),
+                account: pinned_in(project, family)?.to_string(),
                 target: PinnedTarget {
                     kind: PinnedKind::Project,
-                    id: project.id,
-                    name: project.name,
-                    folder: project.folders.into_iter().next(),
+                    id: project.id.clone(),
+                    name: project.name.clone(),
+                    folder: project.folders.first().cloned(),
                     session: None,
                 },
-                account,
             })
-        })
-        .collect();
+        });
+        pins.collect::<Vec<Pin>>()
+    };
+    let mut pins: Vec<Pin> = families.iter().flat_map(pinned).collect();
+    if harness.is_some_and(|harness| harness != tmux::CLAUDE_CODE) {
+        return Ok(PinsResponse { pins });
+    }
     match read_sessions(deps).await {
         Ok(sessions) => pins.extend(tmux::window_pins(&sessions).into_iter().map(|pin| Pin {
             harness: tmux::CLAUDE_CODE.into(),
@@ -290,13 +389,17 @@ pub(super) async fn resolve(
     deps: &Deps,
     request: ResolveRequest,
 ) -> Result<ResolveResponse, HarnessError> {
-    driven_family(&request.harness, "resolve a folder's account")?;
+    let family = request.harness.trim();
+    // Asked while a window opens: who is known needs no worker's answer.
+    if family != tmux::CLAUDE_CODE && !owners::is_known(family) {
+        served(deps, family, "resolve a folder's account").await?;
+    }
     let folder = projects::normalize_folder(&request.folder, projects::home_dir().as_deref())
         .map_err(|_| invalid_input("`folder` is an absolute folder on the engine's computer."))?;
     let projects = read_projects(deps).await?;
     let project = project_of(&folder, &projects);
     Ok(
-        match project.map(|project| (project, pinned_account(&project.account))) {
+        match project.map(|project| (project, pinned_in(project, family))) {
             Some((project, Some(account))) => ResolveResponse {
                 account: account.to_string(),
                 source: ResolveSource::Project,

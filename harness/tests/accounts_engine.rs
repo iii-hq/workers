@@ -4,8 +4,13 @@
 //! it gets, and every answer it gives, against tmux's golden schemas, so the
 //! facade is held to tmux's wire as it is.
 
+// The shared crate's demo owner, as it is.
+#[path = "../../crates/harness-accounts/examples/demo-owner/acme.rs"]
+mod acme;
 #[path = "support/engine.rs"]
 mod engine;
+#[path = "accounts_engine/owners.rs"]
+mod owners;
 
 use engine::{Engine, isolated_engine_028, worker_options};
 
@@ -625,7 +630,7 @@ struct Stack {
     client: IIIClient,
     events: Arc<Mutex<Vec<Value>>>,
     dir: tempfile::TempDir,
-    _engine: Engine,
+    engine: Engine,
 }
 
 fn quick() -> Timings {
@@ -697,7 +702,7 @@ async fn with_harness(engine: Engine, tmux: Tmux, timings: Timings) -> Stack {
         client,
         events,
         dir,
-        _engine: engine,
+        engine,
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while let Err(error) = stack.call(facade::LIST_ID, json!({})).await {
@@ -2324,7 +2329,7 @@ async fn an_account_is_held_until_tmux_is_through_with_its_folder() {
         now.was_removed("client")
     };
     let before = facade::conversations::giving(&stack.harness.iii);
-    let leaving = register_worker(&stack._engine.url, worker_options("tmux-leaving"));
+    let leaving = register_worker(&stack.engine.url, worker_options("tmux-leaving"));
     register(&leaving);
     leaving
         .wait_until_registered(Duration::from_secs(10))

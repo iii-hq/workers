@@ -17,7 +17,7 @@ use super::OWNER_MS;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::ExtTurnRecord;
-use crate::types::turn::TurnRecord;
+use crate::types::turn::{TurnOptions, TurnRecord};
 
 /// Whose turn a record is: a conversation that changed harness may have
 /// one of each.
@@ -33,7 +33,10 @@ type Key = (Kind, String);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Turn {
     key: Key,
+    /// The Claude Code account it ran on.
     account: Option<String>,
+    /// What it ran on: iii's provider, or the other harness.
+    ran_on: Option<String>,
     /// One a person sees. A sub-agent runs on its parent's account: only
     /// the conversation counts.
     conversation: bool,
@@ -51,6 +54,7 @@ impl Turn {
         Self {
             key: (kind, session_id.to_string()),
             account: account.map(str::to_string),
+            ran_on: None,
             conversation: false,
             running: None,
             at_ms: 0,
@@ -63,6 +67,7 @@ impl From<&TurnRecord> for Turn {
         Self {
             key: (Kind::Iii, record.session_id.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
+            ran_on: provider_of(&record.options).map(str::to_string),
             conversation: record.depth == 0,
             running: Some(!record.status.is_terminal() || record.awaits_step()),
             at_ms: record.updated_at,
@@ -76,10 +81,38 @@ impl From<&ExtTurnRecord> for Turn {
         Self {
             key: (Kind::Foreign, record.session_id.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
+            ran_on: Some(record.harness.clone()),
             conversation: record.parent_session_id.is_none(),
             running: Some(!record.status.is_terminal()),
             at_ms: last.into_iter().flatten().fold(record.started_at, i64::max),
         }
+    }
+}
+
+fn provider_of(options: &TurnOptions) -> Option<&str> {
+    let named = options.provider.as_deref();
+    named.or_else(|| Some(options.model.split_once('/')?.0))
+}
+
+/// Conversations by what their last turn ran on.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Counts {
+    /// By Claude Code account.
+    accounts: BTreeMap<String, u64>,
+    /// The others, by [`Turn::ran_on`].
+    others: BTreeMap<String, u64>,
+}
+
+impl Counts {
+    /// On a Claude Code account.
+    pub fn on(&self, account: &str) -> u64 {
+        self.accounts.get(account).copied().unwrap_or(0)
+    }
+
+    /// On any of the providers and harnesses `runs` names.
+    pub fn by(&self, runs: &[String]) -> u64 {
+        let runs: BTreeSet<&String> = runs.iter().collect();
+        runs.iter().filter_map(|id| self.others.get(*id)).sum()
     }
 }
 
@@ -157,7 +190,7 @@ impl Book {
         self.read.insert(kind);
     }
 
-    fn counts(&self) -> BTreeMap<String, u64> {
+    fn counts(&self) -> Counts {
         let mut last: BTreeMap<&str, &Turn> = BTreeMap::new();
         for turn in self.turns.values().filter(|turn| turn.conversation) {
             last.entry(turn.key.1.as_str())
@@ -168,9 +201,14 @@ impl Book {
                 })
                 .or_insert(turn);
         }
-        let mut counts = BTreeMap::new();
-        for account in last.values().filter_map(|turn| turn.account.as_ref()) {
-            *counts.entry(account.clone()).or_insert(0) += 1;
+        let mut counts = Counts::default();
+        for turn in last.values() {
+            let (of, by) = match (&turn.account, &turn.ran_on) {
+                (Some(account), _) => (&mut counts.accounts, account),
+                (None, Some(ran_on)) => (&mut counts.others, ran_on),
+                (None, None) => continue,
+            };
+            *of.entry(by.clone()).or_insert(0) += 1;
         }
         counts
     }
@@ -232,9 +270,9 @@ pub(crate) fn all(iii: &IIIClient, kind: Kind, turns: impl Iterator<Item = Turn>
     with(iii.address(), |book| book.fill(kind, turns));
 }
 
-/// Conversations per account id. A record in doubt that can't be read now
+/// The conversations by account. A record in doubt that can't be read now
 /// counts as it was known.
-pub(super) async fn counts(deps: &Deps) -> BTreeMap<String, u64> {
+pub(super) async fn counts(deps: &Deps) -> Counts {
     let settled = tokio::time::timeout(Duration::from_millis(OWNER_MS), settle(deps));
     match settled.await {
         Ok(Ok(())) => {}
@@ -421,20 +459,54 @@ mod tests {
                 record("s4", 0, None),
             ],
         );
-        assert_eq!(book.counts(), expected(&[("personal", 1), ("studio", 1)]));
+        assert_eq!(
+            book.counts().accounts,
+            expected(&[("personal", 1), ("studio", 1)])
+        );
         book.note((&record("s2", 0, None)).into());
         fill(&mut book, &[record("s2", 0, Some("personal"))]);
-        assert_eq!(book.counts(), expected(&[("studio", 1)]));
+        assert_eq!(book.counts().accounts, expected(&[("studio", 1)]));
 
         // A conversation that went on in the Claude Code harness, and one
         // that left it for a harness with no account.
         book.note((&foreign("s1", "completed", Some("client"), 2)).into());
         book.note((&foreign("s5", "completed", Some("client"), 2)).into());
-        assert_eq!(book.counts(), expected(&[("client", 2)]));
+        assert_eq!(book.counts().accounts, expected(&[("client", 2)]));
         let mut left = record("s5", 0, None);
         left.updated_at = 3;
         book.note((&left).into());
-        assert_eq!(book.counts(), expected(&[("client", 1)]));
+        assert_eq!(book.counts().accounts, expected(&[("client", 1)]));
+    }
+
+    // Prevents: the conversations on another family's account counted on a
+    // Claude Code one, or not at all.
+    #[test]
+    fn the_other_families_count_by_what_ran_them() {
+        let on = |session: &str, model: &str, provider: Option<&str>| {
+            let mut turn = record(session, 0, None);
+            turn.options.model = model.into();
+            turn.options.provider = provider.map(str::to_string);
+            turn
+        };
+        let mut book = Book::default();
+        fill(
+            &mut book,
+            &[
+                on("s1", "antigravity/demo", None),
+                on("s2", "demo", Some("antigravity")),
+                on("s3", "demo", Some("acme")),
+                on("s4", "demo", None),
+                record("s5", 0, Some("studio")),
+            ],
+        );
+        let mut foreign = foreign("s6", "completed", None, 2);
+        foreign.harness = "acp-antigravity".into();
+        book.note((&foreign).into());
+        let counts = book.counts();
+        let runs = ["antigravity", "acp-antigravity", "antigravity"].map(str::to_string);
+        assert_eq!(counts.by(&runs), 3);
+        assert_eq!(counts.by(&["claude-code".into()]), 0);
+        assert_eq!(counts.on("studio"), 1);
     }
 
     // Prevents: an account's folder deleted under a turn, a sub-agent's
@@ -489,7 +561,7 @@ mod tests {
         book.fill(Kind::Iii, read.into_iter());
         assert!(book.unknown_on("studio") && !book.unknown_on("personal"));
         assert_eq!(book.running_on("studio"), 0);
-        assert_eq!(book.counts(), expected(&[("studio", 1)]));
+        assert_eq!(book.counts().accounts, expected(&[("studio", 1)]));
         // One that names no account may be on any.
         book.note(unparsed("s3", json!({ "shape": 2 })));
         assert!(book.unknown_on("personal"));
@@ -512,7 +584,7 @@ mod tests {
         book.forget(&key);
         book.fill(Kind::Iii, [turn()].into_iter());
         assert_eq!(book.running_on("studio"), 0);
-        assert!(book.counts().is_empty());
+        assert!(book.counts().accounts.is_empty());
 
         // As known, until the stored record says.
         book.note(turn());
@@ -524,7 +596,7 @@ mod tests {
         book.settle(&key, first, None);
         assert_eq!(book.running_on("studio"), 1);
         book.settle(&key, book.doubted[&key], None);
-        assert!(book.doubted.is_empty() && book.counts().is_empty());
+        assert!(book.doubted.is_empty() && book.counts().accounts.is_empty());
 
         // Written since the read was asked for.
         book.doubt(&key);
@@ -542,6 +614,6 @@ mod tests {
         let mut book = Book::default();
         book.doubt(&key);
         fill(&mut book, &[record("s1", 0, Some("studio"))]);
-        assert!(book.counts().is_empty() && book.doubted.contains_key(&key));
+        assert!(book.counts().accounts.is_empty() && book.doubted.contains_key(&key));
     }
 }
