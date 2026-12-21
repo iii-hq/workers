@@ -379,7 +379,8 @@ A spawn may also give its child a display-only identity with
 `display: { name, icon?, color? }`. `name` is trimmed, cut to its first 48
 characters when longer (never refused for its length), and becomes the title of a newly created child session; `icon` and `color` are
 closed semantic tokens recorded with the child linkage in
-`metadata.subagent_display`. These fields never affect routing or execution,
+`metadata.subagent_display`. A child with no `display` and no profile that
+names it is named by the start of its task. These fields never affect routing or execution,
 and reusing an existing `session_id` retains that session's original title and
 metadata. Icons are `agent`, `code`, `search`, `terminal`, `database`, `test`,
 `review`, `docs`, or `design`; colors are `neutral`, `blue`, `purple`, `teal`,
@@ -1564,7 +1565,8 @@ cached 120 s, at most 3 s per call; `context_dismissed_prs` left out), `links`
 the Markdown link text as `title`; and the pages a successful `web::fetch` of
 the conversation or of its subagents read, `source: "fetched"`: the response's
 `final_url` after redirects, else the request URL, the first Markdown heading
-of a `format: "markdown"` body as `title`, the call's result as `entry_id`,
+of a `format: "markdown"` body as `title` (an ACP agent's `agent::fetch` counts
+too, by the URL in its input or its title), the call's result as `entry_id`,
 and `session_id` when only a subagent fetched it; a URL both named and fetched
 is one `fetched` row), `attachments` and `images` (`direction: sent` in a user
 message, `received` otherwise; files the agent wrote outside its working
@@ -1581,7 +1583,9 @@ changed_by? }`. A call counts when its result is not an error:
 `coder::read-file` (read; a `stat: true` entry is not a read),
 `coder::create-file` (created), `coder::update-file` (edited),
 `coder::delete-file` (deleted), `coder::move` (moved, with `from`) and the host
-writes `shell::fs::write` / `fs::write` (edited); the result's own rows (the
+writes `shell::fs::write` / `fs::write` (edited), and an ACP agent's
+`agent::read`, `agent::edit`, `agent::delete` and `agent::move` (by their
+`locations`, else the path in their input); the result's own rows (the
 canonical path, per-entry success) win over the arguments. `actions` are
 distinct in the order first seen; `by` names the subagents that touched the
 file (their transcripts are scanned too, the 32 most recently active, and

@@ -164,8 +164,7 @@ impl Between {
     /// The update is about a call written here: a turn that started meanwhile
     /// hands it back, so its card is not written twice.
     pub(crate) fn has_call(&self, update: &Value) -> bool {
-        let id = update.get("toolCallId").and_then(Value::as_str);
-        id.is_some_and(|id| self.mapper.has_call(id))
+        self.mapper.has_call_of(update)
     }
 
     pub(crate) async fn update_call(&mut self, update: &Value) {
@@ -364,6 +363,18 @@ pub(crate) async fn handle(
             .await;
         return;
     }
+    let written = live.between.has_call(&update);
+    let mut writes = Vec::new();
+    let mapper = &mut live.between.mapper;
+    let update = live
+        .subagents
+        .launched(update, (written, false), None, mapper, &mut writes)
+        .await;
+    let Some(update) = update else {
+        live.between.writer.apply(writes).await;
+        live.subagents.settled();
+        return;
+    };
     match update.get("sessionUpdate").and_then(Value::as_str) {
         Some("usage_update") => live.values.absorb_update(&update),
         Some("config_option_update" | "current_mode_update" | "available_commands_update") => {

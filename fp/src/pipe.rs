@@ -325,6 +325,39 @@ fn forbidden_unprefixed_step(
     {
         return Some("operator-only state functions are not supported in a pipe");
     }
+    // From a turn, an agent's schedule is made or run only once the harness
+    // has asked or checked; a step would skip that, and the schedule would run
+    // with the cron worker's authority.
+    if matches!(
+        function_id,
+        "cron::schedules::create"
+            | "cron::schedules::update"
+            | "cron::schedules::resume"
+            | "cron::schedules::run"
+    ) {
+        return Some(
+            "a step would skip the check of what the schedule calls against what the session may \
+             call itself — call it from the turn",
+        );
+    }
+    // cron's own records, and the list its widget picks from.
+    if function_id.starts_with("cron::state::") || function_id == "cron::schedules::options" {
+        return Some(
+            "the cron worker's private functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
+        );
+    }
+    // The rest answer with schedules, and cron tells an agent what its
+    // conversation may read: a turn's call says whose it is, a step's does not.
+    // `delete` answers with the id alone.
+    if (function_id.starts_with("cron::schedules::") || function_id.starts_with("cron::runs::"))
+        && function_id != "cron::schedules::delete"
+    {
+        return Some(
+            "a step would get what other conversations' schedules are called with — call it from \
+             the turn",
+        );
+    }
     if function_id.starts_with("mcp-client::") {
         return Some(
             "operator-only MCP client functions are not supported in a pipe — steps run with \
@@ -1292,6 +1325,24 @@ mod tests {
             ("claude-code::sessions::list", "operator-only"),
             ("claude-code::on-session-deleted", "operator-only"),
             ("laptop::claude-code::sessions::list", "operator-only"),
+            ("cron::schedules::create", "call it from the turn"),
+            ("cron::schedules::update", "call it from the turn"),
+            ("cron::schedules::resume", "call it from the turn"),
+            ("cron::schedules::run", "call it from the turn"),
+            ("laptop::cron::schedules::create", "call it from the turn"),
+            ("cron::schedules::list", "call it from the turn"),
+            ("cron::schedules::get", "call it from the turn"),
+            ("cron::schedules::preview", "call it from the turn"),
+            ("cron::schedules::pause", "call it from the turn"),
+            ("cron::schedules::skip", "call it from the turn"),
+            ("cron::schedules::fires", "call it from the turn"),
+            ("cron::schedules::agents", "call it from the turn"),
+            ("cron::runs::list", "call it from the turn"),
+            ("laptop::cron::runs::list", "call it from the turn"),
+            ("cron::schedules::options", "private functions"),
+            ("cron::state::get", "private functions"),
+            ("cron::state::compare-and-set", "private functions"),
+            ("laptop::cron::state::compare-and-set", "private functions"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");

@@ -45,6 +45,24 @@ describe('legendRows', () => {
     ])
   })
 
+  // What acp-client's agents and Claude Code report: a total, and no categories.
+  it('shows one row for a window whose parts nobody counted', () => {
+    const none = {
+      system_prompt: 0,
+      skills: 0,
+      tools: 0,
+      messages: { user: 0, assistant: 0, function_result: 0, custom: 0 },
+      overhead: 0,
+      hook_guidance: 0,
+    }
+    const snap = snapshot({ total: 16_752, usable: 200_000, free: 183_248, categories: none })
+    expect(rowsOf(snap)).toEqual([
+      ['used', 16_752, false],
+      ['free', 183_248, false],
+    ])
+    expect(categories(snapshot({ total: 0, categories: none })).some((c) => c.key === 'used')).toBe(false)
+  })
+
   it('keeps the compaction summary before overhead and skips empty parts', () => {
     const snap = snapshot({ compacted: true, summarized_head_tokens: 900 })
     snap.categories.messages.user = 0
