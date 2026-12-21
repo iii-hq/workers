@@ -9,19 +9,19 @@
 //! `accounts.lock`, on what the file says then, and renamed into place. What
 //! signs an account in or takes it away holds `<id>.signing-in` meanwhile, so
 //! another process does neither; beside it, `<id>.running` says what a
-//! sign-in's CLI runs as. The lock files stay when their account goes: a
-//! deleted one could be held by two.
+//! sign-in's CLI runs as, from before it starts. The lock files stay when
+//! their account goes: a deleted one could be held by two.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::group::Group;
+use crate::group::{Group, Starting};
 use crate::now_ms;
 use crate::wire::Refusal;
 
@@ -242,6 +242,16 @@ impl Provisional {
             _ => None,
         }
     }
+
+    /// The account on the list that was made for this `client_ref`.
+    fn made_for(&self, client_ref: &str, book: &Book) -> Option<&String> {
+        let mut made = self.accounts.iter();
+        let made = made.find(|(id, made)| {
+            matches!(made, MadeRow::Made(made) if made.client_ref.as_deref() == Some(client_ref))
+                && book.get(id).is_some()
+        });
+        made.map(|(id, _)| id)
+    }
 }
 
 /// What a change works on.
@@ -278,15 +288,39 @@ pub(crate) struct Hold {
     /// The process groups of its sign-ins, a line each as they are written
     /// down: a later worker ends one this worker left ([`Registry::hold`]).
     /// One stays until it is proven gone, and so does a line that can't be
-    /// read.
+    /// read. An earlier worker's [`Starting`] is a line too.
     groups: Vec<String>,
+    /// The CLI this one starts, until its group is known.
+    starting: Option<String>,
 }
 
 impl Hold {
-    /// Its CLI runs, in this group. Blocking, like the rest.
-    pub fn runs(&mut self, group: &Group) {
-        self.groups.extend(serde_json::to_string(group));
-        self.write();
+    /// Start a CLI that runs for `limit` at most, and nothing that isn't
+    /// written down: first that it starts, then the `group` it runs in. When
+    /// either can't be, `start`'s CLI is dropped, which ends it. Blocking,
+    /// like the rest.
+    pub fn start<T>(
+        &mut self,
+        limit: Duration,
+        start: impl FnOnce() -> Result<T, Refusal>,
+        group: impl FnOnce(&T) -> Option<Group>,
+    ) -> Result<T, Refusal> {
+        self.starting = serde_json::to_string(&Starting::now(limit)).ok();
+        let started = self.write().and_then(|()| {
+            let started = start()?;
+            // Where the computer doesn't tell the group, that it starts is all
+            // a later worker finds.
+            if let Some(group) = group(&started) {
+                self.groups.extend(serde_json::to_string(&group));
+                self.starting = None;
+                self.write()?;
+            }
+            Ok(started)
+        });
+        if started.is_err() {
+            self.over();
+        }
+        started
     }
 
     /// Its CLI should be gone, and so should those of earlier sign-ins: end
@@ -295,10 +329,20 @@ impl Hold {
         let before = self.groups.len();
         self.groups.retain(|line| {
             let group: Option<Group> = serde_json::from_str(line).ok();
-            !group.is_some_and(|group| group.end())
+            let starting: Option<Starting> = serde_json::from_str(line).ok();
+            let gone = group.is_some_and(|group| group.end())
+                || starting.is_some_and(|starting| starting.over());
+            !gone
         });
-        if self.groups.len() != before {
-            self.write();
+        let started = self.starting.take().is_some();
+        if (started || self.groups.len() != before)
+            && let Err(error) = self.write()
+        {
+            // Another look finds the same, and what it says is gone.
+            tracing::warn!(
+                error = error.message,
+                "what a sign-in ran as stays written down"
+            );
         }
     }
 
@@ -307,22 +351,29 @@ impl Hold {
         !self.groups.is_empty()
     }
 
-    fn write(&self) {
+    fn write(&self) -> Result<(), Refusal> {
         let Some(record) = &self.record else {
-            return;
+            return Ok(());
         };
-        let written = if self.groups.is_empty() {
+        let lines: Vec<&str> = self
+            .groups
+            .iter()
+            .chain(&self.starting)
+            .map(String::as_str)
+            .collect();
+        let written = if lines.is_empty() {
             std::fs::remove_file(record)
         } else {
             // Its holder alone writes it: one name is enough, and what a
             // crash left there is written over.
             let part = record.with_extension("running.part");
-            replace(record, &part, self.groups.join("\n").as_bytes())
+            replace(record, &part, lines.join("\n").as_bytes())
         };
-        if let Err(error) = written
-            && error.kind() != ErrorKind::NotFound
-        {
-            tracing::warn!(%error, "a sign-in's process could not be written down");
+        match written {
+            Err(error) if !(lines.is_empty() && error.kind() == ErrorKind::NotFound) => {
+                Err(failed("Could not write", record, error))
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -351,14 +402,44 @@ pub(crate) struct Registry {
     /// `None`: only the built-in account, nothing on disk.
     root: Option<PathBuf>,
     builtin_name: String,
+    /// The CLI's own folder.
+    builtin: Option<PathBuf>,
 }
 
 impl Registry {
-    pub fn new(root: Option<PathBuf>, builtin_name: &str) -> Self {
+    pub fn new(root: Option<PathBuf>, builtin_name: &str, builtin: Option<PathBuf>) -> Self {
         Self {
             root,
             builtin_name: builtin_name.into(),
+            builtin,
         }
+    }
+
+    /// Refused when the CLI's own folder is among the added accounts': one of
+    /// them would be the built-in one too, and removing it would delete the
+    /// CLI's own. Asked before anything is done, as a link may lead there
+    /// since.
+    pub fn apart(&self) -> Result<(), Refusal> {
+        let (Some(root), Some(builtin)) = (&self.root, &self.builtin) else {
+            return Ok(());
+        };
+        let accounts = leads_to(root);
+        let inside = leads_to(builtin)
+            .ancestors()
+            .any(|folder| is_one(folder, &accounts));
+        if !(inside || builtin.starts_with(root)) {
+            return Ok(());
+        }
+        Err(Refusal::new(
+            "failed",
+            format!(
+                "{}'s own folder ({}) is inside the folder of its other accounts ({}): start its \
+                 worker without the variable that points there.",
+                self.builtin_name,
+                builtin.display(),
+                root.display(),
+            ),
+        ))
     }
 
     fn root(&self) -> Result<&Path, Refusal> {
@@ -458,6 +539,12 @@ impl Registry {
     ) -> Result<New, Refusal> {
         let (name, color) = (valid(name, valid_name)?, valid(color, valid_color)?);
         self.change(|now| {
+            // Another process may have made it since this one looked.
+            if client_ref.is_some_and(|it| now.made.made_for(it, &now.book).is_some()) {
+                return Err(Refusal::busy(
+                    "This sign-in was just started on another iii of this computer: try again.",
+                ));
+            }
             let (entry, hold) = self.enter(now, name, color)?;
             let token = uuid::Uuid::new_v4().simple().to_string();
             let made = Made {
@@ -625,7 +712,7 @@ impl Registry {
             return Ok(Went::FolderStays(why.into()));
         }
         // Without `accounts.lock`: a big folder takes a while.
-        if let Err(error) = delete_folder(root, id, Delete::Everything) {
+        if let Err(error) = self.delete_folder(root, id, Delete::Everything) {
             return Ok(Went::FolderStays(error));
         }
         // Should this fail, another look finds no folder and crosses it off.
@@ -633,30 +720,44 @@ impl Registry {
         Ok(Went::Whole)
     }
 
+    /// Delete `<root>/<id>`, and nothing a link in it points at; `Err` says why
+    /// it is still there.
+    fn delete_folder(&self, root: &Path, id: &str, delete: Delete) -> Result<(), String> {
+        if !valid_id(id) || id == DEFAULT {
+            return Err("it isn't an account's".into());
+        }
+        // Right before: a link may have been changed since the last time.
+        self.apart().map_err(|refusal| refusal.message)?;
+        let folder = root.join(id);
+        let deleted = match delete {
+            Delete::Everything => std::fs::remove_dir_all(&folder),
+            Delete::IfEmpty => std::fs::remove_dir(&folder),
+        };
+        match deleted {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        }
+    }
+
     /// What tells the account made for a sign-in that is not done from
     /// another with its id; `None` for one that stays.
-    pub fn token(&self, id: &str) -> Option<String> {
-        match self.made().ok()?.accounts.remove(id)? {
-            MadeRow::Made(made) => Some(made.token),
-            MadeRow::Other(_) => None,
-        }
+    pub fn token(&self, id: &str) -> Result<Option<String>, Refusal> {
+        Ok(match self.made()?.accounts.remove(id) {
+            Some(MadeRow::Made(made)) => Some(made.token),
+            Some(MadeRow::Other(_)) | None => None,
+        })
     }
 
     /// The account made for the sign-in with this `client_ref`, while it isn't
     /// done.
     pub fn made_for(&self, client_ref: &str) -> Result<Option<String>, Refusal> {
-        let book = self.read()?;
-        let made = self.made()?.accounts.into_iter();
-        let mut made = made.filter(|(id, _)| book.get(id).is_some());
-        let made = made.find(|(_, made)| {
-            matches!(made, MadeRow::Made(made) if made.client_ref.as_deref() == Some(client_ref))
-        });
-        Ok(made.map(|(id, _)| id))
+        let (book, made) = (self.read()?, self.made()?);
+        Ok(made.made_for(client_ref, &book).cloned())
     }
 
     /// Its sign-in is done: the account stays. Whether it was provisional.
     pub fn keep(&self, id: &str) -> Result<bool, Refusal> {
-        if self.token(id).is_none() {
+        if self.token(id)?.is_none() {
             return Ok(false);
         }
         self.change(|now| Ok(now.made.accounts.remove(id).is_some()))
@@ -705,7 +806,7 @@ impl Registry {
             }
             // An empty one may go first: nothing is lost with it.
             if delete == Delete::IfEmpty {
-                delete_folder(root, id, delete)
+                self.delete_folder(root, id, delete)
                     .map_err(|error| failed("Could not delete", &root.join(id), error))?;
             }
             now.book.take_off(id);
@@ -716,7 +817,7 @@ impl Registry {
         }
         // It is provisional until its folder is gone. Another look asks again
         // whether it holds nothing.
-        if let Err(error) = delete_folder(root, id, delete) {
+        if let Err(error) = self.delete_folder(root, id, delete) {
             return Ok(Went::FolderStays(error));
         }
         let _ = self.change(|now| Ok(now.made.accounts.remove(id)));
@@ -763,6 +864,7 @@ impl Registry {
         let groups = groups.lines().filter(|line| !line.trim().is_empty());
         Ok(Some(Hold {
             groups: groups.map(str::to_string).collect(),
+            starting: None,
             lock: Some(lock),
             record: Some(record),
         }))
@@ -867,6 +969,46 @@ fn slug(name: &str) -> String {
     if out.is_empty() { "account" } else { out }.to_string()
 }
 
+/// Where `path` leads, through links, also when nothing is there yet: as far as
+/// it goes, and then what is left of it. A link in circles leads nowhere.
+fn leads_to(path: &Path) -> PathBuf {
+    fn follow(path: &Path, links: u8) -> PathBuf {
+        if let Ok(real) = path.canonicalize() {
+            return real;
+        }
+        let Some(folder) = path.parent() else {
+            return path.into();
+        };
+        // To something that isn't there yet.
+        if let (Ok(to), 1..) = (path.read_link(), links) {
+            return follow(&folder.join(to), links - 1);
+        }
+        let folder = follow(folder, links);
+        match path.components().next_back() {
+            Some(Component::ParentDir) => folder.parent().unwrap_or(&folder).into(),
+            Some(last) => folder.join(last),
+            None => folder,
+        }
+    }
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    // As many as the system follows.
+    follow(&path, 40)
+}
+
+/// Whether both are one folder, also when only the system knows (where `A` is
+/// `a`).
+fn is_one(folder: &Path, other: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path: &Path| path.metadata().map(|it| (it.dev(), it.ino())).ok();
+        if let (Some(folder), Some(other)) = (id(folder), id(other)) {
+            return folder == other;
+        }
+    }
+    folder == other
+}
+
 fn failed(what: &str, path: &Path, error: impl std::fmt::Display) -> Refusal {
     Refusal::new("failed", format!("{what} {} ({error}).", path.display()))
 }
@@ -930,23 +1072,6 @@ fn private_folder(folder: &Path) -> Result<(), Refusal> {
         .map_err(|error| failed("Could not make", folder, error))
 }
 
-/// Delete `<root>/<id>`, and nothing a link in it points at; `Err` says why it
-/// is still there.
-fn delete_folder(root: &Path, id: &str, delete: Delete) -> Result<(), String> {
-    let folder = root.join(id);
-    if !valid_id(id) || id == DEFAULT {
-        return Err("it isn't an account's".into());
-    }
-    let deleted = match delete {
-        Delete::Everything => std::fs::remove_dir_all(&folder),
-        Delete::IfEmpty => std::fs::remove_dir(&folder),
-    };
-    match deleted {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error.to_string()),
-        _ => Ok(()),
-    }
-}
-
 /// What a write that was cut short left. Under `accounts.lock`, so none is
 /// under way.
 fn clear_parts(root: &Path) {
@@ -989,9 +1114,12 @@ mod tests {
 
     fn registry() -> (tempfile::TempDir, Registry) {
         let folder = tempfile::tempdir().unwrap();
-        let registry = Registry::new(Some(folder.path().join("accounts")), "Codex");
+        let registry = Registry::new(Some(folder.path().join("accounts")), "Codex", None);
         (folder, registry)
     }
+
+    /// Longer than any test takes.
+    const LONG: Duration = Duration::from_secs(900);
 
     fn code<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
         result.unwrap_err().code
@@ -1152,7 +1280,7 @@ mod tests {
         std::fs::write(&file, text.to_string()).unwrap();
         // Nobody deletes them, and nothing takes their ids.
         assert_eq!(registry.left_behind(u64::MAX).len(), 1);
-        assert_eq!(registry.token("studio"), None);
+        assert_eq!(registry.token("studio").unwrap(), None);
         assert_eq!(registry.add(Some("Desk"), None).unwrap().id, "desk-2");
         registry.wait("client", &made.token, 1).unwrap();
         let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -1179,7 +1307,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("file");
         std::fs::write(&file, "").unwrap();
-        let registry = Registry::new(Some(file.join("accounts")), "Codex");
+        let registry = Registry::new(Some(file.join("accounts")), "Codex", None);
         assert_eq!(registry.read().unwrap().accounts().count(), 1);
         assert!(registry.add(None, None).is_err());
     }
@@ -1191,7 +1319,7 @@ mod tests {
         let gone = registry.make(Some("Gone"), None, None).unwrap();
         // From the first moment, over every process.
         assert!(registry.hold("gone").unwrap().is_none());
-        assert_eq!(registry.token("kept"), Some(kept.token.clone()));
+        assert_eq!(registry.token("kept").unwrap(), Some(kept.token.clone()));
         assert!(registry.keep("kept").unwrap());
         assert!(!registry.keep("kept").unwrap());
         let discard = |id, token| registry.discard(id, token, Delete::Everything);
@@ -1237,9 +1365,68 @@ mod tests {
         let found = |client_ref| registry.made_for(client_ref).unwrap();
         assert_eq!(found("window-1").as_deref(), Some("studio"));
         assert_eq!(found("window-2"), None);
+        // Also one that looked before it was made.
+        let again = || registry.make(None, None, Some("window-1"));
+        assert_eq!(again().err().unwrap().code, "busy");
+        assert_eq!(registry.read().unwrap().accounts().count(), 3);
         drop(made);
         registry.keep("studio").unwrap();
         assert_eq!(found("window-1"), None);
+        assert!(again().is_ok());
+        // What can't be read says nothing about it.
+        let file = registry.root().unwrap().join("provisional.json");
+        std::fs::write(file, "{ half").unwrap();
+        assert_eq!(code(registry.keep("client")), "failed");
+        assert_eq!(code(registry.token("client")), "failed");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_clis_own_folder_is_known_through_any_link() {
+        use std::os::unix::fs::symlink;
+        let folder = tempfile::tempdir().unwrap();
+        let at = |path: &str| folder.path().join(path);
+        let apart = |builtin: &str| {
+            Registry::new(Some(at("accounts")), "Codex", Some(at(builtin)))
+                .apart()
+                .is_ok()
+        };
+        symlink(at("accounts"), at("alias")).unwrap();
+        symlink("alias", at("again")).unwrap();
+        symlink("circle", at("circle")).unwrap();
+        std::fs::create_dir_all(at("deep/down")).unwrap();
+        symlink("../../accounts/client", at("deep/down/up")).unwrap();
+        // Before anything is there, and after.
+        for there in [false, true] {
+            if there {
+                std::fs::create_dir_all(at("accounts/client")).unwrap();
+            }
+            for inside in [
+                "accounts",
+                "accounts/client",
+                "alias/client",
+                "again/client/deeper",
+                "deep/down/up",
+                "deep/../alias/client",
+                "nowhere/../accounts/client",
+            ] {
+                assert!(!apart(inside), "{inside}, there: {there}");
+            }
+            for outside in ["own", "accounts-2", "circle/own", "alias/../own", "."] {
+                assert!(apart(outside), "{outside}, there: {there}");
+            }
+        }
+        // Where the case makes no other folder.
+        if at("ACCOUNTS").exists() {
+            assert!(!apart("ACCOUNTS/client"));
+        }
+        // Nothing is deleted there, whoever forgot to ask.
+        let own = Some(at("alias/client-2"));
+        let registry = Registry::new(Some(at("accounts")), "Codex", own);
+        assert_eq!(registry.add(Some("Client"), None).unwrap().id, "client-2");
+        let went = registry.remove("client-2", true, &Hold::default());
+        assert!(matches!(went.unwrap(), Went::FolderStays(_)));
+        assert!(at("accounts/client-2").is_dir());
     }
 
     /// A process in a group of its own, and that group.
@@ -1255,6 +1442,12 @@ mod tests {
         (child, group)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn written_down(hold: &mut Hold, group: &Group) {
+        hold.start(LONG, || Ok(()), |()| Some(group.clone()))
+            .unwrap();
+    }
+
     #[test]
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn an_id_whose_cli_may_still_run_is_avoided_and_nothing_is_ended_there() {
@@ -1262,7 +1455,7 @@ mod tests {
         registry.add(None, None).unwrap();
         let (mut child, group) = running();
         let mut hold = registry.hold("client").unwrap().unwrap();
-        hold.runs(&group);
+        written_down(&mut hold, &group);
         drop(hold);
         // Its end would hold up everybody who waits for the list.
         assert_eq!(registry.add(Some("Client"), None).unwrap().id, "client-2");
@@ -1285,7 +1478,7 @@ mod tests {
         let (mut child, group) = running();
         let mut hold = registry.hold(&id).unwrap().unwrap();
         assert!(hold.may_run());
-        hold.runs(&group);
+        written_down(&mut hold, &group);
         hold.over();
         assert!(hold.may_run());
         assert_eq!(std::fs::read_to_string(&record).unwrap(), "{\"later\": 4}");
@@ -1309,12 +1502,12 @@ mod tests {
         assert!(registry.left_running().is_empty());
         let mut hold = registry.hold(&id).unwrap().unwrap();
         assert!(!hold.may_run());
-        hold.runs(&group);
+        written_down(&mut hold, &group);
         let whole = serde_json::to_string(&group).unwrap();
         assert_eq!(std::fs::read_to_string(&record).unwrap(), whole);
         // Whoever reads it meanwhile has the one before, never half of it.
         let mut before = File::open(&record).unwrap();
-        hold.runs(&group);
+        written_down(&mut hold, &group);
         let mut read = String::new();
         before.read_to_string(&mut read).unwrap();
         assert_eq!(read, whole);
@@ -1323,6 +1516,75 @@ mod tests {
         hold.over();
         assert!(!hold.may_run() && !record.exists());
         child.wait().unwrap();
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn nothing_runs_that_is_not_written_down() {
+        let (_folder, registry) = registry();
+        let id = registry.add(Some("Studio"), None).unwrap().id;
+        let record = registry.root().unwrap().join("studio.running");
+        let blocked = registry.root().unwrap().join("studio.running.part");
+        let mut hold = registry.hold(&id).unwrap().unwrap();
+        // Not that it starts: then it doesn't.
+        std::fs::create_dir(&blocked).unwrap();
+        let start = || -> Result<(), Refusal> { panic!("it runs") };
+        assert_eq!(code(hold.start(LONG, start, |()| None)), "failed");
+        std::fs::remove_dir(&blocked).unwrap();
+        // Not what it runs as: then it is ended.
+        let mut child = None;
+        let start = || {
+            assert!(record.exists());
+            std::fs::create_dir(&blocked).unwrap();
+            let (runs, group) = running();
+            child = Some(runs);
+            Ok(group)
+        };
+        let started = hold.start(LONG, start, |group| Some(group.clone()));
+        assert_eq!(code(started), "failed");
+        let (mut child, until) = (child.unwrap(), Instant::now() + Duration::from_secs(20));
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "it runs on");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        hold.over();
+        assert!(!hold.may_run() && !record.exists());
+        // One that didn't start leaves nothing.
+        std::fs::remove_dir(&blocked).unwrap();
+        let start = || Err::<(), _>(Refusal::busy("not now"));
+        assert_eq!(code(hold.start(LONG, start, |()| None)), "busy");
+        assert!(!hold.may_run() && !record.exists());
+    }
+
+    #[test]
+    fn a_worker_killed_while_its_cli_starts_keeps_the_account_for_a_while() {
+        let (_folder, registry) = registry();
+        registry.add(Some("Studio"), None).unwrap();
+        let record = registry.root().unwrap().join("studio.running");
+        let killed = |limit| {
+            let mut hold = registry.hold("studio").unwrap().unwrap();
+            assert!(!hold.may_run());
+            hold.start(limit, || Ok(()), |()| None).unwrap();
+            hold
+        };
+        // The one that started it knows when it is gone.
+        let mut hold = killed(LONG);
+        assert!(record.exists());
+        hold.over();
+        assert!(!hold.may_run() && !record.exists());
+        drop(hold);
+
+        drop(killed(LONG));
+        assert_eq!(registry.left_running(), ["studio"]);
+        let hold = registry.hold("studio").unwrap().unwrap();
+        assert!(hold.may_run());
+        drop(hold);
+        std::fs::remove_file(&record).unwrap();
+        // Not for good.
+        drop(killed(Duration::from_millis(1)));
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(!registry.hold("studio").unwrap().unwrap().may_run());
+        assert!(!record.exists());
     }
 
     #[test]
@@ -1441,7 +1703,7 @@ mod tests {
 
     #[test]
     fn a_family_of_one_account_writes_nothing() {
-        let registry = Registry::new(None, "Antigravity");
+        let registry = Registry::new(None, "Antigravity", None);
         let book = registry.read().unwrap();
         assert_eq!(book.get(DEFAULT).unwrap().name, "Antigravity");
         assert_eq!(code(registry.add(None, None)), "not_supported");

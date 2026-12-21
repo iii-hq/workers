@@ -2,7 +2,11 @@
 //! (`<id>.running`). A worker that is killed can't end its CLI: whoever
 //! holds the account next does, before anything else happens to the folder.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
+
+use crate::now_ms;
 
 /// The group a sign-in's CLI leads, told from a later one with its number by
 /// when the computer and the leader started.
@@ -13,10 +17,38 @@ pub(crate) struct Group {
     started: String,
 }
 
+/// A sign-in that is about to start its CLI, as it is written down first: a
+/// worker that is killed before it knows the group leaves this, and nobody can
+/// end what may run then. It has an end: the sign-in's own, or the computer's
+/// restart.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Starting {
+    boot: Option<String>,
+    starting_at_ms: u64,
+    for_ms: u64,
+}
+
+impl Starting {
+    pub fn now(limit: Duration) -> Self {
+        Self {
+            boot: boot(),
+            starting_at_ms: now_ms(),
+            for_ms: limit.as_millis() as u64,
+        }
+    }
+
+    /// Whether nothing of it runs any more. A clock that was set back keeps
+    /// nobody waiting for longer.
+    pub fn over(&self) -> bool {
+        let restarted = matches!((boot(), &self.boot), (Some(now), Some(then)) if now != *then);
+        restarted || now_ms().abs_diff(self.starting_at_ms) >= self.for_ms
+    }
+}
+
 #[cfg(unix)]
 impl Group {
     /// `None` when this computer doesn't tell when a process started: then
-    /// nothing is written down, and nothing is ended later.
+    /// nothing is ended later.
     pub fn of(pid: i32) -> Option<Self> {
         Some(Self {
             pid,
@@ -42,7 +74,7 @@ impl Group {
                 signal(self.pid, libc::SIGKILL);
                 let until = std::time::Instant::now() + GONE;
                 while runs(self.pid) && std::time::Instant::now() < until {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 !runs(self.pid)
             }
@@ -64,7 +96,7 @@ impl Group {
 /// How long a killed group may take to go. A process that got SIGKILL runs
 /// no more of its own code, so waiting longer changes nothing.
 #[cfg(unix)]
-pub(crate) const GONE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const GONE: Duration = Duration::from_secs(2);
 
 /// To every process of the group.
 #[cfg(unix)]
@@ -208,10 +240,7 @@ fn info(pid: i32) -> std::io::Result<libc::proc_bsdinfo> {
     }
 }
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
-))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn boot() -> Option<String> {
     None
 }
@@ -260,6 +289,32 @@ mod tests {
         // Nobody has it now.
         assert!(group.end());
         assert!(!Group { pid: 1, ..group }.end());
+    }
+
+    #[test]
+    fn what_starts_is_over_in_the_end() {
+        let starting = Starting::now(Duration::from_secs(900));
+        assert!(!starting.over());
+        let ago = |ms: u64| Starting {
+            boot: boot(),
+            starting_at_ms: now_ms() - ms,
+            ..Starting::now(Duration::from_secs(900))
+        };
+        assert!(!ago(890_000).over() && ago(900_000).over());
+        // The clock was set back since.
+        let ahead = Starting {
+            starting_at_ms: now_ms() + 3_600_000,
+            ..ago(0)
+        };
+        assert!(ahead.over());
+        let before = Starting {
+            boot: Some("before".into()),
+            ..ago(0)
+        };
+        assert!(before.over());
+        // Neither is taken for the other.
+        let line = serde_json::to_string(&starting).unwrap();
+        assert!(serde_json::from_str::<Group>(&line).is_err());
     }
 
     #[test]

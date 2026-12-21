@@ -217,10 +217,15 @@ pub trait Harness: Send + Sync + 'static {
     }
 
     /// The account's access token, for another worker ([`Spec::credential`]).
-    /// It may renew one, and is never dropped half way either.
+    /// Only with `renew` may it renew one: without it a sign-in may be writing
+    /// the same files, so it answers the token that is there while that works,
+    /// and else is `busy` ([`Refusal::busy`]). An adapter with only its built-in
+    /// account hears nothing of a sign-in on another engine: whether it may
+    /// renew is its own to find out. It is never dropped half way either.
     fn credential(
         &self,
         _place: &Place,
+        _renew: bool,
     ) -> impl Future<Output = Result<CredentialResponse, Refusal>> + Send {
         async { Err(crate::not_supported("These accounts give out no token.")) }
     }
