@@ -233,6 +233,17 @@ The worker is also a channel for what needs the person (the control plane's "nee
 
 Messages sent through this channel are not stored in the inbox archive, and a refusal never names the item.
 
+## Messages addressed to the person
+
+The same manifest carries `inbound: {reply: "whatsapp::inbound::reply", sends_as}`. The worker reports each message people send the person to `control-plane::messages::received` (`why`, `where`, `text` up to 24 KiB, attachments by name only) and sends their answer back through `whatsapp::inbound::reply {thread_ref, text, in_reply_to?}`, which answers only the control plane. It answers `{message_ref, at}` or `{refused: {reason}}` with `reason` `window_closed` or `failed`. The worker never calls the agent. The chat that receives items is where the person answers them, so it is never reported.
+
+- **Native (linked phone), `sends_as: person`.** A 1:1 chat from someone else is a `dm`. In a group only a message that mentions the person (`mention`) or quotes one of theirs (`reply`) is reported; `where` is `{kind: group, label: <group name>}`. The person's own message (`is_from_me`) in a thread already reported is reported as theirs (`from.me`, no `why`); the worker remembers the last 1024 reported threads in memory, so after a restart an own message is not reported until the thread's next incoming message. `status@broadcast` and newsletters are left out. `thread_ref` is `<session>:<chat JID>`. The first message of a thread carries up to 10 earlier messages from the archive. The answer is `send_text`, or a reply that quotes the message in a group.
+- **Cloud API, `sends_as: number`.** Everything written to the number is a `dm`, except from the chat that receives items, button presses and messages that quote an item, and group messages. `thread_ref` is `cloud:<wa_id>`. The answer is a text with `context.message_id` set to `in_reply_to`, and is refused with `window_closed` when the contact last wrote more than 24 hours ago. The last time each contact wrote is kept in memory (the last 1024): a contact not seen since the worker started is tried, and Meta's answer decides. When the Cloud API is enabled the manifest says `number`, otherwise `person`; it is read at start, so restart the worker after switching modes.
+
+## Graph API root
+
+`cloud.api_base_url` replaces Meta's root (`https://graph.facebook.com`) for a local test double of the Graph API. Empty is Meta's. Because the access token is sent there, only two values are accepted: Meta's own root, and `http://` on a loopback host (`127.0.0.1`, `localhost`, `::1`, any port, no path) when the worker's **process** sets `WHATSAPP_ALLOW_LOOPBACK_API=1`. No configuration value can allow it. Anything else is refused at load and on every request.
+
 ## Limits and differences from OpenWA
 
 Use this worker's typed functions and inspect their contracts with `iii call engine::workers::info name=whatsapp`. It is not an HTTP-compatible OpenWA deployment. The [native API boundaries](https://github.com/iii-hq/workers/blob/main/whatsapp/docs/native-api.md#limits-and-differences-from-openwa) list unsupported operations and nullable metadata.

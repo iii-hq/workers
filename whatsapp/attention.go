@@ -136,7 +136,9 @@ type attentionReplyResponse struct {
 
 // attentionManifest is what the control plane finds in the metadata of
 // whatsapp::attention::deliver.
-func attentionMetadata() json.RawMessage {
+//
+// sendsAs is who answers to reported messages go out as (inboundSendsAs).
+func attentionMetadata(sendsAs string) json.RawMessage {
 	raw, _ := json.Marshal(map[string]any{
 		"internal": true,
 		"iii.attention_channel": map[string]any{
@@ -145,6 +147,7 @@ func attentionMetadata() json.RawMessage {
 			"withdraw": "whatsapp::attention::withdraw",
 			"status":   "whatsapp::attention::status",
 			"pairing":  "message",
+			"inbound":  map[string]any{"reply": inboundReplyFn, "sends_as": sendsAs},
 		},
 	})
 	return raw
@@ -278,6 +281,8 @@ type attentionEntry struct {
 type attentionLedger[T any] struct {
 	order []string
 	items map[string]T
+	// limit is how many entries are kept; zero keeps attentionRemembers.
+	limit int
 }
 
 func (l *attentionLedger[T]) put(key string, value T) {
@@ -288,7 +293,11 @@ func (l *attentionLedger[T]) put(key string, value T) {
 		l.order = append(l.order, key)
 	}
 	l.items[key] = value
-	for len(l.order) > attentionRemembers {
+	keep := l.limit
+	if keep == 0 {
+		keep = attentionRemembers
+	}
+	for len(l.order) > keep {
 		delete(l.items, l.order[0])
 		l.order = l.order[1:]
 	}
@@ -399,7 +408,7 @@ func registerAttention(client *iii.Client, manager *Manager) error {
 		service = newAttentionService(client, manager)
 		manager.attention = service
 	}
-	deliver := iii.RegisterFunctionOptions{Metadata: attentionMetadata(), Description: "Delivers an item that needs the person to the WhatsApp chat the channel sends to; only the control plane may call it."}
+	deliver := iii.RegisterFunctionOptions{Metadata: attentionMetadata(inboundSendsAs(manager.Config())), Description: "Delivers an item that needs the person to the WhatsApp chat the channel sends to; only the control plane may call it."}
 	if _, err := iii.RegisterFunctionTyped(client, "whatsapp::attention::deliver", func(ctx context.Context, request attentionDeliverRequest) (attentionDeliverResponse, error) {
 		if err := gate.require(ctx); err != nil {
 			return attentionDeliverResponse{}, err
@@ -424,7 +433,7 @@ func registerAttention(client *iii.Client, manager *Manager) error {
 		return err
 	}
 	withdraw := iii.RegisterFunctionOptions{Metadata: json.RawMessage(`{"internal":true}`), Description: "Marks a delivered item as resolved elsewhere; only the control plane may call it."}
-	_, err := iii.RegisterFunctionTyped(client, "whatsapp::attention::withdraw", func(ctx context.Context, request attentionWithdrawRequest) (attentionWithdrawResponse, error) {
+	if _, err := iii.RegisterFunctionTyped(client, "whatsapp::attention::withdraw", func(ctx context.Context, request attentionWithdrawRequest) (attentionWithdrawResponse, error) {
 		if err := gate.require(ctx); err != nil {
 			return attentionWithdrawResponse{}, err
 		}
@@ -432,8 +441,15 @@ func registerAttention(client *iii.Client, manager *Manager) error {
 			service.withdraw(ctx, request)
 		}
 		return attentionWithdrawResponse{}, nil
-	}, withdraw)
-	return err
+	}, withdraw); err != nil {
+		return err
+	}
+	var inbound *inboundService
+	if service != nil {
+		inbound = newInboundService(client, manager, service)
+		manager.inbound = inbound
+	}
+	return registerInbound(client, gate, inbound)
 }
 
 func notDelivered(reason string) attentionDeliverResponse {
@@ -452,6 +468,22 @@ func isToken(text string) bool {
 		}
 	}
 	return true
+}
+
+// isDestination reports whether chat (a wa_id or a JID) is where the channel
+// sends items, and so where the person answers them.
+func (s *attentionService) isDestination(chat string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.destination != "" && s.destination == chat
+}
+
+// isDelivery reports whether id is a message the channel sent as an item.
+func (s *attentionService) isDelivery(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, known := s.deliveries.get(id)
+	return known
 }
 
 func (s *attentionService) deliver(ctx context.Context, request attentionDeliverRequest) attentionDeliverResponse {
