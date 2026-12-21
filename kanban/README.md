@@ -445,7 +445,7 @@ in which repository, on which model and how many at once.
 dispatch:
   - assignee: deepwork               # cards assigned to this profile id start a session
     agent: deepwork                  # the session's agent profile (default: the assignee)
-    model: claude-code/claude-sonnet-5-5   # required: the deepwork profile pins none
+    model: anthropic::claude-sonnet-5-5   # required, <provider>::<model>: the deepwork profile pins none
     args: finish=pr                  # extra args for the first message (optional)
     actors: [user]                   # whose move, assignment or create starts a card (default [user])
     max_total_tokens: 3000000        # hard token budget of the whole session tree (optional)
