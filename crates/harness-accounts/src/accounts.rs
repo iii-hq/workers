@@ -417,6 +417,35 @@ impl<H: Harness> Accounts<H> {
         inner.act(one, "fetching its token", credential).await
     }
 
+    /// Do something to what the CLI keeps of `account` while nothing else
+    /// can: no sign-in, no removal, on any engine of this computer. `doing`
+    /// names it for a person ("renewing its sign-in"). Like a sign-out it goes
+    /// on when nobody waits any more, and is given up when it hangs.
+    pub async fn with_account<T: Send + 'static>(
+        &self,
+        account: &str,
+        doing: &str,
+        act: impl Future<Output = Result<T, Refusal>> + Send + 'static,
+    ) -> Result<T, Refusal> {
+        let inner = &self.0;
+        let id = inner.place(Some(account)).await?.account;
+        let one = inner.alone(&id).await?;
+        if inner.live_on(&id).is_some() {
+            return Err(signing_in());
+        }
+        let hold = inner.hold(&id).await.map_err(held_elsewhere)?;
+        if hold.may_run() {
+            return Err(still_running());
+        }
+        // It may have been taken away until it was held.
+        inner.place(Some(&id)).await?;
+        let act = async move {
+            let _hold = hold;
+            act.await
+        };
+        inner.act(one, doing, act).await
+    }
+
     /// Look at the accounts while someone watches them (they read them less
     /// than ten minutes ago, or `observed` says so) and tell what changed
     /// outside this process: a sign-in in a terminal, a usage reading.

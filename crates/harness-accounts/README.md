@@ -156,6 +156,19 @@ any `https` link would hand that one out.
 `Printed::user_code` finds a code like `ABCD-EFGH`. `Printed::answer` is what
 came after the person's last value.
 
+### What else an adapter can use
+
+- `Harness::signed_in` tells it that a sign-in was done, before `identity` says
+  whose it is. Codex writes down there who signed in last. It does nothing
+  unless the adapter has it.
+- `Accounts::with_account` does something to what the CLI keeps of an account
+  while no sign-in and no removal can, on any engine of this computer. It goes
+  on to its end like a sign-out: whoever asked is told `busy` after 20 s.
+- `Command::pipe` runs a CLI without a terminal, spoken to in lines, for one
+  with a protocol for programs (`codex app-server`). It has a sign-in's
+  environment and a process group that goes with it. It isn't written down: when
+  the worker is killed, its input ends, and that must be what makes it go.
+
 ## What it guarantees
 
 - **The CLI writes its own files.** The crate reads no token and writes none.
