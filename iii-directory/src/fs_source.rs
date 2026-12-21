@@ -1253,7 +1253,13 @@ pub fn scan_skills_merged_with_kits(
 /// Deliberately NOT a `**/*.md` glob: only `<dir>/SKILL.md` is picked up
 /// (id `<dir>/index`, per the [`rel_to_id`] alias), so a skill's support
 /// docs never flood `directory::skills::list`. A missing or unreadable
-/// root is silently empty — this worker never creates or writes under it.
+/// root is silently empty.
+///
+/// A folder with a kit's marker is left out: kits copy skills to
+/// `~/.agents/skills` for the other coding agents on the machine
+/// (`kit_agents_skills_folder`), and a project already sees its own kits'
+/// skills under `skills/<handle>/<kit>/`. Listing the copy would show each
+/// of them twice, and show it to projects that never installed the kit.
 pub fn scan_agents_skills(agents_root: &Path) -> (Vec<FsSkill>, Vec<SkipReason>) {
     let mut skills: Vec<FsSkill> = Vec::new();
     let mut skipped: Vec<SkipReason> = Vec::new();
@@ -1268,7 +1274,7 @@ pub fn scan_agents_skills(agents_root: &Path) -> (Vec<FsSkill>, Vec<SkipReason>)
             continue;
         }
         let abs = dir.join("SKILL.md");
-        if !abs.is_file() {
+        if !abs.is_file() || dir.join(crate::kits::claude::MARKER_FILE).is_file() {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -2162,6 +2168,27 @@ mod tests {
         let ids: Vec<&str> = skills.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["impeccable/index"]);
         assert!(skills[0].abs_path.ends_with("impeccable/SKILL.md"));
+    }
+
+    /// The copies a kit installed for the other coding agents are not listed
+    /// a second time: the project sees that skill through the kit.
+    #[test]
+    fn scan_agents_skills_leaves_out_what_a_kit_installed() {
+        let agents = tempfile::tempdir().unwrap();
+        for name in ["mine", "iii-backend"] {
+            std::fs::create_dir_all(agents.path().join(name)).unwrap();
+            std::fs::write(agents.path().join(name).join("SKILL.md"), "# skill\n").unwrap();
+        }
+        std::fs::write(
+            agents.path().join("iii-backend/.iii-kit.json"),
+            r#"{"kit":"iii/base","owners":["/p/kits.lock"]}"#,
+        )
+        .unwrap();
+        let (skills, skipped) = scan_agents_skills(agents.path());
+        let ids: Vec<&str> = skills.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["mine/index"]);
+        assert!(skipped.is_empty());
+        assert_eq!(agents_namespaces(agents.path()), vec!["mine"]);
     }
 
     #[test]

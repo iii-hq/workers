@@ -10,6 +10,7 @@ pub mod functions;
 pub mod handoff;
 pub mod history;
 pub mod host;
+pub mod launch;
 pub mod manager;
 pub mod media;
 pub mod options;
