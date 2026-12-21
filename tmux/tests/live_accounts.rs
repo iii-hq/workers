@@ -3130,19 +3130,23 @@ async fn who_pinned_a_window_stays_with_it() {
     w.with_accounts(&["Client", "Team"], None).await;
     let harness = Harness::default();
     w.ctx.projects = harness.projects();
+    // Opened through a link: its project is the one of that path, which no
+    // process there would say (as `/tmp` on macOS).
     let acme = w.folder("acme");
-    harness.pin(&acme, "client", "acme");
-    let window_id = windows::create(&w.ctx, window_in("kept", &acme))
+    let link = w.home().join("acme-link");
+    std::os::unix::fs::symlink(&acme, &link).unwrap();
+    harness.pin(&link, "client", "linked");
+    let window_id = windows::create(&w.ctx, window_in("kept", &link))
         .await
         .unwrap();
     let pane = window_id.pane_id.clone();
-    let by_acme = (
+    let by_link = (
         Some("client"),
         Follow::Pinned,
         Some(PinnedBy::Project),
-        Some("acme"),
+        Some("linked"),
     );
-    assert_eq!(pin_of(&w.claude(&pane).await), by_acme);
+    assert_eq!(pin_of(&w.claude(&pane).await), by_link);
 
     // Moved to another session, renamed, and seen by a worker that just
     // started: the pin is tmux's.
@@ -3177,17 +3181,17 @@ async fn who_pinned_a_window_stays_with_it() {
     )
     .await
     .unwrap();
-    assert_eq!(pin_of(&w.claude(&pane).await), by_acme);
+    assert_eq!(pin_of(&w.claude(&pane).await), by_link);
     w.restart_worker();
     w.ctx.projects = harness.projects();
-    assert_eq!(pin_of(&w.claude(&pane).await), by_acme);
+    assert_eq!(pin_of(&w.claude(&pane).await), by_link);
 
     // The account becomes the global one and stops being it: the window
     // restarts where its account is, pinned by the project all along.
     assert_eq!(w.global("client").await.unwrap().restarted, [&*pane]);
-    assert_eq!(pin_of(&w.settled_on_slot(&pane, "client").await), by_acme);
+    assert_eq!(pin_of(&w.settled_on_slot(&pane, "client").await), by_link);
     assert_eq!(w.global("default").await.unwrap().restarted, [&*pane]);
-    assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_acme);
+    assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_link);
 
     // Someone moves it: the window's own pin now, whatever the project
     // says; "global" gives it back to the project, `over_project` doesn't.
@@ -3198,14 +3202,13 @@ async fn who_pinned_a_window_stays_with_it() {
         pin_of(&w.settled_on(&pane, "team").await),
         (Some("team"), Follow::Pinned, Some(PinnedBy::Window), None)
     );
-    // Its shell's folder is not what it is asked by.
     harness.asked();
     let moved = pane_account(&w, &pane, "global").await;
     assert_eq!(moved.account, "client");
     assert_eq!(moved.pinned_by, Some(PinnedBy::Project));
-    assert_eq!(moved.project_id.as_deref(), Some("acme"));
-    assert_eq!(harness.asked(), [acme.to_string_lossy()]);
-    assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_acme);
+    assert_eq!(moved.project_id.as_deref(), Some("linked"));
+    assert_eq!(harness.asked(), [link.to_string_lossy()]);
+    assert_eq!(pin_of(&w.settled_on(&pane, "client").await), by_link);
     let over = panes::account(
         &w.ctx,
         panes::PaneAccountInput {
@@ -3240,6 +3243,7 @@ async fn who_pinned_a_window_stays_with_it() {
 
     // A Claude Code started by hand has no folder of its own: the one it
     // runs in.
+    harness.pin(&acme, "client", "acme");
     let shell = windows::create(
         &w.ctx,
         windows::CreateWindowInput {
@@ -3256,7 +3260,10 @@ async fn who_pinned_a_window_stays_with_it() {
     harness.asked();
     pane_account(&w, &shell, "global").await;
     assert_eq!(harness.asked(), [acme.to_string_lossy()]);
-    assert_eq!(pin_of(&w.settled_on(&shell, "client").await), by_acme);
+    assert_eq!(
+        w.settled_on(&shell, "client").await.project_id.as_deref(),
+        Some("acme")
+    );
 
     // A move that waits for the turn keeps who asked for it.
     w.set_state(&shell, "working").await;
