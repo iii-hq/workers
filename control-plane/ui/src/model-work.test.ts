@@ -1,7 +1,7 @@
 // @ts-expect-error node types are not part of this UI's tsconfig; vitest runs in node
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { buildTree } from './model'
+import { buildTree, rowActions } from './model'
 import {
   bulkCounts,
   countsAsRunning,
@@ -113,6 +113,31 @@ describe('started by and actions', () => {
     expect(quickActions(seen, 'shell', { noAgent: false, orphan: false })).toEqual([])
     expect(menuItems(seen, 'shell', { orphan: false, fromCloud: false, noAgent: false }).map((m) => m.id)).toContain('adopt')
     expect(quickActions(act({ observed_state: 'failed', capabilities: ['restart'] }), 'shell', { noAgent: false, orphan: false }).map((q) => q.id)).toEqual(['restart'])
+  })
+})
+
+describe('a saved schedule of the cron (A20)', () => {
+  const schedule = (over: Partial<ActivitySummary>) =>
+    act({ id: 's', kind: 'schedule', label: 'Scheduled task', provider: 'cron', name: 'Back up Postgres', ...over })
+  const waits = schedule({ observed_state: 'waiting', capabilities: ['pause', 'run', 'stop'] })
+  const paused = schedule({ observed_state: 'paused', reason: 'paused', capabilities: ['resume', 'run', 'stop'] })
+  const ended = schedule({ observed_state: 'completed', reason: 'ended', capabilities: [] })
+  const row = { noAgent: false, orphan: false }
+  const menu = { orphan: false, fromCloud: false, noAgent: false }
+
+  it('offers Run now and Pause while it waits, and Pause and Stop in its menu and its detail', () => {
+    expect(rowKindOf(waits, null)).toBe('schedule')
+    expect(quickActions(waits, 'schedule', row).map((q) => q.id)).toEqual(['run_now', 'pause'])
+    expect(menuItems(waits, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'pause', 'stop', 'edit_schedule', 'ask'])
+    expect(rowActions(waits)).toEqual(['pause', 'stop'])
+  })
+
+  it('offers Resume and Stop once paused, and nothing once it ended', () => {
+    expect(quickActions(paused, 'schedule', row).map((q) => q.id)).toEqual(['resume', 'stop'])
+    expect(menuItems(paused, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'resume', 'stop', 'edit_schedule', 'ask'])
+    expect(rowActions(paused)).toEqual(['resume', 'stop'])
+    expect(quickActions(ended, 'schedule', row)).toEqual([])
+    expect(rowActions(ended)).toEqual([])
   })
 })
 
