@@ -171,8 +171,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   folder above a writable grant, or an adapter state folder is refused.
 - **macOS: resources and reclaim.** A memory watchdog samples the VMM every
   0.5 s and ends a run whose VMM passed `resources.memory` plus 256 MiB, with
-  the reason in the run log. A `resources.cpus` that is not a whole number is
-  rounded up to whole vCPUs, with a warning (macOS has no CPU quota). A write
+  the reason in the run log. `worker::status` and `worker::stop` of that run
+  give it as `end_reason` (`FX_SEAL_MEMORY_LIMIT`, with the memory used and
+  the limit), which Compose shows in place of the exit code 1. A
+  `resources.cpus` that is not a whole number is rounded up to whole vCPUs,
+  with a warning (macOS has no CPU quota). A write
   claim is released only when the run's VMM, boot owner and folder proxy are
   gone (by pid and start time; no cgroup on macOS). What holds less strongly
   than on Linux is in the README's Known limits.
