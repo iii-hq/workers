@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::accounts::{Accounts, Inner, given, locked};
+use crate::accounts::{Accounts, Inner, given, locked, still_running};
 use crate::harness::{Harness, Held, Identity, Page, Place, Said};
 use crate::printed::{Printed, Screen, is_page, told};
 use crate::registry::{DEFAULT, Delete, Hold, New};
@@ -160,6 +160,13 @@ fn same_start(live: &Live, asked: Option<&str>, shape: Shape) -> Result<(), Refu
 /// another plan and another usage.
 pub(crate) fn who(identity: &Identity) -> (Option<&str>, Option<&str>) {
     (identity.email.as_deref(), identity.organization.as_deref())
+}
+
+/// Whether two accounts seem to have the same sign-in. Two refused ones that
+/// name nobody have nothing in common.
+fn same_sign_in(one: &Identity, other: &Identity) -> bool {
+    let nobody = one.held == Held::Refused && who(one) == (None, None);
+    one.held == other.held && who(one) == who(other) && !nobody
 }
 
 /// Whether the account seems to have a sign-in.
@@ -458,6 +465,9 @@ impl<H: Harness> Inner<H> {
         }
         // Another process's is refused here, and its account left alone.
         let hold = self.hold(&id).await?;
+        if hold.may_run() {
+            return Err(still_running());
+        }
         // It may have been taken away until it was held.
         let place = self.place(Some(&id)).await?;
         let made = {
@@ -472,7 +482,14 @@ impl<H: Harness> Inner<H> {
             let anothers = untouched(&place)
                 || (tried || made.is_some()) && {
                     let first = self.identity(&self.place_of(DEFAULT)).await;
-                    first.held == before.held && who(&first) == who(&before)
+                    if first.held == Held::Unknown {
+                        let name = self.spec.name;
+                        return Err(Refusal::busy(format!(
+                            "Nobody could tell just now whose this account's sign-in is: \
+                             {name}'s own can't be read. Try again."
+                        )));
+                    }
+                    same_sign_in(&first, &before)
                 };
             if anothers {
                 return Err(self.one_sign_in());

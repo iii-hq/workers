@@ -198,7 +198,8 @@ pub trait Harness: Send + Sync + 'static {
 
     /// Sign the one account out ([`Spec::sign_out`]). It is never dropped
     /// half way: whoever asked is told `busy` after 20 s, and it goes on alone
-    /// with the account. Give what it waits for limits of its own.
+    /// with the account. Give what it waits for limits of its own: one that
+    /// hangs is dropped after 2 min.
     fn sign_out(&self, _place: &Place) -> impl Future<Output = Result<(), Refusal>> + Send {
         async {
             Err(crate::not_supported(
