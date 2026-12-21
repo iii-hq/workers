@@ -192,15 +192,16 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   }
   /**
    * A key asked for only to know how many there are, as any answer says it,
-   * with when the count was first and last put in doubt; null once asked.
+   * with when the count was first and last put in doubt; null once answered.
+   * From when the store is asked they begin again, `last` with null.
    */
-  let counting: { key: string; since: number; last: number } | null = null
+  let counting: { key: string; since: number; last: number | null } | null = null
   /** The count is checked when nothing puts it in doubt for this; twice as long after each check that found it right. */
   let countWait = QUIET
   let countTimer: number | undefined
   const checkCount = () => {
     countTimer = undefined
-    if (!counting) return
+    if (!counting || counting.last === null) return
     const left = Math.min(counting.last + countWait, counting.since + MAX_UNCOUNTED) - Date.now()
     if (left > 0) countTimer = setTimeout(checkCount, left)
     else channel.doubts.check(who, counting.key)
@@ -237,7 +238,7 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   const held = (value: Json | undefined, key: string): Entry | null =>
     value === undefined ? null : kept({ key, value })
   /** Whether a change begins where the key was. */
-  const follows = ({ key, before }: StateEvent): boolean => {
+  const follows = ({ key, before }: Pick<StateEvent, 'key' | 'before'>): boolean => {
     const known = byKey.get(key)
     if (!known) return before === undefined
     const was = held(before, key)
@@ -254,7 +255,7 @@ export function createScope(channel: Channel, scope: string): ScopeData {
   }
   /** When each key was last in doubt, the oldest first: more changes of it may be heard late, for as long as `LATE`. */
   const doubted = new Map<string, number>()
-  const doubt = (key: string) => {
+  const expectLate = (key: string) => {
     const now = Date.now()
     doubted.delete(key)
     doubted.set(key, now)
@@ -262,6 +263,9 @@ export function createScope(channel: Channel, scope: string): ScopeData {
       if (doubted.size <= MAX_GONE && now - at < LATE / 1000) break
       doubted.delete(old)
     }
+  }
+  const doubt = (key: string) => {
+    expectLate(key)
     channel.doubts.doubt(who, key)
   }
   /** Keys to ask for once they are quiet, by when they were last heard of, the oldest first. */
@@ -398,11 +402,13 @@ export function createScope(channel: Channel, scope: string): ScopeData {
       moved = false
       // What was heard until now is in the answer.
       for (const key of keys) quiet.delete(key)
-      const checked = counting !== null && asked.has(counting.key)
-      if (checked) counting = null
+      const recounts = counting !== null && asked.has(counting.key)
+      if (counting && recounts) counting = { key: counting.key, since: Date.now(), last: null }
       const before = whole
       const counted = counts
-      return (page, sent) => {
+      return (page, sent, checked) => {
+        if (recounts && counting?.last === null) counting = null
+        const again = (key: string) => (checked.has(key) ? channel.doubts.check : channel.doubts.doubt)(who, key)
         const found = new Map(page.entries.map((entry) => [entry.key, entry]))
         for (const key of sent) {
           const last = places.get(key) ?? readAt
@@ -413,18 +419,23 @@ export function createScope(channel: Channel, scope: string): ScopeData {
             continue
           }
           if (!asked.has(key) && !newer) {
-            if (newer === null) channel.doubts.doubt(who, key)
+            // As for one key (`useKey`).
+            if (newer === null) again(key)
             continue
           }
           const entry = found.get(key)
-          put(key, entry ? kept(entry) : null, page.order)
+          const now = entry ? kept(entry) : null
+          // Of two values too large to keep there is no telling. Else it has a change that is still to be heard.
+          const large = now?.omitted !== undefined && byKey.get(key)?.omitted !== undefined
+          if (page.order === null && !large && !follows({ key, before: entry?.value })) expectLate(key)
+          put(key, now, page.order)
         }
         // A page that came since was asked for later, and counted them too.
         if (counted !== counts && (page.order === null || page.order < countedAt)) return showSoon()
         if (page.order !== null || !moved) {
           const was = untrack(total)
           recount(page.total, page.order)
-          if (checked) countWait = untrack(total) === was ? Math.min(MAX_UNCOUNTED, 2 * countWait) : QUIET
+          if (recounts) countWait = untrack(total) === was ? Math.min(MAX_UNCOUNTED, 2 * countWait) : QUIET
         } else if (sent.length) countOnceQuiet(sent[0])
         showSoon()
       }
