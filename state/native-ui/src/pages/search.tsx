@@ -219,11 +219,13 @@ export function SearchPage() {
         const enough = was && changes && !left.has(scope)
         // The last places are of ones on their way, or asked for just now, which may not come: it waits for them.
         if (!was && !left.has(scope) && free <= 0 && (coming.size || again.length) && had.size < MAX_SCOPES) continue
-        const asks = !enough && (was || (!left.has(scope) && free-- > 0))
+        const asks = !enough && (was || (!left.has(scope) && free > 0))
         if (asks && now < rested) {
           patchSoon()
           continue
         }
+        // Its place is taken once it is on its way: one that waits to rest keeps none.
+        if (asks && !was) free--
         moved.delete(scope)
         if (!enough) unplaced.delete(scope)
         if (enough) {
