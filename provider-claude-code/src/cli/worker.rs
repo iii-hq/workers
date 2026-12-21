@@ -1120,7 +1120,7 @@ fn typed(function: RegisterFunction, id: &str) -> RegisterFunction {
 }
 
 impl Worker {
-    fn sessions_list(&self) -> Value {
+    pub(crate) fn sessions_list(&self) -> Value {
         let w = self.world();
         let sessions = w
             .sessions
@@ -1137,6 +1137,12 @@ impl Worker {
                     let env_dir = self.config.on(s.config_dir.as_deref()).config_dir_env;
                     crate::cli::folder::attach_command(env_dir.as_deref(), bg)
                 }),
+                sub_agents: s
+                    .children
+                    .iter()
+                    .filter(|(_, cid)| w.sessions.get(cid).is_some_and(|c| c.ready && !c.done))
+                    .count() as u32,
+                commands: s.background.live_labels().len() as u32,
             })
             .collect();
         serde_json::to_value(SessionList { sessions }).unwrap_or_default()

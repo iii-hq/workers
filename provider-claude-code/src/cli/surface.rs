@@ -490,6 +490,12 @@ pub struct SessionRow {
     /// `env CLAUDE_CONFIG_DIR=<folder>` when it runs in a Claude Code
     /// account's folder (or the harness's `config_dir`).
     pub attach: Option<String>,
+    /// Its sub-agents that run now (harness-hub D395: what "Switch now"
+    /// would stop).
+    pub sub_agents: u32,
+    /// Its background shells and monitors that run now (D395: they end
+    /// with a move).
+    pub commands: u32,
 }
 
 /// `claude-code::background::list`'s request.

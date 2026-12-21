@@ -25,7 +25,10 @@
   while it is still at work where it was), and checks the account again
   after an earlier switch of the same conversation. While it runs, what the
   stop causes opens no Chat turn; any other wake opens once it is done.
-  Errors are one JSON object `{code, message, retry?}`.
+  Errors are one JSON object `{code, message, retry?}`. Each row of
+  `claude-code::sessions::list` counts the `sub_agents` and the background
+  `commands` that run in it (D395), for the harness's "Switch now"
+  confirmation.
 
 - **Opus 5.6 and Sonnet 5.6 in the Claude Code harness's model picker.** The
   `opus` and `sonnet` aliases name them, as in Claude Code 2.1.354, and

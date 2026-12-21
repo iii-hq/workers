@@ -829,6 +829,27 @@ async fn a_wake_during_a_switch_opens_once_it_ends_but_the_stops_own_notes_do_no
     );
 }
 
+// Prevents: the "Switch now" confirmation (harness-hub D395) unable to say
+// what a move would stop: each conversation's row counts its sub-agents
+// and background commands that run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sessions_list_counts_what_a_move_would_stop() {
+    let live = live();
+    on_work(&live).await;
+    sub_agent(&live, "a1");
+    command(&live, "b1", "Wait for the review", "shell");
+    command(&live, "m1", "Watch CI", "monitor");
+    let row = live.w.sessions_list()["sessions"][0].clone();
+    assert_eq!(row["session_id"], "c1");
+    assert_eq!(row["background_id"], "fake1234");
+    assert_eq!(
+        (row["sub_agents"].clone(), row["commands"].clone()),
+        (json!(1), json!(2))
+    );
+    sub_agent_ends(&live, "a1");
+    assert_eq!(live.w.sessions_list()["sessions"][0]["sub_agents"], 0);
+}
+
 // Prevents: the stop half of `set_default { now }` stopping what holds a
 // switch in a conversation a "Switch now" moves at the same time: it waits
 // for that one, then looks again where the conversation runs.

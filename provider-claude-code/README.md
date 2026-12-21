@@ -217,8 +217,11 @@ iii call claude-code::sessions::list
 ```
 
 ```json
-{"sessions": [{"session_id": "s_…", "cwd": "/home/me/projects/app", "background_id": "1a2b3c4d", "attach": "claude attach 1a2b3c4d", "running": true, …}]}
+{"sessions": [{"session_id": "s_…", "cwd": "/home/me/projects/app", "background_id": "1a2b3c4d", "attach": "claude attach 1a2b3c4d", "running": true, "sub_agents": 0, "commands": 1, …}]}
 ```
+
+`sub_agents` and `commands` count what runs in it now: its sub-agents, and
+its background shells and monitors (what a move to another account stops).
 
 The first time Claude Code opens in a folder it asks whether to trust it; the
 Chat shows that question as a card, and the answer is kept for the folder, as
