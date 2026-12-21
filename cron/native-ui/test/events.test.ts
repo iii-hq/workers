@@ -135,3 +135,38 @@ describe('one that fires every few seconds', () => {
     expect(host.prop('hours', 'series')).toHaveLength(3)
   })
 })
+
+describe('a device whose clock is ahead of the worker’s', () => {
+  const reads = () => called(host, 'cron::schedules::list').length
+
+  it('asks again soon for the run after the one that came, and not all the time', async () => {
+    const world = cron({ ids: ['cleanup'], over: { cleanup: { next_at: NOW + MINUTE } } })
+    host = await app(world)
+    await host.mount('schedule', { id: 'cleanup' })
+    await host.tick(250)
+    const canSkip = () => host.prop('skip-next', 'visible') !== false
+    expect(canSkip()).toBe(true)
+    // The time came here, and not there yet.
+    await host.tick(MINUTE + 5 * SECOND)
+    expect(canSkip()).toBe(false)
+    const before = reads()
+    world.over.cleanup = { next_at: at(1, 3) }
+    await host.tick(10 * SECOND)
+    expect(reads()).toBe(before + 1)
+    expect(canSkip()).toBe(true)
+    // It is known: nothing is left to ask.
+    await host.tick(10 * MINUTE)
+    expect(reads()).toBe(before + 1)
+  })
+
+  it('by ten minutes, asks a few times', async () => {
+    const world = cron({ ids: ['cleanup'], over: { cleanup: { next_at: NOW + MINUTE } } })
+    host = await app(world)
+    await host.mount('root')
+    await host.tick(250)
+    const before = reads()
+    await host.tick(11 * MINUTE)
+    expect(reads() - before).toBeGreaterThan(4)
+    expect(reads() - before).toBeLessThan(12)
+  })
+})

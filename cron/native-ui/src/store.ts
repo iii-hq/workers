@@ -35,7 +35,7 @@ import {
 import { isSpent, nextOf, skipOf, withHeard, withMark, withReason, withRun } from './model/fires'
 import { huesOf, type Kept, readKept } from './model/hues'
 import { withRunIn } from './model/runs'
-import { type Clock, HOUR, midnight, SECOND, UTC } from './model/time'
+import { type Clock, HOUR, MINUTE, midnight, SECOND, UTC } from './model/time'
 import { isDense, isUntold, why } from './model/words'
 
 export const FN = {
@@ -237,7 +237,11 @@ function follow(): () => void {
     })
 
     /** Whether only the worker knows when one of them fires next: it is no plain interval, and its time came. */
-    const isAnySpent = () => listing()?.schedules.some((s) => !isDense(s) && isSpent(s, undefined, now())) ?? false
+    const spent = createMemo(
+      () => listing()?.schedules.some((s) => !isDense(s) && isSpent(s, undefined, now())) ?? false,
+    )
+    // How often it was asked in a row and did not know yet: its clock is behind this device's.
+    let asks = 0
     // Until when what is on screen holds. A run that comes or goes seldom changes it, and then nothing waits anew.
     const until = createMemo(() => {
       const l = listing()
@@ -253,15 +257,20 @@ function follow(): () => void {
     })
     createEffect(() => {
       const at = until()
+      const again = spent()
       now()
       if (at === null) return
+      if (!again) asks = 0
+      // A long wait is cut: the device may have slept.
+      const most = again ? Math.min(5 * MINUTE, 2 * SECOND * 2 ** asks) : HOUR
       const timer = setTimeout(
         () => {
+          if (again) asks++
           setNow(Date.now())
-          if (untrack(isAnySpent)) void load()
+          if (untrack(spent)) void load()
         },
-        // A little after, so the fire is past. A long wait is cut: the device may have slept.
-        Math.min(HOUR, Math.max(SECOND, at - Date.now() + 20)),
+        // A little after, so the fire is past.
+        Math.min(most, Math.max(SECOND, at - Date.now() + 20)),
       )
       onCleanup(() => clearTimeout(timer))
     })
