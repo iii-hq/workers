@@ -19,5 +19,10 @@ for worker in harness workflow state context-manager control-plane; do
   stub "$worker/ui" page.js styles.css
 done
 stub ide/ui page.js styles.css xterm.js
-stub system/native-ui native.js native.widgets.json
+# The native app for the iii app of each worker of the stack that has one.
+for worker in queue state session-manager context-manager harness ide workflow system; do
+  if [ -d "$repo/$worker/native-ui" ]; then
+    stub "$worker/native-ui" native.js native.widgets.json
+  fi
+done
 
