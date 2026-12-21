@@ -994,10 +994,14 @@ pub(crate) fn cmdline_carries(s: &str) -> bool {
 }
 
 /// Variables iii-init owns that a worker env must never set: the worker
-/// command and the port announcement. Compose forwards the whole machine
-/// env, so a stray one there would otherwise replace them (on the legacy
-/// command line the last duplicate wins).
-const RESERVED_WORKER_ENV: &[&str] = &["III_WORKER_CMD", iii_supervisor::env_channel::ENV_PORT_ENV];
+/// command, the port announcement and the worker memory cap. Compose
+/// forwards the whole machine env, so a stray one there would otherwise
+/// replace them (on the legacy command line the last duplicate wins).
+const RESERVED_WORKER_ENV: &[&str] = &[
+    "III_WORKER_CMD",
+    iii_supervisor::env_channel::ENV_PORT_ENV,
+    "III_WORKER_MEM_BYTES",
+];
 
 /// Where each variable reaches the guest.
 #[derive(Debug, PartialEq)]
@@ -2658,6 +2662,25 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    /// The memory cap is the launcher's to set: a worker env value must not
+    /// put a rewritten `/proc/meminfo` back under `--no-worker-mem-cap`.
+    #[test]
+    fn worker_env_cannot_set_the_worker_memory_cap() {
+        for use_env_port in [true, false] {
+            let plan = split_vm_env(
+                Vec::new(),
+                kvs(&[("III_WORKER_MEM_BYTES", "1048576"), ("A", "1")]),
+                "sleep infinity",
+                use_env_port,
+            );
+            let every = plan.cmdline.iter().chain(plan.frame.iter().flatten());
+            assert!(
+                !every.clone().any(|(k, _)| k == "III_WORKER_MEM_BYTES"),
+                "use_env_port={use_env_port}: {plan:?}"
+            );
+        }
     }
 
     #[test]
