@@ -229,7 +229,7 @@ impl<H: Harness> Accounts<H> {
                 format!("This sign-in takes {what}."),
             ));
         }
-        let value = request.value.trim();
+        let value = request.secret_value.trim();
         if value.is_empty() {
             return Err(Refusal::new("invalid_input", format!("Give {what}.")));
         }

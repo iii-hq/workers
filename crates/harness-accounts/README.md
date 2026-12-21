@@ -124,6 +124,6 @@ came after the person's last value.
 - One family per prefix.
 - A process that leaves the CLI's group on purpose (`setsid`) outlives a
   cancel.
-- The traces iii keeps of every call mask a field by its name. A value sent
-  as `secret_value` is masked, one sent as `value` is not, and neither are a
-  sign-in's `url` and `user_code`.
+- The traces iii keeps of every call mask a field by its name:
+  `sign_in::input`'s `secret_value` is masked, a sign-in's `url` and
+  `user_code` are not.

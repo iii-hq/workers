@@ -86,7 +86,7 @@ fn value(sign_in: &SignIn, value: &str) -> SignInInputRequest {
     SignInInputRequest {
         harness: "acme".into(),
         login_id: sign_in.login_id.clone(),
-        value: value.into(),
+        secret_value: value.into(),
         input_as: None,
     }
 }

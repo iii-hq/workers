@@ -67,7 +67,7 @@ async fn the_logs_hold_no_link_code_or_value() {
         let input = SignInInputRequest {
             harness: "acme".into(),
             login_id: paste.login_id.clone(),
-            value: value.into(),
+            secret_value: value.into(),
             input_as: None,
         };
         assert!(accounts.input(input).await.is_err());
