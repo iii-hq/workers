@@ -1001,6 +1001,7 @@ async fn launch(
     opts: TurnOpts,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
+    let given = conversations::giving(&deps.iii);
     let (account, mut refused) = turn_account(deps, target, session_id).await;
     let previous = get_record(deps, session_id).await?;
     let mut opts = opts;
@@ -1062,7 +1063,7 @@ async fn launch(
     }
     if refused.is_none()
         && let Some(account) = &account
-        && conversations::being_removed(&deps.iii, &account.id)
+        && given.was_removed(&account.id)
     {
         refused = Some(accounts_unavailable(crate::accounts::BEING_REMOVED.into()));
     }

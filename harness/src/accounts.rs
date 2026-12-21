@@ -578,18 +578,16 @@ pub async fn resolve_turn(
 /// with its folder.
 pub(crate) const BEING_REMOVED: &str = "the account is being removed";
 
-/// Take the turn, already written with its account, off one whose folder is
-/// being deleted: it is resolved again once the account is gone, or back.
-/// `None` when it stays.
+/// Take the turn, already written with the account it was `given`, off one
+/// whose folder is being deleted, or was since: it is resolved again once the
+/// account is gone, or back. `None` when it stays.
 pub(crate) fn leave_removed(
-    iii: &iii_sdk::IIIClient,
+    given: &crate::accounts_facade::conversations::Given,
     record: &mut TurnRecord,
     resolution: &TurnResolution,
 ) -> Option<TurnResolution> {
     let account = record.account.as_ref()?;
-    if *resolution == TurnResolution::Unknown
-        || !crate::accounts_facade::conversations::being_removed(iii, &account.id)
-    {
+    if *resolution == TurnResolution::Unknown || !given.was_removed(&account.id) {
         return None;
     }
     record.account = None;

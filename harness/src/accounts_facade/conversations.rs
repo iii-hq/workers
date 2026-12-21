@@ -4,7 +4,7 @@
 //!
 //! It answers `used_by.conversations`, and keeps an account's folder from
 //! being deleted under a turn: [`reserve`] and the turns that start see each
-//! other, whichever comes first ([`being_removed`]).
+//! other, whichever comes first ([`Given::was_removed`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
@@ -97,7 +97,9 @@ struct Book {
     doubted: BTreeMap<Key, u64>,
     /// The accounts whose folder is being deleted.
     removing: BTreeMap<String, u32>,
-    /// The moments above: they only grow.
+    /// When each account's last removal was over, whatever came of it.
+    removed: BTreeMap<String, u64>,
+    /// The moments of the two above: they only grow.
     moment: u64,
 }
 
@@ -254,7 +256,8 @@ pub(crate) enum Taken {
 }
 
 /// An account held for the deletion of its folder, until this is dropped:
-/// a turn that starts on it meanwhile sees it ([`being_removed`]).
+/// a turn given it before that, or meanwhile, sees it
+/// ([`Given::was_removed`]).
 #[derive(Debug)]
 pub(crate) struct Reserved {
     engine: String,
@@ -262,16 +265,10 @@ pub(crate) struct Reserved {
 }
 
 impl Reserved {
-    /// How long a turn may take from being given its account to asking
-    /// whether that one is being removed.
-    const GIVEN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
-
-    /// Hold it until tmux is through with it, and a little longer: a turn
-    /// given the account just before finds it gone, not free.
-    pub fn outlast(self, through: impl Future<Output = ()> + Send + 'static) {
+    /// Hold it until whoever deletes the folder is `through`.
+    pub fn until(self, through: impl Future<Output = ()> + Send + 'static) {
         tokio::spawn(async move {
             through.await;
-            tokio::time::sleep(Self::GIVEN).await;
             drop(self);
         });
     }
@@ -286,6 +283,8 @@ impl Drop for Reserved {
                     book.removing.remove(&self.account);
                 }
             }
+            book.moment += 1;
+            book.removed.insert(self.account.clone(), book.moment);
         });
     }
 }
@@ -346,11 +345,30 @@ async fn settle(deps: &Deps) -> Result<(), HarnessError> {
     Ok(())
 }
 
-/// Whether `account`'s folder is being deleted. Asked once the turn that
-/// would run there is written: the removal then saw the turn, or the turn
-/// sees the removal.
-pub(crate) fn being_removed(iii: &IIIClient, account: &str) -> bool {
-    with(iii.address(), |book| book.removing.contains_key(account))
+/// The moment a turn begins to be given its account, on an engine.
+#[derive(Debug, Clone)]
+pub struct Given {
+    engine: String,
+    at: u64,
+}
+
+/// Taken before the accounts are read for a turn.
+pub fn giving(iii: &IIIClient) -> Given {
+    let engine = iii.address().to_string();
+    let at = with(&engine, |book| book.moment);
+    Given { engine, at }
+}
+
+impl Given {
+    /// Whether `account`'s folder is being deleted, or was since then. Asked
+    /// once the turn that would run there is written, however long that took:
+    /// the removal then saw the turn, or the turn sees the removal.
+    pub fn was_removed(&self, account: &str) -> bool {
+        with(&self.engine, |book| {
+            let over = book.removed.get(account);
+            book.removing.contains_key(account) || over.is_some_and(|over| *over > self.at)
+        })
+    }
 }
 
 #[cfg(test)]

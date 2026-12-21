@@ -512,7 +512,9 @@ impl World {
                     self.held -= 1;
                     return Err("A sign-in runs there.".into());
                 }
-                let index = self.index(&account).unwrap();
+                let Some(index) = self.index(&account) else {
+                    return Err(format!("There is no Claude Code account \"{account}\"."));
+                };
                 self.claude["accounts"]
                     .as_array_mut()
                     .unwrap()
@@ -2133,6 +2135,69 @@ async fn a_deletion_that_failed_counts_as_what_is_stored() {
     stack.tmux.world().state_fails = true;
     deleted().await.unwrap_err();
     assert_eq!(counted().await, 0, "it landed all the same");
+    stack.finish();
+}
+
+// Prevents: a turn on an account whose folder tmux is still deleting, when
+// tmux's answer was lost or takes longer than any fixed time.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_is_held_until_tmux_is_through_with_its_folder() {
+    let remove = "tmux::accounts::remove";
+    let Some(stack) = stack_with(remove, quick()).await else {
+        return;
+    };
+    let register = |iii: &IIIClient| {
+        let fake = stack.tmux.clone();
+        iii.register_function(
+            remove,
+            RegisterFunction::new_async(move |payload: Value| {
+                let fake = fake.clone();
+                async move { fake.serve(remove, payload).await }
+            }),
+        );
+    };
+    let asked = |stack: &Stack| stack.tmux.calls(remove).len();
+    let held = || {
+        let now = facade::conversations::giving(&stack.harness.iii);
+        now.was_removed("client")
+    };
+    let before = facade::conversations::giving(&stack.harness.iii);
+    let leaving = register_worker(&stack._engine.url, worker_options("tmux-leaving"));
+    register(&leaving);
+    leaving
+        .wait_until_registered(Duration::from_secs(10))
+        .await
+        .unwrap();
+    stack.tmux.hold(remove);
+    let payload = json!({ "harness": "claude-code", "account": "client", "delete_files": true });
+    let (error, ()) = tokio::join!(stack.err(facade::REMOVE_ID, payload), async {
+        stack
+            .tmux
+            .wait("asked", |tmux| !tmux.calls(remove).is_empty())
+            .await;
+        assert!(held());
+        leaving.shutdown();
+    });
+    assert_eq!(error["code"], "owner_unavailable", "{error}");
+    // No tmux to say it is over; then one that is still at it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(held());
+    register(&stack.tmux.iii);
+    stack
+        .tmux
+        .wait("asked again", |tmux| tmux.calls(remove).len() > 1)
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(held());
+    stack.tmux.release(remove);
+    stack.tmux.wait("let go", |_| !held()).await;
+    assert!(before.was_removed("client"), "given it before that");
+    // Of no account: nothing else was asked to go.
+    let nothing = json!({ "account": "", "delete_files": false });
+    assert_eq!(
+        stack.tmux.calls(remove)[1..],
+        vec![nothing; asked(&stack) - 1]
+    );
     stack.finish();
 }
 

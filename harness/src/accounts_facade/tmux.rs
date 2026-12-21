@@ -90,6 +90,10 @@ fn classify(error: &iii_sdk::errors::Error) -> CallError {
         Error::Remote { code, .. } if code == "function_not_found" || code == "NOT_FOUND" => {
             CallError::Absent
         }
+        // Its worker left while it worked on it.
+        Error::Remote { code, .. } if code == "invocation_stopped" => {
+            CallError::Bus(error.to_string())
+        }
         Error::Remote { message, .. } | Error::Handler(message) => {
             if message.contains("function_not_found") {
                 return CallError::Absent;

@@ -4,7 +4,7 @@
 //! is denied: `iii-permissions.yaml`).
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iii_sdk::IIIClient;
 use serde_json::{Map, Value, json};
@@ -343,25 +343,14 @@ pub(super) async fn remove(
     if read_snapshot(deps).await?.account(account).is_none() {
         return Ok(RemoveResponse { removed: false });
     }
-    let delete_files = request.delete_files.unwrap_or(false);
-    // A turn that starts there meanwhile is refused.
-    let reserved = if delete_files {
-        Some(reserved(deps, account).await?)
+    let answer = if request.delete_files.unwrap_or(false) {
+        // A turn that starts there meanwhile is refused.
+        let reserved = reserved(deps, account).await?;
+        remove_with_files(deps, account, reserved).await
     } else {
-        None
+        let payload = json!({ "account": account, "delete_files": false });
+        tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await
     };
-    let payload = json!({ "account": account, "delete_files": delete_files });
-    let answer = tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await;
-    if let Some(reserved) = reserved {
-        match &answer {
-            Ok(_) => reserved.outlast(std::future::ready(())),
-            // tmux goes on deleting with nobody waiting for it.
-            Err(CallError::Timeout | CallError::Bus(_)) => {
-                reserved.outlast(gone(deps.clone(), account.to_string()));
-            }
-            Err(_) => drop(reserved),
-        }
-    }
     match answer {
         Ok(_) => {
             sign_in::forget_made(deps, account);
@@ -371,17 +360,44 @@ pub(super) async fn remove(
     }
 }
 
-/// Wait until tmux no longer lists `account`. One still there after a while
-/// was never being deleted, or its tmux is gone.
-async fn gone(deps: Deps, account: String) {
-    let given_up = Instant::now() + Duration::from_secs(600);
-    while Instant::now() < given_up {
+/// Have tmux delete `account` with its folder, and hold it until tmux is
+/// through: tmux goes on when its answer is lost, and this does when its own
+/// caller goes away.
+pub(super) async fn remove_with_files(
+    deps: &Deps,
+    account: &str,
+    reserved: Reserved,
+) -> Result<Value, CallError> {
+    let deps = deps.clone();
+    let payload = json!({ "account": account, "delete_files": true });
+    let removal = tokio::spawn(async move {
+        let answer = tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await;
+        match &answer {
+            Err(CallError::Timeout | CallError::Bus(_)) => reserved.until(through(deps)),
+            // Done or refused; or no tmux got it.
+            _ => drop(reserved),
+        }
+        answer
+    });
+    let answer = removal.await;
+    answer.unwrap_or_else(|error| Err(CallError::Bus(error.to_string())))
+}
+
+/// Wait until tmux is through with the removals it had got by now, however
+/// long that takes. Its list doesn't tell: an account stays there while its
+/// folder goes, and for good when tmux refused. But it removes one account
+/// after another, in the order it was asked, so its answer about one more
+/// comes after theirs; that one is of no account, which it always refuses.
+///
+/// With no tmux to answer, the account stays held until there is one or this
+/// harness restarts: no turn is given a tmux account meanwhile either.
+async fn through(deps: Deps) {
+    loop {
         tokio::time::sleep(deps.accounts_facade.timings().watch_poll).await;
-        if read_snapshot(&deps)
-            .await
-            .is_ok_and(|snapshot| snapshot.account(&account).is_none())
-        {
-            return;
+        let payload = json!({ "account": "", "delete_files": false });
+        match tmux::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await {
+            Ok(_) | Err(CallError::Refused(_) | CallError::Sentence(_)) => return,
+            Err(CallError::Absent | CallError::Timeout | CallError::Bus(_)) => {}
         }
     }
 }

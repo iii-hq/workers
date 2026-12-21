@@ -1054,7 +1054,7 @@ async fn remove_provisional(deps: &Deps, account: &str, turn: u64) -> Removal {
     if !stands(deps) {
         return Removal::Settled;
     }
-    let Ok(_reserved) = conversations::reserve(deps, account).await else {
+    let Ok(reserved) = conversations::reserve(deps, account).await else {
         return Removal::Again;
     };
     // The last thing asked before it goes: nothing that holds a sign-in is
@@ -1077,14 +1077,13 @@ async fn remove_provisional(deps: &Deps, account: &str, turn: u64) -> Removal {
             return Removal::Settled;
         }
     }
-    let payload = json!({ "account": account, "delete_files": true });
-    match ask(deps, tmux::REMOVE_ID, payload, SWITCH_MS).await {
+    match handlers::remove_with_files(deps, account, reserved).await {
         Ok(_) => {
-            deps.accounts_facade.book().provisional.remove(account);
+            forget_made(deps, account);
             Removal::Settled
         }
         Err(error) => {
-            tracing::debug!(%account, %error, "the account of a sign-in that ended is not removed yet");
+            tracing::debug!(%account, ?error, "the account of a sign-in that ended is not removed yet");
             Removal::Again
         }
     }
