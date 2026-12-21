@@ -1101,14 +1101,15 @@ async fn who_takes_a_schedule_over_reads_only_its_own_runs_whole() {
     );
     let id = create(&harness, schedule("0 0 9 * * *")).await;
     let failed = |id: String, n: u64| {
-        let harness = &harness;
+        let (harness, live) = (&harness, &live);
         async move {
             call(harness, "cron::schedules::run", json!({ "id": id }))
                 .await
                 .expect("run");
-            while total(harness, &id, "failed").await < n {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            live.until("the run failed", || async {
+                total(harness, &id, "failed").await >= n
+            })
+            .await;
         }
     };
     failed(id.clone(), 1).await;
