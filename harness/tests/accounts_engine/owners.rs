@@ -60,7 +60,7 @@ struct Owner {
 impl Owner {
     async fn join(stack: &Stack, prefix: &'static str, info: Value, accounts: Value) -> Self {
         let owner = Self::new(stack, prefix, info, accounts);
-        owner.register().await;
+        owner.register(stack).await;
         owner
     }
 
@@ -77,7 +77,7 @@ impl Owner {
         owner
     }
 
-    async fn register(&self) {
+    async fn register(&self, stack: &Stack) {
         let (owner, prefix) = (self, self.prefix);
         for name in [
             "describe",
@@ -109,8 +109,13 @@ impl Owner {
             format!("{prefix}::accounts::on-changed"),
             RegisterFunction::new(|event: Value| Ok::<Value, Error>(event)).private(),
         );
-        let ready = owner.iii.wait_until_registered(Duration::from_secs(10));
-        ready.await.expect("the owner registered");
+        // Sent after the others, so they are registered once it is.
+        let last = format!("{prefix}::test::ready");
+        owner.iii.register_function(
+            last.as_str(),
+            RegisterFunction::new(|_: Value| Ok::<Value, Error>(json!({}))),
+        );
+        stack.once_answered(&last).await;
     }
 
     fn say(&self, name: &'static str, answer: Result<Value, Value>) {
@@ -199,6 +204,16 @@ impl Stack {
             }
             assert!(Instant::now() < deadline, "{listed:?}, not {ids:?}");
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A function registered just now, by a worker that was connected already:
+    /// `wait_until_registered` is about the worker only.
+    async fn once_answered(&self, function_id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Err(error) = self.call(function_id, json!({})).await {
+            assert!(Instant::now() < deadline, "{function_id}: {error}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -859,11 +874,7 @@ async fn however_much_an_owner_says_it_is_looked_at_once_at_a_time() {
         "harness::test::tasks",
         RegisterFunction::new_async(move |_: Value| async move { Ok::<_, Error>(count().await) }),
     );
-    let ready = stack
-        .harness
-        .iii
-        .wait_until_registered(Duration::from_secs(10));
-    ready.await.unwrap();
+    stack.once_answered("harness::test::tasks").await;
     let tasks = async || {
         let tasks = stack.ok("harness::test::tasks", json!({})).await;
         tasks.as_u64().unwrap() as usize
@@ -916,7 +927,7 @@ async fn a_worker_asked_for_somebody_who_gave_up_is_asked_again() {
     let team = info("team", "Team", false, json!([]));
     let team = Owner::new(&stack, "team", team, json!([account("default", "Team")]));
     team.hang("describe");
-    team.register().await;
+    team.register(&stack).await;
     harness::discovery::refresh(&deps.iii, &deps.functions, 5_000).await;
     // A window opens, and waits less than the worker is given.
     let folder = json!({ "harness": "codex", "folder": "/srv/acme" });
