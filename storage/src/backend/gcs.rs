@@ -8,7 +8,7 @@
 //! (no process-wide env mutation — see review CRITICAL #1).
 
 use super::*;
-use crate::fx::{Gcs, GoogleIam, GoogleOauth};
+use crate::fx::{Gcs, GcsJsonToken, GcsKeyFile, GoogleAdc, GoogleIam, GoogleOauth};
 use chrono::TimeZone;
 use gcloud_storage::client::{Client, ClientConfig};
 use gcloud_storage::http::Error as GcsHttpError;
@@ -68,7 +68,7 @@ impl GcsBackend {
                 })?;
             ClientConfig::default()
                 .with_credentials(creds)
-                .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GcsJsonToken>>()
                 .await
                 .map_err(|e| {
                     BackendError::AuthFailed(format!("gcs auth (credentials_json): {e}"))
@@ -95,7 +95,7 @@ impl GcsBackend {
         } else {
             ClientConfig::default()
                 .with_auth()
-                .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GoogleAdc>>()
                 .await
                 .map_err(|e| BackendError::AuthFailed(format!("gcs auth (ADC): {e}")))?
         };
@@ -470,7 +470,9 @@ fn host_key_file(path: &str) -> Result<gcloud_auth::credentials::CredentialsFile
     use std::io::Read;
     let regular =
         |meta: &std::fs::Metadata| meta.is_file() && meta.len() > 0 && meta.len() <= KEY_FILE_CAP;
-    let meta = std::fs::metadata(path).map_err(|_| unusable_key_file())?;
+    let meta = std::fs::metadata(path)
+        .fx::<iii_sdk::fx::Read<GcsKeyFile>>()
+        .map_err(|_| unusable_key_file())?;
     if !regular(&meta) {
         return Err(unusable_key_file());
     }
@@ -482,13 +484,17 @@ fn host_key_file(path: &str) -> Result<gcloud_auth::credentials::CredentialsFile
         // Swapped for a FIFO after the check: opening must not wait for a writer.
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let file = options.open(path).map_err(|_| unusable_key_file())?;
+    let file = options
+        .open(path)
+        .fx::<iii_sdk::fx::Read<GcsKeyFile>>()
+        .map_err(|_| unusable_key_file())?;
     if !file.metadata().is_ok_and(|meta| regular(&meta)) {
         return Err(unusable_key_file());
     }
     let mut bytes = Vec::new();
     file.take(KEY_FILE_CAP + 1)
         .read_to_end(&mut bytes)
+        .fx::<iii_sdk::fx::Read<GcsKeyFile>>()
         .map_err(|_| unusable_key_file())?;
     if bytes.len() as u64 > KEY_FILE_CAP {
         return Err(unusable_key_file());

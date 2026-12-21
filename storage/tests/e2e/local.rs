@@ -11,7 +11,11 @@ struct Ack;
 
 #[async_trait::async_trait]
 impl EventDispatcher for Ack {
-    async fn dispatch(&self, _: ObjectEventNormalized) -> bool {
+    async fn dispatch_created(&self, _: ObjectEventNormalized) -> bool {
+        true
+    }
+
+    async fn dispatch_deleted(&self, _: ObjectEventNormalized) -> bool {
         true
     }
 }

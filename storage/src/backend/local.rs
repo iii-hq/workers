@@ -544,10 +544,19 @@ impl LocalService {
         Ok(url.into())
     }
 
-    fn emit(&self, event: ObjectEventNormalized) {
+    fn emit_created(&self, event: ObjectEventNormalized) {
         let dispatcher = self.dispatcher.clone();
         tokio::spawn(async move {
-            if !dispatcher.dispatch(event).await {
+            if !dispatcher.dispatch_created(event).await {
+                tracing::warn!("one or more local object event subscribers did not acknowledge");
+            }
+        });
+    }
+
+    fn emit_deleted(&self, event: ObjectEventNormalized) {
+        let dispatcher = self.dispatcher.clone();
+        tokio::spawn(async move {
+            if !dispatcher.dispatch_deleted(event).await {
                 tracing::warn!("one or more local object event subscribers did not acknowledge");
             }
         });
@@ -781,7 +790,7 @@ impl LocalBackend {
     }
 
     fn emit_created(&self, metadata: &StoredMetadata) {
-        self.service.emit(ObjectEventNormalized {
+        self.service.emit_created(ObjectEventNormalized {
             bucket: self.store.worker_bucket.clone(),
             key: metadata.key.clone(),
             size: metadata.size,
@@ -795,7 +804,7 @@ impl LocalBackend {
     }
 
     fn emit_deleted(&self, key: String) {
-        self.service.emit(ObjectEventNormalized {
+        self.service.emit_deleted(ObjectEventNormalized {
             bucket: self.store.worker_bucket.clone(),
             key,
             size: 0,
@@ -1629,7 +1638,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl EventDispatcher for RecordingDispatcher {
-        async fn dispatch(&self, event: ObjectEventNormalized) -> bool {
+        async fn dispatch_created(&self, event: ObjectEventNormalized) -> bool {
+            self.0.lock().unwrap().push(event);
+            true
+        }
+
+        async fn dispatch_deleted(&self, event: ObjectEventNormalized) -> bool {
             self.0.lock().unwrap().push(event);
             true
         }
