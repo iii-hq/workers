@@ -162,9 +162,10 @@ pub fn poll_iteration(
                     .retire_finished(src, dst, &mut state.sockets);
                 if state.conn_tracker.has_socket_for(&src, &dst) {
                     // The SYN falls through to the existing socket for this
-                    // tuple. smoltcp silently drops a pure SYN against any
-                    // post-Listen socket, so this is only harmless while
-                    // that socket is still making progress (MOT-3966).
+                    // tuple. smoltcp silently drops a pure SYN against a
+                    // socket in a synchronized state, so this is only
+                    // harmless while that socket is still making progress
+                    // (MOT-3966).
                     tracing::debug!(%src, %dst, "SYN for tracked tuple; passthrough to existing socket");
                 } else {
                     if let (Some(observer), Some((route, mode))) = (shared.observer(), decided) {

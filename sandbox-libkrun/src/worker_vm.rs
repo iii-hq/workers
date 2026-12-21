@@ -1270,6 +1270,7 @@ impl WorkerVms {
                 signal: None,
                 started_at_ms: 0,
                 ended_at_ms: Some(process.terminal_time()),
+                end_reason: None,
             });
         }
         if let Some(start) = cancelled {
@@ -1289,6 +1290,7 @@ impl WorkerVms {
                 signal: None,
                 started_at_ms: 0,
                 ended_at_ms: Some(now_ms()),
+                end_reason: None,
             });
         }
         let vm = booted(&req.vm_id, self.lookup(&req.vm_id, req.instance)?)?;
@@ -3344,9 +3346,9 @@ impl Slot {
     }
 
     fn status(&self, vm_id: &str) -> WorkerStatus {
-        let (state, ended, started_at_ms) = match self {
+        let (state, ended, started_at_ms, end_reason) = match self {
             // Nothing has started yet. `lookup` never hands out `Destroying`.
-            Slot::Preparing(..) | Slot::Destroying(_) => (State::Preparing, None, 0),
+            Slot::Preparing(..) | Slot::Destroying(_) => (State::Preparing, None, 0, None),
             Slot::Booted(vm) => {
                 let ended = *vm.ended.borrow();
                 let state = match ended {
@@ -3355,7 +3357,11 @@ impl Slot {
                     Some(_) if vm.stopping.load(Ordering::SeqCst) => State::Stopped,
                     Some(_) => State::Exited,
                 };
-                (state, ended, vm.started_at_ms)
+                // Only once ended: a sealed run's typed end (the memory watchdog's).
+                let end_reason = ended
+                    .and(vm.sealed.as_ref())
+                    .and_then(|process| process.end_reason());
+                (state, ended, vm.started_at_ms, end_reason)
             }
         };
         WorkerStatus {
@@ -3366,6 +3372,7 @@ impl Slot {
             signal: ended.and_then(|e| e.signal),
             started_at_ms,
             ended_at_ms: ended.map(|e| e.at_ms),
+            end_reason,
         }
     }
 }
