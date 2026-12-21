@@ -2,7 +2,7 @@
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
 use futures::StreamExt;
-use iii_filesystem::GrantMode;
+use iii_filesystem::{EXACT_FILE_OPEN_FLAGS, GrantMode};
 use iii_sdk::{InputStream, OutputStream};
 use std::{
     collections::HashMap,
@@ -507,15 +507,11 @@ async fn serve(
                 }
             }
             2 if (handle, offset, size) == (0, 0, 0) => {
-                let large = if cfg!(target_arch = "aarch64") {
-                    0x20000
-                } else {
-                    0x8000
-                };
+                let known = 3 | u64::from(EXACT_FILE_OPEN_FLAGS);
                 let a = flags & 3;
                 if *mode == GrantMode::ReadOnly && (a != 0 || flags & 0x200 != 0) {
                     Err(ERR(libc::EROFS))
-                } else if flags & !(3 | large) != 0 || a == 3 {
+                } else if flags & !known != 0 || a == 3 {
                     Err(ERR(libc::EOPNOTSUPP))
                 } else if handles.len() >= 4096 {
                     Err(ERR(libc::EMFILE))

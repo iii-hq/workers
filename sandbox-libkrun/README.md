@@ -285,13 +285,18 @@ process starts.
   first to every system call not on its list, among them `fallocate` and
   the vector positional calls (`preadv`, `pwritev`, `preadv2`, `pwritev2`).
   A read-write file allows positional reads and writes only: no truncate,
-  `O_TRUNC`, `O_APPEND`, mode or time change, or shared writable `mmap`,
-  and the `fallocate` system call is refused (EOPNOTSUPP in the VM, EPERM
+  mode or time change, or shared writable `mmap`. An open with `O_TRUNC`,
+  `O_APPEND`, `O_SYNC`, `O_DSYNC` or `O_DIRECT` is refused; `O_NOFOLLOW` and
+  `O_NONBLOCK` have no effect on a regular file and are accepted. The
+  `fallocate` system call is refused (EOPNOTSUPP in the VM, EPERM
   in the jail). After EOPNOTSUPP, glibc's `posix_fallocate` falls back to
   positional writes, which the grant allows, so in the VM it can succeed and
   grow the file. **`fsync` on an exact file is not durable on the host, on
   either boundary:** it succeeds, but the mediator never syncs the host
-  file.
+  file. File locks stay inside the guest and do not cross to the host, so a
+  read during a host process's write can see part of it. SQLite can read a
+  database granted as an exact file, but not write it, nor read one in WAL
+  mode: both need new files beside the database.
 
 The current sealed network supports unicast IPv4 peers. A trusted resolver pins
 one address per declared name at setup; an unsupported or unresolved peer fails
