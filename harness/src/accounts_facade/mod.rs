@@ -80,7 +80,8 @@ pub const LIST_DESC: &str = "The accounts the Chat's agent harnesses run on, by 
 pub const USAGE_READ_DESC: &str = "How much of each account's usage windows is used: { harnesses: \
      [{ id, accounts: [{ id, usage: { as_of_ms, windows: [{ kind: five_hour | week, model?, \
      used_percent, resets_at_ms }], extra?, credits?, error? } | null }] }] }. Takes { harness?, \
-     account?, refresh? }; refresh reads now, at most once a minute per account.";
+     account?, refresh? }; refresh reads now, at most once a minute per account (or as often as \
+     its family is read anyway, when that is more).";
 pub const PINS_DESC: &str = "The projects and tmux windows pinned to an account of any family: { pins: [{ \
      harness, target: { kind: project | window, id, name, folder?, session? }, account }] }. Takes \
      { harness? }. Pinned conversations are counted in list's used_by, not listed here.";
@@ -197,6 +198,8 @@ pub struct Hub(Arc<HubInner>);
 struct HubInner {
     timings: Timings,
     sign_ins: Mutex<sign_in::Book>,
+    /// Something the book marked as under way is over.
+    settled: tokio::sync::Notify,
     /// Held while a new account is named and added.
     adding: tokio::sync::Mutex<()>,
     /// Held while a conversation's `accounts` are read and written: the

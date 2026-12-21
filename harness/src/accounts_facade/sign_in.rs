@@ -278,12 +278,34 @@ impl Marked {
 
 impl Drop for Marked {
     fn drop(&mut self) {
-        let mut book = self.hub.book();
-        if let Some(count) = book.marks.get_mut(&self.mark) {
-            *count -= 1;
-            if *count == 0 {
-                book.marks.remove(&self.mark);
+        {
+            let mut book = self.hub.book();
+            if let Some(count) = book.marks.get_mut(&self.mark) {
+                *count -= 1;
+                if *count == 0 {
+                    book.marks.remove(&self.mark);
+                }
             }
+        }
+        self.hub.0.settled.notify_waiters();
+    }
+}
+
+/// Wait until nothing stands under `mark`; `false` when something still does
+/// at `deadline`.
+async fn unmarked(hub: &Hub, mark: Mark, deadline: Instant) -> bool {
+    loop {
+        // Told of what ends from here on, also before it is waited for.
+        let mut settled = std::pin::pin!(hub.0.settled.notified());
+        settled.as_mut().enable();
+        if !hub.book().marked(mark.clone()) {
+            return true;
+        }
+        if tokio::time::timeout_at(deadline.into(), settled)
+            .await
+            .is_err()
+        {
+            return false;
         }
     }
 }
@@ -1005,15 +1027,30 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
     if id != account {
         ended_without_account(deps, &account);
     }
-    let mut default = snapshot
-        .as_ref()
-        .is_some_and(|snapshot| snapshot.global == id);
-    // The default account's sign-in leaves it, or the one it landed on, the
-    // default: another one now is a newer choice.
-    let chosen_since = was_default && snapshot.is_some();
-    if make_default && !default && !chosen_since {
-        default = switch_by(deps, &id, deadline).await;
+    // What tmux says, or said last.
+    let mut default = match &snapshot {
+        Some(snapshot) => snapshot.global == id,
+        None => was_default && id == account,
+    };
+    let mut why = None;
+    if make_default && !(default && snapshot.is_some()) {
+        // The default account's sign-in leaves it, or the one it landed on,
+        // the default: another one now is a newer choice.
+        if was_default && snapshot.is_some() {
+            why = Some("another one was made the default meanwhile.".to_string());
+        } else {
+            match switch_by(deps, &id, deadline).await {
+                Switched::Made => default = true,
+                Switched::Open => {}
+                Switched::Refused(words) => (default, why) = (false, Some(words)),
+            }
+        }
     }
+    let why = why.map(|words| Problem {
+        code: "default_unchanged".into(),
+        message: format!("Signed in, but it isn't the default account: {words}"),
+        retry: RetryHint::None,
+    });
     let read = snapshot
         .and_then(|snapshot| snapshot.account(&id).cloned())
         .or(landed)
@@ -1034,7 +1071,7 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
             organization: read.organization,
             plan: read.plan,
         });
-        tracked.set(SignInState::Done, None);
+        tracked.set(SignInState::Done, why);
         tracked.subject()
     };
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
@@ -1077,24 +1114,38 @@ async fn read_landed(deps: &Deps, deadline: Instant) -> Option<Snapshot> {
     None
 }
 
-/// Make `account` the default by `deadline`: a switch that waits or takes
-/// longer goes on in tmux, and the event tells its end.
-async fn switch_by(deps: &Deps, account: &str, deadline: Instant) -> bool {
+/// What came of making an account the default.
+enum Switched {
+    Made,
+    /// It waits, goes on in tmux, or tmux went away: the list and the event
+    /// tell how it ends.
+    Open,
+    /// Why another account stays the default.
+    Refused(String),
+}
+
+/// Make `account` the default by `deadline`.
+async fn switch_by(deps: &Deps, account: &str, deadline: Instant) -> Switched {
     let switch = {
         let (deps, account) = (deps.clone(), account.to_string());
         tokio::spawn(async move {
             let payload = json!({ "account": account });
             let answer = ask(&deps, tmux::GLOBAL_ID, payload, SWITCH_MS).await?;
-            handlers::default_after(&deps, &answer).await
+            let default = handlers::default_after(&deps, &answer).await?;
+            Ok::<_, HarnessError>((default, answer["state"] == "waiting"))
         })
     };
     match tokio::time::timeout_at(deadline.into(), switch).await {
-        Ok(Ok(Ok(default))) => default == account,
+        Ok(Ok(Ok((default, _)))) if default == account => Switched::Made,
+        Ok(Ok(Ok((_, false)))) => Switched::Refused("tmux kept the one there was.".into()),
         Ok(Ok(Err(error))) => {
             tracing::info!(%account, %error, "signed in, but not the default account");
-            false
+            match handlers::told(&error) {
+                (code, _) if code == "owner_unavailable" => Switched::Open,
+                (_, words) => Switched::Refused(words),
+            }
         }
-        _ => false,
+        _ => Switched::Open,
     }
 }
 
@@ -1235,8 +1286,9 @@ async fn refresh(deps: &Deps, login_id: &str) -> Result<Option<SignIn>, HarnessE
 /// [`refresh`], and wait for the start of a sign-in that isn't answered yet.
 async fn started(deps: &Deps, login_id: &str) -> Result<(), HarnessError> {
     let deadline = Instant::now() + Duration::from_millis(OWNER_MS);
-    while refresh(deps, login_id).await?.is_some() {
-        if Instant::now() >= deadline {
+    while let Some(starting) = refresh(deps, login_id).await? {
+        let mark = Mark::Starting(starting.account);
+        if !unmarked(&deps.accounts_facade, mark, deadline).await {
             let busy = "The sign-in is still starting: try again.";
             return Err(HarnessError::rejected(
                 "busy",
@@ -1244,7 +1296,6 @@ async fn started(deps: &Deps, login_id: &str) -> Result<(), HarnessError> {
                 json!({ "retry": true }),
             ));
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Ok(())
 }
@@ -1533,9 +1584,7 @@ fn end_cancelled(deps: &Deps, login_id: &str) {
 async fn code_answered(deps: &Deps, login_id: &str) {
     let deadline = Instant::now() + deps.accounts_facade.timings().code_answer;
     let mark = Mark::Checking(login_id.to_string());
-    while deps.accounts_facade.book().marked(mark.clone()) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    unmarked(&deps.accounts_facade, mark, deadline).await;
 }
 
 /// Whether tmux's accounts show that the sign-in finished; it is then the

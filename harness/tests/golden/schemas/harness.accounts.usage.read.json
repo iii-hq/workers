@@ -16,7 +16,7 @@
         ]
       },
       "refresh": {
-        "description": "Read now: at most once a minute per account, never inside a rate-limit back-off.",
+        "description": "Read now: at most once a minute per account (or as often as this family is read anyway, where that is more), never inside a rate-limit back-off.",
         "type": [
           "boolean",
           "null"

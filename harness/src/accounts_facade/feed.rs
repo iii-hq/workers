@@ -136,6 +136,9 @@ pub(super) struct Feed {
     /// Held while an overview is taken in: one delivered beside a newer one
     /// never comes after it.
     in_order: Mutex<()>,
+    /// An owner said that something changed: [`look_around`] looks again.
+    /// However many say so while it looks, it looks once more.
+    told: tokio::sync::Notify,
     following: tokio::sync::Mutex<Option<Following>>,
 }
 
@@ -343,8 +346,8 @@ async fn leave(kept: Kept) {
 
 // ── the owners' events ──
 
-/// Look who holds what each time the registry changes, and again while a
-/// worker doesn't answer.
+/// Look who holds what each time the registry changes or an owner says that
+/// something did, and again while a worker doesn't answer: one look at a time.
 async fn look_around(deps: Deps) {
     let mut registry = crate::discovery::subscribe_changes();
     loop {
@@ -358,6 +361,7 @@ async fn look_around(deps: Deps) {
         };
         tokio::select! {
             changed = registry.changed() => if changed.is_err() { return },
+            () = deps.accounts_facade.feed().told.notified() => {}
             () = later => {}
         }
     }
@@ -428,8 +432,7 @@ pub(super) async fn on_owner_changed(
         };
         changed(deps, &event.family, event.change, subject);
     }
-    let deps = deps.clone();
-    tokio::spawn(async move { look(&deps).await });
+    deps.accounts_facade.feed().told.notify_one();
     Ok(Ack { ok: true })
 }
 
