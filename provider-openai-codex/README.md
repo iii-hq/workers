@@ -95,7 +95,7 @@ with a direct engine connection or host filesystem access.
 | `login::start` | `{}` | `login_id`, `verification_uri`, `user_code`, `expires_at` (Unix seconds), `interval` (seconds) |
 | `login::poll` | `{login_id}` | `status`: `pending`, `ok`, `expired`, `canceled`, or `error`; sanitized error when present |
 | `login::cancel` | `{login_id}` | `{ok: true}`; idempotent, keeps the active account |
-| `auth::status` | `{}` | `status`: `signed_out`, `authenticated`, or `expired`; `source`, `account_id`, pending `login` |
+| `auth::status` | `{}` | `status`: `signed_out`, `authenticated`, or `expired`; `source`, `account_id`, `email`, `plan`, pending `login`, all of the provider's own sign-in |
 | `auth::logout` | `{}` | `{ok: true}` after disconnect is persisted |
 | `auth::token` | `{rejected_token?}` | `{access_token}` (null when signed out), or `provider/account_changed` when `rejected_token` was another person's. Only `judge-openai` in this namespace may call it, others get `provider/forbidden`; never returns the refresh or id token |
 
@@ -155,7 +155,8 @@ So the CLI may be signed in as somebody else than `default`: a `codex` typed in
 a terminal, and what else runs the CLI, run as the CLI's person, whatever the
 row says. To have one person everywhere, sign in on `default` through the
 accounts. `auth::status` and the provider's form speak of the provider's own
-session only.
+session only, and so does the account the console shows beside a Codex model:
+while the default account is somebody else, chats run as them.
 
 A turn runs on the account in its `provider_options.account` (an id; `global`
 or none is the default account) and stays on it. It never goes on with another
