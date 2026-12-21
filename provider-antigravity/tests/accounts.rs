@@ -95,6 +95,17 @@ impl Demo {
         ran.lines().filter(|line| *line == args).count()
     }
 
+    /// Until the fake began to run with `args`.
+    async fn runs(&self, args: &str) {
+        for _ in 0..400 {
+            if self.ran(args) > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("agy {args} never ran");
+    }
+
     async fn family(&self) -> Family {
         let list = ok(self.accounts.list(ListRequest::default()).await);
         list.harnesses.into_iter().next().unwrap()
@@ -247,13 +258,31 @@ async fn a_code_google_refuses_ends_the_link() {
 }
 
 #[tokio::test]
-async fn an_agy_that_hangs_or_dies_over_the_code_fails_the_sign_in() {
+async fn a_refused_code_leaves_the_sign_in_agy_had() {
+    let demo = demo("").signed_in("ana@studio.example");
+    assert!(demo.account().await.usage.is_some());
+    let (refusal, now) = demo.refused("4/0Ademo-wrong").await;
+    assert_eq!(refusal.code, "rejected");
+    assert!(now == SignInState::Failed);
+    let account = demo.account().await;
+    assert_eq!(account.state, AccountState::Ok);
+    assert_eq!(account.email.as_deref(), Some("ana@studio.example"));
+    // The same person's: not read again.
+    assert_eq!(account.usage.unwrap().windows.len(), 4);
+    assert_eq!(demo.ran("usage --json"), 1);
+}
+
+#[tokio::test]
+async fn an_agy_that_hangs_dies_or_asks_for_a_choice_fails_the_sign_in() {
     for (code, words) in [
-        ("4/0Ademo-hangs", ""),
-        ("4/0Ademo-dies", ""),
+        ("4/0Ademo-hangs", "took too long"),
+        ("4/0Ademo-dies", "stopped before it answered"),
         ("4/0Ademo-offline", "can't reach Google"),
         ("4/0Ademo-no-plan", "no Antigravity plan"),
         ("4/0Ademo-two-plans", "has 2 Antigravity plans"),
+        // Its question comes in two writes, the first with "(1-1".
+        ("4/0Ademo-twelve-plans", "has 12 Antigravity plans"),
+        ("4/0Ademo-other-menu", "only a terminal can answer: run `"),
     ] {
         let demo = demo("");
         let (refusal, now) = demo.refused(code).await;
@@ -328,6 +357,72 @@ async fn an_agy_that_needs_no_sign_in_says_so() {
 }
 
 #[tokio::test]
+async fn a_sign_in_made_at_a_terminal_shows_with_its_own_usage() {
+    let demo = demo("").signed_in("ana@studio.example");
+    let harness = demo.accounts.harness();
+    let who = async || harness.identity(&place()).await.email;
+    assert_eq!(who().await.as_deref(), Some("ana@studio.example"));
+    assert!(harness.usage(&place()).await.is_some());
+
+    let demo = demo.signed_in("ana@client.example");
+    let harness = demo.accounts.harness();
+    // For the seconds a look is believed, all of it is still the first's.
+    assert!(harness.usage(&place()).await.is_some());
+    assert_eq!(demo.ran("usage --json"), 1);
+    tokio::time::sleep(Duration::from_millis(5_100)).await;
+    let identity = harness.identity(&place()).await;
+    assert_eq!(identity.email.as_deref(), Some("ana@client.example"));
+    assert!(harness.usage(&place()).await.is_some());
+    assert_eq!(demo.ran("usage --json"), 2);
+}
+
+#[tokio::test]
+async fn a_usage_read_while_somebody_else_signs_in_is_nobodys() {
+    let demo = demo("usage-slow").signed_in("ana@studio.example");
+    let harness = demo.accounts.harness();
+    let place = place();
+    let (usage, ()) = tokio::join!(harness.usage(&place), async {
+        demo.runs("usage --json").await;
+        std::fs::write(demo.home.join("account"), "ana@client.example").unwrap();
+    });
+    assert!(usage.is_none());
+    let identity = harness.identity(&place).await;
+    assert_eq!(identity.email.as_deref(), Some("ana@client.example"));
+    assert!(harness.usage(&place).await.is_some());
+    assert_eq!(demo.ran("usage --json"), 2);
+}
+
+#[tokio::test]
+async fn the_quota_status_shows_goes_with_its_account() {
+    let demo = demo("").signed_in("ana@studio.example");
+    demo.provider.quota().await.unwrap();
+    demo.provider.quota().await.unwrap();
+    assert_eq!(demo.ran("usage --json"), 1);
+    let sign_in = ok(demo.start().await);
+    ok(demo.paste(&sign_in, "4/0Ademo-client").await);
+    demo.provider.quota().await.unwrap();
+    assert_eq!(demo.ran("usage --json"), 2);
+
+    assert!(ok(demo.sign_out().await));
+    // `status` reads it again by itself, and finds nobody's.
+    let quota = demo.provider.status().await.quota;
+    assert!(quota.is_none_or(|quota| quota.groups.is_empty()));
+}
+
+#[tokio::test]
+async fn a_sign_out_is_what_agy_says_after_it() {
+    for (play, words) in [
+        ("logout-keeps-it", "still signed in"),
+        ("logout-then-hangs", "can't be read"),
+    ] {
+        let demo = demo(play).signed_in("ana@studio.example");
+        let refusal = demo.sign_out().await.unwrap_err();
+        assert!(refusal.message.contains(words), "{}", refusal.message);
+        demo.accounts.harness().close();
+    }
+}
+
+#[tokio::test]
 async fn signing_out_ends_the_sign_in_also_where_there_is_no_keyring() {
     for play in ["", "no-keyring"] {
         let demo = demo(play).signed_in("ana@studio.example");
@@ -375,6 +470,10 @@ async fn a_revoked_sign_in_asks_for_a_new_one_and_no_network_keeps_it() {
     assert_eq!(account.email.as_deref(), Some("ana@studio.example"));
     turned("revoked").await;
     assert_eq!(demo.account().await.state, AccountState::NeedsSignIn);
+    // Still the same person's, so is what was read of the usage.
+    let usage = demo.accounts.harness().usage(&place()).await.unwrap();
+    assert_eq!(usage.windows.len(), 4);
+    assert_eq!(demo.ran("usage --json"), 1);
 }
 
 #[tokio::test]
@@ -395,31 +494,20 @@ async fn an_agy_that_does_not_answer_is_unknown_and_holds_nobody_up() {
     let begun = std::time::Instant::now();
     let identity = demo.accounts.harness().identity(&place()).await;
     assert_eq!(identity.held, Held::Unknown);
-    assert!(begun.elapsed() < Duration::from_secs(5));
+    // Not the ten seconds the look itself may take.
+    assert!(begun.elapsed() < Duration::from_secs(8));
     demo.accounts.harness().close();
 }
 
 #[tokio::test]
-async fn a_look_is_kept_while_nothing_changes() {
+async fn a_look_is_shared_until_something_is_done_here() {
     let demo = demo("").signed_in("ana@studio.example");
     let harness = demo.accounts.harness();
     let place = place();
     let (one, two) = tokio::join!(harness.identity(&place), harness.identity(&place));
     assert_eq!((one.held, two.held), (Held::SignIn, Held::SignIn));
-    harness.identity(&place).await;
     assert_eq!(demo.ran("login --status"), 1);
-    // The model listing found it signed out since: the look is no good.
-    std::fs::remove_file(demo.home.join("account")).unwrap();
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let bin = demo.provider.agent().binary().path;
-    demo.provider.redeclare();
-    for _ in 0..400 {
-        if demo.provider.proof(&bin).is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(matches!(demo.provider.proof(&bin), Some((false, _))));
+    assert!(ok(demo.sign_out().await));
     assert_eq!(harness.identity(&place).await.held, Held::Nothing);
     assert_eq!(demo.ran("login --status"), 2);
 }
@@ -432,11 +520,35 @@ async fn an_agy_without_login_is_to_be_updated() {
     assert_eq!(refusal.code, "failed");
     assert!(refusal.message.contains("(1.5.22)"), "{}", refusal.message);
     assert!(refusal.message.contains(" update`"), "{}", refusal.message);
+    // Its model listing says whether it is signed in.
+    let demo = demo.signed_in("ana@studio.example");
+    let bin = demo.provider.agent().binary().path;
+    demo.provider.redeclare();
+    for _ in 0..400 {
+        if demo.provider.proof(&bin).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let agy = AgyAccount::new(demo.provider.clone());
+    assert_eq!(agy.identity(&place()).await.held, Held::SignIn);
     // It is never run with words it doesn't know.
-    assert_eq!(
-        demo.ran("login --status") + demo.ran("login --no-browser"),
-        0
-    );
+    let login = ["login --status", "login --no-browser", "logout"];
+    assert_eq!(login.map(|args| demo.ran(args)), [0, 0, 0]);
+}
+
+#[tokio::test]
+async fn an_agy_replaced_since_the_last_look_is_asked_its_version_again() {
+    let demo = demo("");
+    assert_eq!(demo.account().await.state, AccountState::SignedOut);
+    std::fs::write(demo.home.join("version"), "1.5.22").unwrap();
+    let bin = demo.provider.agent().binary().path;
+    let file = std::fs::File::open(bin).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let refusal = demo.start().await.err().unwrap();
+    assert!(refusal.message.contains("(1.5.22)"), "{}", refusal.message);
+    assert_eq!(demo.ran("login --no-browser"), 0);
 }
 
 #[tokio::test]

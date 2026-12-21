@@ -331,21 +331,15 @@ impl Provider {
         &self.agent
     }
 
-    /// What `bin` last proved about its sign-in, and when.
-    pub fn proof(&self, bin: &str) -> Option<(bool, i64)> {
+    /// What `bin` last proved about its sign-in, for one that can't be asked.
+    pub fn proof(&self, bin: &str) -> Option<bool> {
         let current = |outcome: &Mutex<Option<Outcome>>| {
             lock(outcome).clone().filter(|outcome| outcome.bin == bin)
         };
-        let listing = current(&self.listing);
-        let turn = current(&self.last_turn_error);
-        let proved = signed_in(listing.as_ref(), turn.as_ref())?;
-        let at = |outcome: Option<&Outcome>| outcome.map_or(0, |outcome| outcome.at);
-        // A turn's failure counts only when it is newer than the listing.
-        let at = match proved {
-            true => at(listing.as_ref()),
-            false => at(listing.as_ref()).max(at(turn.as_ref())),
-        };
-        Some((proved, at))
+        signed_in(
+            current(&self.listing).as_ref(),
+            current(&self.last_turn_error).as_ref(),
+        )
     }
 
     /// The current binary's quota, for the account's usage: the reading

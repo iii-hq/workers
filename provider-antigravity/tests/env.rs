@@ -6,6 +6,8 @@ mod support;
 use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 
+use iii_harness_accounts::{Harness, Held, Place};
+use provider_antigravity::accounts::AgyAccount;
 use provider_antigravity::antigravity::Antigravity;
 use provider_antigravity::provider::Provider;
 use serde_json::{Value, json};
@@ -45,6 +47,40 @@ async fn with_env<F: Future<Output = ()>>(vars: &[(&str, Option<&str>)], test: F
     for (key, value) in &saved {
         set(key, value.as_deref());
     }
+}
+
+#[test]
+fn the_accounts_calls_go_through_the_proxy_a_sign_in_goes_through() {
+    let vars = [("HTTPS_PROXY", None), ("SSL_CERT_FILE", None)];
+    serial(with_env(&vars, async {
+        let home = temp_dir("provider-antigravity-account");
+        std::fs::write(home.join("play"), "behind-proxy").unwrap();
+        std::fs::write(home.join("account"), "ana@studio.example").unwrap();
+        let bin = script(&format!(
+            "FAKE_AGY_HOME='{}' exec node '{}' \"$@\"",
+            home.display(),
+            fixture("fake-agy-account.mjs")
+        ));
+        let place = Place {
+            account: "default".into(),
+            folder: None,
+            builtin: true,
+        };
+        let held = async || {
+            let agy = AgyAccount::new(offline_provider(&bin));
+            let identity = agy.identity(&place).await;
+            (agy, identity.held)
+        };
+        assert_eq!(held().await.1, Held::Unknown, "no way out");
+        set("HTTPS_PROXY", Some("http://127.0.0.1:9"));
+        set("SSL_CERT_FILE", Some("/nowhere/ca.pem"));
+        let (agy, held) = held().await;
+        assert_eq!(held, Held::SignIn);
+        let usage = agy.usage(&place).await.unwrap();
+        assert!(usage.error.is_none());
+        assert!(agy.sign_out(&place).await.is_ok());
+        std::fs::remove_dir_all(&home).unwrap();
+    }));
 }
 
 #[test]

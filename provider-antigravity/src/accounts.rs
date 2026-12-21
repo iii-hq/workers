@@ -18,6 +18,7 @@ use iii_harness_accounts::{
 };
 use llm_router::types::events::{ErrorKind, UsageWindow};
 use regex::Regex;
+use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::AbortHandle;
 
@@ -32,11 +33,14 @@ pub const ACCOUNTS_PREFIX: &str = "provider::antigravity";
 
 /// `agy login`, `agy logout` and `agy login --status` came with 1.5.28.
 const SIGNS_IN_SINCE: [u64; 3] = [1, 5, 28];
-/// How long "signed in" is believed: each look asks Google.
-const SIGNED_IN_FOR: Duration = Duration::from_secs(300);
-/// How long any other answer is: somebody may be signing in at a terminal.
-/// Under the crate's 30 s between looks, so each of those is a new one.
-const SIGNED_OUT_FOR: Duration = Duration::from_secs(25);
+/// How long a look is believed: only a new one sees a sign-in or a sign-out
+/// made at a terminal, and it is cheap.
+const LOOKED_FOR: Duration = Duration::from_secs(5);
+/// How long one that couldn't tell is: it may have taken all its time.
+const UNKNOWN_FOR: Duration = Duration::from_secs(25);
+/// The crate keeps a usage reading this long, whoever signs in at a terminal
+/// meanwhile. The quota behind it is read at most once a minute.
+const USAGE_EVERY: Duration = Duration::from_secs(30);
 /// `agy login --status` takes 0.2–0.5 s, and 5 s when the keyring hangs.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a caller waits for it; it goes on for the next one.
@@ -68,9 +72,14 @@ static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
 static OLD_AGY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)unknown (command|flag)|flag provided but not defined").expect("valid regex")
 });
-/// The last thing `agy login` may ask, once the code was good.
-static PLAN_MENU: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Enter plan number \(1-(\d+)").expect("valid regex"));
+/// The last thing `agy login` may ask, once the code was good. The whole
+/// question: cut after `(1-1`, twelve plans would be one.
+static PLAN_MENU: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Enter plan number \(1-(\d+), or q to cancel\):").expect("valid regex")
+});
+/// Choices with numbers, or a line left open for an answer.
+static QUESTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\W*1[.)] \S|[:?>)\]] *\z").expect("valid regex"));
 /// An API key or ADC has no usage of its own, nor has every plan.
 static NO_USAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)usage is not available|no quota summary is available").expect("valid regex")
@@ -87,11 +96,23 @@ struct State {
     turn: u64,
     reading: Option<Reading>,
     running: Option<Running>,
-    /// The last answer that said something for sure.
-    known: Option<Identity>,
+    /// Whose the usage and the provider's quota are.
+    who: Option<Who>,
     /// The last usage that could be read, for one that can't.
     usage: Option<AccountUsage>,
     version: Option<Version>,
+    /// How much a sign-in had printed when it asked something unknown.
+    asked: Option<usize>,
+}
+
+/// Whether agy is signed in, and as whom.
+type Who = (bool, Option<String>);
+
+/// Whose account a look found: one nobody could check doesn't say, nor does
+/// a sign-in Google refuses, which is still the same person's.
+fn who(identity: &Identity) -> Option<Who> {
+    matches!(identity.held, Held::SignIn | Held::Nothing)
+        .then(|| (identity.held == Held::SignIn, identity.email.clone()))
 }
 
 /// Who agy is signed in as, and what that was read from.
@@ -145,25 +166,28 @@ impl AgyAccount {
         lock(&self.state).turn += 1;
     }
 
-    /// The last answer, while nothing says it changed since: not this
-    /// worker's own sign-ins, not its age, not a turn or a model listing.
+    /// Somebody signed in or out here: what was read of the account is
+    /// nobody's.
+    fn forget(&self) {
+        let mut state = lock(&self.state);
+        state.who = None;
+        state.usage = None;
+        self.provider.forget_quota();
+    }
+
+    /// The last look, for as long as it is believed and nothing was done
+    /// here since.
     fn fresh(&self, bin: &str) -> Option<Identity> {
-        let proof = self.provider.proof(bin);
         let state = lock(&self.state);
         let reading = state
             .reading
             .as_ref()
             .filter(|reading| reading.bin == bin && reading.turn == state.turn)?;
-        let held = reading.identity.held;
-        let good_for = match held {
-            Held::SignIn => SIGNED_IN_FOR,
-            _ => SIGNED_OUT_FOR,
+        let good_for = match reading.identity.held {
+            Held::Unknown => UNKNOWN_FOR,
+            _ => LOOKED_FOR,
         };
-        let old = now_ms() - reading.at >= good_for.as_millis() as i64;
-        let disproved = proof.is_some_and(|(signed_in, at)| {
-            at > reading.at && held != Held::Unknown && signed_in != (held == Held::SignIn)
-        });
-        (!old && !disproved).then(|| reading.identity.clone())
+        (now_ms() - reading.at < good_for.as_millis() as i64).then(|| reading.identity.clone())
     }
 
     /// Who agy is signed in as, read now: the look in flight when it began
@@ -221,17 +245,12 @@ fn keep(state: &Mutex<State>, provider: &Provider, reading: Reading) {
     {
         return;
     }
-    if reading.identity.held != Held::Unknown {
-        let who = |identity: &Identity| (identity.held != Held::Nothing, identity.email.clone());
-        let another = state
-            .known
-            .as_ref()
-            .is_some_and(|known| who(known) != who(&reading.identity));
-        if another {
+    if let Some(who) = who(&reading.identity) {
+        let before = state.who.replace(who);
+        if before.is_some() && before != state.who {
             state.usage = None;
             provider.forget_quota();
         }
-        state.known = Some(reading.identity.clone());
     }
     state.reading = Some(reading);
 }
@@ -243,11 +262,11 @@ async fn ask(state: &Mutex<State>, provider: &Provider, bin: &str) -> Identity {
     {
         // It has no way to say: what its last listing or turn proved.
         return match provider.proof(bin) {
-            Some((true, _)) => Identity {
+            Some(true) => Identity {
                 held: Held::SignIn,
                 ..Identity::default()
             },
-            Some((false, _)) => Identity::signed_out(),
+            Some(false) => Identity::signed_out(),
             None => Identity::default(),
         };
     }
@@ -396,7 +415,10 @@ fn said(printed: &Printed, bin: &str, host: &str) -> Said {
             .rev()
             .find_map(|line| line.trim().strip_prefix("Error:"))
         else {
-            return Said::Nothing;
+            // It says why on that line; one that died has only its question.
+            return Said::Failed(format!(
+                "agy stopped before it answered on {host}: get a new link and try again."
+            ));
         };
         return failed(error.trim(), bin, host);
     }
@@ -416,6 +438,12 @@ fn said(printed: &Printed, bin: &str, host: &str) -> Said {
         }),
         None => Said::Nothing,
     }
+}
+
+/// Whether agy asks something after the code went in.
+fn asks(printed: &Printed) -> bool {
+    let answer = printed.answer();
+    printed.exit().is_none() && answer.len() < printed.text().len() && QUESTION.is_match(answer)
 }
 
 /// Google's sign-in, and its page for a company's accounts.
@@ -551,7 +579,7 @@ impl Harness for AgyAccount {
             shapes: &[Shape::PasteCode],
             pin: &[],
             one_store: true,
-            usage_every: Some(Duration::from_secs(300)),
+            usage_every: Some(USAGE_EVERY),
             expires: EXPIRES,
             sign_out: true,
             credential: false,
@@ -584,13 +612,27 @@ impl Harness for AgyAccount {
             .unwrap_or_default()
     }
 
-    async fn usage(&self, _place: &Place) -> Option<AccountUsage> {
-        let turn = lock(&self.state).turn;
+    /// The quota of whom the account says it is. One read while somebody
+    /// else signed in at a terminal is dropped: the next one is theirs.
+    async fn usage(&self, place: &Place) -> Option<AccountUsage> {
+        self.identity(place).await;
+        let (told, looked_at) = {
+            let state = lock(&self.state);
+            let looked_at = state.reading.as_ref().map_or(0, |look| look.at);
+            (state.who.clone(), looked_at)
+        };
         let reading = self.provider.quota().await?;
+        if reading.read_at_ms > looked_at {
+            // Not a look that began before it either.
+            self.touch();
+            self.identity(place).await;
+        }
         let mut state = lock(&self.state);
+        if state.who != told {
+            return None;
+        }
         let usage = usage_of(reading, state.usage.clone(), &host())?;
-        // Signed in as somebody else meanwhile: not theirs to keep.
-        if usage.error.is_none() && state.turn == turn {
+        if usage.error.is_none() {
             state.usage = Some(usage.clone());
         }
         Some(usage)
@@ -608,11 +650,8 @@ impl Harness for AgyAccount {
         let bin = self.bin();
         let file = find(&bin)
             .map_err(|error| Refusal::new("failed", setup_error(&error, &bin, &host())))?;
-        let version = lock(&self.state)
-            .version
-            .clone()
-            .filter(|version| version.file == file)
-            .and_then(|version| version.version);
+        // The crate asks on a thread that may block.
+        let version = Handle::current().block_on(version_of(&self.state, &bin));
         if let Some(version) = version.filter(|version| too_old(version)) {
             return Err(Refusal::new(
                 "failed",
@@ -620,6 +659,7 @@ impl Harness for AgyAccount {
             ));
         }
         self.touch();
+        lock(&self.state).asked = None;
         // The keyring and the sign-in mode a turn's agy sees, or it would
         // look elsewhere for this sign-in.
         let command = Command::new(file).args(["login", "--no-browser"]).keyring();
@@ -631,7 +671,25 @@ impl Harness for AgyAccount {
 
     fn read(&self, _shape: Shape, printed: &Printed) -> Said {
         self.touch();
-        said(printed, &self.bin(), &host())
+        if printed.exit().is_some_and(|exit| exit.success()) {
+            self.forget();
+        }
+        let (bin, host) = (self.bin(), host());
+        let said = said(printed, &bin, &host);
+        if !matches!(said, Said::Nothing | Said::Page(_)) {
+            return said;
+        }
+        // The crate reads the screen again once nothing more comes: a
+        // question that is still the last thing there waits for an answer.
+        let asked = asks(printed).then(|| printed.text().len());
+        let before = std::mem::replace(&mut lock(&self.state).asked, asked);
+        match asked.is_some() && asked == before {
+            true => Said::Failed(format!(
+                "agy asked something only a terminal can answer: run `{} login` on {host}.",
+                shell_word(&bin)
+            )),
+            false => said,
+        }
     }
 
     fn input(&self, _shape: Shape, value: &str) -> Result<String, String> {
@@ -652,19 +710,29 @@ impl Harness for AgyAccount {
         let output = agy_output(&bin, &["logout"], LOGOUT_TIMEOUT).await;
         self.touch();
         let output = output.map_err(|error| Refusal::new("failed", error.message))?;
-        // On a computer without a keyring agy removes its file, then fails.
-        if output.status.success() || self.identity(place).await.held == Held::Nothing {
+        // Never its word for it: without a keyring agy removes its file, then
+        // fails; past one it couldn't open, it says it did.
+        let held = self.identity(place).await.held;
+        if held == Held::Nothing {
+            self.forget();
             return Ok(());
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let error = stderr
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("Error:"))
-            .unwrap_or(&stderr);
-        Err(Refusal::new(
-            "failed",
-            clipped(&format!("agy didn't sign out: {}", error.trim())),
-        ))
+        let host = host();
+        let why = match output.status.success() {
+            true if held == Held::Unknown => format!(
+                "agy says it signed out, but its sign-in can't be read on {host} to make sure."
+            ),
+            true => format!("agy says it signed out, but it is still signed in on {host}."),
+            false => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let error = stderr
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("Error:"))
+                    .unwrap_or(&stderr);
+                clipped(&format!("agy didn't sign out: {}", error.trim()))
+            }
+        };
+        Err(Refusal::new("failed", why))
     }
 }
 
@@ -764,6 +832,9 @@ mod tests {
             message(read(&two)),
             "failed: This account has 2 Antigravity plans, and only a terminal can choose one: run `/opt/agy login` on studio-mac."
         );
+        // Twelve plans, half of the question still to come.
+        let cut = asked().then("  1. g1-pro-tier\r\nEnter plan number (1-1");
+        assert_eq!(message(read(&cut)), "page");
     }
 
     #[test]
@@ -793,6 +864,7 @@ mod tests {
         assert!(ended("flag provided but not defined: -no-browser").contains("`/opt/agy update`"));
         // The crate shows the last line of anything else.
         assert_eq!(ended("something new"), "nothing");
+        assert!(message(read(&asked().ended(137))).starts_with("failed: agy stopped"));
         let signed_in = asked()
             .then("Signed in as ana@studio.example (g1-pro-tier).\r\n")
             .ended(0);

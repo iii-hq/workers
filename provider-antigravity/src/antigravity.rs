@@ -84,6 +84,24 @@ pub const SIGN_IN_ENV: [&str; 7] = [
     "GOOGLE_APPLICATION_CREDENTIALS",
 ];
 
+/// How this computer reaches the network: its proxy, and the certificates of
+/// one that opens TLS. A sign-in has the same ones (`harness-accounts`).
+pub const NETWORK_ENV: [&str; 13] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+];
+
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 static EFFORT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.+)-(low|medium|high|xhigh)$").expect("valid regex"));
@@ -1003,6 +1021,11 @@ pub(crate) async fn agy_output(
         .args(args)
         .env_clear()
         .envs(worker_env())
+        .envs(
+            NETWORK_ENV
+                .iter()
+                .filter_map(|key| Some((key, std::env::var_os(key)?))),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

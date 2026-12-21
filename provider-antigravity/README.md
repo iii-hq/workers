@@ -182,24 +182,32 @@ added, renamed or made the default, and removing it signs agy out.
 | Sign in | `agy login --no-browser`, in a hidden terminal |
 | Who is signed in | `agy login --status` |
 | Sign out | `agy logout` |
-| Usage | `agy usage --json`: the [quota](#quota) reading, at most every 5 minutes |
+| Usage | `agy usage --json`: the [quota](#quota) reading, at most once a minute |
 
 - **Signing in** is `paste_code`: agy prints a page of Google's, the person
   signs in there in their own browser and pastes back the code it shows, or
   that page's whole address. agy waits 5 minutes for it, and ends on a code
   Google refuses: both need a new link. What can't be a code never reaches it.
 - **Plans.** agy then asks for the account's plan. A single one is chosen for
-  the person. With several, the sign-in fails and says to run `agy login` in a
-  terminal.
+  the person. With several, or a question the worker doesn't know, the sign-in
+  fails and says to run `agy login` in a terminal. agy saves nothing before the
+  plan is chosen: whoever was signed in still is.
 - **Where the sign-in is.** Linux: the keyring (Secret Service). Where there
   is none, or it is locked or doesn't answer (a server, a container), agy uses
   `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` by itself. macOS:
   the Keychain. The worker never reads either. When agy couldn't open the
   keyring, or Google couldn't be reached, the account keeps what was last
   known: it isn't told as signed out.
-- **Who is signed in** is asked again after 5 minutes (25 s when signed out),
-  after a sign-in or a sign-out here, and after a turn or a model listing that
-  says otherwise. After a change the models are listed again.
+- **Who is signed in** is asked whenever the last answer is over 5 seconds old
+  (0.2 to 0.5 s each), so a sign-in made in a terminal shows. The quota goes
+  with its account: one read while somebody else signed in is dropped. The
+  usage from before such a sign-in may show for 30 seconds more. After a
+  sign-in or a sign-out here the models are listed again.
+- **Signing out** counts only once `agy login --status` says so.
+- **Network.** These commands get the worker's proxy and certificate variables,
+  as the sign-in does: `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`
+  (and in lower case), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`,
+  `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`.
 - **Another sign-in mode.** With a Gemini API key the account is `ready`, with
   no usage, and agy refuses to sign out.
 - **agy older than 1.5.28** has no `agy login`: signing in says to run

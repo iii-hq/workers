@@ -9,7 +9,9 @@ import { createInterface } from 'node:readline';
 const args = process.argv.slice(2).join(' ');
 const at = (name) => `${process.env.FAKE_AGY_HOME}/${name}`;
 const read = (name) => (existsSync(at(name)) ? readFileSync(at(name), 'utf8').trim() : '');
-const play = read('play');
+// Google can only be reached through the proxy, whose certificate is its own.
+const reached = process.env.HTTPS_PROXY && process.env.SSL_CERT_FILE;
+const play = read('play') === 'behind-proxy' ? (reached ? '' : 'offline') : read('play');
 const account = read('account');
 const say = (text) => process.stdout.write(`${text}\n`);
 const fail = (text) => {
@@ -37,10 +39,20 @@ function signIn(email, plan) {
   process.exit(0);
 }
 
+// A menu this fake's agy never had, as a later one may word it.
+function otherMenu() {
+  say('Which plan should Antigravity use?\n  1) g1-pro-tier\n  2) standard-tier');
+  process.stdout.write('Your choice > ');
+  hang();
+}
+
 function choosePlan(lines, email, plans) {
   say(`Select a plan for ${email}:`);
   plans.forEach((plan, index) => say(`  ${index + 1}. ${plan}`));
-  process.stdout.write(`Enter plan number (1-${plans.length}, or q to cancel): `);
+  // In two writes, cut where twelve plans look like one.
+  const question = `Enter plan number (1-${plans.length}, or q to cancel): `;
+  process.stdout.write(question.slice(0, 22));
+  setTimeout(() => process.stdout.write(question.slice(22)), 200);
   lines.once('line', (line) => {
     const plan = plans[Number(line.trim()) - 1];
     if (!plan) fail('login cancelled');
@@ -73,6 +85,10 @@ function login() {
     if (typed === '4/0Ademo-other-link') return fail('oauth callback state mismatch');
     if (typed === '4/0Ademo-no-plan') return fail("no plan found for this account; launch 'agy' for other billing options");
     if (typed === '4/0Ademo-two-plans') return choosePlan(lines, 'ana@studio.example', ['g1-pro-tier', 'standard-tier']);
+    if (typed === '4/0Ademo-twelve-plans') {
+      return choosePlan(lines, 'ana@studio.example', Array.from({ length: 12 }, (_, index) => `plan-${index + 1}`));
+    }
+    if (typed === '4/0Ademo-other-menu') return otherMenu();
     if (typed === '4/0Ademo-client') return choosePlan(lines, 'ana@client.example', ['g1-pro-tier']);
     if (typed === '4/0Ademo-ok') return choosePlan(lines, 'ana@studio.example', ['g1-pro-tier']);
     return fail('token exchange failed: oauth2: "invalid_grant" "Bad Request"');
@@ -83,7 +99,7 @@ function login() {
 function status() {
   if (play === 'status-hangs') return hang();
   if (play === 'api-key') return say('Signed in via Gemini API key (GEMINI_API_KEY).');
-  if (play === 'offline') {
+  if (play === 'offline' && account) {
     return fail(
       'could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: network is unreachable',
     );
@@ -103,7 +119,9 @@ function logout() {
     );
   }
   if (!account) return say('Not currently signed in.');
+  if (play === 'logout-keeps-it') return say(`Signed out of ${account}.`);
   rmSync(at('account'));
+  if (play === 'logout-then-hangs') writeFileSync(at('play'), 'status-hangs');
   if (keyring) {
     keyringLog('Failed keyring RemoveToken, falling back to file when applicable');
     return fail(`failed to remove saved credentials: ${keyring}\n${keyring}`);
@@ -119,7 +137,9 @@ function usage() {
   }
   if (play === 'api-key') return fail('usage is not available with a Gemini API key; sign in with Google to see it');
   if (!account) return fail('Please sign in to view account usage. Launch the CLI without arguments to sign in.');
-  process.stdout.write(readFileSync(new URL('agy-usage.json', import.meta.url), 'utf8'));
+  const print = () => process.stdout.write(readFileSync(new URL('agy-usage.json', import.meta.url), 'utf8'));
+  if (play === 'usage-slow') return setTimeout(print, 1_500);
+  print();
 }
 
 if (args === '--version') say(read('version') || '1.6.1');
