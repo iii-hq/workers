@@ -152,7 +152,7 @@ async fn admit(
     expression: &str,
 ) -> Result<(), ObserveRejection> {
     scheduler
-        .retain_job(observer_id, expression)
+        .retain(observer_id, expression)
         .await
         .map_err(|e| ObserveRejection::new(codes::INVALID_CRON_EXPRESSION, e.to_string()))
 }

@@ -5,7 +5,6 @@ pub mod cadence;
 pub mod definition;
 pub mod describe;
 pub mod fire;
-pub mod fx;
 pub mod keeper;
 pub mod log;
 pub mod manage;

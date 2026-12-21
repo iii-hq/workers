@@ -20,10 +20,9 @@ pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// One call to make.
 #[derive(Debug, Clone)]
 pub struct Outgoing {
-    /// The function and the payload. Its `timeout_ms` is set from `timeout`
-    /// when the call is made.
-    pub request: CallRequest,
+    pub function_id: String,
     pub namespace: Option<String>,
+    pub payload: Value,
     pub timeout: Duration,
     /// The id of the trace the call starts: 32 hexadecimal digits.
     pub trace_id: Option<String>,
@@ -32,8 +31,9 @@ pub struct Outgoing {
 impl Outgoing {
     pub fn new(function_id: impl Into<String>, payload: Value, timeout: Duration) -> Self {
         Self {
-            request: CallRequest::new(function_id, payload),
+            function_id: function_id.into(),
             namespace: None,
+            payload,
             timeout,
             trace_id: None,
         }
@@ -88,9 +88,10 @@ impl Bus for EngineBus {
             if !self.connected() {
                 return Err(Error::NotConnected);
             }
-            let mut request = call.request;
-            request.timeout_ms = Some(u64::try_from(call.timeout.as_millis()).unwrap_or(u64::MAX));
-            let mut request = CallRequestWithMetadata::from(request);
+            let mut request = CallRequestWithMetadata::from(CallRequest {
+                timeout_ms: Some(u64::try_from(call.timeout.as_millis()).unwrap_or(u64::MAX)),
+                ..CallRequest::new(call.function_id, call.payload)
+            });
             if let Some(namespace) = call.namespace {
                 request = request.namespace(namespace);
             }
