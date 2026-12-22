@@ -783,6 +783,7 @@ async fn follow(
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut chat_gone = false;
+    let mut back = Vec::new();
     loop {
         // An answer is sent once what followed from its note is known.
         let mut pushed = None;
@@ -804,6 +805,7 @@ async fn follow(
                     Note::Sent { number, result: Ok(turn_id) } => machine.sent(number, turn_id),
                     Note::Held { number, waits } => machine.held(number, waits),
                     Note::Returned(entry_id) => {
+                        back.push(entry_id.clone());
                         let (world, notes) = (world.clone(), notes.clone());
                         tasks.spawn(async move {
                             let waits = world.waiting().await.ok();
@@ -927,6 +929,10 @@ async fn follow(
             });
         }
         if ended {
+            // Also those whose look at what waits has not come back.
+            for entry in back {
+                machine.returned(&entry, None);
+            }
             return chat_gone;
         }
         while let Some(done) = tasks.try_join_next() {
@@ -1386,6 +1392,8 @@ mod tests {
         waits: std::sync::Mutex<Vec<Approval>>,
         /// A send takes this long.
         send_takes: Duration,
+        /// So does a look at what waits.
+        look_takes: Duration,
         /// So many stops change nothing.
         deaf: AtomicU32,
         gone: bool,
@@ -1465,6 +1473,7 @@ mod tests {
             Err("not asked in these tests".into())
         }
         async fn waiting(&self) -> Result<Vec<Approval>, String> {
+            tokio::time::sleep(self.look_takes).await;
             Ok(self.waits.lock().unwrap().clone())
         }
         async fn reply(&self, _turn_id: &str) -> Vec<Message> {
@@ -1808,6 +1817,26 @@ mod tests {
             world.all(),
             ["send c_1-1 Why five tries? None", "stop None"]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_given_back_just_before_the_end_come_back_too() {
+        let call = Running::new(Fake {
+            look_takes: Duration::from_secs(1),
+            ..Fake::default()
+        });
+        call.says("Why five tries?").await;
+        let entry = "e_idem_c_1-1".to_string();
+        let _ = call.notes.send(Note::Returned(entry.clone()));
+        // It ends while the call looks at what waits.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        let turn = &summary.turns[0];
+        assert_eq!(
+            (turn.entry_id.as_ref(), turn.not_sent),
+            (None, Some(NotSent::WaitedForTap))
+        );
+        assert_eq!(finals(&world).pop().unwrap().takes_back, Some(entry));
     }
 
     #[tokio::test(start_paused = true)]

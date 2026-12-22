@@ -558,9 +558,9 @@ iii call voice::call::stop call_id=c_… call_token=…
   broke, and when it had not told its end within 12 seconds, with `turns` empty
   then: ask `stop` again. It does not say that each message arrived: a turn with
   neither of the two is there with `complete: true` too. Nor does the account
-  change once the call has ended: a message that the harness gives back only
-  then, because something began to wait before the agent read it, keeps its
-  `entry_id`.
+  change once the call has ended: a message that the harness gives back as it
+  ends or later, because something began to wait before the agent read it, may
+  keep its `entry_id`.
 
 Only the app's own function gets the sound. Observers of `voice::on-call` get
 the same events without it.
