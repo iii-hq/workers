@@ -345,6 +345,27 @@ describe('Control plane Needs you interactions', () => {
     })
     expect(container.textContent).toContain('Expiry policy is unavailable until the harness returns.')
   })
+  it('has no field to type in for a question that takes only its options', async () => {
+    const fixed = (freeText: boolean) => ({
+      ...controlPlaneFixture,
+      questions: controlPlaneFixture.questions.map((row) =>
+        row.harness
+          ? {
+              ...row,
+              harness: {
+                ...row.harness,
+                questions: row.harness.questions.map((question) => ({ ...question, free_text: freeText })),
+              },
+            }
+          : row,
+      ),
+    })
+    await render({ data: fixed(true), initialSelectedId: 'csv' })
+    expect(container.textContent).toContain('Or answer in your own words')
+    await render({ data: fixed(false), initialSelectedId: 'csv' })
+    expect(container.textContent).not.toContain('Or answer in your own words')
+    expect(container.querySelectorAll('.control-plane-answer-field input[type="radio"]')).toHaveLength(2)
+  })
   it('sends dismissed for scope questions and never offers it for security', async () => {
     const call = vi.fn().mockResolvedValue({
       ...(controlPlaneFixture.items.find((item) => item.id === 'csv') as QuestionNeed).entry,

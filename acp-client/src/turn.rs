@@ -1940,6 +1940,13 @@ impl Turn {
                 Err(back) => id = back,
             }
         }
+        self.unshown(rpc, id, n, params["message"].as_str().unwrap_or_default())
+            .await;
+    }
+
+    /// Answers the agent's question `id` `cancel` and says so in the chat,
+    /// for the first few of a turn: the person does not see it.
+    async fn unshown(&mut self, rpc: &RpcClient, id: Value, n: u32, message: &str) {
         let _ = rpc.respond(id, Ok(elicitation::cancel()));
         if self.unshown_questions >= MAX_UNSHOWN_QUESTION_NOTICES {
             tracing::debug!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, n, "a question the card could not show was cancelled");
@@ -1947,7 +1954,6 @@ impl Turn {
         }
         self.unshown_questions += 1;
         let name = &self.entry.name;
-        let message = params["message"].as_str().unwrap_or_default();
         let message = single_line(message, MAX_NOTICE_MESSAGE_CHARS);
         let message = match message.is_empty() {
             true => format!(
@@ -2035,12 +2041,36 @@ impl Turn {
             Asked::Permission { card, reject } => {
                 permission::outcome_for(card, reject.as_deref(), req)
             }
-            Asked::Form(form) => elicitation::outcome(form, req),
+            Asked::Form(form) => match elicitation::mistyped(form, req) {
+                None => elicitation::outcome(form, req),
+                Some(slip) => return self.ask_again(q, slip).await,
+            },
         };
         let delivered = q.rpc.respond(q.id, Ok(outcome)).is_ok();
         self.row.question_id = None;
         self.save().await;
         delivered
+    }
+
+    /// The person typed what a field does not take: the form opens again as
+    /// a new card that says so, and the agent's request waits on.
+    async fn ask_again(&mut self, q: OpenQuestion, slip: String) -> bool {
+        let OpenQuestion { id, asked, rpc, .. } = q;
+        let Asked::Form(mut form) = asked else {
+            return false;
+        };
+        // The line on what the field takes comes before the form's own.
+        let why = form.request["about"]["why"].as_str().unwrap_or_default();
+        let why = single_line(&format!("{slip} {why}"), elicitation::MAX_WHY_CHARS);
+        form.request["about"] = json!({"why": why});
+        self.requests += 1;
+        let n = self.requests;
+        self.row.question_id = None;
+        if let Err(id) = self.show(&rpc, id, n, Asked::Form(form)).await {
+            self.save().await;
+            self.unshown(&rpc, id, n, "").await;
+        }
+        true
     }
 
     /// The turn ends, or the agent takes its request back, with the card
@@ -2163,13 +2193,17 @@ impl Turn {
         };
         let writes = self.mapper.finish(end);
         self.writer.apply(writes).await;
+        // Set only when the agent ended its prompt with no stop sent to it,
+        // and never with `empty`: an early stop is not `StopReason::End`.
+        let early_stop = self.early_stop.take();
         if status == Cancelled {
-            let notice = self.mapper.notice("stopped", stopped_notice());
+            // A turn the agent stopped itself was not stopped by the person.
+            // Both notices go under one id: the harness writes "stopped by
+            // user." there for every cancelled turn, and the first one stays.
+            let data = early_stop.unwrap_or_else(stopped_notice);
+            let notice = self.mapper.notice("stopped", data);
             self.writer.apply(notice).await;
-        }
-        // Set only for a completed turn, and never with `empty`: an early
-        // stop is not `StopReason::End`.
-        if let Some(data) = self.early_stop.take() {
+        } else if let Some(data) = early_stop {
             let notice = self.mapper.notice("stopped_early", data);
             self.writer.apply(notice).await;
         }

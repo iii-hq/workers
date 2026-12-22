@@ -37,5 +37,5 @@ export function selectionFromSideChat(question: AskQuestion, text: string): Sele
   const answer = text.trim()
   return question.options.some((option) => option.label === answer)
     ? { picked: [answer], text: '' }
-    : { picked: [], text: answer }
+    : { picked: [], text: question.free_text === false ? '' : answer }
 }

@@ -867,15 +867,19 @@ export function NeedDetail({
                         </label>
                       ))}
                     </div>
-                    <label className="control-plane-free-label" htmlFor={`${inputId}-${index}`}>
-                      Or answer in your own words
-                    </label>
-                    <Input
-                      id={`${inputId}-${index}`}
-                      value={selections[index]?.text ?? ''}
-                      onChange={(text) => onSelection(index, typeAnswer(question, text))}
-                      placeholder="Type a different answer"
-                    />
+                    {question.free_text === false ? null : (
+                      <>
+                        <label className="control-plane-free-label" htmlFor={`${inputId}-${index}`}>
+                          Or answer in your own words
+                        </label>
+                        <Input
+                          id={`${inputId}-${index}`}
+                          value={selections[index]?.text ?? ''}
+                          onChange={(text) => onSelection(index, typeAnswer(question, text))}
+                          placeholder="Type a different answer"
+                        />
+                      </>
+                    )}
                   </fieldset>
                 ))
               : null}
