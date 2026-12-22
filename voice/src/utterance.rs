@@ -68,10 +68,16 @@ pub struct Detector {
 
 impl Detector {
     pub fn new(cfg: &WorkerConfig) -> Self {
-        let samples = |secs: f64| (secs * f64::from(TARGET_SAMPLE_RATE)) as usize;
+        Self::with(
+            samples(cfg.stt.silence_after_speech_secs),
+            samples(cfg.stt.max_utterance_secs).max(TARGET_SAMPLE_RATE as usize),
+        )
+    }
+
+    fn with(silence: usize, longest: usize) -> Self {
         Self {
-            silence: samples(cfg.stt.silence_after_speech_secs).max(FRAME),
-            longest: samples(cfg.stt.max_utterance_secs).max(TARGET_SAMPLE_RATE as usize),
+            silence: silence.max(FRAME),
+            longest,
             carry: Vec::with_capacity(FRAME),
             fed: 0,
             room: std::collections::VecDeque::with_capacity(ROOM_BUCKETS),
@@ -202,6 +208,20 @@ impl Detector {
     }
 }
 
+pub fn samples(secs: f64) -> usize {
+    (secs * f64::from(TARGET_SAMPLE_RATE)) as usize
+}
+
+/// Where the sound still going on at the end of `audio` began, when that was
+/// after a pause and later than the `silence` that closed the sentence before
+/// it. The words of that sentence are older than that, so this is the next one.
+pub fn began_again(audio: &[f32], silence: usize) -> Option<usize> {
+    let mut detector = Detector::with(silence / 2, usize::MAX);
+    detector.feed(audio);
+    let start = detector.open_since()?;
+    (start >= audio.len().saturating_sub(silence)).then_some(start)
+}
+
 fn level(frame: &[f32]) -> f32 {
     (frame.iter().map(|s| s * s).sum::<f32>() / frame.len().max(1) as f32).sqrt()
 }
@@ -259,6 +279,37 @@ mod tests {
         assert!((3.0..=3.6).contains(&end), "{end}");
         assert!(d.speaking_since().is_none());
         assert_eq!(d.closed(), 1);
+    }
+
+    #[test]
+    fn who_goes_on_after_the_silence_began_again() {
+        let silence = RATE * 4 / 5;
+        let after = |pause: f32, more: f32, room: f32| {
+            let mut audio = noise(1.0, room);
+            audio.extend(speech(1.5, 0.09, room));
+            audio.extend(noise(pause, room));
+            let onset = audio.len();
+            audio.extend(speech(more, 0.09, room));
+            audio.truncate(onset + (more * RATE as f32) as usize);
+            (began_again(&audio, silence), onset)
+        };
+        for room in [0.0, 0.012] {
+            for more in [0.12, 0.3, 0.6] {
+                let (began, onset) = after(0.9, more, room);
+                let began = began.expect("somebody speaks");
+                assert!((onset - 2_000..=onset).contains(&began), "{began} {onset}");
+            }
+            // Nobody went on, or not for long enough to tell.
+            assert_eq!(after(0.9, 0.0, room).0, None);
+            assert_eq!(after(0.9, 0.04, room).0, None);
+            // The pause is one of the sentence's own, or no pause at all.
+            assert_eq!(after(0.25, 0.3, room).0, None);
+            // Older than the silence that closed the sentence: its own words.
+            assert_eq!(after(0.9, 1.0, room).0, None);
+        }
+        assert_eq!(began_again(&[], silence), None);
+        // A sentence alone is not a next one, nor is one closed by its length.
+        assert_eq!(began_again(&speech(1.5, 0.08, 0.0), silence), None);
     }
 
     #[test]

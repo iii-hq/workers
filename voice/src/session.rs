@@ -30,7 +30,7 @@ use crate::events::{
 use crate::language_choice;
 use crate::line::Line;
 use crate::models::ProgressSink;
-use crate::utterance::{Detector, Span};
+use crate::utterance::{self, Detector, Span};
 
 /// Bytes accepted per push, decoded. 64 KiB is two seconds of 16 kHz PCM.
 pub const MAX_PUSH_BYTES: usize = 64 * 1024;
@@ -40,6 +40,9 @@ const MAX_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 60;
 /// Audio kept from before the streaming recognizer's utterance start, so the
 /// second pass hears the onset of the first word.
 const ONSET_PAD_SAMPLES: usize = 8_000;
+/// Audio before the sound a sentence begins with, for the same reason. The
+/// sentence before ends there, well inside the pause between the two.
+const ONSET_LEAD_SAMPLES: usize = 3_200;
 /// Audio a call keeps while the live model has heard no word: it needs up to
 /// a second to write the first one.
 const LIVE_ONSET_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 2;
@@ -394,6 +397,8 @@ pub struct Session {
     partial: String,
     /// Audio since the last committed segment, for the second pass.
     utterance: Vec<f32>,
+    /// The silence that closes a sentence, in samples.
+    silence: usize,
     /// Committed segments whose second pass has not settled yet.
     queue: RefineQueue,
     /// Second passes still running; drained on stop.
@@ -499,13 +504,23 @@ impl Session {
 
     /// Commit one streaming segment: its transcript slot is reserved now and
     /// its audio goes to the second pass, which runs off the session lock so
-    /// live words keep flowing meanwhile. The utterance buffer keeps only a
-    /// short tail so the next utterance's onset survives.
+    /// live words keep flowing meanwhile. A sentence closes a while after its
+    /// silence began, and the next one may be under way by then: the audio is
+    /// parted before its first sound. Otherwise the utterance buffer keeps a
+    /// short tail, for an onset too faint to tell.
     fn stage(&mut self, seg: Segment) -> RefineJob {
-        let audio = self.utterance.clone();
-        let keep = self.utterance.len().min(ONSET_PAD_SAMPLES);
-        let tail = self.utterance.split_off(self.utterance.len() - keep);
-        self.utterance = tail;
+        let audio = match utterance::began_again(&self.utterance, self.silence) {
+            Some(onset) => {
+                let next = onset.saturating_sub(ONSET_LEAD_SAMPLES);
+                self.utterance.drain(..next).collect()
+            }
+            None => {
+                let audio = self.utterance.clone();
+                let keep = self.utterance.len().min(ONSET_PAD_SAMPLES);
+                self.utterance.drain(..audio.len() - keep);
+                audio
+            }
+        };
         self.partial.clear();
         let index = self.segments.len();
         self.segments.push(seg);
@@ -742,6 +757,7 @@ impl Sessions {
             segments: Vec::new(),
             partial: String::new(),
             utterance: Vec::new(),
+            silence: utterance::samples(cfg.stt.silence_after_speech_secs),
             queue: RefineQueue::default(),
             passes: Vec::new(),
             started_at: Instant::now(),
@@ -1322,6 +1338,86 @@ pub(crate) mod tests {
         );
         assert_eq!(session.transcript().text, "Run it");
         assert_eq!(session.transcript().segments.len(), 1);
+    }
+
+    /// A session with nobody's words yet, cut by its volume.
+    #[cfg(unix)]
+    async fn heard_by_volume(dir: &std::path::Path) -> Arc<Mutex<Session>> {
+        let (sessions, _) = portuguese(dir, "model.bin");
+        let output = Output::Function("app::words".into());
+        sessions.open(output, Some("pt-BR".into())).await.unwrap()
+    }
+
+    /// Whoever goes on after a short pause is already speaking when the live
+    /// model closes the sentence before, since it hears late.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_next_sentence_keeps_its_first_sound_and_the_last_one_ends_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = heard_by_volume(dir.path()).await;
+        let mut session = handle.lock().await;
+        let samples = |secs: f32| (secs * TARGET_SAMPLE_RATE as f32) as usize;
+        // From words barely begun to as much as the model can be behind.
+        for ahead in [0.1, 0.3, 0.5, 0.6, 0.7] {
+            let mut said = spoken(1.0, 0.9);
+            let first_sound = said.len();
+            said.extend(spoken(ahead, 0.0));
+            session.utterance = said.clone();
+            let job = session.stage(Segment {
+                segment: 0,
+                text: "Why five tries".into(),
+                start_secs: None,
+                end_secs: None,
+            });
+            let kept = said.len() - session.utterance.len();
+            assert!(kept <= first_sound, "{ahead} s ahead: starts {kept}");
+            assert!(kept >= samples(1.0), "nothing of the sentence before");
+            let more = job.audio.len().saturating_sub(first_sound);
+            assert!(more <= samples(0.1), "{ahead} s ahead: {more} too many");
+            assert_eq!(job.audio, said[..job.audio.len()]);
+            assert!(job.audio.len() >= kept, "no sound falls between the two");
+        }
+    }
+
+    /// The same for every size of push: a long one brings the end of the
+    /// silence and the first words after it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_push_does_not_take_the_first_sound_of_a_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = heard_by_volume(dir.path()).await;
+        let mut session = handle.lock().await;
+        let samples = |secs: f32| (secs * TARGET_SAMPLE_RATE as f32) as usize;
+        let cfg = WorkerConfig::default();
+        for push in [0.1, 0.3, 0.375, 0.45, 0.6] {
+            for pause in (0..20).map(|step| 0.84 + step as f32 * 0.03) {
+                session.stream = Ears::Volume(Box::new(Detector::new(&cfg)));
+                session.utterance.clear();
+                let mut said = spoken(1.0, pause);
+                let first_sound = said.len();
+                said.extend(spoken(1.0, 1.5));
+                let mut fed = 0;
+                let mut starts = 0;
+                let mut heard = Vec::new();
+                for chunk in said.chunks(samples(push)) {
+                    fed += chunk.len();
+                    session.buffer(chunk);
+                    for seg in session.stream.feed(chunk).finals {
+                        let audio = session.stage(seg).audio;
+                        heard.push((starts, starts + audio.len()));
+                    }
+                    session.trim();
+                    starts = fed - session.utterance.len();
+                }
+                let which = format!("pushes of {push} s, a pause of {pause} s: {heard:?}");
+                let [(_, first_ends), (second_starts, _)] = heard[..] else {
+                    panic!("two sentences: {which}");
+                };
+                assert!(first_ends <= first_sound + samples(0.1), "{which}");
+                assert!(second_starts <= first_sound, "{which}");
+                assert!(second_starts >= samples(1.0), "{which}");
+            }
+        }
     }
 
     #[cfg(unix)]
