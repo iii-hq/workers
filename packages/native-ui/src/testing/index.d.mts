@@ -257,7 +257,9 @@ export interface TestHost {
    * Dial's mark, a Treemap's tile or a Flow's node: `select [value]`. A
    * HeatGrid's row and column, a Timeline's track and mark (none: null):
    * `select [a, b]`. A Scroll with snap (catalogue 6): the child its content
-   * came to rest at after the person's drag.
+   * came to rest at after the person's drag; where the last ones all rest at
+   * the end of the content a device says the last (this host has no sizes to
+   * tell, so say that one).
    */
   select(target: Target, value: number | string, second?: number | string | null): Promise<void>
   /** A Slider's thumb or a Dial's hand dragged over `values`, then let go: `change` for each, `commit` with the last. */

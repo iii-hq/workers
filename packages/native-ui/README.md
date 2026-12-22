@@ -571,9 +571,9 @@ room it takes meanwhile. `region` shows a part of it, `[x, y, w, h]` in
 fractions of the whole; `regionAround(x, y, w, h?)` makes one around a
 point, kept inside the picture. `point` draws a pointer on it
 (`{ x, y, tone?, hue? }`), and `zoom` lets the person enlarge and move it:
-`onRegion(x, y, w, h)` says what is in view. `onPress(x, y)` now has where.
-In a List template those come after the item: wrap the handler in
-`itemHandler`. **`RemoteScreen`** has the same `region`, `point` and `zoom`.
+`onRegion(x, y, w, h)` says what is in view. `onPress(x, y)` is where in the
+picture it was pressed; in a List template the place comes after the item:
+wrap the handler in `itemHandler`. **`RemoteScreen`** has the same `region`, `point` and `zoom`.
 
 ```tsx
 <Image
@@ -593,7 +593,7 @@ bar pulls against the person. **`HtmlView`** shows a page somebody published
 (a report with a slider), from `html` or from a file, in a sealed box: its
 own script runs, but it reaches no network, keeps nothing and sees nothing
 of the app. `onLink(href)` is a link the person pressed; it goes nowhere by
-itself. It needs a `height` or a `weight`.
+itself. With neither `height` nor `weight` it is 400 dp high.
 
 **`Markdown`** draws the pictures you give it in `images`, by the address
 written in the text; the others keep their alt text. `onOpen(address)` makes
@@ -837,7 +837,7 @@ the host checks:
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. |
 | `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters; `open(session)`: one that exists. Resolve true when the Chat opened. |
-| `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ id, rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). |
+| `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
 
