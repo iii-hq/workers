@@ -115,7 +115,7 @@ describe('a pull request', () => {
     await host.toggle('drop-branch')
     await press('merge-go')
     expect(called(host, 'github::pr::merge')).toEqual([
-      { repo: 'acme/shop', number: 477, method: w.pull.methods[0], head_sha: w.card.pr.head_sha },
+      { repo: 'acme/shop', number: 477, method: w.pull.methods[0], head_sha: w.card.pr.head_sha, base: 'main' },
     ])
     expect(host.toasts.at(-1)?.text).toBe('#477 is in')
   })

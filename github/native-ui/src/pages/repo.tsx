@@ -40,7 +40,7 @@ import { cardMenu, createIssue, type MenuItem, menu, open } from '../actions'
 import { type Card as GitHubCard, keyOf, type Milestone, type Overview, type Person } from '../model/api'
 import { count, dueText, hueOf, isMe, kindIcon, listed, nameOf, same, why } from '../model/say'
 import { choicesSlot, overviewSlot, type Reading, usePending, useSlot } from '../store'
-import { Act, KeptBack, LateLine, Trouble, Waiting } from '../ui'
+import { Act, KeptBack, LateLine, Trouble, useHere, Waiting } from '../ui'
 import { Peek, quick } from './peek'
 import { matches } from './repos'
 
@@ -461,6 +461,7 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
   const [mine, setMine] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const flip = (l: string) => setLabels(labels().includes(l) ? labels().filter((x) => x !== l) : [...labels(), l])
+  const here = useHere()
   const create = async () => {
     if (busy() || !title().trim()) return
     const repo = where()
@@ -468,7 +469,7 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
     const number = await createIssue(repo, { title: title(), body: body(), labels: [...labels()], mine: mine() })
     setBusy(false)
     if (number === null) return
-    props.onDone()
+    if (here()) props.onDone()
     if (!number) return iii.ui.toast(`Created in ${repo}`, 'success')
     if (await iii.ui.toast(`Created ${repo} #${number}`, { kind: 'success', action: 'Open' })) open({ repo, number })
   }

@@ -14,6 +14,7 @@ import {
   leave,
   MINUTE,
   NOW,
+  only,
   pressed,
   push,
   read,
@@ -163,14 +164,6 @@ describe('a push while the page is open', () => {
   })
 })
 
-/** Only these wait. */
-const only = (...numbers: number[]): World => {
-  const w = world()
-  const p = w.day['github::pending {}']
-  for (const r of p.repos) r.items = r.items.filter((c: Json) => numbers.includes(c.number))
-  p.order = numbers.map((number) => p.order.find((r: Json) => r.number === number))
-  return w
-}
 /** Another one waits from now on, before all of them. */
 const first = (w: World, number: number) => {
   const p = w.day['github::pending {}']

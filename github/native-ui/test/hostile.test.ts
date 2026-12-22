@@ -98,7 +98,6 @@ describe('everywhere a stranger writes', () => {
     for (const n of [205, 212]) leave(w, n, 'acme/billing')
     const item = itemOf(w, 478)
     item.body = body
-    // The newest are kept whole.
     item.talk = sent(Array.from({ length: 80 }, (_, i) => entry(79 - i, body))).reverse()
     return w
   }

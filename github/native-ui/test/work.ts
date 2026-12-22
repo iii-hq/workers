@@ -3,7 +3,9 @@
  * wall time ends the whole app. A busy machine makes that time long by
  * itself, so here it is only the last net (NET, in fake.ts), and what is
  * looked at is what the script does: how much it draws, and the processor's
- * time its longest step takes, at best of three.
+ * time its longest step takes, at best of eight. With four processes to a
+ * core the same step took from 0.66 to 1.15 of the limit: one round, or
+ * three, now and then says more than it.
  */
 import { appendFileSync } from 'node:fs'
 import type { TestHost } from '@iii-dev/native-ui/testing'
@@ -76,7 +78,8 @@ export async function look(name: string, open: () => Promise<TestHost>, steps: S
   const best: number[] = []
   const held: string[] = []
   let most = 0
-  for (let round = 0; round < 3; round++) {
+  // As soon as one is under the limit it is enough.
+  for (let round = 0; round < (process.env.MEASURE ? 3 : 8); round++) {
     const host = await open()
     // `open` has made the host only: what it draws is a step too.
     const took = watch(host)

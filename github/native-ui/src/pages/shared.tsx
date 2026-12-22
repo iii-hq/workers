@@ -18,12 +18,24 @@ import {
 } from '@iii-dev/native-ui'
 import { comment, reply } from '../actions'
 import { Body, type Place } from '../body'
-import { type Comment, type Entry, type Item, keyOf, type Ref, item as readItem, type Thread } from '../model/api'
+import {
+  type Card,
+  type Comment,
+  type Entry,
+  type Item,
+  keyOf,
+  type Ref,
+  item as readItem,
+  type Thread,
+} from '../model/api'
 import { numbersTo } from '../model/diff'
 import { entryWeight, fitting, LONG, speech, threadParts, threadWeight } from '../model/much'
 import { count, eventText, fileName, nameOf, whoOf } from '../model/say'
 import { FN, failOf, type Reading, useSlot, useWords } from '../store'
 import { Act, isWide, Keyed, Some, Who } from '../ui'
+
+/** What an answer to it is kept by: the question. The next one begins with an empty field. */
+export const questionOf = (c: Card): string => `answer ${keyOf(c)} ${c.waits?.comment ?? ''} ${c.waits?.at ?? ''}`
 
 /** The end of a piece of diff: what somebody spoke about is its last line. */
 export function Hunk(props: {
@@ -130,9 +142,17 @@ export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?
       <Keyed each={parts()[2]} by={by}>
         {one}
       </Keyed>
-      <Text role="small" tone="muted" visible={props.thread.more > 0}>
-        {`${count(props.thread.more, 'more answer')} on GitHub`}
-      </Text>
+      <Button
+        testTag="more-answers"
+        kind="ghost"
+        small
+        icon="external-link"
+        alignSelf="start"
+        visible={props.thread.more > 0}
+        onPress={() => void iii.openUrl(`${props.item.card.url}#discussion_r${props.thread.comment}`)}
+      >
+        {`Show ${count(props.thread.more, 'more answer')} on GitHub`}
+      </Button>
       <Show when={props.thread.comment !== null}>
         <Show
           when={answering()}
@@ -179,14 +199,13 @@ export function Write(props: {
   /** Beside the field while nothing is written. */
   idle?: import('@iii-dev/native-ui').JSX.Element
 }) {
-  const [typed, setTyped] = useWords(props.about)
+  const [typed, setTyped, send] = useWords(props.about)
   const [busy, setBusy] = createSignal(false)
   const go = async () => {
     if (busy() || !typed().trim()) return
     setBusy(true)
-    const ok = await props.send(typed())
+    await send(props.send)
     setBusy(false)
-    if (ok) setTyped('')
   }
   return (
     <Row gap={10} align="end">
@@ -245,12 +264,20 @@ export function Talk(props: { item: Item; at: Ref }) {
     }
     setReading(false)
   }
-  const all = createMemo(() => [...(older()?.entries ?? []), ...props.item.talk])
+  const nameIn = (e: Entry) => `${e.kind} ${e.id ?? `${e.at} ${e.who.login}`}`
+  // More is said and the part that is read again begins later: what was between the two parts stays.
+  const recent = createMemo<Entry[]>((was) => {
+    const now = props.item.talk
+    const began = older() && now.length ? was.findIndex((e) => nameIn(e) === nameIn(now[0])) : 0
+    if (began < 0) setOlder(null)
+    return began > 0 ? [...was.slice(0, began), ...now] : now
+  }, [])
+  const all = createMemo(() => [...(older()?.entries ?? []), ...recent()])
   const names = createMemo(() => {
     const seen = new Map<string, number>()
     return new Map(
       all().map((e) => {
-        const name = `${e.kind} ${e.id ?? `${e.at} ${e.who.login}`}`
+        const name = nameIn(e)
         seen.set(name, (seen.get(name) ?? 0) + 1)
         return [e, `${name} ${seen.get(name)}`]
       }),

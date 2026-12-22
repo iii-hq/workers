@@ -323,11 +323,13 @@ export function target(href: string, from: string): { repo: string; number: numb
 
 /**
  * Somebody else's words for a new chat: each line quoted, so none of them
- * reads as the person's own instruction, and cut.
+ * reads as the person's own instruction, and cut. Of what a program printed
+ * the `end` says how it ended.
  */
-export function quoted(words: string, max = 4000): string {
+export function quoted(words: string, max = 4000, end = false): string {
   const own = words.trim()
-  const cut = own.length > max ? `${own.slice(0, max).trimEnd()}\n[…]` : own
+  const cut =
+    own.length <= max ? own : end ? `[…]\n${own.slice(-max).trimStart()}` : `${own.slice(0, max).trimEnd()}\n[…]`
   return (
     cut
       // Every character that a reader may take for the end of a line.

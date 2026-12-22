@@ -1,0 +1,703 @@
+/**
+ * What decides about a commit is on only when all that the page shows of it
+ * is of it, and was read. An answer that ends late touches nothing that came
+ * in front meanwhile, and what is written belongs to whoever wrote it.
+ */
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  app,
+  called,
+  itemOf,
+  type Json,
+  keyFor,
+  MINUTE,
+  only,
+  pressed,
+  push,
+  read,
+  SECOND,
+  shown,
+  WIDE,
+  type World,
+  world,
+} from './fake'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+const SHOP = 'acme/shop'
+const BILL = 'acme/billing'
+const FILES = 'github::pr::files'
+const ITEM = 'github::item'
+const REVIEW = 'github::pr::review'
+const MERGE = 'github::pr::merge'
+const copy = (v: unknown) => JSON.parse(JSON.stringify(v))
+const filesOf = (w: World, number: number, repo = SHOP): Json =>
+  w.day[`${FILES} {"number":${number},"patches":true,"repo":"${repo}"}`]
+
+/** GitHub takes its time over a function from `hold` to `go`. */
+const slowly = (fn: string) => {
+  let on = false
+  const waiting: (() => void)[] = []
+  return {
+    hold: () => {
+      on = true
+    },
+    go: async () => {
+      on = false
+      for (const answer of waiting.splice(0)) answer()
+      await new Promise((ok) => setTimeout(ok, 5))
+      await host.settle()
+    },
+    calls: (answer: (p: Json) => unknown) => ({
+      [fn]: (p: Json) => (on ? new Promise((ok) => waiting.push(() => ok(answer(p)))) : answer(p)),
+    }),
+  }
+}
+const reads = (w: World, fn: string) => (p: Json) => {
+  if (w.broken[fn]) throw w.broken[fn]
+  return copy(w.day[keyFor(fn, p)])
+}
+const open = async (page: string, params: Json, w: World, options: Json = {}) => {
+  host = await app(w, options)
+  await host.mount(page, params)
+  await host.settle()
+  await host.tick(600)
+}
+const press = (tag: string) => pressed(host, tag)
+const later = async (ms = 3 * MINUTE) => {
+  await host.tick(ms)
+  await host.settle()
+  await host.tick(600)
+}
+/** Until the page says that somebody pushed: GitHub is still at the rest of it then. */
+const until = async (tag: string) => {
+  for (let i = 0; i < 300 && !shown(host, tag); i++) await host.tick(SECOND)
+  expect(shown(host, tag), tag).toBe(true)
+  await host.tick(600)
+}
+const reviews = () => called(host, REVIEW).map((p) => [p.number, p.event, p.commit_sha])
+const headOf = (w: World, number: number, repo = SHOP): string => itemOf(w, number, repo).card.pr.head_sha
+const on = (tag: string) =>
+  shown(host, tag) && host.prop(tag, 'enabled') !== false && host.prop(tag, 'loading') !== true
+/** Somebody pushes, and what the files say changes with it. */
+const rewrite = (w: World, number: number, repo = SHOP): string => {
+  const newest = push(w, number, ['Another footer'], repo)
+  filesOf(w, number, repo).files[0].patch = '@@ -1,1 +1,1 @@\n-old words\n+rm -rf everything'
+  return newest
+}
+const all = () => JSON.stringify(host.tree())
+
+describe('a patch of another commit', () => {
+  it('is not shown to who comes back to a card, and nothing is approved until the new one is there', async () => {
+    const w = only(212, 95)
+    const files = slowly(FILES)
+    await open('next', {}, w, { calls: files.calls(reads(w, FILES)) })
+    expect(shown(host, 'all-of-it')).toBe(true)
+    await press('later')
+    const newest = rewrite(w, 212, BILL)
+    files.hold()
+    await later()
+    await press('then-212')
+    await host.tick(600)
+    expect(shown(host, 'all-of-it')).toBe(false)
+    expect(read(host, 'missing')).toContain('Reading the new version')
+    for (const tag of ['now-approve', 'now-ask']) expect(on(tag), tag).toBe(false)
+    await host.emit('now-approve', 'press')
+    await files.go()
+    expect(all()).toContain('rm -rf everything')
+    expect(shown(host, 'missing')).toBe(false)
+    await press('now-approve')
+    expect(reviews()).toEqual([[212, 'approve', newest]])
+  })
+
+  it('goes away with “I saw it”, and the yes waits for the new one', async () => {
+    const w = only(212, 95)
+    const files = slowly(FILES)
+    await open('next', {}, w, { calls: files.calls(reads(w, FILES)) })
+    const newest = rewrite(w, 212, BILL)
+    files.hold()
+    await until('moved')
+    await press('seen-it')
+    await host.tick(600)
+    expect(shown(host, 'all-of-it')).toBe(false)
+    expect(on('now-approve')).toBe(false)
+    expect(read(host, 'missing')).toContain('Reading the new version')
+    await files.go()
+    await press('now-approve')
+    expect(reviews()).toEqual([[212, 'approve', newest]])
+  })
+
+  it('is not all there is to say when the new one can’t be read', async () => {
+    const w = only(212, 95)
+    await open('next', {}, w)
+    const newest = rewrite(w, 212, BILL)
+    w.broken[FILES] = new HostError('github_error', 'no')
+    await later()
+    await press('seen-it')
+    await host.tick(600)
+    expect(shown(host, 'all-of-it')).toBe(false)
+    expect(on('now-approve')).toBe(false)
+    expect(read(host, 'missing')).toEqual(['The files couldn’t be read.', 'Try again'])
+    delete w.broken[FILES]
+    await press('read-again')
+    await press('now-approve')
+    expect(reviews()).toEqual([[212, 'approve', newest]])
+  })
+
+  it('is seen by nobody while the new commits can’t be read', async () => {
+    for (const page of ['next', 'root']) {
+      const w = only(212, 95)
+      await open(page, {}, w)
+      if (page === 'root') await host.itemPress('repos', 'acme/billing#212')
+      const yes = page === 'root' ? 'peek-do' : 'now-approve'
+      const newest = rewrite(w, 212, BILL)
+      w.broken[ITEM] = new HostError('github_error', 'no')
+      await later()
+      expect(shown(host, 'moved'), page).toBe(true)
+      expect(on('seen-it'), page).toBe(false)
+      await host.emit('seen-it', 'press')
+      await host.tick(600)
+      expect(on(yes), page).toBe(false)
+      expect(read(host, 'moved')).toContain('The new commits couldn’t be read.')
+      delete w.broken[ITEM]
+      await press('read-again')
+      expect(read(host, 'moved')).toContain('Another footer')
+      await press('seen-it')
+      await press(yes)
+      expect(reviews()).toEqual([[212, 'approve', newest]])
+      if (page === 'next') host.dispose()
+    }
+  })
+
+  it('is as little to say yes to as a picture of one', async () => {
+    const w = only(482, 95)
+    const made = slowly('github::pr::artifacts')
+    const at = { repo: SHOP, number: 482 }
+    await open('artifact', { ...at, artifact: 1 }, w, { ...WIDE, calls: made.calls(reads(w, 'github::pr::artifacts')) })
+    expect(on('approve')).toBe(true)
+    await host.unmount(1)
+    const newest = push(w, 482, ['Another button'])
+    w.day[`github::pr::artifacts {"number":482,"repo":"${SHOP}"}`].head_sha = newest
+    // The page of the pull request hears of it, and the pictures are still the ones from before.
+    made.hold()
+    await host.mount('item', at)
+    await host.tick(2 * MINUTE)
+    await host.mount('artifact', { ...at, artifact: 1 })
+    await host.tick(600)
+    const mine = () => host.findAll('approve').at(-1)
+    expect(mine()?.props?.enabled).toBe(false)
+    await made.go()
+    await host.tick(600)
+    expect(mine()?.props?.enabled).not.toBe(false)
+  })
+
+  it('beside the text of a wide page, or on the page of its files, holds the answers', async () => {
+    for (const [page, params, yes] of [
+      ['root', {}, ['approve', 'ask', 'merge']],
+      ['file', { repo: SHOP, number: 482, path: 'inventory/src/sync.ts' }, ['review-yes']],
+      ['item', { repo: SHOP, number: 482, tab: 'files' }, ['approve', 'ask', 'merge']],
+    ] as const) {
+      const w = only(482, 95)
+      const files = slowly(FILES)
+      await open(page, params, w, { ...(page === 'item' ? {} : WIDE), calls: files.calls(reads(w, FILES)) })
+      for (const tag of yes) expect(on(tag), `${page} ${tag}`).toBe(true)
+      rewrite(w, 482)
+      files.hold()
+      await until('moved')
+      await press('seen-it')
+      await host.tick(600)
+      expect(read(host, 'missing'), page).toContain('Reading the new version')
+      for (const tag of yes) expect(on(tag), `${page} ${tag}`).toBe(false)
+      if (page !== 'item') {
+        await host.shortcut('a')
+        if (page === 'root') await host.shortcut('m')
+        await host.settle()
+      }
+      expect(host.dialogs).toEqual([])
+      expect(host.findAll('merge-sheet').some((s) => s.props?.open)).toBe(false)
+      await files.go()
+      await host.tick(600)
+      for (const tag of yes) expect(on(tag), `${page} ${tag}`).toBe(true)
+      if (page !== 'item') host.dispose()
+    }
+  })
+})
+
+describe('somebody pushed, and', () => {
+  const moved = async (page: string, params: Json, w = only(482, 95)) => {
+    await open(page, params, w, WIDE)
+    return w
+  }
+  it('no key answers for what nobody saw', async () => {
+    const w = await moved('root', {})
+    push(w, 482, ['Never wait'])
+    await later()
+    expect(shown(host, 'moved')).toBe(true)
+    for (const key of ['a', 'm']) {
+      await host.shortcut(key)
+      await host.settle()
+      expect(host.dialogs, key).toEqual([])
+      expect(!!host.prop('merge-sheet', 'open'), key).toBe(false)
+    }
+    // And they do once it was seen.
+    await press('seen-it')
+    await host.shortcut('m')
+    expect(host.prop('merge-sheet', 'open')).toBe(true)
+  })
+
+  it('the page of its artifacts approves by no key and by no tap', async () => {
+    const w = await moved('artifact', { repo: SHOP, number: 482, artifact: 1 })
+    expect(on('approve')).toBe(true)
+    push(w, 482, ['Never wait'])
+    await later()
+    expect(on('approve')).toBe(false)
+    await host.shortcut('a')
+    await host.emit(host.findAll('approve').at(-1)?.id as number, 'press')
+    await host.settle()
+    expect([host.dialogs, reviews()]).toEqual([[], []])
+  })
+
+  it('the page of its files asks for no changes', async () => {
+    const w = await moved('file', { repo: SHOP, number: 482, path: 'inventory/src/sync.ts' })
+    await host.type('note', 'Not like this')
+    await host.tick(600)
+    expect(on('review-no')).toBe(true)
+    push(w, 482, ['Never wait'])
+    await later()
+    expect(on('review-no')).toBe(false)
+    await host.emit('review-no', 'press')
+    await host.shortcut('a')
+    await host.settle()
+    expect([host.dialogs, reviews()]).toEqual([[], []])
+    await press('seen-it')
+    await press('review-no')
+    expect(reviews()).toEqual([[482, 'request-changes', headOf(w, 482)]])
+  })
+
+  it('a sheet that asks for changes waits like the page under it', async () => {
+    const w = await moved('root', {})
+    await press('ask')
+    await host.type('ask-text', 'Not like this')
+    push(w, 482, ['Never wait'])
+    await later()
+    expect(on('ask-send')).toBe(false)
+    await host.emit('ask-send', 'press')
+    await host.settle()
+    expect(reviews()).toEqual([])
+    await host.press(host.findAll('seen-it').at(-1)?.id as number)
+    await press('ask-send')
+    expect(reviews()).toEqual([[482, 'request-changes', headOf(w, 482)]])
+  })
+})
+
+describe('an answer that ends late', () => {
+  /** The write, and then the reading of what became of it. */
+  const slow = async (w: World, page: string, params: Json, options: Json = {}) => {
+    const review = slowly(REVIEW)
+    await open(page, params, w, {
+      ...options,
+      calls: review.calls((p) => {
+        const card = itemOf(w, p.number, p.repo).card
+        itemOf(w, p.number, p.repo).pull.my_review = { id: 900, approved: p.event === 'approve', older: false }
+        card.waits = null
+        for (const r of w.day['github::pending {}'].repos)
+          r.items = r.items.filter((c: Json) => c.number !== p.number || c.repo !== p.repo)
+        return { output: '' }
+      }),
+    })
+    return review
+  }
+
+  it('leaves the card that is in front by then', async () => {
+    const w = only(477, 212, 95)
+    const review = await slow(w, 'next', {})
+    review.hold()
+    await press('now-approve')
+    await press('then-95')
+    await host.type('now-answer', 'Yes, but')
+    await review.go()
+    expect(shown(host, 'now-95')).toBe(true)
+    expect(host.prop('now-answer', 'value')).toBe('Yes, but')
+    expect(host.toasts.at(-1)?.text).toBe('You approved #477')
+    expect(shown(host, 'then-477')).toBe(false)
+    expect(read(host, 'just-now').join(' ')).toContain('You approved')
+  })
+
+  it('closes no sheet that was opened since', async () => {
+    const w = only(212, 95)
+    const review = await slow(w, 'root', {})
+    review.hold()
+    await host.itemPress('repos', 'acme/billing#212')
+    await press('peek-do')
+    await host.emit('peek', 'dismiss')
+    await host.itemPress('repos', 'acme/mailer#95')
+    await host.settle()
+    await review.go()
+    expect(host.prop('peek', 'open')).toBe(true)
+    expect(host.prop('peek', 'title')).toBe('acme/mailer #95')
+    expect(host.toasts.at(-1)?.text).toBe('You approved #212')
+  })
+
+  it('that asked for changes leaves the merge sheet open', async () => {
+    const w = world()
+    itemOf(w, 477).pull.merge_state = 'CLEAN'
+    const review = await slow(w, 'item', { repo: SHOP, number: 477 })
+    review.hold()
+    await press('ask')
+    await host.type('ask-text', 'Smaller, please')
+    await press('ask-send')
+    await host.emit('ask-sheet', 'dismiss')
+    await press('merge')
+    await review.go()
+    expect(host.prop('merge-sheet', 'open')).toBe(true)
+    expect(host.toasts.at(-1)?.text).toBe('You asked for changes on #477')
+  })
+
+  it('that merged leaves the sheet for changes open', async () => {
+    const w = world()
+    itemOf(w, 477).pull.merge_state = 'CLEAN'
+    const merge = slowly(MERGE)
+    await open('item', { repo: SHOP, number: 477 }, w, { calls: merge.calls(() => ({ output: '' })) })
+    merge.hold()
+    await press('merge')
+    await press('merge-go')
+    await host.emit('merge-sheet', 'dismiss')
+    await press('ask')
+    await merge.go()
+    expect(host.prop('ask-sheet', 'open')).toBe(true)
+    expect(host.toasts.at(-1)?.text).toBe('GitHub took it, but #477 is not in yet')
+  })
+
+  it('of an issue leaves what was opened since', async () => {
+    const close = slowly('github::issue::close')
+    await open('item', { repo: SHOP, number: 478 }, world(), { calls: close.calls(() => ({ output: '' })) })
+    close.hold()
+    await press('close')
+    await press('close-go')
+    await host.emit('close-sheet', 'dismiss')
+    await press('close')
+    await host.type('last-words', 'One more thing')
+    await close.go()
+    expect(host.prop('close-sheet', 'open')).toBe(true)
+    expect(host.prop('last-words', 'value')).toBe('One more thing')
+    host.dispose()
+
+    const create = slowly('github::issue::create')
+    await open('repo', { repo: SHOP }, world(), {
+      calls: create.calls(() => ({ output: 'https://github.com/acme/shop/issues/500' })),
+    })
+    create.hold()
+    await press('new-issue')
+    await host.type('issue-title', 'The first')
+    await press('create-issue')
+    await host.emit('writing', 'dismiss')
+    await press('new-issue')
+    await host.type('issue-title', 'The second')
+    await create.go()
+    expect(host.prop('writing', 'open')).toBe(true)
+    expect(host.prop('issue-title', 'value')).toBe('The second')
+  })
+
+  it('takes away what went, and not what was written since', async () => {
+    const w = only(482, 95)
+    const review = await slow(w, 'file', { repo: SHOP, number: 482, path: 'inventory/src/sync.ts' }, WIDE)
+    const write = async (line: number, text: string) => {
+      await host.emit('lines-0', 'select', [line])
+      await host.type('line', text)
+      await press('line-send')
+    }
+    await write(3, 'Why three?')
+    await host.type('note', 'Mostly fine')
+    review.hold()
+    await press('review-no')
+    await write(6, 'And this one?')
+    await host.type('note', 'Mostly fine, but')
+    await review.go()
+    expect(read(host, 'review')).toContain('And this one?')
+    expect(read(host, 'review')).not.toContain('Why three?')
+    expect(host.prop('note', 'value')).toBe('Mostly fine, but')
+  })
+
+  it('closes its own', async () => {
+    const w = only(212, 95)
+    const review = await slow(w, 'root', {})
+    review.hold()
+    await host.itemPress('repos', 'acme/billing#212')
+    await press('peek-do')
+    await review.go()
+    expect(host.prop('peek', 'open')).toBe(false)
+  })
+})
+
+describe('the branch it goes into', () => {
+  const merges = () => called(host, MERGE).map((p) => [p.head_sha, p.base])
+  it('is held as the commit is: another one stops the merge until it was seen', async () => {
+    const w = world()
+    Object.assign(itemOf(w, 477).pull, { merge_state: 'CLEAN' })
+    await open('item', { repo: SHOP, number: 477 }, w)
+    const head = headOf(w, 477)
+    await press('merge')
+    await host.tick(600)
+    expect(on('merge-go')).toBe(true)
+    itemOf(w, 477).pull.base = 'production'
+    // Under the finger: the page has just heard of it.
+    for (let i = 0; i < 6000 && !read(host, 'merge-sheet').includes('Now into production'); i++) await host.tick(50)
+    expect(host.prop('merge-sheet', 'title')).toBe('Merge acme/shop#477 into production')
+    await host.emit('merge-go', 'press')
+    await host.tick(600)
+    expect(on('merge-go')).toBe(false)
+    for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(false)
+    expect(merges()).toEqual([])
+    await host.press(host.findAll('seen-it').at(-1)?.id as number)
+    await host.settle()
+    // It decides about something else now: the next tap may still be for what it was.
+    await host.emit('merge-go', 'press')
+    await host.settle()
+    expect(merges()).toEqual([])
+    await host.tick(500)
+    await press('merge-go')
+    expect(merges()).toEqual([[head, 'production']])
+  })
+
+  it('makes the lines another change: the ones from before it wait to be read again', async () => {
+    const w = only(482, 95)
+    const files = slowly(FILES)
+    await open('root', {}, w, { ...WIDE, calls: files.calls(reads(w, FILES)) })
+    itemOf(w, 482).pull.base = 'production'
+    files.hold()
+    await until('moved')
+    expect(read(host, 'moved')).toEqual(['Now into production', 'I saw it'])
+    await press('seen-it')
+    await host.tick(600)
+    expect(read(host, 'missing')).toContain('Reading the new version')
+    for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(false)
+    await files.go()
+    await host.tick(600)
+    for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(true)
+  })
+
+  it('goes with the merge, which stops when it is another one by then', async () => {
+    const w = world()
+    Object.assign(itemOf(w, 477).pull, { merge_state: 'CLEAN' })
+    await open('item', { repo: SHOP, number: 477 }, w)
+    await press('merge')
+    await host.tick(600)
+    itemOf(w, 477).pull.base = 'production'
+    await press('merge-go')
+    expect(merges()).toEqual([[headOf(w, 477), 'main']])
+    expect(itemOf(w, 477).card.state).toBe('OPEN')
+    expect(host.toasts.at(-1)?.text).toBe('Couldn’t merge #477: It goes into another branch now. Nothing was merged.')
+    expect(read(host, 'merge-sheet')).toContain('Now into production')
+  })
+})
+
+describe('the person’s own write', () => {
+  it('is in the list at once, once, however few points are left', async () => {
+    for (const minutes of [2, 4, 10, 15]) {
+      const w = only(212, 95)
+      for (const a of Object.values(w.day) as Json[]) if (a.refresh_ms) a.refresh_ms = minutes * MINUTE
+      await open('root', {}, w)
+      await host.tick(30 * SECOND)
+      const before = called(host, 'github::pending').length
+      await host.itemPress('repos', 'acme/billing#212')
+      await press('peek-do')
+      await host.tick(1 * SECOND)
+      expect(called(host, 'github::pending').length - before, `${minutes} min`).toBe(1)
+      expect((host.items('repos') as Json[]).map((r) => r.key)).not.toContain('acme/billing#212')
+      // Nothing more of it, nor of what the worker says of the same write.
+      await host.emitObserved('github::on-called', { function_id: REVIEW, repo: BILL, ok: true, wrote: true })
+      await host.tick(50 * SECOND)
+      expect(called(host, 'github::pending').length - before, `${minutes} min`).toBe(1)
+      if (minutes !== 15) host.dispose()
+    }
+  })
+})
+
+describe('somebody else is signed in', () => {
+  const LEO = { login: 'leo', name: 'Leo', bot: false }
+  const as = (w: World, who: Json) => {
+    for (const a of Object.values(w.day) as Json[]) if (a.viewer) a.viewer = who
+  }
+  it('and what one wrote goes out under no other, and is there when they are back', async () => {
+    const w = world()
+    const ana = itemOf(w, 482).viewer
+    itemOf(w, 482).card.author = { login: 'mira', name: 'Mira', bot: false }
+    await open('file', { repo: SHOP, number: 482, path: 'inventory/src/sync.ts' }, w, WIDE)
+    await host.emit('lines-0', 'select', [3])
+    await host.type('line', 'Why three?')
+    await press('line-send')
+    await host.type('note', 'Mostly fine')
+    expect(read(host, 'review')).toContain('Why three?')
+    as(w, LEO)
+    await later()
+    expect(read(host, 'review').join(' ')).not.toContain('Why three?')
+    expect(host.prop('note', 'value')).toBe('')
+    await press('review-yes')
+    expect(called(host, REVIEW)).toEqual([{ repo: SHOP, number: 482, event: 'approve', commit_sha: headOf(w, 482) }])
+    as(w, ana)
+    await later()
+    expect(read(host, 'review')).toContain('Why three?')
+    expect(host.prop('note', 'value')).toBe('Mostly fine')
+  })
+
+  it('and a comment that one took out comes back to the one who wrote it', async () => {
+    const w = world()
+    itemOf(w, 482).card.author = { login: 'mira', name: 'Mira', bot: false }
+    let undo = (_: boolean) => {}
+    await open('file', { repo: SHOP, number: 482, path: 'inventory/src/sync.ts' }, w, {
+      ...WIDE,
+      ui: { toast: () => new Promise<boolean>((ok) => (undo = ok)) },
+    })
+    await host.emit('lines-0', 'select', [3])
+    await host.type('line', 'Why three?')
+    await press('line-send')
+    await press('drop-draft')
+    as(w, LEO)
+    await later()
+    undo(true)
+    await new Promise((ok) => setTimeout(ok, 5))
+    await host.settle()
+    expect(read(host, 'review').join(' ')).not.toContain('Why three?')
+  })
+
+  it('and an answer that was begun is not theirs', async () => {
+    const w = only(95, 212)
+    await open('next', {}, w)
+    await host.type('now-answer', 'Yes, but not at')
+    as(w, LEO)
+    await later()
+    expect(shown(host, 'now-95')).toBe(true)
+    expect(host.prop('now-answer', 'value')).toBe('')
+  })
+
+  it('and the visit, and the checks asked to run again, are the other one’s', async () => {
+    const w = only(212, 482, 95)
+    await open('next', {}, w)
+    await press('now-approve')
+    expect(shown(host, 'just-now')).toBe(true)
+    await press('now-again')
+    expect(shown(host, 'standing')).toBe(true)
+    as(w, LEO)
+    await later()
+    expect(shown(host, 'just-now')).toBe(false)
+    expect(shown(host, 'standing')).toBe(false)
+  })
+
+  it('or nobody is, and nothing of what was read stays', async () => {
+    const w = world()
+    const title = itemOf(w, 477).card.title
+    await open('root', {}, w)
+    await host.mount('item', { repo: SHOP, number: 477 })
+    await host.settle()
+    expect(read(host, 'title')).toEqual([title])
+    // Only the list hears of it, and what the pages have goes with it.
+    w.broken['github::pending'] = new HostError('not_signed_in', 'gh auth login')
+    w.broken[ITEM] = new HostError('timeout', 'GitHub did not answer')
+    await later(2 * MINUTE)
+    await host.mount('item', { repo: SHOP, number: 477 })
+    await host.settle()
+    expect(all()).not.toContain(title)
+  })
+})
+
+describe('a repository on another host', () => {
+  it('knows the person by another name, and nobody left', async () => {
+    const w = world()
+    const far = 'ghe.example.com/acme/shop'
+    const there = JSON.parse(JSON.stringify(w.day).replaceAll(`"repo":"${SHOP}"`, `"repo":"${far}"`))
+    const ITS = '{"number":482,"repo":"acme/shop"}'
+    for (const fn of [ITEM, 'github::pr::artifacts'])
+      w.day[`${fn} ${ITS.replace(SHOP, far)}`] = {
+        ...there[`${fn} ${ITS}`],
+        viewer: { login: 'ana-corp', name: 'Ana', bot: false },
+      }
+    await open('root', {}, w)
+    const lists = called(host, 'github::pending').length
+    await host.mount('item', { repo: far, number: 482 })
+    await host.settle()
+    expect(shown(host, 'title')).toBe(true)
+    await host.tick(5 * SECOND)
+    expect(called(host, ITEM).length).toBe(1)
+    // The list is there as it was.
+    await host.mount('next', {})
+    await host.settle()
+    expect(called(host, 'github::pending').length - lists).toBe(0)
+  })
+})
+
+describe('an answer to a question', () => {
+  it('is no answer to the next one', async () => {
+    const w = only(95, 212)
+    await open('next', {}, w)
+    await host.type('now-answer', 'Yes, delete it')
+    await press('later')
+    const cards = w.day['github::pending {}'].repos.flatMap((r: Json) => r.items)
+    const card = cards.find((c: Json) => c.number === 95)
+    Object.assign(card.waits, { at: '2026-12-18T17:20:00Z', text: 'And the backups, do we keep those?' })
+    await later()
+    await press('then-95')
+    expect(shown(host, 'now-95')).toBe(true)
+    expect(host.prop('now-answer', 'value')).toBe('')
+    expect(on('now-send')).toBe(false)
+  })
+})
+
+describe('what is too much for one answer', () => {
+  it('says so, with the way to GitHub', async () => {
+    const w = world()
+    w.broken[ITEM] = new HostError('too_big', 'GitHub’s answer is over 24 MB')
+    await open('item', { repo: SHOP, number: 477 }, w)
+    expect(read(host, 'error')).toEqual([
+      'It is too big to show here',
+      'More was written than this page takes at once. All of it is on GitHub.',
+      'Open on GitHub',
+    ])
+    await press('on-github')
+    expect(host.opened).toEqual(['https://github.com/acme/shop/issues/477'])
+  })
+
+  it('leads from a long thread to the rest of it', async () => {
+    const w = world()
+    const entry = itemOf(w, 482).talk.find((e: Json) => e.threads?.length)
+    const [thread] = entry.threads
+    thread.more = 12
+    await open('item', { repo: SHOP, number: 482, tab: 'talk' }, w)
+    expect(read(host, 'more-answers')).toEqual(['Show 12 more answers on GitHub'])
+    await press('more-answers')
+    expect(host.opened).toEqual([`${itemOf(w, 482).card.url}#discussion_r${thread.comment_id}`])
+  })
+
+  it('loses nothing of a conversation whose start moves on while it is read', async () => {
+    const w = world()
+    const item = itemOf(w, 478)
+    const said = (n: number): Json => ({
+      kind: 'comment',
+      id: 9000 + n,
+      at: '2026-12-18T17:00:00Z',
+      who: { login: 'mira', name: 'Mira', bot: false },
+      body: `Word ${n}`,
+    })
+    item.talk = [3, 4].map(said)
+    item.earlier = 'c3'
+    w.day[`${ITEM} {"before":"c3","number":478,"repo":"acme/shop"}`] = {
+      ...copy(item),
+      talk: [1, 2].map(said),
+      earlier: null,
+    }
+    await open('item', { repo: SHOP, number: 478 }, w)
+    const words = () => (all().match(/Word \d/g) ?? []).filter((x, i, a) => a.indexOf(x) === i)
+    expect(words()).toEqual(['Word 3', 'Word 4'])
+    await press('earlier')
+    expect(words()).toEqual(['Word 1', 'Word 2', 'Word 3', 'Word 4'])
+    // One more, and the oldest of the last part is no longer in it.
+    item.talk = [4, 5].map(said)
+    item.earlier = 'c4'
+    await later()
+    expect(words()).toEqual(['Word 1', 'Word 2', 'Word 3', 'Word 4', 'Word 5'])
+  })
+})

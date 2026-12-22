@@ -39,7 +39,7 @@ import { Body } from '../body'
 import { type Card, type Choices, type Item, keyOf, type Milestone, type Person, type Tie } from '../model/api'
 import { count, hueOf, isMe, kindIcon, listed, nameOf, same, whoOf, why } from '../model/say'
 import { choicesSlot, pendingSlot, type Reading, useSlot, useWords } from '../store'
-import { Act, Section, Waiting, Who } from '../ui'
+import { Act, Section, useHere, Waiting, Who } from '../ui'
 import { Answer, spoken, Talk } from './shared'
 
 type Which = '' | 'labels' | 'who' | 'when' | 'close'
@@ -476,16 +476,15 @@ const REASONS = [
 
 function CloseIt(props: { item: Item; onDone: () => void }) {
   const [reason, setReason] = createSignal<'completed' | 'not-planned'>('completed')
-  const [said, setSaid] = useWords(`close ${keyOf(props.item.card)}`)
+  const [said, setSaid, send] = useWords(`close ${keyOf(props.item.card)}`)
   const [busy, setBusy] = createSignal(false)
   const closer = () => props.item.ties.find((t) => t.kind === 'pr' && t.state === 'OPEN')
+  const here = useHere()
   const go = async () => {
     setBusy(true)
-    const ok = await closeIssue(props.item.card, reason(), said())
+    const ok = await send((text) => closeIssue(props.item.card, reason(), text))
     setBusy(false)
-    if (!ok) return
-    setSaid('')
-    props.onDone()
+    if (ok && here()) props.onDone()
   }
   return (
     <Column gap={14} padding={[0, 0, 16, 0]}>

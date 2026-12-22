@@ -70,10 +70,10 @@ import {
   wayName,
   waySay,
 } from '../model/say'
-import { Moved, type Seen, useSame } from '../seen'
+import { Moved, type Seen, useShown } from '../seen'
 import { FilmTile, Tile } from '../shots'
 import { artifactsSlot, filesSlot, logSlot, type Reading, rerunOf, rerunsOf, useSlot, useWords } from '../store'
-import { Act, isWide, Keyed, Section, Some, under, Waiting, Who } from '../ui'
+import { Act, isWide, Keyed, Section, Some, under, useHere, Waiting, Who } from '../ui'
 import { againState, runAgainText } from './repos'
 import { Answer, spoken, Talk } from './shared'
 
@@ -568,7 +568,7 @@ export const fileLine = (f: ChangedFile): string =>
 
 export function FileList(props: { at: Ref; item: Reading<Item> }) {
   const files = useSlot(() => filesSlot(props.at))
-  useSame(files, props.item)
+  useShown(files, 'files')
   const go = (f: ChangedFile) =>
     void iii.nav.push('file', { repo: props.at.repo, number: props.at.number, path: f.path })
   return (
@@ -631,7 +631,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
   const auto = () => !!pullOf(props.item).autoMethod
   const reviews = () => isOpen() && props.item.can.review
   const merges = () => isOpen() && props.item.can.merge && !auto() && !pullOf(props.item).inQueue
-  const still = () => !props.seen.moved()
+  const still = () => props.seen.ready()
   props.bind?.({
     yes: () => {
       if (reviews() && !said() && still()) void yes(approveAsking)
@@ -657,7 +657,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
   const Yes = (p: { weight?: number }) => (
     <Act
       testTag="approve"
-      about={props.seen.sha()}
+      about={props.seen.about()}
       kind="outline"
       keys={said() ? undefined : hint('a')}
       weight={p.weight ?? 0}
@@ -674,7 +674,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
     <>
       <Act
         testTag="merge"
-        about={props.seen.sha()}
+        about={props.seen.about()}
         kind="primary"
         keys={hint('m')}
         weight={p.weight ?? 0}
@@ -714,9 +714,9 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
     return step === 'rerun' ? 'Run again, then merge' : step === 'auto' ? 'Merge when it passes' : 'Merge'
   }
   const Since = () => (
-    <Show when={(reviews() || merges()) && !still() && props.seen.moved()}>
+    <Show when={(reviews() || merges()) && !still()}>
       <Column padding={props.stacked ? [0, 0, 12, 0] : [12, 16, 0, 16]}>
-        <Moved seen={props.seen} item={props.item} />
+        <Moved seen={props.seen} />
       </Column>
     </Show>
   )
@@ -779,16 +779,16 @@ export function AskFor(props: {
   onSent?: () => void
 }) {
   const card = () => props.item.card
-  const [typed, setTyped] = useWords(`ask ${whole(card())}`)
+  const [typed, setTyped, send] = useWords(`ask ${whole(card())}`)
   const [busy, setBusy] = createSignal(false)
+  const here = useHere()
   const go = async () => {
     if (busy()) return
     setBusy(true)
-    const ok = await askForChanges(card(), props.seen.sha(), typed())
+    const ok = await send((text) => askForChanges(card(), props.seen.sha(), text))
     setBusy(false)
     if (!ok) return
-    setTyped('')
-    props.onDone()
+    if (here()) props.onDone()
     props.onSent?.()
   }
   return (
@@ -805,17 +805,17 @@ export function AskFor(props: {
         value={typed()}
         onChange={setTyped}
       />
-      <Moved seen={props.seen} item={'talk' in props.item ? props.item : null} />
+      <Moved seen={props.seen} />
       <Row gap={10}>
         <Button weight={1} kind="outline" onPress={props.onDone}>
           Cancel
         </Button>
         <Act
           testTag="ask-send"
-          about={props.seen.sha()}
+          about={props.seen.about()}
           weight={1}
           kind="primary"
-          enabled={!!typed().trim() && !props.seen.moved()}
+          enabled={!!typed().trim() && props.seen.ready()}
           loading={busy()}
           onPress={() => void go()}
         >
@@ -836,6 +836,7 @@ export function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onS
   const own = () => !pull().deletesBranch && !pull().fork
   const [drop, setDrop] = createSignal(true)
   const [busy, setBusy] = createSignal(false)
+  const here = useHere()
   // Only when all of them are here to count.
   const commits = () => (props.item.earlier ? 0 : props.item.talk.reduce((n, e) => n + e.commits.length, 0))
   const closes = () => {
@@ -881,6 +882,7 @@ export function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onS
     const went = await merge(card(), {
       method: method(),
       sha: props.seen.sha(),
+      base: props.seen.base(),
       deleteBranch: step === 'merge' && own() && drop(),
       auto: step === 'auto' || step === 'rerun',
     })
@@ -888,7 +890,7 @@ export function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onS
       await Promise.all(broken.map(({ run, name }) => runAgain(card(), run, name)))
     setBusy(false)
     if (!went) return
-    props.onDone()
+    if (here()) props.onDone()
     props.onSent?.(went)
   }
   return (
@@ -920,14 +922,14 @@ export function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onS
         <Text testTag="later-pushes" role="small" tone="muted" visible={waits()}>
           What is pushed until then goes in too, once it passes.
         </Text>
-        <Moved seen={props.seen} item={props.item} />
+        <Moved seen={props.seen} />
         <Act
           testTag="merge-go"
-          about={props.seen.sha()}
+          about={props.seen.about()}
           width={-1}
           kind="primary"
           loading={busy()}
-          enabled={!props.seen.moved()}
+          enabled={props.seen.ready()}
           onPress={() => void go()}
         >
           {label()}

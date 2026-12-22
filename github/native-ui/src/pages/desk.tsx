@@ -33,9 +33,9 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { cardMenu, openRepo } from '../actions'
-import { type Card, type Item, keyOf, type Person, type Ref } from '../model/api'
+import { type Card, type Item, keyOf, type Person, type Ref, urlOf } from '../model/api'
 import { count, nameOf, notRead, shortRepo } from '../model/say'
-import { Gone, headOf, stillIn, useSeen } from '../seen'
+import { Gone, InFront, stillIn, useSeen } from '../seen'
 import { artifactsSlot, itemSlot, overviewSlot, usePending, useSlot } from '../store'
 import { KeptBack, LabelBadge, LateLine, nothingWaits, Section, under, Waiting, Who } from '../ui'
 import { IssueFooter, IssueSide, IssueView } from './issue'
@@ -322,7 +322,7 @@ function Follow(props: { repo: string }) {
 /** The one picked: its text and what was said, and beside them its state and the answers it takes. */
 function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answers | null) => void }) {
   const item = useSlot(() => itemSlot(props.at))
-  const seen = useSeen(() => headOf(item))
+  const seen = useSeen(item, { whole: () => true })
   const Left = (p: { item: Item }) => (
     <Show when={props.left && !p.item.card.waits}>
       <Gone item={p.item} me={p.item.viewer} next={props.next} />
@@ -334,75 +334,77 @@ function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answe
   props.bind(null)
   let more: NodeRef | undefined
   return (
-    <Show when={item.value()} fallback={<Waiting of={item} />}>
-      {(i: Accessor<Item>) => (
-        <Show
-          when={!tight()}
-          fallback={
-            <Column weight={1}>
-              <Column padding={[12, 16, 0, 16]} visible={props.left && !i().card.waits}>
-                <Left item={i()} />
-              </Column>
-              <Show when={i().pull} fallback={<IssueView item={i()} reading={item} />}>
-                <PullView item={i()} reading={item} />
-              </Show>
-              <Divider />
-              <Show when={i().pull} fallback={<IssueFooter item={i()} />}>
-                <PullFooter item={i()} seen={seen} bind={props.bind} />
-              </Show>
-            </Column>
-          }
-        >
-          <Row weight={1} align="stretch">
-            <Scroll weight={1} testTag="one">
-              <Column gap={20} padding={[20, 28]}>
-                <LateLine of={item} />
-                <Left item={i()} />
-                <Head
-                  item={i()}
-                  more={
-                    <IconButton
-                      testTag="item-more"
-                      ref={more}
-                      icon="ellipsis-vertical"
-                      label={`More for #${props.at.number}`}
-                      onPress={() => void itemMenu(more ?? null, i(), item)}
-                    />
-                  }
-                />
-                <Show when={i().pull}>
-                  <Strip all at={props.at} of={artifacts.value()} />
+    <InFront.Provider value={seen}>
+      <Show when={item.value()} fallback={<Waiting of={item} on={urlOf(props.at)} />}>
+        {(i: Accessor<Item>) => (
+          <Show
+            when={!tight()}
+            fallback={
+              <Column weight={1}>
+                <Column padding={[12, 16, 0, 16]} visible={props.left && !i().card.waits}>
+                  <Left item={i()} />
+                </Column>
+                <Show when={i().pull} fallback={<IssueView item={i()} reading={item} />}>
+                  <PullView item={i()} reading={item} />
                 </Show>
-                <About item={i()} artifacts={artifacts} bare />
                 <Divider />
-                <Section title="Conversation" aside={count(spoken(i()), 'comment')}>
-                  <Column gap={18} padding={[8, 0]}>
-                    <Talk item={i()} at={props.at} />
-                    <Answer item={i()} />
-                  </Column>
-                </Section>
-              </Column>
-            </Scroll>
-            <Divider vertical />
-            <Scroll width={320} testTag="side">
-              <Column gap={20} padding={16}>
-                <Show when={i().pull} fallback={<IssueSide item={i()} />}>
-                  <Stands item={i()} reading={item} />
-                  <PullFooter item={i()} seen={seen} stacked bind={props.bind} />
-                  <Section title="Checks">
-                    <Checks item={i()} />
-                  </Section>
-                  <Section title="Files">
-                    <FileList at={props.at} item={item} />
-                  </Section>
-                  <Ties item={i()} />
+                <Show when={i().pull} fallback={<IssueFooter item={i()} />}>
+                  <PullFooter item={i()} seen={seen} bind={props.bind} />
                 </Show>
               </Column>
-            </Scroll>
-          </Row>
-        </Show>
-      )}
-    </Show>
+            }
+          >
+            <Row weight={1} align="stretch">
+              <Scroll weight={1} testTag="one">
+                <Column gap={20} padding={[20, 28]}>
+                  <LateLine of={item} />
+                  <Left item={i()} />
+                  <Head
+                    item={i()}
+                    more={
+                      <IconButton
+                        testTag="item-more"
+                        ref={more}
+                        icon="ellipsis-vertical"
+                        label={`More for #${props.at.number}`}
+                        onPress={() => void itemMenu(more ?? null, i(), item)}
+                      />
+                    }
+                  />
+                  <Show when={i().pull}>
+                    <Strip all at={props.at} of={artifacts.value()} />
+                  </Show>
+                  <About item={i()} artifacts={artifacts} bare />
+                  <Divider />
+                  <Section title="Conversation" aside={count(spoken(i()), 'comment')}>
+                    <Column gap={18} padding={[8, 0]}>
+                      <Talk item={i()} at={props.at} />
+                      <Answer item={i()} />
+                    </Column>
+                  </Section>
+                </Column>
+              </Scroll>
+              <Divider vertical />
+              <Scroll width={320} testTag="side">
+                <Column gap={20} padding={16}>
+                  <Show when={i().pull} fallback={<IssueSide item={i()} />}>
+                    <Stands item={i()} reading={item} />
+                    <PullFooter item={i()} seen={seen} stacked bind={props.bind} />
+                    <Section title="Checks">
+                      <Checks item={i()} />
+                    </Section>
+                    <Section title="Files">
+                      <FileList at={props.at} item={item} />
+                    </Section>
+                    <Ties item={i()} />
+                  </Show>
+                </Column>
+              </Scroll>
+            </Row>
+          </Show>
+        )}
+      </Show>
+    </InFront.Provider>
   )
 }
 

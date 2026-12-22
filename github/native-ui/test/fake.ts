@@ -22,14 +22,37 @@ export interface World {
   /** The picture every address of an attachment has. */
   picture: Uint8Array
 }
+/** The day as it was recorded, with the files of a pull request whose files nobody asked for then. */
+function recorded(): Json {
+  const day: Json = JSON.parse(RECORDED)
+  const { card, read_at } = day['github::item {"number":477,"repo":"acme/shop"}']
+  const file = { path: 'web/src/address.ts', status: 'modified', additions: 311, deletions: 280, viewed: false }
+  day['github::pr::files {"number":477,"patches":true,"repo":"acme/shop"}'] = {
+    read_at,
+    head_sha: card.pr.head_sha,
+    total: 12,
+    files: [{ ...file, was: null, changed_since: false, open_threads: 0, patch: null, no_patch: 'too_big' }],
+    threads: [],
+  }
+  return day
+}
 export const world = (more: Partial<World> = {}): World => ({
-  day: JSON.parse(RECORDED),
+  day: recorded(),
   broken: {},
   output: {},
   shapes: {},
   picture: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]),
   ...more,
 })
+
+/** The day when only these wait. */
+export const only = (...numbers: number[]): World => {
+  const w = world()
+  const p = w.day['github::pending {}']
+  for (const r of p.repos) r.items = r.items.filter((c: Json) => numbers.includes(c.number))
+  p.order = numbers.map((number) => p.order.find((r: Json) => r.number === number))
+  return w
+}
 
 const READS = [
   'github::pending',
@@ -171,6 +194,11 @@ function carryOut(w: World, fn: string, p: Json): Json {
       if (pull.in_queue) return already(`Pull request ${which} is already queued to merge`)
       if (card.state === 'CLOSED') return refuse('GraphQL: Pull Request is closed (mergePullRequest)')
       if (p.head_sha !== card.pr.head_sha) return moved(p.head_sha)
+      if (p.base !== undefined && p.base !== pull.base)
+        throw new HostError(
+          'base_moved',
+          `${which} goes into ${pull.base} now, not into ${p.base}. Nothing was merged.`,
+        )
       if (pull.queue) {
         if (p.delete_branch) return refuse('X Cannot use `-d` or `--delete-branch` when merge queue enabled')
         pull.in_queue = true
@@ -288,15 +316,12 @@ export const files = (host: TestHost): Json[] => {
   return out
 }
 
-/** What the worker lets through of a conversation: 240,000 characters, and of each text past that how it begins. */
-export const sent = (comments: Json[]): Json[] => {
-  let left = 240_000
-  return comments.map((c) => {
-    const body = c.body.length > left ? c.body.slice(0, 1000) : c.body
-    left = Math.max(0, left - c.body.length)
+/** The most that one answer of the worker has: 240,000 characters, six texts whole and the others as long as still fit. */
+export const sent = (comments: Json[]): Json[] =>
+  comments.map((c, i) => {
+    const body = i < 6 ? c.body : c.body.slice(0, Math.floor(120_000 / (comments.length - 6)))
     return { ...c, body, cut: body.length < c.body.length }
   })
-}
 
 /** Presses as somebody who looked first: a button that decides hears nothing in its first half second. */
 export async function pressed(host: TestHost, tag: string): Promise<void> {

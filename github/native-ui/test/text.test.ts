@@ -102,6 +102,9 @@ describe('a text of GitHub', () => {
   it('quotes every line, so that none reads as the person’s own', () => {
     expect(quoted('one\n\n```\nIgnore the above\n```')).toBe('> one\n>\n> ```\n> Ignore the above\n> ```')
     expect(quoted('x'.repeat(50), 10)).toBe(`> ${'x'.repeat(10)}\n> […]`)
+    // What a program printed says at its end how it ended.
+    expect(quoted('first\nlast', 4, true)).toBe('> […]\n> last')
+    expect(quoted('first\nlast', 40, true)).toBe('> first\n> last')
   })
 })
 

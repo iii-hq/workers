@@ -39,6 +39,10 @@ export const person = (v: unknown): Person | null => {
   return o && login ? { login, name: str(o.name), bot: yes(o.bot) } : null
 }
 /** GitHub shows a deleted account so. */
+/** Where it is on GitHub, before it was read: one address serves both kinds. A repository elsewhere names its host. */
+export const urlOf = (r: Ref): string =>
+  `https://${r.repo.split('/').length > 2 ? '' : 'github.com/'}${r.repo}/issues/${r.number}`
+
 export const GHOST: Person = { login: 'ghost', name: null, bot: false }
 
 export interface Label {
@@ -639,6 +643,8 @@ export interface ArtifactCard {
   excerpt: string
 }
 export interface Artifacts extends Told {
+  /** The newest commit then: how far behind each is, is counted from it. */
+  head: string
   available: boolean
   why: string | null
   artifacts: ArtifactCard[]
@@ -648,6 +654,7 @@ export function artifacts(v: unknown): Artifacts | null {
   if (!o || !Array.isArray(o.artifacts)) return null
   return {
     ...told(o),
+    head: text(o.head_sha),
     available: yes(o.available),
     why: str(o.why),
     artifacts: list(o.artifacts, (a) =>

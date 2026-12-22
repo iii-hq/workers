@@ -97,6 +97,18 @@ describe.each(WAYS)('what others wrote, to an agent: the %s', (way) => {
   })
 })
 
+describe('a long log, to an agent', () => {
+  it('is its end: that is where it says why it failed', async () => {
+    const lines = Array.from({ length: 400 }, (_, i) => `${i} ${'the same line of a log '.repeat(6)}`.trim())
+    const chat = await asked('check', [...lines, 'AssertionError: the banner is still there'].join('\n'))
+    const said = theirs(chat)
+    expect(said.at(-1)).toBe('AssertionError: the banner is still there')
+    expect(said.at(-2)).toBe(lines[399])
+    expect(chat).toContain('\n>\n> […]\n> ')
+    expect(chat.length).toBeLessThan(6000)
+  })
+})
+
 describe('a widget', () => {
   const SIZES = { S: [171, 171], M: [358, 171], L: [358, 358], XL: [736, 358] } as const
   /** Every touch it takes: on what can be pressed, and on each row of a list. */

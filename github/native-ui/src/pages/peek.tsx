@@ -14,12 +14,12 @@ import {
 } from '@iii-dev/native-ui'
 import { answer, approve, open } from '../actions'
 import { Body } from '../body'
-import { type Card, keyOf, type Person, type Told } from '../model/api'
+import type { Card, Person, Told } from '../model/api'
 import { nameOf, sayCard } from '../model/say'
 import { Gone, Moved, useFront } from '../seen'
 import { type Reading, useWords } from '../store'
-import { Act, Who } from '../ui'
-import { Hunk } from './shared'
+import { Act, useHere, Who } from '../ui'
+import { Hunk, questionOf } from './shared'
 
 /** Whether a few words or a yes are what it waits for. */
 export const quick = (c: Card): boolean => c.waits?.reason === 'reply' || c.waits?.reason === 'review'
@@ -55,7 +55,8 @@ function Inside(props: Peeked & { card: Card }) {
     undefined,
     () => busy(),
   )
-  const [typed, setTyped] = useWords(`answer ${keyOf(props.card)}`)
+  const [typed, setTyped, send] = useWords(questionOf(props.card))
+  const here = useHere()
   const [busy, setBusy] = createSignal(false)
   const me = () => props.me as Person
   const waits = () => props.card.waits
@@ -63,11 +64,9 @@ function Inside(props: Peeked & { card: Card }) {
   const go = async () => {
     if (busy()) return
     setBusy(true)
-    const ok = replies() ? await answer(props.card, typed()) : await approve(props.card, seen.sha())
+    const ok = replies() ? await send((text) => answer(props.card, text)) : await approve(props.card, seen.sha())
     setBusy(false)
-    if (!ok) return
-    setTyped('')
-    props.onClose()
+    if (ok && here()) props.onClose()
   }
   const whole = () => {
     props.onClose()
@@ -108,7 +107,7 @@ function Inside(props: Peeked & { card: Card }) {
         when={gone()}
         fallback={
           <Show when={!replies()}>
-            <Moved seen={seen} item={item.value()} />
+            <Moved seen={seen} />
           </Show>
         }
       >
@@ -120,12 +119,12 @@ function Inside(props: Peeked & { card: Card }) {
         </Button>
         <Act
           testTag="peek-do"
-          about={seen.sha()}
+          about={seen.about()}
           weight={1}
           kind="primary"
           loading={busy()}
           visible={replies() || !gone()}
-          enabled={replies() ? !!typed().trim() : !seen.moved()}
+          enabled={replies() ? !!typed().trim() : seen.ready()}
           onPress={() => void go()}
         >
           {replies() ? 'Send' : 'Approve'}

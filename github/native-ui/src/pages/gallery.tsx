@@ -29,7 +29,7 @@ import { Body, Film } from '../body'
 import type { Artifact, ArtifactCard, Artifacts, Entry, Item, Ref } from '../model/api'
 import { count, why } from '../model/say'
 import { type Frame, fileOf, framesOf } from '../model/text'
-import { headOf, useSeen } from '../seen'
+import { useSeen } from '../seen'
 import { FilmTile, Tile, Whole } from '../shots'
 import { artifactsSlot, itemSlot, useSlot } from '../store'
 import { Act, LateLine, Section, under, Waiting } from '../ui'
@@ -49,11 +49,12 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
     return !!r?.approved && !r.older
   }
   const may = () => !!item.value()?.can.review && item.value()?.card.state === 'OPEN' && !mine()
-  const seen = useSeen(() => headOf(item))
+  const seen = useSeen(item, { whole: () => true })
+  seen.shows({ of: all, head: () => all.value()?.head ?? '', what: 'artifacts' })
   const [busy, setBusy] = createSignal(false)
   const yes = async (go: typeof approve) => {
     const i = item.value()
-    if (!i || !may() || busy() || seen.moved()) return
+    if (!i || !may() || busy() || !seen.ready()) return
     setBusy(true)
     await go(i.card, seen.sha())
     setBusy(false)
@@ -61,6 +62,10 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
   const says = (): { text: string; tone: Tone } | null => {
     const i = item.value()
     if (may() && seen.moved()) return { text: 'Somebody pushed since you looked', tone: 'warning' }
+    if (may() && seen.missing())
+      return seen.missing()?.of.error()
+        ? { text: `The ${seen.missing()?.what} couldn’t be read`, tone: 'warning' }
+        : { text: 'Reading the new version', tone: 'muted' }
     return i ? why(i.card, i.viewer) : null
   }
   let more: NodeRef | undefined
@@ -75,10 +80,11 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
           </Text>
           <Act
             testTag="approve"
-            about={seen.sha()}
+            about={seen.about()}
             kind="outline"
             small
             keys="a"
+            enabled={seen.ready()}
             loading={busy()}
             visible={may() && !seen.moved()}
             onPress={() => void yes(approve)}

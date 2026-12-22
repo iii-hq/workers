@@ -377,6 +377,13 @@ export function failureText(code: string, message: string): { title: string; det
       return { title: 'GitHub did not allow it', detail: message }
     case 'head_moved':
       return { title: 'Somebody pushed since you looked', detail: 'Nothing was sent.' }
+    case 'base_moved':
+      return { title: 'It goes into another branch now', detail: 'Nothing was merged.' }
+    case 'too_big':
+      return {
+        title: 'It is too big to show here',
+        detail: 'More was written than this page takes at once. All of it is on GitHub.',
+      }
     case 'not_found':
       return { title: 'It is not there', detail: 'It was deleted or moved, or this login can’t see it.' }
     case 'rate_limited':

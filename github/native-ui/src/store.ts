@@ -7,6 +7,7 @@
 
 import {
   type Accessor,
+  batch,
   createContext,
   createEffect,
   createMemo,
@@ -82,6 +83,8 @@ let order = 0
 export interface Slot<T> {
   value: Accessor<T | null>
   error: Accessor<api.Problem | null>
+  /** Being read right now. */
+  busy: Accessor<boolean>
   /** The place of `value` in the order of things: when it was asked for. */
   order(): number
   /** Reads now; `fresh` passes over what the worker kept. */
@@ -131,13 +134,14 @@ function slot<T>(ask: Ask<T>): Slot<T> {
   if (known) return known as Slot<unknown> as Slot<T>
   const [value, setValue] = createSignal<T | null>(null)
   const [error, setError] = createSignal<api.Problem | null>(null)
+  const [busy, setBusy] = createSignal(false)
   let turn = 0
   let asked = 0
   let askedAt = Number.NEGATIVE_INFINITY
   // How long what is here stands from then on; `stale`: something was written since.
   let stands = NEW_FOR
   let stale = false
-  let place = 0
+  const [place, setPlace] = createSignal(0)
   let failures = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let going: Promise<void> | null = null
@@ -160,6 +164,7 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     askedAt = Date.now()
     stands = NEW_FOR
     stale = false
+    setBusy(true)
     try {
       const payload = fresh ? { ...ask.payload, fresh: true } : ask.payload
       const answer = ask.read(await iii.call(ask.fn, payload, { timeoutMs: ask.timeoutMs ?? 45_000 }))
@@ -167,10 +172,14 @@ function slot<T>(ask: Ask<T>): Slot<T> {
       if (answer === null) throw new Error('The github worker answered something else')
       failures = 0
       setError(null)
-      place = mark
       const who = (answer as { viewer?: api.Person }).viewer?.login
-      if (who && who !== api.GHOST.login) isOf(who, mine)
-      setValue((was) => reuse(was, answer))
+      // On another host the person has another name.
+      if (who && who !== api.GHOST.login && (ask.repo ?? '').split('/').length < 3) isOf(who, mine)
+      // Read again and the same is still read again.
+      batch(() => {
+        setPlace(mark)
+        setValue((was) => reuse(was, answer))
+      })
     } catch (e) {
       if (me !== turn) return going ?? undefined
       const problem = failOf(e)
@@ -182,6 +191,7 @@ function slot<T>(ask: Ask<T>): Slot<T> {
       // Not there, or not for whoever is signed in now: the list says who that is.
       else if (HIDDEN.has(problem.code) && ask.fn !== FN.pending) void pendingSlot().load()
     }
+    setBusy(false)
     wait()
   }
   const mine: Kept = {
@@ -190,7 +200,8 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     used: ++order,
     value,
     error,
-    order: () => place,
+    busy,
+    order: place,
     load(fresh) {
       if (going && !fresh) return going
       const now = load(fresh).finally(() => {
@@ -203,9 +214,9 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     old(own, others, sure) {
       if (Math.max(own, others) <= asked) return
       const pace = (untrack(value) as Partial<api.Told> | null)?.refresh ?? 0
-      // Under two minutes there are points for more. After that only the person's own writes don't wait, while there are some.
+      // Under two minutes there are points for more. After that only the person's own write doesn't wait: once each.
       const slow = Math.max(pace > 2 * MINUTE ? pace : 0, (ask.dear ? MINUTE : 10 * SECOND) * (sure ? 1 : 2))
-      stands = own > asked && (!ask.dear || pace <= 4 * MINUTE) ? 0 : slow
+      stands = own > asked ? 0 : slow
       stale = true
       // One on its way may be from before it was written.
       going = null
@@ -216,9 +227,10 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     empty() {
       turn++
       going = null
-      place = 0
+      setPlace(0)
       askedAt = Number.NEGATIVE_INFINITY
       setError(null)
+      setBusy(false)
       setValue(null)
       if (mine.users) void mine.load()
     },
@@ -246,21 +258,21 @@ function slot<T>(ask: Ask<T>): Slot<T> {
 const SIGNED_OUT: ReadonlySet<string> = new Set(['not_signed_in', 'bad_token'])
 const PASSING: ReadonlySet<string> = new Set(['offline', 'rate_limited', 'github_error', 'account_changed'])
 const HIDDEN: ReadonlySet<string> = new Set(['not_found', 'forbidden', 'saml', 'missing_scope'])
-let viewer = ''
+const [viewer, setViewer] = createSignal('')
 /** Goes up when somebody else is signed in: what was kept from before then is not theirs. */
 const [switches, setSwitches] = createSignal(0)
 
-export { switches }
+export { switches, viewer }
 
 const leavers: (() => void)[] = []
 /** Runs `go` when somebody else is signed in: what it empties was the one before's. */
 export const onSwitch = (go: () => void): void => void leavers.push(go)
 /** `teller` was answered as `login` ('' for nobody): what others were answered before was somebody else's. */
 function isOf(login: string, teller: Kept): void {
-  if (same(login, viewer)) return
-  const first = !viewer
-  viewer = login
-  if (first) return
+  const was = untrack(viewer)
+  if (same(login, was)) return
+  setViewer(login.toLowerCase())
+  if (!was) return
   for (const s of slots.values()) if (s !== teller) s.empty()
   setReruns([])
   setSwitches((n) => n + 1)
@@ -271,6 +283,7 @@ function isOf(login: string, teller: Kept): void {
 export interface Reading<T> {
   value: Accessor<T | null>
   error: Accessor<api.Problem | null>
+  busy: Accessor<boolean>
   order(): number
   load(fresh?: boolean): Promise<void>
   put(value: T): void
@@ -288,6 +301,7 @@ export function useSlot<T>(which: () => Slot<T> | null): Reading<T> {
   return {
     value: () => now()?.value() ?? null,
     error: () => now()?.error() ?? null,
+    busy: () => !!now()?.busy(),
     order: () => now()?.order() ?? 0,
     load: (fresh) => untrack(now)?.load(fresh) ?? Promise.resolve(),
     put: (value) => untrack(now)?.put(value),
@@ -465,11 +479,31 @@ export const forgetRerun = (run: number): void => void setReruns((all) => all.fi
 // ── What is being written ───────────────────────────────────────────────────
 
 const words = new Map<string, Signal<string>>()
-/** What the person writes, by what it is about: it is there when its page comes back, until it is sent. */
-export function useWords(about: string): Signal<string> {
-  const known = words.get(about) ?? createSignal('')
-  words.set(about, known)
-  return known
+/** What a field holds, the way to write in it, and the way to send it: once it went it is gone, but not what was written since. */
+export type Words = [
+  typed: Accessor<string>,
+  write: (text: string) => void,
+  send: (go: (text: string) => Promise<boolean>) => Promise<boolean>,
+]
+/** What the person writes, by who they are and what it is about: it is there when its page comes back, until it is sent. */
+export function useWords(about: string): Words {
+  const mine = createMemo(() => {
+    const key = `${viewer()} ${about}`
+    const known = words.get(key) ?? createSignal('')
+    words.set(key, known)
+    return known
+  })
+  return [
+    () => mine()[0](),
+    (text) => void untrack(mine)[1](text),
+    async (go) => {
+      const [typed, write] = untrack(mine)
+      const text = untrack(typed)
+      const ok = await go(text)
+      if (ok && untrack(typed) === text) write('')
+      return ok
+    },
+  ]
 }
 
 // ── What this device keeps ──────────────────────────────────────────────────

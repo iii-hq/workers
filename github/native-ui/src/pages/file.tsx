@@ -12,6 +12,7 @@ import {
   Checkbox,
   CodeView,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   Divider,
@@ -36,8 +37,8 @@ import { keyOf, text } from '../model/api'
 import { type Draft, finder, type Row as Line, partsOf, placeOf, rowsFor, rowsOf, settle } from '../model/diff'
 import { ROOM, ROW, threadWeight } from '../model/much'
 import { count, fileName, folderOf, isMe } from '../model/say'
-import { Moved, type Seen, useSame, useSeen } from '../seen'
-import { filesSlot, itemSlot, useSlot, useWords } from '../store'
+import { Moved, type Seen, useSeen } from '../seen'
+import { filesSlot, itemSlot, useSlot, useWords, viewer, type Words } from '../store'
 import { Act, isWide, Keyed, LateLine, Section, Some, under, Waiting } from '../ui'
 import { refOf } from './item'
 import { fileLine, Size } from './pull'
@@ -45,10 +46,11 @@ import { ThreadView, threadName, Write } from './shared'
 
 // ── The review being written ────────────────────────────────────────────────
 
-/** By pull request, for as long as the app is open: another page and back finds it. */
+/** By who writes it and the pull request, for as long as the app is open: another page and back finds it. */
 const [drafts, setDrafts] = createSignal<Record<string, Draft[]>>({})
-const draftOf = (r: Ref): Draft[] => drafts()[keyOf(r)] ?? []
-const putDraft = (r: Ref, all: Draft[]) => setDrafts((d) => ({ ...d, [keyOf(r)]: all }))
+const draftKey = (r: Ref) => `${viewer()} ${keyOf(r)}`
+const draftOf = (r: Ref): Draft[] => drafts()[draftKey(r)] ?? []
+const putDraft = (key: string, all: Draft[]) => setDrafts((d) => ({ ...d, [key]: all }))
 
 /** The review's comments on the lines as they are now, or null when a push took one away: it says which. */
 function settled(of: Reading): Remark[] | null {
@@ -59,6 +61,18 @@ function settled(of: Reading): Remark[] | null {
   toast(`Line ${lost[0].line} of ${fileName(lost[0].path)} changed since you wrote about it. Look at it again`, 'error')
   of.pick(lost[0].path)
   return null
+}
+
+/** Sends the comments with what is said in general. What went is taken out for whoever wrote it, and what was written since stays. */
+async function sendReview(of: Reading, note: Words, go: (note: string, remarks: Remark[]) => Promise<boolean>) {
+  const remarks = settled(of)
+  if (!remarks) return
+  const [key, went] = [draftKey(of.at), draftOf(of.at)]
+  if (await note[2]((text) => go(text, remarks)))
+    putDraft(
+      key,
+      (drafts()[key] ?? []).filter((d) => !went.includes(d)),
+    )
 }
 
 export function FilePage(props: { params: JsonObject }) {
@@ -96,8 +110,8 @@ export function FilePage(props: { params: JsonObject }) {
       if (!ok) put(!viewed)
     })
   }
-  useSame(files, item)
-  const seen = useSeen(() => files.value()?.head ?? '')
+  const seen = useSeen(item)
+  seen.shows({ of: files, head: () => files.value()?.head ?? '', what: 'files' })
   const of: Reading = { at, files, item, all, index, file, go, read, pick: setPath, seen }
   return (
     <Show when={isWide()} fallback={<Narrow of={of} />}>
@@ -224,6 +238,12 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
     const now = on()
     return partsOf(rows(), near(), now === null ? cuts : [...cuts, now])
   })
+  // “I saw it” is said of the new lines: they take the place of the ones being written about, and the words stay.
+  createEffect<string>((was) => {
+    const now = of.seen.sha()
+    if (was && was !== now) setOn(null)
+    return now
+  }, '')
   const may = () => !!of.item.value()?.can.review
   const touch = (row: number) => {
     if (!may() || !placeOf(rows()[row])) return
@@ -235,7 +255,7 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
     if (!place) return false
     const { head } = read()
     const remark: Remark = { path: props.path, ...place, body: body.trim() }
-    if (props.collect) putDraft(of.at, [...draftOf(of.at), { ...remark, sha: head, text: row.text }])
+    if (props.collect) putDraft(draftKey(of.at), [...draftOf(of.at), { ...remark, sha: head, text: row.text }])
     else if (!(await commentLine(of.at, head, remark))) return false
     setOn(null)
     return true
@@ -336,7 +356,7 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
 
 function Desk(props: { of: Reading }) {
   const of = props.of
-  const [note, setNote] = useWords(`review ${keyOf(of.at)}`)
+  const note = useWords(`review ${keyOf(of.at)}`)
   const tight = () => under(1100)
   const card = () => of.item.value()?.card
   const done = () => of.all().filter((f) => f.viewed).length
@@ -351,15 +371,8 @@ function Desk(props: { of: Reading }) {
     else if (id === 'read') flip()
     else {
       const i = of.item.value()
-      if (i && canAnswer(i) && !of.seen.moved()) {
-        const remarks = settled(of)
-        if (!remarks) return
-        void approveAsking(of.at, of.seen.sha(), note(), remarks).then((ok) => {
-          if (!ok) return
-          putDraft(of.at, [])
-          setNote('')
-        })
-      }
+      if (i && canAnswer(i) && of.seen.ready())
+        void sendReview(of, note, (text, remarks) => approveAsking(of.at, of.seen.sha(), text, remarks))
     }
   }
   return (
@@ -421,7 +434,7 @@ function Desk(props: { of: Reading }) {
           </Scroll>
           <Show when={tight()}>
             <Divider />
-            <Review of={of} note={note()} setNote={setNote} />
+            <Review of={of} note={note} />
           </Show>
         </Column>
         <Divider vertical />
@@ -469,7 +482,7 @@ function Desk(props: { of: Reading }) {
         <Show when={!tight()}>
           <Divider vertical />
           <Column width={304}>
-            <Review of={of} note={note()} setNote={setNote} fill />
+            <Review of={of} note={note} fill />
           </Column>
         </Show>
       </Row>
@@ -479,35 +492,31 @@ function Desk(props: { of: Reading }) {
 const canAnswer = (i: Item): boolean => i.can.review && i.card.state === 'OPEN'
 
 /** What the person wrote about lines, which goes in one review with their answer. */
-function Review(props: { of: Reading; note: string; setNote: (s: string) => void; fill?: boolean }) {
+function Review(props: { of: Reading; note: Words; fill?: boolean }) {
   const of = props.of
   const [busy, setBusy] = createSignal('')
   const all = () => draftOf(of.at)
   const item = () => of.item.value()
   const mine = () => isMe(item()?.card.author, item()?.viewer ?? { login: '', name: null, bot: false })
-  const words = () => all().length > 0 || !!props.note.trim()
+  const words = () => all().length > 0 || !!props.note[0]().trim()
   const send = async (how: 'yes' | 'no' | 'say') => {
     if (busy()) return
-    const remarks = settled(of)
-    if (!remarks) return
     setBusy(how)
     // A remark goes to the lines as they are now; a yes, to what was read.
     const sha = how === 'say' ? (of.files.value()?.head ?? '') : of.seen.sha()
     const go = how === 'yes' ? approve : how === 'no' ? askForChanges : commentReview
-    const ok = await go(of.at, sha, props.note, remarks)
+    await sendReview(of, props.note, (text, remarks) => go(of.at, sha, text, remarks))
     setBusy('')
-    if (!ok) return
-    putDraft(of.at, [])
-    props.setNote('')
   }
   const drop = (d: Draft) => {
     const before = all()
+    const key = draftKey(of.at)
     putDraft(
-      of.at,
+      key,
       before.filter((x) => x !== d),
     )
     void iii.ui.toast('Taken out of your review', { action: 'Undo' }).then((back) => {
-      if (back) putDraft(of.at, before)
+      if (back) putDraft(key, before)
     })
   }
   const list = () => (
@@ -534,7 +543,7 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
   const answers = () => (
     <Show when={item() && canAnswer(item() as Item)}>
       <Column gap={8} padding={16}>
-        <TextField testTag="note" placeholder="In general" lines={3} value={props.note} onChange={props.setNote} />
+        <TextField testTag="note" placeholder="In general" lines={3} value={props.note[0]()} onChange={props.note[1]} />
         <Show
           when={!mine()}
           fallback={
@@ -550,14 +559,14 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
             </Act>
           }
         >
-          <Moved seen={of.seen} item={item()} />
+          <Moved seen={of.seen} />
           <Act
             testTag="review-yes"
-            about={of.seen.sha()}
+            about={of.seen.about()}
             keys="a"
             width={-1}
             kind="primary"
-            enabled={!of.seen.moved()}
+            enabled={of.seen.ready()}
             loading={busy() === 'yes'}
             onPress={() => void send('yes')}
           >
@@ -565,10 +574,10 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
           </Act>
           <Act
             testTag="review-no"
-            about={of.seen.sha()}
+            about={of.seen.about()}
             width={-1}
             kind="outline"
-            enabled={words() && !of.seen.moved()}
+            enabled={words() && of.seen.ready()}
             loading={busy() === 'no'}
             onPress={() => void send('no')}
           >

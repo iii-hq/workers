@@ -70,6 +70,15 @@ export function Act(props: ButtonProps & { about?: string }) {
   return <Button {...rest} enabled={hears()} onPress={() => hears() && own.onPress?.()} />
 }
 
+/** Whether the caller is still on screen: what ends late touches nothing that took its place. */
+export function useHere(): () => boolean {
+  let here = true
+  onCleanup(() => {
+    here = false
+  })
+  return () => here
+}
+
 /** Each thing of a list by its name: another reading changes it in place, with what is being written in it. */
 export function Keyed<T>(props: {
   each: readonly T[]
@@ -160,9 +169,10 @@ export function Section(props: { title: string; aside?: string; testTag?: string
 
 export const LabelBadge = (props: { label: Label }) => <Badge text={props.label.name} hue={hueOf(props.label.color)} />
 
-/** Why there is nothing to show, and what helps. */
-export function Trouble(props: { problem: Problem; retry?: () => void; testTag?: string }) {
+/** Why there is nothing to show, and what helps. `on`: where it is on GitHub. */
+export function Trouble(props: { problem: Problem; retry?: () => void; testTag?: string; on?: string }) {
   const said = () => failureText(props.problem.code, props.problem.message)
+  const big = () => props.problem.code === 'too_big'
   return (
     <EmptyState
       testTag={props.testTag ?? 'error'}
@@ -170,19 +180,38 @@ export function Trouble(props: { problem: Problem; retry?: () => void; testTag?:
       title={said().title}
       description={said().detail}
       actions={
-        <Button testTag="retry" small visible={!!props.retry} enabled={iii.env.online} onPress={() => props.retry?.()}>
-          Try again
-        </Button>
+        <Show
+          when={big() && props.on}
+          fallback={
+            <Button
+              testTag="retry"
+              small
+              visible={!!props.retry}
+              enabled={iii.env.online}
+              onPress={() => props.retry?.()}
+            >
+              Try again
+            </Button>
+          }
+        >
+          {(url: Accessor<string>) => (
+            <Button testTag="on-github" small icon="external-link" onPress={() => void iii.openUrl(url())}>
+              Open on GitHub
+            </Button>
+          )}
+        </Show>
       }
     />
   )
 }
 
 /** Before there is anything: reading, or why not. */
-export function Waiting(props: { of: Reading<unknown> }) {
+export function Waiting(props: { of: Reading<unknown>; on?: string }) {
   return (
     <Show when={props.of.error()} fallback={<Spinner testTag="loading" padding={32} alignSelf="center" />}>
-      {(problem: Accessor<Problem>) => <Trouble problem={problem()} retry={() => void props.of.load(true)} />}
+      {(problem: Accessor<Problem>) => (
+        <Trouble problem={problem()} on={props.on} retry={() => void props.of.load(true)} />
+      )}
     </Show>
   )
 }
