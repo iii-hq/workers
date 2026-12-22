@@ -36,7 +36,9 @@
   was shown), and answers only what said it stopped. The account chosen is
   saved before anything stops (a failed write stops nothing); a sub-agent
   that does not stop stops nothing more (`failed`, retry); `unchanged` only
-  while Claude Code runs on the account (stopped there, it starts there); a
+  while Claude Code runs on the account (stopped there, it starts there), or
+  for a conversation the worker never ran (nothing starts; its first message
+  starts Claude Code on the account); a
   message that starts Claude Code during the switch is `moved` once it runs
   there, else `busy`. A start that fails after the stop leaves the
   conversation on the account, for the next message or "Switch now" again.

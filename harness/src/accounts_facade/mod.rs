@@ -122,9 +122,10 @@ pub const SWITCH_NOW_DESC: &str = "Internal (the person approves): move a Chat c
      conversation } answers { state: moved | unchanged, account?, stopped: { answer, sub_agents, \
      commands } }. Errors not_supported, unknown_target (no such conversation), unknown_account, \
      not_signed_in, busy (a sign-in or a switch under way, or its agent still at work where it \
-     was), failed. An error before its agent stops leaves the conversation where it was; after \
-     that, its message says what stopped, and failed (its agent did not start on the account) \
-     leaves the conversation on the account, its agent stopped, for its next message to start.";
+     was), failed. An error before its agent stops leaves the conversation where it was, though \
+     one while stopping may have stopped its answer or some sub-agents already (its message says \
+     what); failed after its agent stopped (it did not start on the account) leaves the \
+     conversation on the account, its agent stopped, for its next message to start.";
 pub const PIN_DESC: &str = "Internal (the person approves): pin a conversation, a project or a \
      tmux window to an account. { harness, target: { conversation } | { project } | { window }, \
      account: id | \"global\" | null }: global follows the default account even in a pinned \

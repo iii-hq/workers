@@ -46,7 +46,8 @@ const SESSIONS_MS: u64 = 1_500;
 /// conversation stops what holds a move (its answer, its sub-agents, then
 /// its agent with its background commands) and starts it again, idle, on
 /// the account the conversation is to run on. An error before its agent
-/// stops leaves the conversation where it was. A start on the account
+/// stops leaves the conversation where it was (one while stopping may have
+/// stopped its answer or some sub-agents already). A start on the account
 /// that fails after that leaves it on the account, its agent stopped
 /// (`failed`): its next message, or "Switch now" again, starts it there.
 pub(super) async fn switch_now(

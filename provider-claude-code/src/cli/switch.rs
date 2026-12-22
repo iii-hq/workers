@@ -455,6 +455,8 @@ impl Worker {
         // Claude Code: it is not stopped, and nothing moves.
         if held.left > 0 {
             tracing::warn!(session = %id, left = held.left, "Switch now: sub-agents did not stop; Claude Code is not stopped");
+            // Claude Code goes on, and its background commands with it.
+            self.unclaim(id, &held.commands);
             back(self);
             let what = crate::cli::in_use::ended_words(&Ended {
                 answer: held.answer,
@@ -589,25 +591,31 @@ impl Worker {
         let agents = self.running_subagents(id);
         // What Claude Code says of these as they stop (their end, their
         // kill) is the stop's own: no wake (`wake`).
-        let ids: Vec<String> = {
+        let (agent_ids, command_ids): (Vec<(String, String)>, Vec<String>) = {
             let w = self.world();
             match w.sessions.get(id) {
-                Some(s) => s
-                    .children
-                    .iter()
-                    .filter(|(_, cid)| w.sessions.get(cid).is_some_and(|c| !c.done))
-                    .map(|(agent, _)| agent.clone())
-                    .chain(
-                        s.background
-                            .items
-                            .iter()
-                            .filter(|i| ends_commands && i.state.is_live())
-                            .map(|i| i.id.clone()),
-                    )
-                    .collect(),
-                None => Vec::new(),
+                Some(s) => (
+                    s.children
+                        .iter()
+                        .filter(|(_, cid)| w.sessions.get(cid).is_some_and(|c| !c.done))
+                        .cloned()
+                        .collect(),
+                    s.background
+                        .items
+                        .iter()
+                        .filter(|i| ends_commands && i.state.is_live())
+                        .map(|i| i.id.clone())
+                        .collect(),
+                ),
+                None => Default::default(),
             }
         };
+        held.commands = command_ids.clone();
+        let ids: Vec<String> = agent_ids
+            .iter()
+            .map(|(agent, _)| agent.clone())
+            .chain(command_ids)
+            .collect();
         let until = now_ms() + STOP_TASKS_MS;
         self.with(id, |s| {
             s.stop_tasks.extend(ids.into_iter().map(|t| (t, until)))
@@ -671,8 +679,30 @@ impl Worker {
                 tracing::warn!(session = %id, left, "sub-agents did not say they stopped");
             }
             held.left = (left as u32).min(held.sub_agents);
+            // Those still running go on: their later end is their own.
+            if left > 0 {
+                let going_on: Vec<String> = {
+                    let w = self.world();
+                    agent_ids
+                        .iter()
+                        .filter(|(_, cid)| w.sessions.get(cid).is_some_and(|c| !c.done))
+                        .map(|(agent, _)| agent.clone())
+                        .collect()
+                };
+                self.unclaim(id, &going_on);
+            }
         }
         held
+    }
+
+    /// Takes `tasks` out of the conversation `id`'s [`crate::cli::sess::Sess::stop_tasks`]:
+    /// a stop that did not happen, so their end opens its Chat turn.
+    fn unclaim(&self, id: &str, tasks: &[String]) {
+        self.with(id, |s| {
+            for task in tasks {
+                s.stop_tasks.remove(task);
+            }
+        });
     }
 
     /// What Claude Code writes of a stop a moment after it (the end of its
@@ -848,13 +878,16 @@ impl Worker {
 }
 
 /// What [`Worker::stop_holding`] stopped.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Held {
     answer: bool,
     sub_agents: u32,
     /// Of `sub_agents`, those that did not say they stopped (all of them
     /// when the keys could not be typed).
     left: u32,
+    /// The background commands taken as ending with this stop (Claude
+    /// Code's stop ends them).
+    commands: Vec<String>,
 }
 
 /// How [`Worker::start_idle`] started Claude Code.

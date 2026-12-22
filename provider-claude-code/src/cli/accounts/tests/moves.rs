@@ -792,6 +792,7 @@ async fn a_sub_agent_that_does_not_stop_holds_the_switch() {
     let live = live();
     on_work(&live).await;
     sub_agent(&live, "a1");
+    command(&live, "b1", "Wait for the review", "shell");
     live.set("status", "busy");
     let error = live.w.switch_now(switch("personal")).await.unwrap_err();
     let SwitchError::Failed { message, retry } = &error else {
@@ -817,6 +818,20 @@ async fn a_sub_agent_that_does_not_stop_holds_the_switch() {
         Some("work")
     );
     assert!(live.w.with("c1", |s| s.switch_to.is_none()).unwrap());
+    // What goes on is not the stop's: its later end opens its turn.
+    let note = |task: &str| {
+        format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n<summary>Background command \"Wait for the review\" completed (exit code 0)</summary>\n</task-notification>"
+        )
+    };
+    assert!(
+        !live.w.stop_caused("c1", &note("b1")),
+        "the command goes on"
+    );
+    assert!(
+        !live.w.stop_caused("c1", &note("a1")),
+        "the sub-agent goes on"
+    );
     // On Personal's folder, as the default account's switch finds it.
     let live = on_personal().await;
     sub_agent(&live, "a1");

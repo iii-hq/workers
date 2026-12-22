@@ -744,7 +744,9 @@ with its background commands; it starts Claude Code on the account, idle,
 and answers `{state: moved | unchanged, account, stopped: {answer,
 sub_agents, commands}}`; `moved` only when Claude Code runs on the account
 then, and `unchanged` only when it runs there already (stopped there, it
-starts there, idle). Two at once make one move. A sub-agent that does not
+starts there, idle), or when this worker never ran the conversation: then
+nothing starts, and its first message starts Claude Code on the account, so
+`unchanged` alone does not say Claude Code runs there. Two at once make one move. A sub-agent that does not
 say it stopped (within a few seconds of the keys, or a terminal that does
 not open) stops nothing more: Claude Code is not stopped, the conversation
 stays on its account (`failed`, retry), and the answer says what stopped. A

@@ -90,6 +90,11 @@ pub struct InUse {
     /// an older place, and is dropped.
     #[serde(skip)]
     pub launch: u64,
+    /// How many lookups of the account were done with their answer (kept
+    /// or dropped): what a test waits for.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub settled: u32,
 }
 
 impl InUse {
@@ -404,6 +409,10 @@ impl Worker {
     fn runs_on_if(self: &Arc<Self>, id: &str, account: Option<String>, at: &Seen) {
         let due = self
             .with(id, |s| {
+                #[cfg(test)]
+                {
+                    s.in_use.settled += 1;
+                }
                 if !at.holds(s) {
                     tracing::debug!(session = %id, "an account lookup from an earlier start of Claude Code is dropped");
                     return false;
@@ -751,75 +760,148 @@ mod tests {
     // Prevents: the header naming a folder Claude Code already left (the
     // person's report): a lookup of the account that began before a later
     // start of Claude Code (tmux slow to answer) wrote its older folder's
-    // account over the later start's: when Claude Code is seen running, as
-    // it starts, and when tmux is asked again.
+    // account over the later start's. Here, as Claude Code is seen running.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_lookup_from_an_earlier_start_never_overwrites_a_later_one() {
+    async fn a_lookup_begun_when_seen_running_never_overwrites_a_later_start() {
+        a_lookup_from_an_earlier_start(Lookup::SeenRunning, Then::StartsElsewhere).await;
+    }
+
+    // Prevents: the same, for the lookup a start of Claude Code makes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_begun_at_a_start_never_overwrites_a_later_start() {
+        a_lookup_from_an_earlier_start(Lookup::Start, Then::StartsElsewhere).await;
+    }
+
+    // Prevents: the same, for tmux asked again after it did not answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_asked_again_never_overwrites_a_later_start() {
+        a_lookup_from_an_earlier_start(Lookup::AskedAgain, Then::StartsElsewhere).await;
+    }
+
+    // Prevents: a lookup begun before a move of the conversation's folder,
+    // which ends before Claude Code started there (no later start yet),
+    // naming the folder it left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_begun_before_a_move_never_names_the_folder_left() {
+        a_lookup_from_an_earlier_start(Lookup::SeenRunning, Then::Moves).await;
+    }
+
+    // Prevents: a lookup begun at a start, which ends after Claude Code
+    // started again in the same folder on an account it named, taking that
+    // account off (tmux did not name the folder's account yet then).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_begun_at_a_start_never_overwrites_a_later_start_there() {
+        a_lookup_from_an_earlier_start(Lookup::Start, Then::StartsAgainThere).await;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Lookup {
+        SeenRunning,
+        Start,
+        AskedAgain,
+    }
+
+    /// What happens while tmux holds the lookup.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Then {
+        /// Claude Code starts again in Personal's folder.
+        StartsElsewhere,
+        /// The conversation's folder moves to Personal's; nothing started.
+        Moves,
+        /// Claude Code starts again in the same folder, on Studio.
+        StartsAgainThere,
+    }
+
+    /// A lookup that tmux holds (`path`) of the folder Claude Code runs in
+    /// (Studio's; one tmux names no account for with
+    /// [`Then::StartsAgainThere`]); `then` happens; then tmux answers the
+    /// old lookup, which changes nothing.
+    async fn a_lookup_from_an_earlier_start(path: Lookup, then: Then) {
         use crate::accounts::testing::{FakeEngine, tmux_error};
-        for path in ["seen running", "a start", "asked again"] {
-            let root = tempfile::tempdir().unwrap();
-            let accounts = root.path().join("accounts");
-            let up = Arc::new(std::sync::atomic::AtomicBool::new(path != "asked again"));
-            let (answers, listed) = (up.clone(), accounts.clone());
-            let engine = FakeEngine::new(move |_, _| {
-                if !answers.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err(tmux_error("failed"));
-                }
-                Ok(json!({ "global": "acme", "accounts": [
-                    { "id": "studio", "name": "Studio", "dir": listed.join("studio"), "signed_in": true },
-                    { "id": "personal", "name": "Personal", "dir": listed.join("personal"), "signed_in": true },
-                ] }))
-            });
-            let config = crate::cli::worker::tests_support::worker(root.path())
-                .config
-                .clone();
-            let w = Worker::with_accounts(
-                iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
-                config,
-                Arc::new(crate::accounts::TmuxAccounts::new(engine.clone())),
-            );
-            let (studio, personal) = (accounts.join("studio"), accounts.join("personal"));
-            let mut s = crate::cli::sess::Sess::new("c1", "/w");
-            s.config_dir = Some(studio.clone());
-            w.world().sessions.insert("c1".into(), s);
-            let in_use = |w: &Worker| w.with("c1", |s| s.in_use.account.clone()).flatten();
-            // tmux holds the lookup of Studio's folder.
-            let (open, gate) = tokio::sync::oneshot::channel::<()>();
-            let a = w.clone();
-            let slow = match path {
-                "seen running" => {
-                    engine.pause_next(async move {
-                        let _ = gate.await;
-                    });
-                    tokio::spawn(async move { a.seen_running("c1").await })
-                }
-                "a start" => {
-                    engine.pause_next(async move {
-                        let _ = gate.await;
-                    });
-                    let at = studio.clone();
-                    tokio::spawn(async move { a.now_runs_on("c1", Some(&at), None).await })
-                }
-                _ => {
-                    // tmux away as it starts: asked again, and held then.
-                    w.now_runs_on("c1", Some(&studio), None).await;
-                    engine.pause_next(async move {
-                        let _ = gate.await;
-                    });
-                    up.store(true, std::sync::atomic::Ordering::SeqCst);
-                    tokio::spawn(async {})
-                }
-            };
-            tokio::time::sleep(std::time::Duration::from_millis(NAME_AGAIN_MS * 3)).await;
-            // Claude Code starts again in Personal's folder meanwhile.
-            w.with("c1", |s| s.config_dir = Some(personal.clone()));
-            w.now_runs_on("c1", Some(&personal), Some("personal")).await;
-            assert_eq!(in_use(&w).as_deref(), Some("personal"), "{path}");
-            let _ = open.send(());
-            slow.await.unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(NAME_AGAIN_MS * 3)).await;
-            assert_eq!(in_use(&w).as_deref(), Some("personal"), "{path}");
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let root = tempfile::tempdir().unwrap();
+        let accounts = root.path().join("accounts");
+        let up = Arc::new(AtomicBool::new(path != Lookup::AskedAgain));
+        let (answers, listed) = (up.clone(), accounts.clone());
+        let engine = FakeEngine::new(move |_, _| {
+            if !answers.load(SeqCst) {
+                return Err(tmux_error("failed"));
+            }
+            Ok(json!({ "global": "acme", "accounts": [
+                { "id": "studio", "name": "Studio", "dir": listed.join("studio"), "signed_in": true },
+                { "id": "personal", "name": "Personal", "dir": listed.join("personal"), "signed_in": true },
+            ] }))
+        });
+        let config = crate::cli::worker::tests_support::worker(root.path())
+            .config
+            .clone();
+        let w = Worker::with_accounts(
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            config,
+            Arc::new(crate::accounts::TmuxAccounts::new(engine.clone())),
+        );
+        let (personal, team) = (accounts.join("personal"), accounts.join("team"));
+        let studio = if then == Then::StartsAgainThere {
+            team
+        } else {
+            accounts.join("studio")
+        };
+        let mut s = crate::cli::sess::Sess::new("c1", "/w");
+        s.config_dir = Some(studio.clone());
+        w.world().sessions.insert("c1".into(), s);
+        let in_use = |w: &Worker| w.with("c1", |s| s.in_use.account.clone()).flatten();
+        let settled = |w: &Worker| w.with("c1", |s| s.in_use.settled).unwrap();
+        let asked = |engine: &FakeEngine| engine.calls.lock().unwrap().len();
+        async fn until(what: &str, done: impl Fn() -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
+        // tmux holds the lookup of Studio's folder.
+        let (open, gate) = tokio::sync::oneshot::channel::<()>();
+        let a = w.clone();
+        if path == Lookup::AskedAgain {
+            // tmux away as it starts: asked again, a moment later.
+            w.now_runs_on("c1", Some(&studio), None).await;
+            up.store(true, SeqCst);
+        }
+        let before = asked(&engine);
+        engine.pause_next(async move {
+            let _ = gate.await;
+        });
+        let slow = match path {
+            Lookup::SeenRunning => tokio::spawn(async move { a.seen_running("c1").await }),
+            Lookup::Start => {
+                let at = studio.clone();
+                tokio::spawn(async move { a.now_runs_on("c1", Some(&at), None).await })
+            }
+            Lookup::AskedAgain => tokio::spawn(async {}),
+        };
+        until("the lookup is under way", || asked(&engine) > before).await;
+        let expected = match then {
+            Then::StartsElsewhere => {
+                w.with("c1", |s| s.config_dir = Some(personal.clone()));
+                w.now_runs_on("c1", Some(&personal), Some("personal")).await;
+                Some("personal")
+            }
+            Then::Moves => {
+                w.with("c1", |s| s.config_dir = Some(personal.clone()));
+                None
+            }
+            Then::StartsAgainThere => {
+                w.now_runs_on("c1", Some(&studio), Some("studio")).await;
+                Some("studio")
+            }
+        };
+        assert_eq!(in_use(&w).as_deref(), expected, "{path:?} {then:?}");
+        let tried = settled(&w);
+        let _ = open.send(());
+        slow.await.unwrap();
+        // The old lookup has its answer, and is done with it.
+        until("the old lookup settles", || settled(&w) > tried).await;
+        assert_eq!(in_use(&w).as_deref(), expected, "{path:?} {then:?}");
     }
 
     // Prevents: tmux that does not answer once (busy, restarting) taking the

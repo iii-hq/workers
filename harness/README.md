@@ -2079,21 +2079,26 @@ stops its answer, its sub-agents and then its agent with its background
 commands, and starts it again, idle, on the account. It answers
 `{ state: "moved" | "unchanged", account?, stopped: { answer, sub_agents,
 commands } }`; `account` is the one its agent runs on now (an id, or `global`
-for the default account's own place), absent when that can't be told. iii's
+for the default account's own place), absent when that can't be told;
+`unchanged` also for a conversation its agent never ran (its first message
+starts it on the account). iii's
 own conversations take their account at each turn: `unchanged`. Errors:
 `not_supported` (another family, a harness not on Claude Code's accounts, or a
 worker too old for it), `unknown_target` (no such conversation),
 `unknown_account`, `not_signed_in`, `busy` (retry: a sign-in or a switch under
 way, or its agent still at work where it was), `owner_unavailable`, `failed`.
-An error before its agent stops leaves the conversation where it was, and
-nothing stops. After that, the error's message says what was stopped:
+An error before anything stops leaves the conversation where it was, and
+nothing stops. An error while it stops (`failed`: a sub-agent that did not
+stop, or its agent that could not be stopped) leaves it where it was too, on
+its account, but its answer or some of its sub-agents may be stopped already:
+the message says what. After its agent stopped, the error's message says what
+was stopped:
 `not_signed_in` (the account was signed out before its agent started there:
 the conversation stays on its account, and its next message starts its agent
 there), `busy` (a message to the conversation came, and starts its agent on
-the account), `failed` (a sub-agent did not stop, so nothing more stopped and
-nothing moved; or its agent did not start on the account: the conversation is
-on the account now, its agent stopped, and its next message, or "Switch now"
-again, starts it there).
+the account), `failed` (its agent did not start on the account: the
+conversation is on the account now, its agent stopped, and its next message,
+or "Switch now" again, starts it there).
 
 **Pins.** `target` is one of `{ conversation }`, `{ project }` and
 `{ window }` (a tmux pane id). `account` is an id, `"global"` (follow the

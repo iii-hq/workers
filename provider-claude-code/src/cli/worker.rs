@@ -250,22 +250,32 @@ impl Worker {
 
     /// Writes the state now and waits for the write: what must be on disk
     /// before a step goes on (the account a "Switch now" chose, before it
-    /// stops Claude Code). On an error a later save tries again.
+    /// stops Claude Code). On an error a writer tries again, later and
+    /// later, as after any failed save (it owns the save still due).
     pub async fn save_now(self: &Arc<Self>) -> Result<(), String> {
         self.save_pending.store(true, Ordering::SeqCst);
         let me = self.clone();
-        let written = tokio::task::spawn_blocking(move || me.write_state_now())
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|written| written);
-        if written.is_err() {
-            self.save_state();
+        match tokio::task::spawn_blocking(move || me.write_state_now()).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err((error, owned))) => {
+                if owned {
+                    self.spawn_save(SAVE_RETRY_MS);
+                }
+                Err(error)
+            }
+            Err(error) => {
+                // The write never ran: the save is still due.
+                if !self.save_pending.swap(true, Ordering::SeqCst) {
+                    self.spawn_save(SAVE_RETRY_MS);
+                }
+                Err(error.to_string())
+            }
         }
-        written
     }
 
-    /// [`Self::write_state`], with its error.
-    fn write_state_now(&self) -> Result<(), String> {
+    /// [`Self::write_state`], with its error, and whether the save still
+    /// due is the caller's to try again (no newer save took it over).
+    fn write_state_now(&self) -> Result<(), (String, bool)> {
         let _writing = self.saving.lock().unwrap_or_else(|p| p.into_inner());
         self.save_pending.store(false, Ordering::SeqCst);
         let state = self.snapshot();
@@ -276,9 +286,9 @@ impl Worker {
             .and_then(|text| hooks::write_private(&tmp, &text))
             .and_then(|_| Ok(std::fs::rename(&tmp, &file)?));
         written.map_err(|error| {
-            self.save_pending.store(true, Ordering::SeqCst);
-            tracing::warn!(%error, "saving sessions.json failed");
-            format!("{error:#}")
+            tracing::warn!(%error, "saving sessions.json failed; trying again later");
+            let owned = !self.save_pending.swap(true, Ordering::SeqCst);
+            (format!("{error:#}"), owned)
         })
     }
 
@@ -1266,6 +1276,40 @@ mod tests {
     use super::tests_support::worker;
     use super::*;
     use crate::cli::accounts::{ACCOUNT_UNAVAILABLE_CODE, Failure, SessAccount};
+
+    // Prevents: a write that "Switch now" waited for, failed, leaving the
+    // save due with no writer (PR #2476 review): every later save returned
+    // at once, and nothing reached the disk until the worker stopped. A
+    // writer tries again, and a later change is written once the disk
+    // takes it.
+    #[tokio::test]
+    async fn a_failed_save_now_leaves_a_writer_that_tries_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        w.world()
+            .sessions
+            .insert("c1".into(), crate::cli::sess::Sess::new("c1", "/w"));
+        let file = w.config.state_file();
+        let blocked = file.with_extension("json.tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
+        assert!(w.save_now().await.is_err());
+        // The disk takes it again; a change made after that is saved as
+        // any is, with no other save_now.
+        std::fs::remove_dir(&blocked).unwrap();
+        w.with("c1", |s| {
+            s.claude_session_id = Some("0b1c2d3e-0000-4000-8000-000000000000".into())
+        });
+        w.save_state();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let saved = std::fs::read_to_string(&file).unwrap_or_default();
+            if saved.contains("0b1c2d3e-0000-4000-8000-000000000000") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "never saved: {saved}");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
 
     // Prevents: a message sent into a turn that the worker typed, then
     // restarted (a deploy) before Claude Code ran it, shown twice: Claude
