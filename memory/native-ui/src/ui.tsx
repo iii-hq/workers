@@ -13,6 +13,7 @@ import {
   Diff,
   EmptyState,
   For,
+  IconButton,
   iii,
   type JSX,
   type JsonObject,
@@ -212,16 +213,13 @@ export function Decide(props: { memory: Memory; opened: Opened; all?: () => void
       <Busy testTag={`forget:${key()}`} kind="outline" act={() => decide(forget, false)}>
         Forget
       </Busy>
-      <Button
+      <IconButton
         testTag={`all:${key()}`}
-        kind="ghost"
-        small
-        trailingIcon="chevron-right"
+        icon="chevron-right"
+        label="All of it"
         visible={!!props.all}
         onPress={() => props.all?.()}
-      >
-        All of it
-      </Button>
+      />
     </Row>
   )
 }

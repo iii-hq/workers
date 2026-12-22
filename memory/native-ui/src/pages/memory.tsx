@@ -32,14 +32,29 @@ import { bringBack, forAWeek, forget, move, pin, right } from '../actions'
 import type { Memory } from '../model/api'
 import { dateText } from '../model/time'
 import { capital, dayTime, ends, heard, keywords, namesWork, quote, spoken, subject, titleOf } from '../model/words'
-import { copy, keyFrom, memories, memory, moment, place, ready, sourceOf, toast, useGone, useWas, why } from '../store'
+import {
+  copy,
+  keyFrom,
+  memories,
+  memory,
+  moment,
+  place,
+  ready,
+  sourceOf,
+  toast,
+  useGone,
+  useWas,
+  whereabouts,
+  why,
+} from '../store'
 import { Body, Busy, Heading, learntAt, Measure, NOTED, Notice, openPage, Telling, useDraft, Waiting } from '../ui'
 
 /** Rows of "Also about": the rest is a tap away in Find. */
 const ALSO = 4
 
 /** A live memory by its key, or the one that left with that key. */
-export function useOne(key: () => string): Accessor<Memory | null> {
+export function useOne(from: () => string): Accessor<Memory | null> {
+  const key = () => whereabouts(from())
   const bank = () => key().slice(0, key().indexOf('/'))
   const missing = createMemo(() => ready() && !memory(key()))
   const gone = useGone(() => (missing() && bank() ? [bank()] : []))

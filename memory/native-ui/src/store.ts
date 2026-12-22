@@ -136,16 +136,19 @@ export function follow(from: string, to: string): void {
   })
 }
 
-/** The memory that has this key now, or null: it is not told any more, or was never here. */
-export function memory(key: string): Memory | null {
+/** The key it has now, told or not: of the last words, in the last place, it was given here. */
+export function whereabouts(key: string): string {
   const seen = new Set<string>()
   let at = key
   while (!shared.index().has(at) && went().has(at) && !seen.has(at)) {
     seen.add(at)
     at = went().get(at) as string
   }
-  return shared.index().get(at) ?? null
+  return at
 }
+
+/** The memory that has this key now, or null: it is not told any more, or was never here. */
+export const memory = (key: string): Memory | null => shared.index().get(whereabouts(key)) ?? null
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
