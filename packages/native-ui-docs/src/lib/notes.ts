@@ -20,6 +20,7 @@ export const NOTES: Record<string, string> = {
 - \`role\` picks one of the app's type styles; \`micro\` is the app's small uppercase label, faint unless a tone says otherwise.
 - \`overflow="middle"\` cuts a path or an address in the middle, on one line.
 - Text that isn't inside a \`Text\` (or one of the components whose children are their text) is not shown.
+- \`size\` (catalogue 6) is for a figure larger than \`display\`: 16 to 120 dp, in the face and weight of \`role\`. It grows with the person's text size, wraps, and never shrinks to fit: leave it room.
 `,
   Icon: `
 - \`name\` is one of the [catalogue's icons](/icons); another name draws a neutral square and logs once.
@@ -32,6 +33,7 @@ export const NOTES: Record<string, string> = {
 - \`region\` is a part of the picture, \`[x, y, w, h]\` in fractions of the whole from its top left; \`regionAround(x, y, w)\` makes one around a point and keeps it inside. \`point\` draws a pointer, in the same fractions.
 - \`onPress(x, y)\` is where in the picture it was pressed; a press on the bars beside it is nothing. In a List template the place comes after the item: use \`itemHandler\`.
 - \`zoom\` lets the person enlarge and move it, and \`onRegion\` says what is in view once it rests. Where they left it holds until \`region\` is set again. To go back to the same place, listen to \`onRegion\` and keep the region in a signal of its own that speaks each time it is set: \`createSignal(null, { equals: false })\`. One that is computed goes out only when it changes, so a render never pulls the picture back; never feed it what \`onRegion\` says. Ignored in a widget and in a List template.
+- \`anchor="top"\` (catalogue 6) with \`fit="cover"\` keeps the top edge and cuts the bottom: a phone's screen in a small frame. \`region\` and \`zoom\` win over it.
 `,
   Markdown: `
 - The host draws CommonMark and GFM (tables, task lists, strikethrough, autolinks). Raw HTML is shown as text.
@@ -64,6 +66,7 @@ const [url, setUrl] = createSignal('')
 - A single-line field with no \`imeAction\` submits on Enter (Done).
 - \`iii.ui.focus(ref)\` gives it the focus; \`autofocus\` takes it once, when it first shows on the top card.
 - A TextField can't sit in a List template.
+- \`role\` (catalogue 6) writes the text in that role, over a plain line, with no box: a name edited in place. Label, hint and error stay.
 `,
   Switch: `
 - The person's change shows at once; if the app doesn't take it (\`checked\` stays), the SDK sends the app's value back.
@@ -105,6 +108,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle; any other subtitle is cut at its end.
 - \`subtitleTone\` (catalogue 6) gives the subtitle a colour, for the reason under a name: "1 check failed" in danger. The words say it too, never the colour alone.
 - \`leading\` replaces the icon; \`trailing\` holds badges, buttons or a timestamp.
+- \`titleLines\` (catalogue 6) lets a title that is a sentence take up to three lines before it is cut.
 `,
   Card: `
 - \`tone\` (catalogue 3) draws the edge and a faint fill in that tone: attention for a question waiting, danger for a failure, success, accent.
@@ -121,6 +125,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`curve\` (catalogue 4) is how a line or an area joins its points: \`smooth\` (the default) is a monotone curve through every point that never overshoots them, so a flat run stays flat and a peak stays where the data is; \`straight\` is segments. A gap breaks the curve, a lone point is a dot, and bars ignore it.
 - \`ahead\` (catalogue 6, bars) has the points still to come, in the shape of \`series\`: hollow bars after a line at now, on the same scale. \`onSelect\` counts them after those of \`series\`. With \`live\`, a bar turns solid when its time comes, by the host's clock; move it into \`series\` when you next send them.
 - An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
+- \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0.
 `,
   Stat: `
 - The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart. Its line or area is always smooth.
@@ -137,6 +142,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 `,
   Steps: `
 - \`select\` sends the step tapped. Horizontal steps scroll sideways and keep the active one in view.
+- \`end\` in an item (catalogue 6) is a few words at the end of its title's line, a time as \`14:22\`, in the vertical form that isn't \`compact\`.
 `,
   Waveform: `
 - With \`onSelect\`, a tap or a drag moves the playhead; letting go sends \`select [fraction]\`, 0 to 1.
@@ -154,6 +160,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 `,
   Sheet: `
 - Shown while \`open\`; the person closing it is \`onDismiss\` (set \`open\` false there). It opens again only on a later \`open\`.
+- The host brings the inset at the sides: a content with a padding of its own there sits further in than the title.
 `,
   Widget: `
 A widget is a small view of a worker on the iii app's Home, next to its pages. Declare it with \`defineWidget\` and list it in \`defineApp({ widgets })\`; its view renders one \`Widget\`, the way a page renders one \`Page\`:
@@ -214,6 +221,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Sentence: `
 - A gap is \`{ id, text, label? }\`; a tap on it is \`onSelect(id)\`. Open your editor under the Sentence (chips, a TimePicker) and set \`active\` to the gap being edited.
 - Without \`onSelect\` it is text to read, with the gaps underlined.
+- It wraps at spaces, inside a slot too. Write a slot that is to stay whole with no-break spaces (\`\\u00a0\`).
 `,
   DataGrid: `
 - Its rows come as a List's do: a \`createList\` as \`source\`, so only what changed travels. A column's \`value(row)\` reads its cell (default: the field \`id\`); a list is drawn as how many items it has, an object as its keys.
@@ -221,6 +229,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - **A compact window has no header**: each row is a card with the first three columns. Put the sort and the filters above the grid (a Meter, a menu) when \`iii.env.windowClass\` is \`compact\`.
 - Not for a List template.
 - \`checked\` (catalogue 6) has the keys of the rows marked: give an array, empty at first, and each row has a box. A box shows at once, then \`onCheck(keys)\` has all of them, also those a filter hides: set \`checked\` to what you keep. Shift and a click mark a range; the header's box marks what is loaded (a wide window).
+- \`tone(row)\` in a column (catalogue 6) gives the cell a colour, from the row alone as \`value\` does. When it depends on more, a limit the person sets or the time, give a new array of columns when that changes: every row is asked again and only the ones that changed go out. The cell's words say what is wrong, never the colour alone.
 `,
   Countdown: `
 - **Send the moment, not the text.** \`until\` is epoch ms; the host counts down on its own clock, only while the node is on screen and the app in front, and works it out again when the app comes back.
@@ -232,6 +241,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - Times of day and days are the \`zone\`'s (an IANA name; none = the device's). **Don't work out a day's start in the script**: the VM has no time zones, so ask the worker, with \`iii.env.timeZone\`.
 - \`labelWidth\` lines the lanes up with a Chart under them.
 - \`muted: true\` on a track (catalogue 6) draws all of it in the muted ink, whatever its hue: a job that is switched off, a monitor that is silenced. Say so in its \`detail\` too: a screen reader doesn't.
+- \`nowLabel\` (catalogue 6) puts words in now's chip in place of the time, and \`detailTone\` on a track colours its detail, for the lane that asks for attention.
 `,
   Dial: `
 - \`value\` is minutes from midnight (0 to 1439). Without it and with \`now\`, the hand is the clock's.
@@ -247,6 +257,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`onEdit(path, value)\` gives a path as an array of keys and indexes (a key may hold a dot); \`withValueAt(value, path, next)\` applies it and \`valueAt(value, path)\` reads a place. The value keeps the JSON type it had.
 - The host never guesses a date or a choice: say so with \`hints\` (\`kind: 'time'\`, \`options\`, \`decimals\`, \`note\`); \`null\` in a hint's path is every item of a list.
 - No keys or items are added or removed here: give the person a button for that.
+- \`tone\` in a hint (catalogue 6) colours the value while it is read, not while it is edited: put what is wrong in its \`note\`.
 `,
   Diff: `
 - The host finds the changes: send both values whole. Not set on one side is a key created or deleted; \`null\` is a value.
@@ -270,6 +281,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`onHold(phase)\` (catalogue 6) is for a button that works while it is held: \`start\` after 250 ms, \`out\` when the finger slides away (letting go now cancels), \`back\`, and at the end \`release\` or \`cancel\`, always one of them. A shorter press is \`onPress\`, as always; a held one sends neither \`onPress\` nor \`onLongPress\`.
 - With a keyboard, Enter or Space held does the same, and Escape cancels; a screen reader has Hold, then Let go and Cancel, as actions.
 - When the button leaves the page while it is held, or stops listening, the handler gets its \`cancel\` all the same.
+- \`keys\` (catalogue 6) writes the key that does the same at the button's end, on the desktop only. It is a hint: the Page's [shortcuts](/page) do the work.
 `,
   IconButton: `
 - \`onHold\` (catalogue 6) works as on [Button](/button#notes): a round button to hold and talk is an IconButton with a \`size\`.
@@ -291,5 +303,6 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 `,
   Meter: `
 - With \`onSelect\` (catalogue 5) a tap on a segment, or on its legend entry, sends its index, also for the one already selected: the script decides whether that takes the filter off. \`selected\` keeps its colour and dims the others.
+- \`tones\` (catalogue 6) puts a segment in a tone over its hue, its dot in the legend too.
 `,
 }

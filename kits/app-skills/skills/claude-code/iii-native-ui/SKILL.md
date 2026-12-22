@@ -379,10 +379,11 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
   drag and drop, `listFill`. 3: `Stat`, `Chart`, `Gauge`, `Meter`, `Timestamp`, `Checkbox`, `CodeView`, `Avatar`,
   `Steps`, `Waveform`. 4: `Stat.chart` and `Chart.curve` on a page (Home widgets carry their own). 5, time and data:
   `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `Slider`, `TimePicker`, `Sentence`, `DataGrid`, `ValueView`, `Diff`,
-  `Treemap`, `Flow`. 6, media and gestures: `Video`, `HtmlView`, `Image`'s `file`, `region`, `point` and `zoom`,
-  `Markdown.images`, `Scroll.snap`, `ListRow.subtitleTone`, `CodeView.numbers`, `Timestamp.size`, `muted`
-  on a `Timeline`'s track, `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`, `onHold` on a button,
-  `Page.shortcuts`, `iii.chat`, `iii.mic`. An older iii app shows "Needs a newer iii app" instead of the app.
+  `Treemap`, `Flow`. 6, media and gestures: `Video`, `HtmlView`, `Image`'s `file`, `region`, `point`, `zoom`
+  and `anchor`, `Markdown.images`, `Scroll.snap`, `Text.size`, `TextField.role`, `ListRow`'s `subtitleTone` and
+  `titleLines`, `CodeView.numbers`, `Timestamp.size`, `muted` on a `Timeline`'s track and its `nowLabel`,
+  `DataGrid.checked`, `Diff kind="words"`, `Chart`'s `ahead` and `zeros`, `Meter.tones`, `onHold` and `keys` on a
+  button, `Page.shortcuts`, `iii.chat`, `iii.mic`. An older iii app shows "Needs a newer iii app" instead of the app.
   The SDK copied in step 2 has the catalogues up to `catalogVersion` in `vendor/native-ui/catalog.json`: for a piece
   of a later one, put a newer commit of iii-hq/workers that has it in `REF` and run that block again.
 - A screenshot, a recording or a published page the worker has goes as a **file** (`Image.file`, `Video.src`,
