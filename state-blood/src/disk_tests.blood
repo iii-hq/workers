@@ -1,0 +1,56 @@
+namespace state_blood
+
+test "file names stay inside the directory" {
+    assert disk.file_name("orders") == "orders.bin"
+    assert disk.file_name("../a/b") == "..%2Fa%2Fb.bin"
+    assert disk.file_name("ação") == "a%C3%A7%C3%A3o.bin"
+    for s in ["orders", "../a/b", "ação", "50%", ""] {
+        assert disk.scope_of(disk.file_name(s)) == .Some(s.clone())
+    }
+    assert disk.scope_of("orders.bin.tmp") is .None
+    assert disk.scope_of("%ZZ.bin") is .None
+    assert disk.scope_of("%4") is .None
+    assert disk.scope_of("%4.bin") is .None
+}
+
+test "loads what it saved" {
+    provide { std.sys.MemFs } {
+        disk.save("/data/state", "orders", "{\"b\":1,\"a\":[1.5]}")?
+        disk.save("/data/state", "a/b", "{\"k\":null}")?
+        let got = disk.load("/data/state")?
+        assert got.skipped.len() == 0
+        assert got.scopes.len() == 2
+        for s in got.scopes {
+            if s.0 == "orders" {
+                assert s.1.encode() == "{\"b\":1,\"a\":[1.5]}"
+            } else {
+                assert s.0 == "a/b" && s.1.encode() == "{\"k\":null}"
+            }
+        }
+        assert !std.sys.Fs.exists("/data/state/orders.bin.tmp")?
+        disk.delete("/data/state", "orders")?
+        disk.delete("/data/state", "orders")?
+        assert disk.load("/data/state")?.scopes.len() == 1
+    }
+}
+
+test "skips a damaged file and keeps it" {
+    provide { std.sys.MemFs } {
+        disk.save("/d", "good", "{\"k\":1}")?
+        std.sys.Fs.write("/d/bad.bin", b"lixo")?
+        std.sys.Fs.write("/d/list.bin", rkyv.encode(b"[1]"))?
+        std.sys.Fs.write("/d/notes.txt", b"not ours")?
+        let got = disk.load("/d")?
+        assert got.scopes.len() == 1 && got.scopes[0].0 == "good"
+        got.skipped.sort()
+        assert got.skipped == ["bad.bin", "list.bin"]
+        assert std.sys.Fs.exists("/d/bad.bin")?
+    }
+}
+
+test "a missing directory loads as empty" {
+    provide { std.sys.MemFs } {
+        let got = disk.load("/nowhere")?
+        assert got.scopes.len() == 0 && got.skipped.len() == 0
+    }
+}
