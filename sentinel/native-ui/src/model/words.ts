@@ -270,7 +270,9 @@ export function problemHero(c: Card, clock: Clock, now: number): { title: string
       p.closedAt === null
         ? ''
         : `You closed it ${dayName(clock, p.closedAt, now)}${p.closedOn ? `, on ${p.closedOn}` : ''}. `
-    const since = daysAway(clock, p.backAt as number, now) === 0
+    // The errors of today are those since it came back only when it was closed before today.
+    const since =
+      p.closedAt !== null && daysAway(clock, p.closedAt, now) !== 0 && daysAway(clock, p.backAt as number, now) === 0
     const day = dayName(clock, p.backAt as number, now)
     return {
       title: `Came back ${day}${since && c.today ? `, ${count(c.today, 'time')}` : ''}`,

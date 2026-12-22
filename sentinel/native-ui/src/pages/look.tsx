@@ -24,7 +24,7 @@ import type { Card as ProblemCard } from '../model/problems'
 import { clockTime, count, HOUR, MINUTE } from '../model/time'
 import { sinceText, tookLine } from '../model/words'
 import { clock, FN, here, looks, now, useOf } from '../store'
-import { digits, Section } from '../ui'
+import { digits, Gap, Section } from '../ui'
 import type { Subject } from './problem'
 import { barsOf } from './today'
 
@@ -204,6 +204,7 @@ export function SinceItBegan(props: { subject: Subject }) {
             </Text>
           </Row>
         </Column>
+        <Gap from={bars()[0].from} />
         <Card testTag="since-card" gap={4}>
           <Row gap={12}>
             <Text role="code" weight={1}>

@@ -89,6 +89,18 @@ describe('one error a moment ago', () => {
   })
 })
 
+describe('one that was closed and came back on the same day', () => {
+  it('is not said to have come back as often as it failed today', async () => {
+    const w = world()
+    const before = await on('problem', { id: 'grp_wh' }, w)
+    expect(text(before)).toContain('Came back today, 41 times')
+    Object.assign(w.groups.wh.row, { resolved_at_ms: NOW - 200 * MINUTE })
+    const host = await on('problem', { id: 'grp_wh' }, w)
+    expect(text(host)).toContain('Came back today')
+    expect(text(host)).not.toContain('Came back today,')
+  })
+})
+
 describe('a worker that was just started', () => {
   const since = NOW - 5 * MINUTE
   const fresh = (w: World) => status(w, {}, { reading_since_ms: since })
@@ -126,6 +138,12 @@ describe('a worker that was just started', () => {
     expect(known.prop('hours', 'series')).toContain(0)
     expect(known.prop('hours', 'series')).not.toContain(null)
     expect(shown(known, 'gap') && known.prop('gap', 'visible')).toBe(false)
+  })
+
+  it('says it under the bars of a problem too', async () => {
+    const host = await on('problem', { id: 'grp_smtp' }, fresh(world()))
+    expect(text(host, 'since')).toContain('It has been reading since 14:21.')
+    expect(text(await on('problem', { id: 'grp_smtp' }))).not.toContain('It has been reading since')
   })
 
   it('does not call a day without errors one with none', async () => {
