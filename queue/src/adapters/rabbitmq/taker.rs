@@ -59,6 +59,8 @@ pub struct Taker {
     queue_name: String,
     way: Way,
     leaves: Leaves,
+    /// It may write to the queue.
+    writes: bool,
     /// It gives no more than so many.
     most: u64,
     /// It gives none after this.
@@ -115,6 +117,7 @@ impl Taker {
             queue_name,
             way,
             leaves,
+            writes: true,
             most: u64::MAX,
             until: None,
             here,
@@ -134,6 +137,12 @@ impl Taker {
             written: 0,
             held: Held::default(),
         }
+    }
+
+    /// The broker takes no messages now: one that was returned before is only
+    /// handed back.
+    pub fn never_writes(&mut self) {
+        self.writes = false;
     }
 
     pub fn at_most(&mut self, most: u64) {
@@ -224,7 +233,7 @@ impl Taker {
     /// It stays in the queue.
     pub fn leave(&mut self, delivery: Delivery) {
         self.last_given.take_if(|tag| *tag == delivery.delivery_tag);
-        if self.leaves == Leaves::Written || was_returned(&delivery) {
+        if self.leaves == Leaves::Written || (self.writes && was_returned(&delivery)) {
             self.left.push(delivery);
         } else {
             self.held.back(delivery.delivery_tag);
@@ -375,7 +384,7 @@ impl Taker {
     /// them too, up to the first that never was out, and all go back in the
     /// order they had. It is paused before and after.
     pub async fn take_the_returned(&mut self) -> anyhow::Result<()> {
-        if self.leaves == Leaves::Written || !self.may_take_all() {
+        if self.leaves != Leaves::Returned || !self.may_take_all() {
             return Ok(());
         }
         (self.most, self.until) = (u64::MAX, None);
@@ -393,7 +402,7 @@ impl Taker {
     /// to and writes them again too. Then all have the order they had. It is
     /// settled before and after.
     pub async fn turn_round(&mut self) -> anyhow::Result<()> {
-        if self.leaves == Leaves::Returned || !self.may_take_all() {
+        if self.leaves != Leaves::Written || !self.may_take_all() {
             return Ok(());
         }
         (self.most, self.until) = (u64::MAX, None);

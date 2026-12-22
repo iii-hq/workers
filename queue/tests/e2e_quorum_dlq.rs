@@ -727,6 +727,119 @@ async fn a_look_at_some_that_were_returned_leaves_them_all() {
     }
 }
 
+/// Low on memory or disk the broker reads nothing more from a connection that
+/// publishes, and a look may have to. It says so in time, holds nothing back
+/// meanwhile, and nobody else waits for it.
+#[tokio::test]
+#[serial]
+async fn a_look_during_an_alarm_says_so_in_time() {
+    for version in versions() {
+        let broker = broker(&version, None).await;
+        let adapter = adapter(&broker).await;
+        let queue = many_dead(&broker, &adapter, DEAD).await;
+        let other = many_dead(&broker, &adapter, 3).await;
+        assert_eq!(look(&adapter, &queue).await, many_ids(DEAD), "{version}");
+        // From 4.3 on only what a cut look returned is written again.
+        let (connection, _channel, held) = hold(&broker, &dlq_of(&queue)).await;
+        connection.close(200, "cut").await.unwrap();
+        drop(held);
+        until_dead(&adapter, &queue, DEAD).await;
+
+        broker.alarm(true);
+        let nowhere = ["nowhere".to_string()];
+        let looks = async {
+            let in_time = Duration::from_secs(15);
+            let page = tokio::time::timeout(in_time, adapter.dlq_peek(&queue, 0, 300)).await;
+            let page = page.expect("a page: no answer").map(|page| page.len());
+            let found = adapter.dlq_find(&queue, &nowhere, LOOK);
+            let found = tokio::time::timeout(in_time, found).await;
+            (
+                page,
+                found.expect("a search: no answer").map(|found| found.short),
+            )
+        };
+        let counts = async {
+            for _ in 0..40 {
+                for (queue, count) in [(&queue, DEAD), (&other, 3)] {
+                    let stats = adapter.topic_stats(queue);
+                    let stats = tokio::time::timeout(Duration::from_secs(2), stats).await;
+                    let stats = stats.expect("a count waits for the look").unwrap();
+                    assert_eq!(stats.known_dlq_depth(), Some(count as u64), "{version}");
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let ((page, found), ()) = tokio::join!(looks, counts);
+        if ["3.13", "4.0", "4.1", "4.2"].contains(&version.as_str()) {
+            for error in [page.unwrap_err(), found.unwrap_err()] {
+                assert!(
+                    error.to_string().contains("takes no messages now"),
+                    "{error:#}"
+                );
+            }
+        } else {
+            assert_eq!((page.unwrap(), found.unwrap()), (DEAD, None));
+        }
+
+        broker.alarm(false);
+        let since = Instant::now();
+        while adapter.dlq_peek(&queue, 0, 300).await.is_err() {
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "{version}: it stays blocked"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(look(&adapter, &queue).await, many_ids(DEAD), "{version}");
+        adapter.shutdown().await;
+    }
+}
+
+/// The alarm comes while looks are under way: each answers in time, and once it
+/// is over nothing is missing. Of what was just being written again the old one
+/// can be there too.
+#[tokio::test]
+#[serial]
+async fn an_alarm_in_the_middle_of_a_look_loses_nothing() {
+    const MANY: usize = 5_000;
+    for version in versions() {
+        let broker = Arc::new(broker(&version, None).await);
+        let adapter = adapter(&broker).await;
+        let queue = many_dead(&broker, &adapter, MANY).await;
+        for round in 1..=3 {
+            let of_broker = broker.clone();
+            let mut alarm = tokio::task::spawn_blocking(move || of_broker.alarm(true));
+            let mut looks = 0;
+            loop {
+                let since = Instant::now();
+                let look = adapter.dlq_peek(&queue, 0, 300).await;
+                assert!(since.elapsed() < Duration::from_secs(29), "{version}");
+                looks += 1;
+                let on = tokio::time::timeout(Duration::ZERO, &mut alarm).await;
+                if let Ok(on) = on {
+                    on.unwrap();
+                    println!("{version}, {round}: {looks} looks, then {:?}", look.err());
+                    break;
+                }
+            }
+            broker.alarm(false);
+            let since = Instant::now();
+            while adapter.dlq_peek(&queue, 0, 300).await.is_err() {
+                let waited = since.elapsed();
+                assert!(waited < Duration::from_secs(90), "{version}: still blocked");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let all = adapter.dlq_peek(&queue, 0, 2 * MANY as u64).await.unwrap();
+            let mut there = ids(&all);
+            let copies = there.len();
+            there.dedup();
+            assert_eq!(there, many_ids(MANY), "{version}, {round}");
+            assert!(copies <= MANY + 100 * round, "{version}, {round}: {copies}");
+        }
+        adapter.shutdown().await;
+    }
+}
+
 /// Nobody has to be allowed more than the queue worker's own names for a look
 /// at a named queue, and who sent a message doesn't matter: the broker takes
 /// none with another user's name on it.

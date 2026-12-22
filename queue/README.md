@@ -499,10 +499,10 @@ finding one message in it by its id, returns every message on the way.
 This worker returns nothing where that counts. Up to RabbitMQ 4.2 a look
 publishes what it took to the DLQ again, as it was but for the user who sent it
 (`user_id`), and acks the old ones once the broker has the new ones: no message
-is ever counted. It then does the same
-with the ones it did not come to, up to 10,000, which keeps their order. From
-4.3 on a message that is handed back doesn't count, and only one that was
-returned by a cut look is published again. What is left:
+is ever counted. It then does the same with the ones it did not come to, up to
+10,000 or 64 MB, which keeps their order. From 4.3 on a message that is handed
+back doesn't count, and only one that was returned by a cut look is published
+again. What is left:
 
 - A look that is cut in the middle (the worker is killed, the connection drops)
   returns what it held, on every version. So many cut looks in a row as the
@@ -512,7 +512,13 @@ returned by a cut look is published again. What is left:
   at-least-once here too. Nothing tells the copies from two messages that say
   the same, so none is dropped.
 - Up to 4.2, while the broker is low on memory or disk and takes no messages, a
-  look at such a queue is refused with an error that says so.
+  look at such a queue is refused with an error that says so. Looks have a
+  connection of their own, so no other call waits with one.
+- Up to 4.2, in a DLQ with more than that, what was looked at goes behind the
+  others: the next look has others, also at `offset` 0, and pages by `offset`
+  repeat some and miss others. To see them all, ask for all of them in one call.
+- What is published again begins its time to live anew, where a policy sets one
+  for the DLQ: looked at often enough, a dead letter never expires.
 
 On RabbitMQ 4.0 and later, turning the limit off for the dead-letter queues
 removes the first. It applies to the queues that exist too:

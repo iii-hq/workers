@@ -55,9 +55,11 @@ const HAND_BACK_DEADLINE: Duration = Duration::from_secs(5);
 /// How what a look took and leaves goes back to its queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Leaves {
-    /// Handed back in one: it keeps its place.
+    /// A classic queue: handed back, it keeps its place.
+    InPlace,
+    /// A quorum queue where a nack is no return: handed back.
     Returned,
-    /// Written again: it goes behind the others.
+    /// A quorum queue where it is: written again, behind the others.
     Written,
 }
 

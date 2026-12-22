@@ -100,9 +100,15 @@ pub struct RabbitMQAdapter {
     /// recovers on its own: the worker rebuilds the adapter (see
     /// `boot::supervise_connection`).
     lost: watch::Receiver<bool>,
-    /// Carries every channel but the shared `channel`, see [`OpsConnection`].
+    /// Carries every other channel but the two below, see [`OpsConnection`].
     /// Opened on first use, so boot and reconnect need one connection only.
     ops: Mutex<Option<OpsConnection>>,
+    /// Carries the looks at dead letters. Low on memory or disk the broker
+    /// reads nothing more from a connection that sent it a message, and a look
+    /// can have to: nobody else waits with it then.
+    looks: Mutex<Option<OpsConnection>>,
+    /// Only asks whether the broker takes messages now, for the same reason.
+    asks: Mutex<Option<OpsConnection>>,
     publisher: Arc<Publisher>,
     retry_handler: Arc<RetryHandler>,
     topology: Arc<TopologyManager>,
@@ -121,8 +127,8 @@ pub struct RabbitMQAdapter {
     dlq_turns: std::sync::Mutex<HashMap<String, Arc<RwLock<()>>>>,
     /// The last count of each DLQ, and when it was (epoch ms).
     dlq_counts: std::sync::Mutex<HashMap<String, (u64, u64)>>,
-    /// How each DLQ takes back what a look leaves in it.
-    dlq_leaves: std::sync::Mutex<HashMap<String, Leaves>>,
+    /// Which DLQs are quorum queues.
+    dlq_quorum: std::sync::Mutex<HashMap<String, bool>>,
     /// Whether the broker counts a nack as a return.
     counts_nacks: OnceCell<bool>,
     /// How long `shutdown` lets in-flight topic jobs finish.
@@ -143,6 +149,12 @@ const LINGER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long the broker has to take what a pass settles.
 const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long the broker has for the rest, before the next one gets the turn.
+const TURN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a page may take: whoever asks waits 30 s.
+const PEEK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// How long after its own time is over a search waits for the broker's answer.
 const BROKER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -187,6 +199,11 @@ impl OpsConnection {
             errored,
             opened: 0,
         })
+    }
+
+    /// The broker reads nothing from it for now.
+    fn blocked(&self) -> bool {
+        self.connection.status().blocked()
     }
 
     fn usable(&self) -> bool {
@@ -319,15 +336,23 @@ impl RabbitMQAdapter {
     }
 
     async fn operation_channel(&self, operation: &str) -> anyhow::Result<Channel> {
+        self.channel_on(&self.ops, operation).await
+    }
+
+    async fn channel_on(
+        &self,
+        connection: &Mutex<Option<OpsConnection>>,
+        operation: &str,
+    ) -> anyhow::Result<Channel> {
         self.ensure_connected()?;
         // One deadline for the wait on the lock, the connect and the channel
         // open, so a call queued behind a stalled connect fails in time too:
         // the broker client has no deadline of its own, and `queue::define`
         // waits on this under the runtime's apply lock.
         tokio::time::timeout(RECONNECT_CONNECT_TIMEOUT, async {
-            let mut guard = self.ops.lock().await;
+            let mut guard = connection.lock().await;
             let ops = match &mut *guard {
-                Some(ops) if ops.usable() => ops,
+                Some(ops) if ops.usable() && !ops.blocked() => ops,
                 slot => slot.insert(OpsConnection::connect(&self.config.amqp_url).await?),
             };
             ops.opened = ops.opened.saturating_add(1);
@@ -391,34 +416,94 @@ impl RabbitMQAdapter {
         Ok(count.map(|count| (count, Counted::Now)))
     }
 
-    /// How a DLQ takes back what a look leaves in it. The broker is asked once
-    /// for each: a queue doesn't change its type. One that was made again with
-    /// another is found out by its messages ([`Taker::leave`]).
-    async fn dlq_leaves(&self, dlq_name: &str) -> anyhow::Result<Leaves> {
+    /// Whether a DLQ is a quorum queue. The broker is asked once for each: a
+    /// queue doesn't change its type. One that was made again with another is
+    /// found out by its messages ([`Taker::leave`]).
+    async fn is_quorum_dlq(&self, dlq_name: &str) -> anyhow::Result<bool> {
         let known = |of: &Self| {
-            let leaves = of.dlq_leaves.lock();
-            let leaves = leaves.unwrap_or_else(PoisonError::into_inner);
-            leaves.get(dlq_name).copied()
+            let quorum = of.dlq_quorum.lock();
+            let quorum = quorum.unwrap_or_else(PoisonError::into_inner);
+            quorum.get(dlq_name).copied()
         };
-        if let Some(leaves) = known(self) {
-            return Ok(leaves);
+        if let Some(quorum) = known(self) {
+            return Ok(quorum);
         }
         let channel = self.operation_channel("queue type lookup").await?;
-        let mut leaves = Leaves::Returned;
-        if is_quorum(channel, dlq_name).await? {
-            let counts = self.counts_nacks.get_or_try_init(|| async {
-                let channel = self.operation_channel("delivery limit lookup").await?;
-                anyhow::Ok(counts_nacks(&channel).await?)
-            });
-            if *counts.await? {
-                leaves = Leaves::Written;
-            }
-        }
-        self.dlq_leaves
+        let quorum = is_quorum(channel, dlq_name).await?;
+        self.dlq_quorum
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(dlq_name.to_string(), leaves);
-        Ok(leaves)
+            .insert(dlq_name.to_string(), quorum);
+        Ok(quorum)
+    }
+
+    /// Whether the broker takes messages now. It is sent one that goes to no
+    /// queue: it doesn't say so before, and then reads nothing more from the
+    /// connection until it has memory and disk again.
+    async fn takes_messages(&self, way: &Way) -> anyhow::Result<bool> {
+        let blocked = async || self.asks.lock().await.as_ref().is_some_and(|c| c.blocked());
+        if blocked().await {
+            return Ok(false);
+        }
+        let ask = async {
+            let channel = self.channel_on(&self.asks, "alarm lookup").await?;
+            channel
+                .confirm_select(ConfirmSelectOptions::default())
+                .await?;
+            let options = BasicPublishOptions::default();
+            let properties = lapin::BasicProperties::default();
+            let mut confirm = channel
+                .basic_publish(&way.exchange, "iii.look", options, b"", properties)
+                .await?;
+            // What came with it in one packet the broker still takes, and
+            // confirms, after it said that it takes no more.
+            loop {
+                let confirmed = tokio::select! {
+                    answer = &mut confirm => answer.map(|_| true)?,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(20)) => false,
+                };
+                if blocked().await {
+                    return Ok(false);
+                }
+                if confirmed {
+                    return Ok(true);
+                }
+            }
+        };
+        let answer = tokio::time::timeout(CONFIRM_DEADLINE, ask).await;
+        answer.unwrap_or(Ok(false))
+    }
+
+    /// How a DLQ takes back what a look leaves in it, and whether the look may
+    /// write to it. Where it has to and can't, that is an error, before it
+    /// takes any.
+    async fn how_it_leaves(&self, target: &Target) -> anyhow::Result<(Leaves, bool)> {
+        if !self.is_quorum_dlq(&target.dlq_name).await? {
+            return Ok((Leaves::InPlace, true));
+        }
+        let takes = self.takes_messages(&target.way).await;
+        if let Ok(true) = takes {
+            let counts = self.counts_nacks.get_or_try_init(|| async {
+                let channel = self.channel_on(&self.asks, "delivery limit lookup").await?;
+                let counts = tokio::time::timeout(CONFIRM_DEADLINE, counts_nacks(&channel));
+                anyhow::Ok(counts.await.map_err(|_| no_answer())??)
+            });
+            let leaves = match counts.await? {
+                true => Leaves::Written,
+                false => Leaves::Returned,
+            };
+            return Ok((leaves, true));
+        }
+        if let Some(false) = self.counts_nacks.get() {
+            return Ok((Leaves::Returned, false));
+        }
+        match takes {
+            Err(e) => Err(e.context("a look at this queue has to write to it")),
+            Ok(_) => anyhow::bail!(
+                "RabbitMQ takes no messages now, it is low on memory or disk: \
+                 a look at this queue has to write them again"
+            ),
+        }
     }
 
     /// Waits for the turn at a DLQ, and begins a pass over it. `None` when the
@@ -461,26 +546,22 @@ impl RabbitMQAdapter {
             }
         })?;
         self.dlq_counted(dlq_name, here);
-        let leaves = self.dlq_leaves(dlq_name).await?;
-        if leaves == Leaves::Written && self.ops_blocked().await {
-            anyhow::bail!(
-                "RabbitMQ takes no messages now, it is low on memory or disk: \
-                 a look at this queue has to write them again"
-            );
-        }
+        let (leaves, writes) = self.how_it_leaves(target).await?;
+        // A connection of its own only where it can write.
+        let connection = match leaves {
+            Leaves::InPlace => &self.ops,
+            Leaves::Returned | Leaves::Written => &self.looks,
+        };
+        let channel = self.channel_on(connection, operation).await?;
         channel
             .confirm_select(ConfirmSelectOptions::default())
             .await?;
         let way = target.way.clone();
-        Ok(Taker::new(channel, dlq_name.to_string(), way, here, leaves))
-    }
-
-    /// Whether the broker said that it takes no messages for now. It says so
-    /// to whoever published once.
-    async fn ops_blocked(&self) -> bool {
-        let ops = self.ops.lock().await;
-        ops.as_ref()
-            .is_some_and(|ops| ops.connection.status().blocked())
+        let mut taker = Taker::new(channel, dlq_name.to_string(), way, here, leaves);
+        if !writes {
+            taker.never_writes();
+        }
+        Ok(taker)
     }
 
     /// Settles what a pass holds, and lets the next one begin once the broker
@@ -510,7 +591,8 @@ impl RabbitMQAdapter {
                 taker.until_counted(left).await?;
                 anyhow::Ok(())
             };
-            if let Err(e) = done.await {
+            let done = tokio::time::timeout(TURN_DEADLINE, done).await;
+            if let Err(e) = done.unwrap_or_else(|_| Err(no_answer())) {
                 tracing::warn!(queue = %target.dlq_name, error = ?e, "A look at the dead letters did not end well");
             }
             drop(turn);
@@ -720,7 +802,8 @@ impl RabbitMQAdapter {
         let mut count: u64 = 0;
         let mut failure = None;
         loop {
-            let message = match pass.taker.next().await {
+            let next = tokio::time::timeout(SETTLE_DEADLINE, pass.taker.next()).await;
+            let message = match next.unwrap_or_else(|_| Err(no_answer())) {
                 Ok(Some(message)) => message,
                 Ok(None) => break,
                 Err(e) => {
@@ -744,7 +827,8 @@ impl RabbitMQAdapter {
             count += 1;
             went.extend(id);
         }
-        let ended = match pass.taker.pause().await {
+        let rest = tokio::time::timeout(SETTLE_DEADLINE, pass.taker.pause()).await;
+        let ended = match rest.unwrap_or_else(|_| Err(no_answer())) {
             Ok(rest) => {
                 let gone = count + pass.taker.held.unconfirmed_count();
                 self.end_pass(pass, rest.all.saturating_sub(gone)).await
@@ -760,23 +844,29 @@ impl RabbitMQAdapter {
     /// The first `upto` messages of one DLQ but for the first `offset`, left
     /// in place, in the order the broker has them.
     async fn peek_dlq(&self, target: Target, offset: u64, upto: u64) -> anyhow::Result<Vec<Value>> {
-        let mut pass = match self.begin_pass(target, "DLQ browse", None).await {
+        let until = Instant::now() + PEEK_DEADLINE;
+        let mut pass = match self.begin_pass(target, "DLQ browse", Some(until)).await {
             Ok(Some(pass)) => pass,
-            Ok(None) => anyhow::bail!("no turn at the DLQ"),
+            Ok(None) => anyhow::bail!("the dead letters are being gone through: try again"),
             Err(e) if e.downcast_ref::<NoSuchQueue>().is_some() => return Ok(vec![]),
             Err(e) => return Err(e),
         };
         pass.taker.at_most(upto);
         let mut results = Vec::new();
-        let mut looked_at = 0;
-        while let Some(delivery) = pass.taker.next().await.map_err(failed_to_get)? {
-            if looked_at >= offset {
-                results.push(pass.target.dead_letter(&delivery));
+        let Pass { target, taker, .. } = &mut pass;
+        let look = async {
+            let mut looked_at = 0;
+            while let Some(delivery) = taker.next().await? {
+                if looked_at >= offset {
+                    results.push(target.dead_letter(&delivery));
+                }
+                looked_at += 1;
+                taker.leave(delivery);
             }
-            looked_at += 1;
-            pass.taker.leave(delivery);
-        }
-        let rest = pass.taker.pause().await.map_err(failed_to_get)?;
+            taker.pause().await
+        };
+        let rest = tokio::time::timeout_at(until, look).await;
+        let rest = rest.map_err(|_| no_answer())?.map_err(failed_to_get)?;
         self.end_pass(pass, rest.all).await?;
         Ok(results)
     }
@@ -848,6 +938,8 @@ impl RabbitMQAdapter {
             connection,
             lost,
             ops: Mutex::new(None),
+            looks: Mutex::new(None),
+            asks: Mutex::new(None),
             publisher,
             retry_handler,
             topology,
@@ -862,7 +954,7 @@ impl RabbitMQAdapter {
             function_queue_configs: RwLock::new(HashMap::new()),
             dlq_turns: std::sync::Mutex::default(),
             dlq_counts: std::sync::Mutex::default(),
-            dlq_leaves: std::sync::Mutex::default(),
+            dlq_quorum: std::sync::Mutex::default(),
             counts_nacks: OnceCell::new(),
             shutdown_drain: SHUTDOWN_DRAIN,
         })
@@ -1083,7 +1175,7 @@ async fn settle_late(
         (Err(_), Leaves::Written) => write_again(dlq, &target.way, &[delivery], Some(0))
             .await
             .map(|_| ()),
-        (Err(_), Leaves::Returned) => {
+        (Err(_), Leaves::InPlace | Leaves::Returned) => {
             let requeue = true;
             let multiple = false;
             let back = delivery.nack(BasicNackOptions { requeue, multiple });
