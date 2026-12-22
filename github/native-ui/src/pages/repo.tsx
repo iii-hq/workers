@@ -47,6 +47,8 @@ interface ThingRow {
   key: string
   icon: string
   tone: Tone
+  /** Of the line under the title: a colour only for what asks for something. */
+  under: Tone
   title: string
   detail: string
   said: string
@@ -72,6 +74,7 @@ const row = (c: GitHubCard, me: Person): ThingRow => {
     key: keyOf(c),
     icon: kindIcon(c.kind),
     tone: said.tone === 'default' ? 'muted' : said.tone,
+    under: said.tone === 'danger' || said.tone === 'warning' || said.tone === 'success' ? said.tone : 'muted',
     title: c.title,
     detail: [`#${c.number}`, nameOf(c.author), said.text, ...labels].filter(Boolean).join(' · '),
     said: c.comments ? String(c.comments) : '',
@@ -231,6 +234,7 @@ export function RepoPage(props: { params: JsonObject }) {
                       <Out
                         milestone={m()}
                         left={[...o().prs, ...o().issues].filter((c) => c.milestone === m().title)}
+                        me={o().viewer}
                         on={release() === m().title}
                         flip={() => setRelease(release() === m().title ? null : m().title)}
                       />
@@ -294,6 +298,7 @@ export function RepoPage(props: { params: JsonObject }) {
                 <ListRow
                   title={r.title}
                   subtitle={r.detail}
+                  subtitleTone={r.under}
                   leading={<Icon name={r.icon} size={18} tone={r.tone} />}
                   trailing={
                     <Row gap={8} align="center">
@@ -388,7 +393,7 @@ export function RepoPage(props: { params: JsonObject }) {
 }
 
 /** What goes out next: how much of it is in, and what is not. Touched, the list keeps to it. */
-function Out(props: { milestone: Milestone; left: GitHubCard[]; on: boolean; flip: () => void }) {
+function Out(props: { milestone: Milestone; left: GitHubCard[]; me: Person; on: boolean; flip: () => void }) {
   const m = () => props.milestone
   const left = () => {
     const names = props.left.map((c) => `#${c.number}`)
@@ -406,7 +411,13 @@ function Out(props: { milestone: Milestone; left: GitHubCard[]; on: boolean; fli
           {`${m().closed} of ${m().open + m().closed} in`}
         </Text>
       </Row>
-      <Meter values={[m().closed]} hues={['green']} labels={['In']} max={m().open + m().closed} thickness={6} />
+      <Meter
+        values={[m().closed, props.left.filter((c) => why(c, props.me).tone === 'danger').length]}
+        hues={['green', 'rose']}
+        labels={['In', 'Stopped']}
+        max={m().open + m().closed}
+        thickness={6}
+      />
       <Text role="small" tone="muted" maxLines={2}>
         {props.on ? 'Only what is left. Touch again for all.' : left()}
       </Text>

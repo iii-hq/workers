@@ -1,8 +1,8 @@
 /** What strangers write, as the blocks a page draws. */
 import { describe, expect, it } from 'vitest'
 import { partsOf, placeOf, rowsOf } from '../src/model/diff'
-import { dueText } from '../src/model/say'
-import { blocks, frames, imagesIn, isReadable, quoted, target } from '../src/model/text'
+import { dueText, opinionText, why } from '../src/model/say'
+import { blocks, frames, imagesIn, isReadable, quoted, sizesIn, target } from '../src/model/text'
 
 const SHOT = 'https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202'
 const OTHER = 'https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303'
@@ -42,6 +42,14 @@ describe('a text of GitHub', () => {
     expect(blocks('<details>\nno title')).toEqual([
       { kind: 'fold', title: 'Details', blocks: [{ kind: 'text', text: 'no title' }] },
     ])
+  })
+  it('keeps the size an <img> gives, when it gives both sides', () => {
+    expect(sizesIn(`<img alt="a" width="390" height="844" src="${SHOT}"> <img width=300 src="${OTHER}">`)).toEqual({
+      [SHOT]: { w: 390, h: 844 },
+    })
+    expect(sizesIn(`<img width="99999" height="-3" src="${SHOT}"><img width="50%" height="9" src="${SHOT}">`)).toEqual(
+      {},
+    )
   })
   it('takes out a picture that stands alone, a recording, and before with after', () => {
     expect(blocks(`<img width="300" alt="The cart" src="${SHOT}">`)).toEqual([
@@ -142,4 +150,25 @@ it('the day of a release is a date, and late only once it is over everywhere', (
   expect(dueText(due, Date.parse('2026-12-18T17:26:00Z'))).toBe('18 Dec')
   expect(dueText(due, Date.parse('2026-12-19T11:00:00Z'))).toBe('18 Dec')
   expect(dueText(due, Date.parse('2026-12-19T13:00:00Z'))).toBe('18 Dec, late')
+})
+
+describe('who said what about it', () => {
+  const who = (login: string, name: string | null = null) => ({ login, name, bot: false })
+  const card = (opinions: object[], waitsFor: object[] = []) =>
+    ({
+      state: 'OPEN',
+      author: who('acme-agent'),
+      pr: { opinions, waitsFor, checks: { failed: 0, cancelled: 0, running: 0 } },
+    }) as unknown as Parameters<typeof why>[0]
+  it('puts the reader first when they approved, and last when it waits for them', () => {
+    const both = [
+      { who: who('mira', 'Mira'), approved: true },
+      { who: who('ana', 'Ana'), approved: true },
+    ]
+    expect(opinionText(card(both), who('ana'))).toBe('You and Mira approved.')
+    expect(why(card([], [who('ana'), who('mira', 'Mira')]), who('ana')).text).toBe('Waits for Mira and you')
+    expect(why(card([], [who('acme/people-who-review', 'People who review it')]), who('ana')).text).toBe(
+      'Waits for acme/people-who-review',
+    )
+  })
 })

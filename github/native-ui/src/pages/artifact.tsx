@@ -30,7 +30,7 @@ import {
 } from '@iii-dev/native-ui'
 import { comment, copy, type MenuItem, menu } from '../actions'
 import { Body, follow, openPicture, type Place } from '../body'
-import { type Artifact, num, type Ref, type Version } from '../model/api'
+import { type Artifact, num, type Ref, text, type Version } from '../model/api'
 import { count, failureText, nameOf } from '../model/say'
 import { blocks, frames } from '../model/text'
 import { artifactSlot, FN, type Reading, useSlot } from '../store'
@@ -171,7 +171,10 @@ export const artifactMenu = (
 export function ArtifactPage(props: { params: JsonObject }) {
   const at = refOf(props.params)
   return (
-    <Show when={!isWide()} fallback={<Gallery at={at} first={num(props.params.artifact)} />}>
+    <Show
+      when={!isWide()}
+      fallback={<Gallery at={at} first={num(props.params.artifact)} url={text(props.params.url)} />}
+    >
       <OneArtifact at={at} number={num(props.params.artifact)} />
     </Show>
   )

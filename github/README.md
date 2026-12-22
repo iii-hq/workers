@@ -358,7 +358,8 @@ needs a newer one.
   and conversation; approve, ask for changes, merge (now, or by itself when
   the checks pass), take back out.
 - **Artifacts**: the pictures an agent attached, before and after in the same
-  place, its recordings and its HTML reports, by version.
+  place, its recordings and its HTML reports, by version. An HTML report loads
+  nothing from outside.
 - **Files**: one at a time, with the numbers of the file. A touch on a line
   writes about it: sent at once on a phone, kept for one review on a wide
   window.

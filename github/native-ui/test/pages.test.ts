@@ -147,6 +147,16 @@ describe('an artifact', () => {
     expect(host.prop('near', 'zoom')).toBe(true)
   })
 
+  it('is one touch from the pull request on a wide page, at the picture touched, and so are the others', async () => {
+    await page('root', {}, world(), WIDE)
+    expect(read(host, 'strip')).toContain('by acme-agent, for the newest commit')
+    expect(read(host, 'made-2')).toContain('1 commit behind')
+    await host.press('made-3')
+    await host.settle()
+    expect(called(host, 'github::pr::artifact').at(-1)).toMatchObject({ artifact: 3 })
+    await page('artifact', { ...PULL, artifact: 1, url: `${SHOT}2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303` }, world(), WIDE)
+    expect(host.prop('frame-1', 'selected')).toBe(true)
+  })
   it('on a wide screen the list, the pictures and what was said are side by side', async () => {
     await page('artifact', { ...PULL, artifact: 1 }, world(), WIDE)
     expect(shown(host, 'artifacts')).toBe(true)

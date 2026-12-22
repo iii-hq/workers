@@ -50,7 +50,7 @@ import {
   stopAuto,
   whole,
 } from '../actions'
-import { Body } from '../body'
+import { Body, openPicture } from '../body'
 import type { ArtifactCard, Artifacts, ChangedFile, Check, Files, Item, Pull, PullFacts, Ref, Tie } from '../model/api'
 import {
   byOutcome,
@@ -71,7 +71,7 @@ import {
 } from '../model/say'
 import { fileOf } from '../model/text'
 import { artifactsSlot, filesSlot, logSlot, type Reading, rerunOf, useSlot } from '../store'
-import { Section, Waiting, Who } from '../ui'
+import { isWide, Section, Waiting, Who } from '../ui'
 import { againState } from './repos'
 import { Answer, spoken, Talk } from './shared'
 
@@ -228,59 +228,93 @@ export const what = (a: ArtifactCard): string => {
   return parts.join(', ') || 'Text'
 }
 
-/** The pictures its artifacts carry, one touch from the description. */
-export function Strip(props: { at: Ref; of: Artifacts | null }) {
+/** What its artifacts carry, one touch from the description: the pictures, and with `all` the other reports too. */
+export function Strip(props: { at: Ref; of: Artifacts | null; all?: boolean }) {
   const from = () => props.of?.artifacts.find((a) => a.media.length)
+  const rest = () => (props.all ? (props.of?.artifacts ?? []).filter((a) => a !== from()) : [])
+  const made = () => {
+    const a = from() ?? rest()[0]
+    if (!a) return ''
+    const late = freshness(a.behind)
+    return `by ${nameOf(a.by)}, ${late.late ? late.text : 'for the newest commit'}`
+  }
   return (
-    <Show when={from()}>
-      {(a: Accessor<ArtifactCard>) => (
-        <Section title="What it looks like" aside={what(a())} testTag="strip">
-          <Thumbs at={props.at} artifact={a()} size={128} most={8} />
-        </Section>
-      )}
+    <Show when={from() || rest().length}>
+      <Section
+        title={props.all ? 'Artifacts' : 'What it looks like'}
+        aside={props.all ? made() : what(from() as ArtifactCard)}
+        testTag="strip"
+      >
+        <Scroll axis="horizontal" gap={10} snap="start">
+          <Show when={from()}>{(a: Accessor<ArtifactCard>) => <Thumbs at={props.at} artifact={a()} most={8} />}</Show>
+          <For each={rest()}>
+            {(a) => (
+              <Card
+                testTag={`made-${a.number}`}
+                width={148}
+                height={THUMB}
+                padding={14}
+                onPress={() => openArtifact(props.at, a.number)}
+              >
+                <Column weight={1} gap={6}>
+                  <Icon name={a.kind === 'html' ? 'sliders-horizontal' : 'file'} tone="muted" />
+                  <Column weight={1} />
+                  <Text role="strong" maxLines={3}>
+                    {a.name}
+                  </Text>
+                  <Text role="small" tone="muted" maxLines={2}>
+                    {freshness(a.behind).late ? freshness(a.behind).text : a.kind === 'html' ? 'A report' : what(a)}
+                  </Text>
+                </Column>
+              </Card>
+            )}
+          </For>
+        </Scroll>
+      </Section>
     </Show>
   )
 }
 
-export function Thumbs(props: { at: Ref; artifact: ArtifactCard; size: number; most: number }) {
+export const openArtifact = (at: Ref, artifact: number, url?: string): void =>
+  void iii.nav.push('artifact', { repo: at.repo, number: at.number, artifact, ...(url ? { url } : {}) })
+
+/** As tall as a phone's picture at half its height in width: most of what agents attach. */
+const THUMB = 176
+
+function Thumbs(props: { at: Ref; artifact: ArtifactCard; most: number }) {
+  // On a wide page the gallery has it, with what it was before beside it.
   const show = (url: string) =>
-    void iii.nav.push('picture', { repo: props.at.repo, number: props.at.number, artifact: props.artifact.number, url })
+    isWide()
+      ? openArtifact(props.at, props.artifact.number, url)
+      : openPicture({ ...props.at, artifact: props.artifact.number }, url)
   return (
-    <Scroll axis="horizontal" gap={10} snap="start">
-      <For each={props.artifact.media.slice(0, props.most)}>
-        {(m) => (
-          <Show
-            when={m.kind === 'picture'}
-            fallback={
-              <Card
-                a11yLabel="The recording"
-                padding={0}
-                width={props.size * 0.72}
-                height={props.size}
-                onPress={() => show(m.url)}
-              >
-                <Column width={-1} height={-1} align="center" justify="center" gap={6}>
-                  <Icon name="play" size={22} />
-                  <Text role="small" tone="muted">
-                    Video
-                  </Text>
-                </Column>
-              </Card>
-            }
-          >
-            <Image
-              file={fileOf(props.at.repo, props.at.number, m.url)}
-              a11yLabel={m.alt || 'Picture'}
-              width={props.size * 0.72}
-              height={props.size}
-              fit="cover"
-              radius={10}
-              onPress={() => show(m.url)}
-            />
-          </Show>
-        )}
-      </For>
-    </Scroll>
+    <For each={props.artifact.media.slice(0, props.most)}>
+      {(m) => (
+        <Show
+          when={m.kind === 'picture'}
+          fallback={
+            <Card a11yLabel="The recording" padding={0} width={THUMB / 2} height={THUMB} onPress={() => show(m.url)}>
+              <Column width={-1} height={-1} align="center" justify="center" gap={6}>
+                <Icon name="play" size={22} />
+                <Text role="small" tone="muted">
+                  Video
+                </Text>
+              </Column>
+            </Card>
+          }
+        >
+          <Image
+            file={fileOf(props.at.repo, props.at.number, m.url)}
+            a11yLabel={m.alt || 'Picture'}
+            width={THUMB / 2}
+            height={THUMB}
+            fit="cover"
+            radius={10}
+            onPress={() => show(m.url)}
+          />
+        </Show>
+      )}
+    </For>
   )
 }
 
@@ -364,12 +398,13 @@ export function ArtifactList(props: { at: Ref; of: Reading<Artifacts> }) {
 
 function ArtifactBox(props: { at: Ref; artifact: ArtifactCard }) {
   const a = () => props.artifact
-  const open = () =>
-    void iii.nav.push('artifact', { repo: props.at.repo, number: props.at.number, artifact: a().number })
+  const open = () => openArtifact(props.at, a().number)
   return (
     <Card testTag={`artifact-${a().number}`} gap={12} onPress={open}>
       <Show when={a().media.length}>
-        <Thumbs at={props.at} artifact={a()} size={150} most={4} />
+        <Scroll axis="horizontal" gap={10} snap="start">
+          <Thumbs at={props.at} artifact={a()} most={4} />
+        </Scroll>
       </Show>
       <Column gap={2}>
         <Text role="strong" maxLines={2}>

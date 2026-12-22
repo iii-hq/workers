@@ -41,7 +41,7 @@ fragment PullCard on PullRequest {
   autoMergeRequest { mergeMethod }
   comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
   reviewRequests(first: 10) { nodes { requestedReviewer {
-    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { team: name }
+    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug name }
   } } }
   latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
   reviewThreads(last: 15) { nodes {
@@ -169,8 +169,9 @@ pub struct PullFacts {
     pub head_sha: String,
     pub checks: Checks,
     pub opinions: Vec<Opinion>,
-    /// Who was asked for a review and has not answered: logins and team names.
-    pub waits_for: Vec<String>,
+    /// Who was asked for a review and has not answered. A team has its
+    /// `organization/team` for a login.
+    pub waits_for: Vec<Person>,
     /// GitHub's reviewDecision: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED,
     /// or null when the branch asks for no review.
     pub decision: Option<String>,
@@ -601,7 +602,14 @@ fn pull(node: &Value) -> PullFacts {
             .iter()
             .filter_map(|r| {
                 let who = &r["requestedReviewer"];
-                some(&who["login"]).or_else(|| some(&who["team"]))
+                if who["login"].is_string() {
+                    return Some(Person::read(who));
+                }
+                some(&who["slug"]).map(|login| Person {
+                    login,
+                    name: some(&who["name"]),
+                    bot: false,
+                })
             })
             .collect(),
         decision,
@@ -755,7 +763,7 @@ pub(crate) fn pull_waits(node: &Value, card: &Card, viewer: &str, asked: bool) -
         return None;
     }
     let author = card.author.is(viewer);
-    if !author && (asked || pr.waits_for.iter().any(|w| w.eq_ignore_ascii_case(viewer))) {
+    if !author && (asked || pr.waits_for.iter().any(|w| w.is(viewer))) {
         let requests = nodes(&node["asked"]);
         let to_me = |r: &&Value| {
             r["requestedReviewer"]["login"]

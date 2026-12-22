@@ -23,7 +23,7 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { open } from './actions'
 import type { Ref } from './model/api'
-import { type Block, blocks, fileOf, imagesIn, type Shot, target } from './model/text'
+import { type Block, blocks, fileOf, imagesIn, type Shot, type Sizes, sizesIn, target } from './model/text'
 
 /** Where the text is, for the page of one of its pictures. */
 export interface Place extends Ref {
@@ -47,6 +47,7 @@ export function follow(href: string, from: string): void {
 
 export function Body(props: { text: string; at: Place; dense?: boolean; empty?: string }) {
   const all = createMemo(() => blocks(props.text))
+  const sizes = createMemo(() => sizesIn(props.text))
   return (
     <Show
       when={all().length}
@@ -56,27 +57,33 @@ export function Body(props: { text: string; at: Place; dense?: boolean; empty?: 
         </Text>
       }
     >
-      <Blocks blocks={all()} at={props.at} dense={props.dense} />
+      <Blocks blocks={all()} sizes={sizes()} at={props.at} dense={props.dense} />
     </Show>
   )
 }
 
-function Blocks(props: { blocks: Block[]; at: Place; dense?: boolean }) {
+function Blocks(props: { blocks: Block[]; sizes: Sizes; at: Place; dense?: boolean }) {
   return (
     <Column gap={props.dense ? 8 : 12}>
       <Index each={props.blocks}>
         {(block) => (
           <Choose>
             <Match when={as(block(), 'text')}>
-              {(b) => <Words text={b().text} at={props.at} dense={props.dense} />}
+              {(b) => <Words text={b().text} sizes={props.sizes} at={props.at} dense={props.dense} />}
             </Match>
-            <Match when={as(block(), 'picture')}>{(b) => <Picture shot={b().shot} at={props.at} />}</Match>
+            <Match when={as(block(), 'picture')}>
+              {(b) => <Picture shot={b().shot} sizes={props.sizes} at={props.at} />}
+            </Match>
             <Match when={as(block(), 'compare')}>
-              {(b) => <Compare before={b().before} after={b().after} names={b().names} at={props.at} />}
+              {(b) => (
+                <Compare sizes={props.sizes} before={b().before} after={b().after} names={b().names} at={props.at} />
+              )}
             </Match>
             <Match when={as(block(), 'video')}>{(b) => <Film url={b().url} at={props.at} />}</Match>
             <Match when={as(block(), 'fold')}>
-              {(b) => <Fold title={b().title} blocks={b().blocks} at={props.at} dense={props.dense} />}
+              {(b) => (
+                <Fold title={b().title} blocks={b().blocks} sizes={props.sizes} at={props.at} dense={props.dense} />
+              )}
             </Match>
           </Choose>
         )}
@@ -86,11 +93,13 @@ function Blocks(props: { blocks: Block[]; at: Place; dense?: boolean }) {
 }
 const as = <K extends Block['kind']>(b: Block, kind: K) => (b.kind === kind ? (b as Extract<Block, { kind: K }>) : null)
 
-function Words(props: { text: string; at: Place; dense?: boolean }) {
+function Words(props: { text: string; sizes: Sizes; at: Place; dense?: boolean }) {
   const images = (): MarkdownImages | undefined => {
     const urls = imagesIn(props.text)
     if (!urls.length) return undefined
-    return Object.fromEntries(urls.map((u) => [u, { file: fileOf(props.at.repo, props.at.number, u) }]))
+    return Object.fromEntries(
+      urls.map((u) => [u, { file: fileOf(props.at.repo, props.at.number, u), ...props.sizes[u] }]),
+    )
   }
   return (
     <Markdown
@@ -105,7 +114,7 @@ function Words(props: { text: string; at: Place; dense?: boolean }) {
 }
 
 /** A picture on its own: the Markdown keeps it to a size that leaves the page readable. */
-export function Picture(props: { shot: Shot; at: Place; caption?: string }) {
+function Picture(props: { shot: Shot; sizes: Sizes; at: Place; caption?: string }) {
   return (
     <Column gap={6}>
       <Markdown
@@ -114,6 +123,7 @@ export function Picture(props: { shot: Shot; at: Place; caption?: string }) {
           [props.shot.url]: {
             file: fileOf(props.at.repo, props.at.number, props.shot.url),
             alt: props.shot.alt || 'Picture',
+            ...props.sizes[props.shot.url],
           },
         }}
         onOpen={(url) => openPicture(props.at, url)}
@@ -126,7 +136,7 @@ export function Picture(props: { shot: Shot; at: Place; caption?: string }) {
 }
 
 /** How it was and how it is, one at a time in the same place. */
-function Compare(props: { before: Shot; after: Shot; names: [string, string]; at: Place }) {
+function Compare(props: { sizes: Sizes; before: Shot; after: Shot; names: [string, string]; at: Place }) {
   const [side, setSide] = createSignal(1)
   const shot = () => (side() ? props.after : props.before)
   return (
@@ -134,6 +144,7 @@ function Compare(props: { before: Shot; after: Shot; names: [string, string]; at
       <Segmented options={props.names} selected={side()} onSelect={setSide} />
       <Picture
         shot={shot()}
+        sizes={props.sizes}
         at={props.at}
         caption={side() || !shot().alt ? shot().alt : `${props.names[0]}: ${lower(shot().alt)}`}
       />
@@ -163,14 +174,14 @@ export function Film(props: { url: string; at: Place; label?: string }) {
   )
 }
 
-function Fold(props: { title: string; blocks: Block[]; at: Place; dense?: boolean }) {
+function Fold(props: { title: string; blocks: Block[]; sizes: Sizes; at: Place; dense?: boolean }) {
   const [shown, setShown] = createSignal(false)
   return (
     <Column gap={8}>
       <ListRow title={props.title} expandable expanded={shown()} onPress={() => setShown(!shown())} />
       <Show when={shown()}>
         <Column padding={[0, 0, 0, 12]}>
-          <Blocks blocks={props.blocks} at={props.at} dense={props.dense} />
+          <Blocks blocks={props.blocks} sizes={props.sizes} at={props.at} dense={props.dense} />
         </Column>
       </Show>
     </Column>

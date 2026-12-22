@@ -47,11 +47,16 @@ export interface Said {
   tone: Tone
 }
 
-/** `Mira and Leo` who approved, the reader last known as `You`. */
-const approvers = (card: Card, me: Person): string[] =>
-  (card.pr?.opinions ?? []).filter((o) => o.approved).map((o) => whoOf(o.who, me))
-const refusers = (card: Card, me: Person): string[] =>
-  (card.pr?.opinions ?? []).filter((o) => !o.approved).map((o) => whoOf(o.who, me))
+/** Who approved, or asked for a change: the reader first, so that `You and Mira` can begin a sentence. */
+const spoke = (card: Card, me: Person, approved: boolean): string[] => {
+  const all = (card.pr?.opinions ?? []).filter((o) => o.approved === approved).map((o) => o.who)
+  return [...all.filter((p) => isMe(p, me)), ...all.filter((p) => !isMe(p, me))].map((p) => whoOf(p, me))
+}
+const approvers = (card: Card, me: Person): string[] => spoke(card, me, true)
+const refusers = (card: Card, me: Person): string[] => spoke(card, me, false)
+/** `Mira and you`: whose review it waits for. */
+const waited = (all: readonly Person[], me: Person): string =>
+  listed([...all.filter((p) => !isMe(p, me)).map(nameOf), ...(all.some((p) => isMe(p, me)) ? ['you'] : [])])
 
 const broken = (card: Card): number => (card.pr ? card.pr.checks.failed + card.pr.checks.cancelled : 0)
 
@@ -115,7 +120,7 @@ export function why(card: Card, me: Person): Said {
   if (pr.ready) return { text: `${lead}${ok ? `${ok}, ready` : 'Ready'}`, tone: 'success' }
   if (pr.checks.running)
     return { text: `${ok ? `${ok}, ` : ''}${count(pr.checks.running, 'check')} running`, tone: 'muted' }
-  if (pr.waitsFor.length) return { text: `Waits for ${listed(pr.waitsFor.slice(0, 2))}`, tone: 'muted' }
+  if (pr.waitsFor.length) return { text: `Waits for ${waited(pr.waitsFor.slice(0, 2), me)}`, tone: 'muted' }
   return { text: ok ?? (mine ? 'Yours, no review yet' : 'No review yet'), tone: 'muted' }
 }
 
@@ -188,7 +193,7 @@ export function standing(
   if (no.length) out.push(`${listed(no)} asked for a change.`)
   else if (yes.length) out.push(`${listed(yes)} approved.`)
   else if (pr.waitsFor.length) {
-    out.push(`Waits for ${listed(pr.waitsFor.map((w) => (same(w, me.login) ? 'you' : w)))}.`)
+    out.push(`Waits for ${waited(pr.waitsFor, me)}.`)
   } else if (pr.decision === 'REVIEW_REQUIRED') out.push('It needs an approval.')
   const { total, running } = pr.checks
   const failed = broken(card)

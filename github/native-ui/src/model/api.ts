@@ -72,7 +72,7 @@ export interface PullFacts {
   head: string
   checks: Checks
   opinions: { who: Person; approved: boolean; at: number | null }[]
-  waitsFor: string[]
+  waitsFor: Person[]
   decision: string | null
   conflicts: boolean
   ready: boolean
@@ -137,7 +137,7 @@ function facts(v: unknown): PullFacts | null {
       const who = person(p.who)
       return who && { who, approved: yes(p.approved), at: moment(p.at) }
     }),
-    waitsFor: strings(o.waits_for),
+    waitsFor: list(o.waits_for, person),
     decision: str(o.decision),
     conflicts: yes(o.conflicts),
     ready: yes(o.ready),

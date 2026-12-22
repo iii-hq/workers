@@ -34,7 +34,8 @@ import { artifactMenu, Missing, Older, Report, sayAbout, useArtifact, type Versi
 import { freshness, what } from './pull'
 import { Said, Write } from './shared'
 
-export function Gallery(props: { at: Ref; first: number }) {
+/** `url`: the picture to begin with. */
+export function Gallery(props: { at: Ref; first: number; url: string }) {
   const item = useSlot(() => itemSlot(props.at))
   const all = useSlot(() => artifactsSlot(props.at))
   const [on, setOn] = createSignal(props.first)
@@ -116,7 +117,7 @@ export function Gallery(props: { at: Ref; first: number }) {
           <Show when={of.shown()} fallback={<Waiting of={of.reading} />}>
             {(a: Accessor<Artifact>) => (
               <Show when={a().kind === 'report'} fallback={<Report at={props.at} artifact={a()} />}>
-                <Stage at={props.at} of={of} artifact={a()} />
+                <Stage at={props.at} of={of} artifact={a()} url={props.url} />
               </Show>
             )}
           </Show>
@@ -194,13 +195,20 @@ function VersionList(props: { of: Versions }) {
 }
 
 /** One picture at a time, large: with the one before beside it, or in the same place. */
-function Stage(props: { at: Ref; of: Versions; artifact: Artifact }) {
+function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }) {
   const shots = createMemo(() => frames(blocks(props.artifact.body)))
-  const [picked, setPicked] = createSignal(0)
+  const [chosen, setPicked] = createSignal<number | null>(null)
+  const asked = createMemo(() =>
+    Math.max(
+      0,
+      shots().findIndex((f) => f.url === props.url || f.before?.url === props.url),
+    ),
+  )
+  const picked = () => Math.min(chosen() ?? asked(), Math.max(0, shots().length - 1))
   const [reads, setReads] = createSignal(false)
   const [both, setBoth] = createSignal(true)
   const [side, setSide] = createSignal(1)
-  const frame = (): Frame | undefined => shots()[Math.min(picked(), shots().length - 1)]
+  const frame = (): Frame | undefined => shots()[picked()]
   const place = () => ({ ...props.at, artifact: props.artifact.number, version: props.artifact.version })
   return (
     <Show

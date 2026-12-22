@@ -423,9 +423,9 @@
             "type": "boolean"
           },
           "waits_for": {
-            "description": "Who was asked for a review and has not answered: logins and team names.",
+            "description": "Who was asked for a review and has not answered. A team has its `organization/team` for a login.",
             "items": {
-              "type": "string"
+              "$ref": "#/definitions/Person"
             },
             "type": "array"
           }

@@ -88,7 +88,7 @@ BODY_478 = f'''When `warehouse-api` takes more than a few seconds, the last step
 2. Turn the warehouse off: `inventory::pause-warehouse`
 3. Press Continue to payment
 
-<img width="390" alt="The error page on a phone" src="{SHOT}{SHOTS['error']}">
+<img width="390" height="844" alt="The error page on a phone" src="{SHOT}{SHOTS['error']}">
 
 ## What I expected
 
@@ -310,7 +310,7 @@ class Day:
     def review(self, who, at, state, body='', commit=None):
         return {'__typename': 'PullRequestReview', 'fullDatabaseId': str(self.id()), 'author': who, 'body': body,
                 'submittedAt': at, 'createdAt': at, 'state': state, 'isMinimized': False,
-                'minimizedReason': None, 'commit': {'oid': commit}}
+                'minimizedReason': None, 'commit': {'oid': commit and commit + '0' * (40 - len(commit))}}
 
     def commit(self, sha, at, headline, who=AGENT):
         return {'__typename': 'PullRequestCommit', 'createdAt': at, 'commit': {
@@ -930,7 +930,7 @@ def rest(state, graph, now, args, stdin):
     elif what == 'reviews' and method == 'POST':
         given = json.loads(stdin)
         kind = {'APPROVE': 'APPROVED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED', 'COMMENT': 'COMMENTED'}[given['event']]
-        print(comment(state, item, given.get('body', ''), now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': item['sha']}))
+        print(comment(state, item, given.get('body', ''), now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': item['sha'] + '0' * (40 - len(item['sha']))}))
         for c in given['comments']:
             state['id'] += 1
             item['threads'].append({'isResolved': False, 'isOutdated': False, 'path': c['path'], 'line': c['line'], 'startLine': c.get('start_line'), 'originalLine': c['line'],
@@ -1010,7 +1010,7 @@ def command(state, graph, now, argv, stdin):
         item['talk'].append({'__typename': 'ReopenedEvent', 'createdAt': iso(now), 'actor': state['login']})
     elif verb == 'pr review':
         kind = 'APPROVED' if '--approve' in f else 'CHANGES_REQUESTED' if '--request-changes' in f else 'COMMENTED'
-        comment(state, item, f.get('--body', [''])[0], now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': item['sha']})
+        comment(state, item, f.get('--body', [''])[0], now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': item['sha'] + '0' * (40 - len(item['sha']))})
     elif verb == 'pr merge':
         node = graph.item(item)
         if f.get('--match-head-commit', [item['sha']])[0][:7] != item['sha']:

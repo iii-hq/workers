@@ -53,17 +53,30 @@ const attribute = (tag: string, name: string): string => {
   return (at?.[1] ?? at?.[2] ?? at?.[3] ?? '').replace(/&amp;/g, '&')
 }
 
+/** The address of an `<img>`, as the Markdown it becomes writes it. */
+const source = (tag: string): string => attribute(tag, 'src').replace(/[ ()]/g, encodeURIComponent)
+const IMG = /<img(?:\s[^<>]*)?>/gi
+
+export type Sizes = Record<string, { w: number; h: number }>
+/** What a text's own `<img>` say of their size: a picture has its shape before it is there. */
+export function sizesIn(text: string): Sizes {
+  const out: Sizes = {}
+  for (const [tag] of text.matchAll(IMG)) {
+    const [w, h] = ['width', 'height'].map((name) => Number(attribute(tag, name)))
+    if (w >= 1 && h >= 1 && w <= 8192 && h <= 8192) out[source(tag)] = { w, h }
+  }
+  return out
+}
+
 /** Tags that only dress the text. */
 const DRESS =
   /<\/?(?:p|div|span|center|sub|sup|ins|section|article|picture|source|font|small|big|u|nobr|dl|dt|dd|figure|figcaption|table|thead|tbody|tr|td|th|summary|details)(?:\s[^<>]*)?\/?>/gi
 const inline = (line: string): string => {
   if (!/<\/?[a-z]/i.test(line)) return line
   return line
-    .replace(/<img(?:\s[^<>]*)?>/gi, (tag) => {
-      const src = attribute(tag, 'src')
-      return src
-        ? `![${attribute(tag, 'alt').replace(/[[\]\n]/g, ' ')}](${src.replace(/[ ()]/g, encodeURIComponent)})`
-        : ''
+    .replace(IMG, (tag) => {
+      const src = source(tag)
+      return src ? `![${attribute(tag, 'alt').replace(/[[\]\n]/g, ' ')}](${src})` : ''
     })
     .replace(/<br\s*\/?>/gi, line.includes('|') ? ' ' : '  \n')
     .replace(/<hr\s*\/?>/gi, '\n---\n')

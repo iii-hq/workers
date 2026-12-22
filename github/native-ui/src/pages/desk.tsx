@@ -328,7 +328,7 @@ function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
                   }
                 />
                 <Show when={i().pull}>
-                  <Strip at={props.at} of={artifacts.value()} />
+                  <Strip all at={props.at} of={artifacts.value()} />
                 </Show>
                 <About item={i()} artifacts={artifacts} bare />
                 <Divider />
