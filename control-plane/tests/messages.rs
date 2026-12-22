@@ -72,8 +72,13 @@ async fn world() -> Option<World> {
         "harness::send",
         RegisterFunction::new(move |request: Value| {
             let mut seen = on_send.lock().unwrap();
-            seen.sends.push(request.clone());
-            let n = seen.sends.len();
+            // As the harness does: the same key is the same turn.
+            let key = &request["idempotency_key"];
+            let known = seen.sends.iter().position(|s| s["idempotency_key"] == *key);
+            let n = known.map_or(seen.sends.len(), |at| at) + 1;
+            if known.is_none() {
+                seen.sends.push(request.clone());
+            }
             Ok::<_, Error>(json!({
                 "session_id": request["session_id"], "turn_id": format!("turn-{n}"),
             }))
@@ -831,23 +836,47 @@ async fn the_thread_answers_what_the_console_panel_needs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_brief_being_made_when_the_control_plane_stopped_is_read_back_from_the_harness() {
     let Some(mut w) = world().await else { return };
-    let id = w
-        .receive(inbound("T:C10:1", "m1", "status of my-app?"))
-        .await;
-    let sends = w.sends(1).await;
-    let session = sends[0]["session_id"].as_str().unwrap().to_owned();
-    // The turn ends while the control plane is down: its event is lost.
-    w.plane.kill();
-    w.harness_seen.lock().unwrap().status = json!({
-        "status": "completed", "turn_id": "turn-1",
-        "result": { "project_id": null, "wants": "Recovered brief.", "facts": [] },
-    });
-    let _ = session;
-    w.plane.restart();
-    wait_ready(&w.person).await;
-    let ready = w.brief_state(&id, "ready").await;
-    assert_eq!(ready["brief"]["wants"], "Recovered brief.");
-    let _ = &w.data;
+    // It stopped with the turn saved, and before it was: the harness had answered nothing yet.
+    for (thread, columns) in [
+        ("T:C10:1", "brief_state = brief_state"),
+        (
+            "T:C10:2",
+            "brief_session = NULL, brief_turn = NULL, draft_state = 'preparing'",
+        ),
+    ] {
+        w.harness_seen.lock().unwrap().status = json!({ "status": "running" });
+        let before = w.harness_seen.lock().unwrap().sends.len();
+        let id = w.receive(inbound(thread, "m1", "status of my-app?")).await;
+        w.sends(before + 1).await;
+        w.briefing(&id).await;
+        // The turn ends while the control plane is down: its event is lost.
+        w.plane.kill();
+        rusqlite::Connection::open(w.data.path().join("control-plane.db"))
+            .unwrap()
+            .execute(
+                &format!("UPDATE message_threads SET {columns} WHERE id = ?1"),
+                [&id],
+            )
+            .unwrap();
+        w.harness_seen.lock().unwrap().status = json!({
+            "status": "completed", "turn_id": format!("turn-{}", before + 1),
+            "result": { "project_id": null, "wants": "Recovered brief.", "facts": [] },
+        });
+        w.plane.restart();
+        wait_ready(&w.person).await;
+        // Asked for again, it is read back at the first look, seconds later.
+        let ready = until(30, || async {
+            let thread = w.thread(&id).await;
+            (thread["brief_state"] == "ready").then_some(thread)
+        })
+        .await
+        .expect("the brief is read back");
+        assert_eq!(ready["brief"]["wants"], "Recovered brief.");
+        assert_eq!(w.harness_seen.lock().unwrap().sends.len(), before + 1);
+        if thread == "T:C10:2" {
+            assert_eq!(ready["draft_state"], "failed", "the person asks again");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

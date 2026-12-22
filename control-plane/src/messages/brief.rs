@@ -426,7 +426,13 @@ async fn prepare(ctx: &Arc<Ctx>, thread_id: &str) {
         return;
     };
     let message = brief_message(ctx, &thread).await;
-    let key = format!("cp-brief:{}:{}", thread.id, thread.last_at);
+    // The same messages in another project are another brief.
+    let key = format!(
+        "cp-brief:{}:{}:{}",
+        thread.id,
+        thread.last_at,
+        thread.project_id.as_deref().unwrap_or_default()
+    );
     let mut mine = String::new();
     match start_turn(ctx, &thread, message, brief_schema(), &key).await {
         Ok((session, turn)) => {
@@ -701,7 +707,8 @@ async fn look(ctx: &Arc<Ctx>, thread: &Thread) {
 
 /// Briefs and drafts that were being made when the control plane stopped, or whose
 /// event never came: the harness knows how each turn ended. `min_age_ms` leaves
-/// alone what is being made right now.
+/// alone what is being made right now; zero is the start of the control plane,
+/// when nothing is.
 pub async fn recover(ctx: &Arc<Ctx>, min_age_ms: i64) {
     let cutoff = now_ms() - min_age_ms;
     let stuck: Vec<String> = ctx
@@ -725,9 +732,23 @@ pub async fn recover(ctx: &Arc<Ctx>, min_age_ms: i64) {
         if busy {
             continue;
         }
-        if let Some(thread) = thread::get(ctx, &id) {
-            look(ctx, &thread).await;
+        let Some(thread) = thread::get(ctx, &id) else {
+            continue;
+        };
+        // It stopped before it knew the turn. The brief is asked for with the same key,
+        // so the harness answers with the turn it already has; a draft is asked for again
+        // by the person.
+        if thread.brief_state.as_deref() == Some("preparing") && thread.brief_turn.is_none() {
+            schedule(ctx, &id);
         }
+        if min_age_ms == 0
+            && thread.draft_state.as_deref() == Some("preparing")
+            && thread.draft_turn.is_none()
+        {
+            set(ctx, &id, "draft_state = 'failed'", params![]);
+            refresh(ctx, &id).await;
+        }
+        look(ctx, &thread).await;
     }
 }
 
