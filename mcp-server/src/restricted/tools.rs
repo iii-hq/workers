@@ -77,6 +77,15 @@ pub(super) fn list(grant: &Grant) -> Value {
     json!({"tools":tools})
 }
 
+/// How a private key's header ends in PEM, OpenPGP and SSH2 files, and how a
+/// PuTTY file starts.
+const PRIVATE_KEYS: [&str; 4] = [
+    "PRIVATE KEY-----",
+    "PRIVATE KEY BLOCK-----",
+    "PRIVATE KEY ----",
+    "PuTTY-User-Key-File-",
+];
+
 pub(super) fn sensitive(v: &Value) -> bool {
     match v {
         Value::Object(m) => m.iter().any(|(k, v)| {
@@ -100,8 +109,7 @@ pub(super) fn sensitive(v: &Value) -> bool {
         Value::Array(a) => a.iter().any(sensitive),
         Value::String(s) => {
             s.to_ascii_lowercase().contains("bearer ")
-                || s.contains("PRIVATE KEY-----")
-                || s.contains("PRIVATE KEY BLOCK-----")
+                || PRIVATE_KEYS.iter().any(|header| s.contains(header))
                 || s.contains("secret://")
         }
         _ => false,

@@ -140,6 +140,8 @@ async fn the_guards_reason_reaches_the_client_and_nothing_else_it_says_does() {
         json!({"decision":"deny","reason":"Authorization: Bearer\nabc"}),
         json!({"decision":"deny","reason":"-----BEGIN PRIVATE\u{0} KEY-----"}),
         json!({"decision":"deny","reason":"-----BEGIN PGP PRIVATE KEY BLOCK-----"}),
+        json!({"decision":"deny","reason":"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----"}),
+        json!({"decision":"deny","reason":"PuTTY-User-Key-File-3: ssh-ed25519"}),
         json!({"decision":"hold","reason":why}),
         json!({"decision":"continue","mutations":{},"reason":why}),
         json!({"reason":why}),

@@ -561,10 +561,11 @@ A client is told why the guard refused when it answers `{decision: "deny",
 reason}`, for example which limit was reached and when it resets. Keep
 private details out of the reason. It becomes one line without control
 characters, and the whole refusal has at most 500 characters. A reason that
-contains `Bearer ` in any letter case, `secret://`, a private key header or
-the client's own bearer is replaced by the general refusal. This is only a
-backstop. The guard is also asked about the directory and schema lookups
-behind a read, so the reason can name one of those functions.
+contains `Bearer ` in any letter case, `secret://`, the header of a PEM,
+OpenPGP, SSH2 or PuTTY private key or the client's own bearer is replaced by
+the general refusal. This is only a backstop. The guard is also asked about
+the directory and schema lookups behind a read, so the reason can name one
+of those functions.
 
 Supply the expected lowercase SHA-256 from a trusted launch configuration
 outside the bundle. Add `--check-bundle` to verify offline. The worker hashes
