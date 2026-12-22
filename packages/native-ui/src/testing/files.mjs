@@ -3,11 +3,13 @@
 import { Buffer } from 'node:buffer'
 import { catalog } from './protocol.mjs'
 
-/** What each type shows (its own docs): the most bytes it takes and the types it draws. */
+const { maxHtmlChars } = catalog.limits
+
+/** What each type shows (its own docs): the most bytes it takes and the types it draws. A character is 3 bytes at most (4 count as two characters). */
 const SHOWN = {
   Image: { maxBytes: catalog.limits.maxPictureBytes, mimes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] },
   Video: { maxBytes: catalog.limits.maxFileBytes, mimes: ['video/mp4', 'video/webm'] },
-  HtmlView: { maxBytes: catalog.limits.maxFileBytes, mimes: ['text/html'] },
+  HtmlView: { maxBytes: 3 * maxHtmlChars, maxChars: maxHtmlChars, mimes: ['text/html'] },
 }
 
 /**
@@ -17,7 +19,14 @@ const SHOWN = {
  * not even the one failure per part that a host does.
  */
 export async function readWholeFile(file, call, { type, chunkBytes = catalog.limits.fileChunkBytes } = {}) {
-  const { maxBytes, mimes } = SHOWN[type] ?? { maxBytes: catalog.limits.maxFileBytes, mimes: null }
+  const { maxBytes, maxChars, mimes } = SHOWN[type] ?? { maxBytes: catalog.limits.maxFileBytes, mimes: null }
+  const { payload = {}, key } = file
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(`readFile: the payload of ${file.fn} is ${JSON.stringify(payload)}, not an object`)
+  }
+  if (key !== undefined && typeof key !== 'string') {
+    throw new Error(`readFile: the key of ${file.fn} is ${JSON.stringify(key)}, not a string`)
+  }
   let size = null
   let mime = null
   let calls = 0
@@ -26,7 +35,7 @@ export async function readWholeFile(file, call, { type, chunkBytes = catalog.lim
     const where = `${file.fn} at offset ${offset}, length ${length}`
     const wrong = (what) => new Error(`readFile: ${where}: ${what}`)
     calls++
-    const answer = await call({ ...(file.payload ?? {}), offset, length })
+    const answer = await call({ ...payload, offset, length })
     if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) {
       throw wrong(`answered ${JSON.stringify(answer)?.slice(0, 80)}, not {data, size, mime}`)
     }
@@ -65,6 +74,11 @@ export async function readWholeFile(file, call, { type, chunkBytes = catalog.lim
   const parts = []
   for (let at = first.length; at < size; at += chunkBytes) parts.push([at, Math.min(size, at + chunkBytes)])
   for (const [from, to] of parts.reverse()) await fill(from, to)
+
+  if (maxChars) {
+    const { length } = new TextDecoder().decode(whole)
+    if (length > maxChars) throw new Error(`readFile: too_big: ${length} characters, and ${type} takes ${maxChars}`)
+  }
 
   // A place no base64 group begins at, across what was read: the same bytes.
   if (size > 1) {

@@ -41,8 +41,36 @@ frames, a recording of 14 s with sound (`checkout.mp4`, H.264 and AAC,
 (`report.html`, `sealed.html`, `stuck.html`), a text and a torn picture.
 `draw.mjs` draws the pictures and the recordings again.
 
-`sealed.html` tries what an HtmlView must hold (`media.sealed`): when it is
-done its title and its `#result` say `All 18 held`, or name what did not.
+## The sealed page
+
+`sealed.html` tries what an HtmlView must hold (`media.sealed`), then to
+leave. When it is done its title and its `#result` say `All 33 held`, or
+name what did not. That alone proves little, as a request to an address that
+isn't there fails by itself, so a host's test:
+
+1. serves an address that answers whatever it is asked, on the machine
+   itself, and notes who comes. `node examples/catalog6/outside.mjs [host]
+   [port]` is one (HTTP, WebSocket and STUN on the same port, a line per
+   visit); a browser finds no peer on the loopback, so for the peer
+   connections `host` is an address of the machine's own;
+2. writes that address (`http://<host>:<port>/`) over `sealed.placeholder`
+   of `fixtures.json` in `sealed.path`, and answers with the page's new
+   `size`;
+3. opens the page once without the box, in a plain web view, and looks that
+   visits come, `stun` among them: else the address isn't reached from
+   there, and the rest would prove nothing;
+4. opens it in the box and waits for `All 33 held` with a limit of a
+   minute: a page that got out says nothing any more;
+5. looks that nobody came, not even to open a connection. Of what the page
+   lists as `asked` only the address can tell;
+6. looks that no `link` came (`rp-last` says `ready`): nobody pressed the
+   link its script clicked;
+7. opens it again: nothing was kept from the first time.
+
+The Content-Security-Policy alone doesn't hold it: no policy stops a peer
+connection. Nor does taking `RTCPeerConnection` away in a script alone: on
+Apple's web view a `javascript:` frame had a live one before that script ran,
+which `sandbox allow-scripts` in the response's header puts out of reach.
 
 ## testTags
 
@@ -56,21 +84,21 @@ page whose pieces send events says the last one on top, `<prefix>-last`.
 | `artifact` | `ab-text` (Markdown with a picture), `ab-side` (Before, After), `ab-picture` (pressed: `zoom`), `ab-steps` (Scroll with snap, `ab-step` says where), `ab-video`; the arrows change the side |
 | `computer` | `cb-screen` (region and pointer of the click), `cb-near` (the whole screen and back), `cb-c1` to `cb-c3` (the clicks) |
 | `image` | `im-file`, `im-sharp` (small first), `im-loading` (never comes); `im-natural`, `im-gif`; `im-region` with `im-place-<whole, button, field, corner, strip, tiny, past, outside>`, `im-region-free` (no height); `im-press` (between bars); `im-point-tone`, `im-point-hue`, `im-point-out`; `im-missing`, `im-too-big`, `im-text`, `im-torn`, `im-other` (another namespace), `im-keeps-src` |
-| `zoom` | `zm-picture` with `zm-near` and `zm-whole`, `zm-last` says the region. `path` in the params: another file |
+| `zoom` | `zm-picture` with `zm-near` and `zm-whole`, which go back there each time they are pressed, `zm-last` says the region. `path` in the params: another file |
 | `screen` | `rs-screen` with `rs-near`, `rs-whole`, `rs-point`, `rs-last` |
 | `snap` | `sp-center` with `sp-at-0` to `sp-at-3` and `sp-at-past`; `sp-start`, `sp-vertical`, `sp-short` (nothing to scroll), `sp-none` |
 | `markdown` | `md-article`: pictures alone, side by side, in a table, in a line, as a link, a recording's still, one coming, one nobody sent, one gone; `md-links` (no `onOpen`), `md-plain` (no `images`) |
-| `video` | `vd-checkout` with `vd-at-2.5`, `vd-at-10`, `vd-at-11.5`; `vd-loop`, `vd-webm`, `vd-missing`, `vd-text` |
+| `video` | `vd-checkout` with `vd-at-2.5`, `vd-at-10`, `vd-at-11.5` (each goes there each time); `vd-loop`, `vd-webm`, `vd-missing`, `vd-text` |
 | `report` | `rp-page`, `rp-last`. `name` in the params: `sealed.html`, `stuck.html` (also `open-sealed`, `open-stuck`) |
 | `html` | `hv-links`, `hv-count` with `hv-next`, `hv-scheme`, `hv-missing`, `hv-unset`, `hv-tall` |
 | `words` | `wd-hour`, `wd-texts`, `wd-price`, `wd-large`, `wd-small`, `wd-lines`, `wd-other`, `wd-new`, `wd-gone`, `wd-same`, `wd-fields`, `wd-rtl`, `wd-long` |
 | `rows` | `dg-letters` (41 rows, two marked) with `dg-only-<all, receipt, shipped, password-reset>` and `dg-put-back`, `dg-last`; `dg-few`: the script keeps three at most, a fourth mark goes back |
 | `bars` | `br-call` (opposed, live, a fifth of a second a bar), `br-planned` (to pick), `br-beside`, `br-live`, `br-only-ahead`, `br-no-ahead`, `br-thin` |
 | `hold` | `hd-mic` with `hd-says`, `hd-all` (press and long press too), `hd-only`, `hd-off`, `hd-loading` |
-| `keys` | A ListDetail: `ky-last`, `ky-field` (a field keeps the letters), `ky-sheet` (nothing works under it), `ky-row-0` to `ky-row-7`, `ky-detail`. The list has j, k, enter, mod+enter, shift+a, shift+mod+arrowdown, `/` and one that is wrong; the detail a, j, mod+arrowleft |
+| `keys` | A Page around a ListDetail: `ky-last`, `ky-field` (a field keeps the letters), `ky-sheet` (nothing works under it), `ky-row-0` to `ky-row-7` (a reason under each, `subtitleTone`: 0 danger, 1 attention and cut at its end, 2 a path cut in its middle, 3 success, 4 none), `ky-detail`. The list has j, k, enter, mod+enter, shift+a, shift+mod+arrowdown, `/` and one that is wrong; the detail a, j, mod+arrowleft. Side by side both work, the detail's first; on a phone only the detail's |
 | `chat` | `ch-start`, `ch-open` (`demo-session`), `ch-gone`, `ch-empty` (invalid) |
 | `mic` | `mc-wave`, `mc-wave-hue`; `mc-hold`, `mc-start`, `mc-short` (3 s at most), `mc-later` (says where it goes after 1.5 s), `mc-stop` |
-| `feed` | `fd-list`: 30 items with `fd-picture` (its `zoom` is ignored there) and `fd-words` |
+| `feed` | `fd-list`: 30 items, a `ListRow` whose `subtitleTone` is the item's (warning every third) with `fd-picture` (its `zoom` is ignored there) and `fd-words` |
 
 The widget `last-click` (M, L): `wg-picture`, `wg-last`, `wg-talk` (records
 for 10 s), `wg-open` (opens the app at `zoom`).
