@@ -1,4 +1,5 @@
 //! Durable, opt-in pull-request webhook monitor. Independent from github::on-called.
+mod api_error;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -72,6 +73,10 @@ pub enum Failure {
     Engine(#[from] iii_sdk::Error),
     #[error("GitHub API failed ({0}); check Webhooks write and repository read permissions")]
     Github(String),
+    #[error(
+        "GitHub HTTP {0}: resource missing or inaccessible. Check repository access and Webhooks write permissions"
+    )]
+    GithubAccess(u16),
     #[error("hook creation outcome ambiguous; manual inspection required, no hook adopted")]
     AmbiguousHook,
     #[error("managed hook ownership/configuration changed; refusing mutation")]
@@ -165,24 +170,15 @@ impl Service {
             "--method".into(),
             method.into(),
             endpoint.into(),
+            "--include".into(),
         ];
-        if include_headers {
-            args.push("--include".into());
-        }
         if body.is_some() {
             args.extend(["--input".into(), "-".into()]);
         }
         let out = crate::gh::run(&cfg, &args, body.map(|b| b.to_string()), Some(8_000))
             .await
             .map_err(|e| Failure::Github(e.code.into()))?;
-        if out.exit_code != Some(0) || out.timed_out || out.stdout_truncated {
-            // Do not surface gh stderr: hook create/PATCH payloads contain secrets.
-            return Err(Failure::Github(format!(
-                "exit {:?}, timeout {}",
-                out.exit_code, out.timed_out
-            )));
-        }
-        Ok(out.stdout)
+        api_error::output(out, include_headers)
     }
     pub fn status(&self, id: &str) -> Result<WatchResponse> {
         let d = self.store()?.read()?;
