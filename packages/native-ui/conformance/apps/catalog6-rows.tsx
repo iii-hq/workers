@@ -1,5 +1,6 @@
-/** Catalogue 6, data: a Diff word by word, a DataGrid with marked rows, a Chart with what is ahead, a row's reason, a patch, a clock, a muted track. */
+/** Catalogue 6, data: a Diff word by word, a DataGrid with marked rows, a Chart with what is ahead, a row's reason, a patch, a clock, a muted track; and the props and members that came last. */
 import {
+  Button,
   Chart,
   CodeView,
   Column,
@@ -9,11 +10,16 @@ import {
   Diff,
   defineApp,
   type GridColumn,
+  Image,
   ListRow,
+  Meter,
   Page,
+  Steps,
   Text,
+  TextField,
   Timeline,
   Timestamp,
+  ValueView,
 } from '@iii-dev/native-ui'
 
 const NOW = Date.UTC(2026, 11, 18, 14, 26)
@@ -33,6 +39,11 @@ const LETTERS: Letter[] = [
 const COLUMNS: GridColumn<Letter>[] = [
   { id: 'to', title: 'to' },
   { id: 'template', title: 'template', type: 'choice' },
+]
+/** The same cells, and who waits for the shop in the danger tone. */
+const WAITING: GridColumn<Letter>[] = [
+  { ...COLUMNS[0], tone: (l) => (l.to.startsWith('noa') ? 'danger' : null) },
+  COLUMNS[1],
 ]
 
 function Root() {
@@ -64,7 +75,7 @@ function Root() {
         <DataGrid
           testTag="one"
           source={letters}
-          columns={COLUMNS}
+          columns={bar() === undefined ? COLUMNS : WAITING}
           checked={['m3']}
           onCheck={() => {
             /* The script keeps its own. */
@@ -111,7 +122,46 @@ function Root() {
               muted: true,
               marks: [{ id: 'f1', at: NOW - 2 * HOUR, state: 'failed' }],
             },
+            { id: 'backup', label: 'backup', detail: 'failed twice', detailTone: 'danger', marks: [] },
           ]}
+          nowLabel="Today"
+        />
+        <Text testTag="figure" size={72} role="strong">
+          1,204
+        </Text>
+        <Image testTag="phone" src="" fit="cover" anchor="top" width={96} height={64} />
+        <ListRow testTag="long" title="Count a coupon once, even when the order is split in two" titleLines={2} />
+        <TextField testTag="name" role="title" placeholder="A name for it" />
+        <Button testTag="approve" keys="mod+enter">
+          Approve
+        </Button>
+        <Meter
+          testTag="checks"
+          values={[9, 2, 1]}
+          hues={['green', 'blue', 'purple']}
+          tones={['default', null, 'danger']}
+        />
+        <Chart
+          testTag="none"
+          kind="bar"
+          stack="opposed"
+          zeros
+          series={[
+            [3, 0, 0],
+            [1, 2, 0],
+          ]}
+        />
+        <Steps
+          testTag="run"
+          items={[
+            { title: 'Build', state: 'done', end: '14:22' },
+            { title: 'Test', state: 'active' },
+          ]}
+        />
+        <ValueView
+          testTag="order"
+          value={{ total: 42, paid: 40 }}
+          hints={[{ path: ['paid'], tone: 'danger', note: '2 short' }]}
         />
       </Column>
     </Page>

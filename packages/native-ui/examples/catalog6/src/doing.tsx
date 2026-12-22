@@ -1,4 +1,4 @@
-/** The pages of what the person does: snap, words, a patch, marked rows, bars ahead, a clock, hold, keys, the Chat, the microphone. */
+/** The pages of what the person does: snap, words, a patch, marked rows, bars ahead, a clock, details, hold, keys, the Chat, the microphone. */
 import {
   Button,
   Card,
@@ -12,14 +12,17 @@ import {
   DataGrid,
   Diff,
   defineWidget,
+  type GridColumn,
   type HoldPhase,
   IconButton,
   type IiiError,
   Image,
   iii,
+  type JsonValue,
   List,
   ListDetail,
   ListRow,
+  Meter,
   type MicEnded,
   type MicRecording,
   Page,
@@ -28,12 +31,15 @@ import {
   Scroll,
   Sheet as SheetOver,
   Show,
+  Steps,
   Text,
   TextField,
   Timeline,
   type TimelineTrack,
   Timestamp,
   type Tone,
+  type ValueHint,
+  ValueView,
   Waveform,
   Widget,
 } from '@iii-dev/native-ui'
@@ -390,6 +396,20 @@ export function BarsPage() {
           height={140}
         />
       </Section>
+      <Section title="READ, AND THERE WAS NONE; NOT READ">
+        <Chart testTag="br-zeros" kind="bar" series={[4, 0, 0, 2, null, null, 0, 5]} zeros height={90} />
+        <Chart
+          testTag="br-zeros-opposed"
+          kind="bar"
+          stack="opposed"
+          series={[
+            [4, 0, 0, 2, null, 0],
+            [1, 3, 0, 0, null, null],
+          ]}
+          zeros
+          height={120}
+        />
+      </Section>
       <Section title="NOTHING DONE YET; NOTHING AHEAD; THIN BARS">
         <Chart testTag="br-only-ahead" kind="bar" series={[]} ahead={PLANNED} height={90} />
         <Chart testTag="br-no-ahead" kind="bar" series={HOURS} ahead={[]} height={90} />
@@ -431,6 +451,7 @@ export function TimePage() {
       marks: marks.slice(1, 2),
     },
     { id: 'invoices', label: 'Invoices', detail: 'every Monday', hue: 'amber', marks: [], note: 'Next Mon 08:00' },
+    { id: 'backup', label: 'Backup', detail: 'failed twice', detailTone: 'danger', hue: 'purple', marks },
   ]
   return (
     <Sheet title="A clock, and a muted track" tag="tm" last={last()}>
@@ -458,7 +479,120 @@ export function TimePage() {
         />
       </Section>
       <Section title="NOW WHERE THE NOTE WOULD BE">
-        <Timeline testTag="tm-note" from={now - 11 * HOUR} to={now + HOUR} now tracks={tracks.slice(3)} />
+        <Timeline
+          testTag="tm-note"
+          from={now - 11 * HOUR}
+          to={now + HOUR}
+          now
+          nowLabel="Today"
+          tracks={tracks.slice(3)}
+        />
+      </Section>
+    </Sheet>
+  )
+}
+
+// ── Details: a figure, a title, a name, tones, an end ───────────────────────
+
+const LONG = 'Count a coupon once, even when the order is split in two and each half ships on its own day'
+
+interface Delivery {
+  id: string
+  to: string
+  tries: number
+}
+const DELIVERIES: Delivery[] = [
+  { id: 'o4812', to: 'lia@moreira.example', tries: 1 },
+  { id: 'o4813', to: 'rui@tavares.example', tries: 5 },
+  { id: 'o4814', to: 'davi@rocha.example', tries: 3 },
+]
+/** At most `limit` tries: from there on the cell is in the danger tone, and says so. */
+const triesUpTo = (limit: number): GridColumn<Delivery>[] => [
+  { id: 'to', title: 'to', width: 200 },
+  {
+    id: 'tries',
+    title: 'tries',
+    value: (d) => (d.tries >= limit ? `${d.tries}, gave up` : `${d.tries}`),
+    tone: (d) => (d.tries >= limit ? 'danger' : null),
+  },
+]
+
+const PAID: readonly ValueHint[] = [{ path: ['paid'], tone: 'danger', note: '8.50 short' }]
+
+export function DetailsPage() {
+  const now = useNow()
+  const deliveries = createList<Delivery>({ key: 'id', items: DELIVERIES })
+  const [limit, setLimit] = createSignal(5)
+  const [name, setName] = createSignal('Friday’s fix')
+  const [value, setValue] = createSignal<JsonValue>({ total: 128.5, paid: 120, note: 'one coupon counted twice' })
+  return (
+    <Sheet title="Details" tag="dt" last={`${limit()} tries, ${name() || 'no name'}`}>
+      <Section title="A FIGURE OF 72; OF 40, WRAPPED; OF 4, WHICH IS 16">
+        <Text testTag="dt-figure" size={72} role="strong">
+          1,204
+        </Text>
+        <Text testTag="dt-wrapped" size={40} maxLines={2}>
+          Forty-one e-mails gave up between one and two in the afternoon
+        </Text>
+        <Text testTag="dt-least" size={4}>
+          Sixteen
+        </Text>
+      </Section>
+      <Section title="A TITLE OF ONE LINE, TWO, THREE">
+        {[1, 2, 3].map((lines) => (
+          <ListRow
+            testTag={`dt-title-${lines}`}
+            title={LONG}
+            titleLines={lines}
+            subtitle="acme/shop"
+            time={now - 4 * MIN}
+            hue="teal"
+            chevron
+          />
+        ))}
+      </Section>
+      <Section title="A NAME, WITH NO BOX; WITH AN ERROR">
+        <TextField testTag="dt-name" role="title" placeholder="A name for it" value={name()} onChange={setName} />
+        <TextField testTag="dt-name-error" role="large" label="Its name" placeholder="A name" error="It needs one" />
+      </Section>
+      <Section title="A VALUE IN A TONE, READ AND EDITED">
+        <ValueView testTag="dt-value" value={value()} hints={PAID} />
+        <ValueView
+          testTag="dt-value-edited"
+          value={value()}
+          hints={PAID}
+          editable
+          onEdit={(path, next) => setValue((v) => ({ ...(v as object), [String(path[0])]: next }))}
+        />
+      </Section>
+      <Section title="CELLS IN A TONE">
+        <DataGrid testTag="dt-grid" height={180} source={deliveries} columns={triesUpTo(limit())} />
+        <Row gap={8}>
+          {[5, 3].map((n) => (
+            <Chip testTag={`dt-limit-${n}`} selected={limit() === n} onPress={() => setLimit(n)}>
+              {`${n} tries`}
+            </Chip>
+          ))}
+        </Row>
+      </Section>
+      <Section title="PARTS IN A TONE, THE OTHERS IN THEIR HUE">
+        <Meter
+          testTag="dt-meter"
+          values={[31, 7, 3]}
+          hues={['green', 'blue', 'purple']}
+          tones={['default', null, 'danger']}
+          labels={['delivered', 'on their way', 'gave up']}
+        />
+      </Section>
+      <Section title="STEPS THAT ENDED AT">
+        <Steps
+          testTag="dt-steps"
+          items={[
+            { title: 'Paid', detail: 'By card', state: 'done', end: '13:58' },
+            { title: LONG, state: 'done', end: '14:22' },
+            { title: 'Out for delivery', state: 'active' },
+          ]}
+        />
       </Section>
     </Sheet>
   )
@@ -610,8 +744,16 @@ export function KeysPage() {
               if (id === 'back') setOpen(false)
             }}
           >
-            <Column padding={16}>
+            <Column padding={16} gap={12}>
               <Text testTag="ky-detail">{`The detail has a, j and mod+arrowleft. Last: ${last()}`}</Text>
+              <Row gap={8}>
+                <Button testTag="ky-approve" kind="primary" keys="a" onPress={() => setLast('pressed approve')}>
+                  Approve
+                </Button>
+                <Button testTag="ky-back" keys="mod+arrowleft" onPress={() => setOpen(false)}>
+                  Back to the list
+                </Button>
+              </Row>
             </Column>
           </Page>
         }
