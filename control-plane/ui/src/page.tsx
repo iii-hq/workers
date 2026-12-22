@@ -28,7 +28,7 @@ import { ownActivityId } from './model-detail'
 import { contextOf, isTerminalAgent, isTicket, ticketKey } from './company'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { useMarkSeen } from './live-company'
-import { useMachine, useRead, useWork } from './live'
+import { useLiveState, useMachine, useRead, useWork } from './live'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
 import { channelDown, settleUnlinked, type GroupBy, isMessageItem, splitMessages, threadIdOf } from './model-messages'
@@ -94,6 +94,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   }, [view])
   const work = useWork(host)
   const machine = useMachine(host)
+  const following = useLiveState(work, machine)
   const chat = useActivityChat(host)
   const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
@@ -578,7 +579,11 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               <MessageSquare size={16} />
               Chat
             </Button>
-            <LiveBadge live={work.live && !unresponsive} error={unresponsive} />
+            <LiveBadge
+              live={following.state === 'live'}
+              error={following.state === 'paused'}
+              label={following.state === 'reconnecting' ? (following.at == null ? 'Connecting…' : 'Reconnecting…') : undefined}
+            />
           </>
         }
       />

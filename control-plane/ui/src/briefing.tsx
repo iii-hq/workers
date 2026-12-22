@@ -34,7 +34,6 @@ import {
 import { formatRelative } from '@iii-dev/console-ui/format'
 import { ArrowUpRight, ChevronDown, ChevronRight, Folder, Laptop, RefreshCw, Ticket } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { markSeen } from './api-company'
 import {
   BRIEFING_SCOPES,
   type BriefingProject,
@@ -53,7 +52,7 @@ import {
   stripFits,
   ticketsLine,
 } from './company'
-import { useBriefingSettings, useMarkSeen, useSummary } from './live-company'
+import { useBriefingSettings, useSummary } from './live-company'
 import { useWidth } from './media'
 import type { ProjectRow, SummaryResponse } from './types'
 
@@ -298,8 +297,6 @@ export function Briefing({ host, projects: rows, selectedProjectId, onSelectProj
   const { ref, width } = useWidth()
   const columns = width >= 640 ? 4 : 2
   const projects = useMemo(() => (summary ? briefingOf(summary, rows) : []), [summary, rows])
-  const visible = summary != null && !collapsed
-  useMarkSeen(() => void markSeen(host.iii), visible)
 
   // Esc inside the briefing clears the selected card.
   const root = useRef<HTMLDivElement>(null)
