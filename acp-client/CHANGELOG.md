@@ -12,7 +12,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Codex: `npx --prefix=<prefix> -y pi-acp@0.0.36`. npm downloads that
   community package at the first start, with no question asked. With `pi`
   and neither `pi-acp` nor `npx`, pi shows as `soon`, with a `detail` that
-  says to install the adapter. pi did not show without `pi-acp` before. To
+  says to install the adapter. pi did not show without `pi-acp` before.
+  Through `npx` the adapter is told which `pi` to run: the file the worker
+  found. To
   avoid the download, install `pi-acp`, set
   `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`.
 - **A level between allowing everything and asking for everything.**
@@ -166,6 +168,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- A sign-in or a sign-out of an agent found without its adapter (Codex or
+  pi with neither the adapter nor `npx`) starts nothing and says what to
+  install. It tried to start the adapter by its name before.
 - A sign-in command that stays open after it signed the agent in, as pi's
   terminal does after `/login`, no longer keeps the sign-in waiting until
   the person quits it or 15 minutes pass. While the command runs, the worker

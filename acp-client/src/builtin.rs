@@ -47,6 +47,9 @@ pub struct Fallback {
     pub env: &'static str,
     /// What to install, for an entry found with `needs` alone.
     pub missing: &'static str,
+    /// The adapter runs `needs` itself, looked up by name: the entry names the
+    /// file found in `env`.
+    pub runs_needs: bool,
 }
 
 /// The Codex ACP adapter, pinned to its latest version; not run live yet.
@@ -163,6 +166,8 @@ pub const BUILTINS: &[Builtin] = &[
             earlier: &["@zed-industries/codex-acp"],
             env: "CODEX_PATH",
             missing: CODEX_ACP_MISSING,
+            // The adapter runs the Codex CLI it bundles.
+            runs_needs: false,
         }),
         iii_cli_env: CODEX_III_CLI_ENV,
         protocol: 2,
@@ -200,6 +205,7 @@ pub const BUILTINS: &[Builtin] = &[
             earlier: &[],
             env: "PI_ACP_PI_COMMAND",
             missing: PI_ACP_MISSING,
+            runs_needs: true,
         }),
         ..row("pi", "pi", "pi-acp", &[])
     },
@@ -246,6 +252,8 @@ pub struct Found {
     pub stamp: Option<(u64, SystemTime)>,
     /// Found through the row's fallback.
     pub fallback: bool,
+    /// The fallback's `needs` as found, for a row found through it.
+    pub needs: Option<PathBuf>,
 }
 
 impl Found {
@@ -272,6 +280,7 @@ pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
             canonical,
             stamp,
             fallback,
+            needs: fallback.then(|| watched.to_path_buf()),
         }
     };
     table
@@ -364,10 +373,10 @@ pub fn merge(
             continue;
         }
         added.extend(canonical);
-        let args = match row
+        let through = row
             .fallback
-            .filter(|_| found.fallback && !found.runs_nothing())
-        {
+            .filter(|_| found.fallback && !found.runs_nothing());
+        let args = match through {
             // `path` is UTF-8, so its ancestors are too.
             Some(fallback) => {
                 let prefix = npx_prefix(Path::new(path)).to_str().unwrap_or("/");
@@ -375,6 +384,11 @@ pub fn merge(
             }
             None => row.args.iter().map(|a| a.to_string()).collect(),
         };
+        // Not the first of that name on the process's PATH, which can be another file.
+        let needs = through
+            .filter(|f| f.runs_needs)
+            .zip(found.needs.as_deref().and_then(Path::to_str));
+        let env = needs.map(|(f, needs)| (f.env.to_string(), needs.to_string()));
         settings.agents.insert(
             row.key.to_string(),
             AgentEntry {
@@ -382,7 +396,7 @@ pub fn merge(
                 name: row.name.to_string(),
                 command: path.to_string(),
                 args,
-                env: Default::default(),
+                env: env.into_iter().collect(),
                 mode: None,
                 cwd: None,
                 disabled: false,
@@ -538,6 +552,7 @@ mod tests {
             canonical: Some(PathBuf::from(canonical)),
             stamp: None,
             fallback: false,
+            needs: None,
         }
     }
 
@@ -663,6 +678,7 @@ mod tests {
                 earlier: &["@zed-industries/codex-acp"],
                 env: "CODEX_PATH",
                 missing: CODEX_ACP_MISSING,
+                runs_needs: false,
             })
         );
         assert!(CODEX_ACP_MISSING.chars().count() <= 300);
@@ -675,6 +691,7 @@ mod tests {
                 earlier: &[],
                 env: "PI_ACP_PI_COMMAND",
                 missing: PI_ACP_MISSING,
+                runs_needs: true,
             })
         );
         assert!(PI_ACP_MISSING.chars().count() <= 300);
@@ -1259,6 +1276,8 @@ mod tests {
                 } else {
                     assert_eq!(Path::new(&entry.command), dir.path().join("npx"), "{case}");
                     assert_eq!(fallback_of(BUILTINS, entry).unwrap().package, CODEX_ACP);
+                    // The adapter bundles its Codex: it is not told another.
+                    assert!(entry.env.is_empty(), "{case}");
                 }
             }
         }

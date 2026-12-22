@@ -204,7 +204,7 @@ async fn a_builtin_runs_the_found_file() {
     let marker = lab.folder.path().join("marker");
     let rel = lab.folder.path().join("rel");
     std::fs::create_dir(&rel).unwrap();
-    let body = format!("touch '{}'", marker.display());
+    let body = format!(": > '{}'", marker.display());
     let own = fake_shell(&rel, &body);
     std::fs::rename(own, rel.join("fake-cli")).unwrap();
 
@@ -510,8 +510,11 @@ async fn pi_and_npx_give_pi_through_npx() {
     let prefix = format!("--prefix={}", npx_dir.path().parent().unwrap().display());
     assert_eq!(entry.args, [prefix.as_str(), "-y", PI_ACP]);
     assert_eq!(PI_ACP, "pi-acp@0.0.36");
-    // The adapter starts `pi` by name: its folder stays on the PATH.
+    // The adapter is told which `pi` to run: the file found, by its path.
+    let pi = pi_dir.path().join("pi");
+    assert_eq!(entry.env["PI_ACP_PI_COMMAND"], pi.to_str().unwrap());
     let env = agent.envs()[0].clone();
+    assert_eq!(env["PI_ACP_PI_COMMAND"], pi.to_str().unwrap());
     assert_eq!(env["PATH"], path_of(&[npx_dir.path(), pi_dir.path()]));
 }
 
@@ -519,10 +522,8 @@ async fn pi_and_npx_give_pi_through_npx() {
 async fn pi_without_its_adapter_or_npx_says_how_to_install_the_adapter() {
     let dir = tempfile::tempdir().unwrap();
     let mark = dir.path().join("ran");
-    executable(
-        &dir.path().join("pi"),
-        &format!("touch '{}'", mark.display()),
-    );
+    // No command in the mark: the agent PATH holds `pi` alone.
+    executable(&dir.path().join("pi"), &format!(": > '{}'", mark.display()));
     let options = ManagerOptions {
         builtins: row_of("pi"),
         ..options(path_of(&[dir.path()]))
@@ -537,6 +538,11 @@ async fn pi_without_its_adapter_or_npx_says_how_to_install_the_adapter() {
     assert_eq!(row["state"], "soon", "{row}");
     assert_eq!(row["detail"], PI_ACP_MISSING, "{row}");
     assert_eq!(row["command"], "pi-acp");
+    // A sign-in and a sign-out start nothing either.
+    let refused = lab.manager.sign_in_start("pi", None).await.unwrap_err();
+    assert_eq!(refused, PI_ACP_MISSING);
+    let refused = lab.manager.sign_out("pi").await.unwrap_err();
+    assert_eq!(refused, PI_ACP_MISSING);
     assert!(!mark.exists(), "pi was run");
 }
 
@@ -547,7 +553,7 @@ async fn codex_alone() -> (Lab, Scripted, TempDir, PathBuf) {
     let agent = Scripted::new(says_ok());
     let dir = tempfile::tempdir().unwrap();
     let mark = dir.path().join("ran");
-    let body = format!("touch '{}'", mark.display());
+    let body = format!(": > '{}'", mark.display());
     executable(&dir.path().join("codex"), &body);
     let options = ManagerOptions {
         builtins: codex_row(),
