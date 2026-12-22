@@ -442,6 +442,7 @@ rules:
   - '!computer::screencast::start'
   - '!computer::screencast::stop'
   - '!computer::frame'
+  - '!computer::look'
   - '!computer::on-config-change'
   # A person's own: the wheel (an agent holding it would lock the others out),
   # ending a run, the kept pictures of a screen, and how long they are kept.

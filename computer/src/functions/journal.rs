@@ -9,8 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::invalid;
-use crate::journal::{Act, Computer, Journal, Keeps, Query};
-use crate::session::now_ms;
+use crate::journal::{Act, Computer, Journal, Keeps, Picture, Query};
+use crate::session::{Session, Sessions, now_ms};
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 500;
@@ -70,7 +70,8 @@ pub fn list(journal: &Journal, req: ListInput) -> ListOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PictureInput {
-    /// The `id` of an act's `before` or `after`.
+    /// The `id` of an act's `before` or `after`, or of the picture
+    /// `computer::look` answered.
     pub id: String,
     /// First byte wanted. Default 0.
     #[serde(default)]
@@ -89,8 +90,12 @@ pub struct PictureOutput {
     pub mime: String,
 }
 
-pub fn picture(journal: &Journal, req: PictureInput) -> Result<PictureOutput, Error> {
-    let shot = journal.shot(&req.id).ok_or_else(|| Error::Remote {
+pub async fn picture(sessions: &Sessions, req: PictureInput) -> Result<PictureOutput, Error> {
+    let kept = match sessions.journal().shot(&req.id) {
+        Some(shot) => Some(shot),
+        None => sessions.shown(&req.id).await,
+    };
+    let shot = kept.ok_or_else(|| Error::Remote {
         code: "not_found".to_string(),
         message: "this picture is no longer kept".to_string(),
         stacktrace: None,
@@ -106,6 +111,29 @@ pub fn picture(journal: &Journal, req: PictureInput) -> Result<PictureOutput, Er
         size,
         mime: shot.mime.clone(),
     })
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LookInput {
+    pub session_id: String,
+    /// The newest picture there is will do when it is at most this old
+    /// (default 2000 ms) and nothing was done on the screen since.
+    #[serde(default)]
+    pub max_age_ms: Option<u64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LookOutput {
+    /// Its bytes come from `computer::journal::picture`.
+    pub picture: Picture,
+}
+
+const LOOK_MAX_AGE_MS: u64 = 2_000;
+
+pub async fn look(session: &Session, max_age_ms: Option<u64>) -> Result<LookOutput, Error> {
+    let max_age = max_age_ms.unwrap_or(LOOK_MAX_AGE_MS).min(600_000) as i64;
+    let picture = session.glance(max_age).await.map_err(Error::Handler)?;
+    Ok(LookOutput { picture })
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

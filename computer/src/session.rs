@@ -13,7 +13,7 @@
 //!   `computer::on-frame-changed` after each one (see [`crate::frames`]);
 //!   viewers read the frame with `computer::frame`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,7 +30,7 @@ use crate::events::{
     Emitter, EventKind, SessionChangedEvent, SessionStartedEvent, SessionStoppedEvent, What,
 };
 use crate::frames::{FrameChange, FrameChangeKind, FrameEvent, FrameNotifier};
-use crate::journal::{Conversation, Journal, Seen};
+use crate::journal::{Conversation, Journal, Picture, Seen};
 use crate::presence::{ANSWER_WITHIN, HOLD_SECONDS, Hold, Stage, Task, Viewers};
 use crate::semantic::{Code, SemanticError};
 
@@ -193,6 +193,9 @@ const NOTCH_PX: f64 = 53.0;
 /// A finger that rested this long starts a new scroll (ms).
 const WHEEL_REST_MS: i64 = 1_500;
 
+/// Pictures a session keeps for those who are reading them.
+const SHOWN: usize = 4;
+
 pub struct Session {
     pub id: String,
     pub endpoint: String,
@@ -222,6 +225,11 @@ pub struct Session {
     name: StdMutex<Option<String>>,
     /// The newest picture anybody took of this screen, while the journal is on.
     seen: StdMutex<Option<Seen>>,
+    /// The last pictures `computer::look` answered, each whole for as long as
+    /// somebody still reads its parts.
+    shown: StdMutex<VecDeque<(String, Arc<Shot>)>>,
+    /// Several who look at once share one capture.
+    looking: Mutex<()>,
     /// Counts the acts that began; a look at the screen ends when it moves.
     acts: tokio::sync::watch::Sender<u64>,
     act_ended_ms: AtomicI64,
@@ -275,6 +283,8 @@ impl Session {
             journal,
             name: StdMutex::new(None),
             seen: StdMutex::new(None),
+            shown: StdMutex::default(),
+            looking: Mutex::new(()),
             acts: tokio::sync::watch::Sender::new(0),
             act_ended_ms: AtomicI64::new(0),
             wheel: StdMutex::default(),
@@ -387,6 +397,40 @@ impl Session {
             }
         }
         lock(&self.seen).clone().filter(|seen| seen.at >= after)
+    }
+
+    /// The screen for a person to see: the newest picture there is when it is
+    /// at most `max_age_ms` old and nothing was done since, else a new one.
+    pub async fn glance(&self, max_age_ms: i64) -> Result<Picture, String> {
+        let asked = now_ms();
+        let _one = self.looking.lock().await;
+        // Another one that looked meanwhile took it for this one too.
+        let newest = self.seen_since_act();
+        let seen = match newest.filter(|seen| seen.at >= asked - max_age_ms) {
+            Some(seen) => seen,
+            None => {
+                let at = now_ms();
+                let shot = Arc::new(self.driver.screenshot().await?);
+                self.saw(shot.clone(), at);
+                Seen::new(shot, at)
+            }
+        };
+        let picture = seen.picture(self);
+        let mut shown = lock(&self.shown);
+        shown.retain(|(id, _)| *id != picture.id);
+        shown.push_back((picture.id.clone(), seen.shot));
+        while shown.len() > SHOWN {
+            shown.pop_front();
+        }
+        Ok(picture)
+    }
+
+    /// A picture [`Self::glance`] answered not long ago.
+    pub fn shown(&self, id: &str) -> Option<Arc<Shot>> {
+        lock(&self.shown)
+            .iter()
+            .find(|(shown, _)| shown == id)
+            .map(|(_, shot)| shot.clone())
     }
 
     pub fn act_begins(&self) {
@@ -1023,6 +1067,12 @@ impl Sessions {
         for session in sessions {
             session.shutdown().await;
         }
+    }
+
+    /// The bytes of a picture `computer::look` answered.
+    pub async fn shown(&self, id: &str) -> Option<Arc<Shot>> {
+        let map = self.map.lock().await;
+        map.values().find_map(|session| session.shown(id))
     }
 
     /// Stop sessions idle longer than `idle_stop_ms` (0 disables).
@@ -1670,6 +1720,56 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), s2.shutdown())
             .await
             .expect("shutdown waited for the shared act lock");
+    }
+
+    #[tokio::test]
+    async fn a_glance_takes_a_picture_only_when_it_has_to() {
+        for journal in [true, false] {
+            let cfg = crate::config::WorkerConfig {
+                journal,
+                ..Default::default()
+            };
+            let (session, desktop, _) = crate::test_support::session_kept(cfg, None, None);
+            let taken = || desktop.shots.load(Ordering::SeqCst);
+            let first = session.glance(60_000).await.unwrap();
+            assert_eq!((first.width, first.height, taken()), (1280, 800, 1));
+            let again = session.glance(60_000).await.unwrap();
+            // With the journal off no picture stays to be used again.
+            assert_eq!(again.id == first.id, journal);
+            assert!(session.shown(&first.id).is_some());
+
+            let before = taken();
+            session.act_ended();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            let after_an_act = session.glance(60_000).await.unwrap();
+            assert_ne!(after_an_act.id, again.id);
+            assert_eq!(taken(), before + 1);
+
+            for _ in 0..SHOWN {
+                session.act_ended();
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                session.glance(0).await.unwrap();
+            }
+            assert!(session.shown(&first.id).is_none(), "only the last few stay");
+
+            desktop.fail.store(true, Ordering::SeqCst);
+            session.act_ended();
+            assert!(session.glance(60_000).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn those_who_look_at_once_share_one_capture() {
+        let (session, desktop, _) =
+            crate::test_support::session_kept(crate::config::WorkerConfig::default(), None, None);
+        let (a, b, c) = tokio::join!(
+            session.glance(500),
+            session.glance(500),
+            session.glance(500)
+        );
+        assert_eq!(a.as_ref().unwrap().id, b.unwrap().id);
+        assert_eq!(a.unwrap().id, c.unwrap().id);
+        assert_eq!(desktop.shots.load(Ordering::SeqCst), 1);
     }
 
     #[test]

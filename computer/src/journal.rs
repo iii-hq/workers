@@ -230,9 +230,15 @@ impl Seen {
         }
     }
 
-    /// What a picture's id ends with: the same for the same picture.
-    fn mark(&self) -> String {
-        format!("{:016x}", self.digest)
+    /// The picture of `session`'s screen this is: the same id for the same
+    /// picture.
+    pub fn picture(&self, session: &Session) -> Picture {
+        Picture {
+            id: format!("{}-{:016x}", session.computer(), self.digest),
+            width: session.screen.width,
+            height: session.screen.height,
+            timestamp: self.at,
+        }
     }
 }
 
@@ -599,15 +605,16 @@ impl Journal {
 
     /// Keep `seen`, a picture of `session`'s screen, and say how to ask for it.
     pub fn picture(&self, session: &Session, seen: &Seen) -> Picture {
-        let id = format!("{}-{}", session.computer(), seen.mark());
+        let picture = seen.picture(session);
+        let id = &picture.id;
         let on_disk = self.enabled() && self.config.load().journal_picture_days > 0;
         {
             let mut store = self.lock();
-            store.memory.put(&id, seen.shot.clone(), self.memory_limit);
+            store.memory.put(id, seen.shot.clone(), self.memory_limit);
             if on_disk
-                && !store.files.contains_key(&id)
+                && !store.files.contains_key(id)
                 && let Some(dir) = &self.dir
-                && let Some(path) = picture_file(dir, &id)
+                && let Some(path) = picture_file(dir, id)
             {
                 match private_file(&path, false).and_then(|mut f| f.write_all(&seen.shot.bytes)) {
                     Ok(()) => {
@@ -621,12 +628,7 @@ impl Journal {
         if on_disk {
             self.prune_pictures();
         }
-        Picture {
-            id,
-            width: session.screen.width,
-            height: session.screen.height,
-            timestamp: seen.at,
-        }
+        picture
     }
 
     /// The bytes of a kept picture.
@@ -881,7 +883,7 @@ async fn look(
         if next_act.has_changed().unwrap_or(true) {
             return (newest, false);
         }
-        let differs = before.is_none_or(|b| !b.id.ends_with(&seen.mark()));
+        let differs = before.is_none_or(|b| b.id != seen.picture(session).id);
         newest = Some(seen);
         if differs {
             return (newest, true);

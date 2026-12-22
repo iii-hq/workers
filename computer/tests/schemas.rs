@@ -55,6 +55,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "computer::screencast::start",
             "computer::screencast::stop",
             "computer::frame",
+            "computer::look",
             "computer::journal::list",
             "computer::journal::picture",
             "computer::journal::keep",

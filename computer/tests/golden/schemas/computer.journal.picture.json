@@ -5,7 +5,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "id": {
-        "description": "The `id` of an act's `before` or `after`.",
+        "description": "The `id` of an act's `before` or `after`, or of the picture `computer::look` answered.",
         "type": "string"
       },
       "length": {

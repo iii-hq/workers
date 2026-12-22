@@ -93,6 +93,12 @@ pub const FRAME_ID: &str = "computer::frame";
 pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No capture \
      round-trip; read it on each computer::on-frame-changed notification. Not an agent function.";
 
+pub const LOOK_ID: &str = "computer::look";
+pub const LOOK_DESC: &str = "Internal: the id of a picture of a computer's screen as it is now, for a screen that shows \
+     it (computer::journal::picture has the bytes). Taken anew only when the newest one is \
+     older than max_age_ms or something was done since. Read-only. Not an agent function: \
+     agents use computer::screenshot.";
+
 pub const JOURNAL_LIST_ID: &str = "computer::journal::list";
 pub const JOURNAL_LIST_DESC: &str = "What was done on the computers, the newest first: the action, where, for which conversation, \
      whether the screen changed, and the ids of the pictures before and after it \
@@ -162,6 +168,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             SCREENCAST_STOP_DESC,
         ),
         spec::<frame::FrameInput, frame::FrameOutput>(FRAME_ID, FRAME_DESC),
+        spec::<journal::LookInput, journal::LookOutput>(LOOK_ID, LOOK_DESC),
         spec::<journal::ListInput, journal::ListOutput>(JOURNAL_LIST_ID, JOURNAL_LIST_DESC),
         spec::<journal::PictureInput, journal::PictureOutput>(
             JOURNAL_PICTURE_ID,
@@ -625,6 +632,20 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 }
 
 fn register_journal(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &SharedConfig) {
+    let open = sessions.clone();
+    iii.register_function(
+        LOOK_ID,
+        RegisterFunction::new_async(move |req: journal::LookInput| {
+            let sessions = open.clone();
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                require_coordinates(&session)?;
+                journal::look(&session, req.max_age_ms).await
+            }
+        })
+        .description(LOOK_DESC)
+        .metadata(serde_json::json!({ "internal": true })),
+    );
     let kept = sessions.journal().clone();
     iii.register_function(
         JOURNAL_LIST_ID,
@@ -633,14 +654,17 @@ fn register_journal(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &Sha
         })
         .description(JOURNAL_LIST_DESC),
     );
-    let kept = sessions.journal().clone();
+    let open = sessions.clone();
     iii.register_function(
         JOURNAL_PICTURE_ID,
-        RegisterFunction::new(move |req: journal::PictureInput| journal::picture(&kept, req))
-            .description(JOURNAL_PICTURE_DESC)
-            // A picture of somebody's screen goes to whoever asks, and to
-            // nobody else.
-            .observable(false),
+        RegisterFunction::new_async(move |req: journal::PictureInput| {
+            let sessions = open.clone();
+            async move { journal::picture(&sessions, req).await }
+        })
+        .description(JOURNAL_PICTURE_DESC)
+        // A picture of somebody's screen goes to whoever asks, and to
+        // nobody else.
+        .observable(false),
     );
     let (bus, config, kept) = (iii.clone(), config.clone(), sessions.journal().clone());
     iii.register_function(
