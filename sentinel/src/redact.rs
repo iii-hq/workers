@@ -53,6 +53,8 @@ enum Rule {
     /// A value known by the name it is assigned to; `always` are the names
     /// whose value goes even in the middle of a sentence.
     Named { assignment: Regex, always: Regex },
+    /// A value after a command's flag that names a secret: `--password x`.
+    Flag { flag: Regex },
 }
 
 /// One thing to take out of a text, and what is written in its place.
@@ -79,6 +81,7 @@ impl Rule {
             Self::Named { assignment, always } => {
                 named_values(assignment, prose.then_some(always), text)
             }
+            Self::Flag { flag } => flag_values(flag, text),
         }
     }
 }
@@ -111,14 +114,17 @@ impl Redactor {
     /// an error the caller reports; the built-ins always run.
     pub fn new(extra_patterns: &[String]) -> Result<Self, String> {
         let mut rules = Vec::new();
+        let always =
+            Regex::new(concat!(r"(?i)(?:^|-)(?:", always_names!(), ")$")).expect("static pattern");
         for (kind, pattern, replacement) in builtin_rules() {
             let pattern = Regex::new(pattern)
                 .map_err(|error| format!("built-in pattern {kind} is invalid: {error}"))?;
-            rules.push(if kind == NAMED {
+            rules.push(if kind == FLAG {
+                Rule::Flag { flag: pattern }
+            } else if kind == NAMED {
                 Rule::Named {
                     assignment: pattern,
-                    always: Regex::new(concat!(r"(?i)(?:^|-)(?:", always_names!(), ")$"))
-                        .expect("static pattern"),
+                    always: always.clone(),
                 }
             } else {
                 Rule::Shape {
@@ -262,7 +268,7 @@ fn blank(value: &mut Value) -> u64 {
 
 /// A word of a name that ends like one of these names a secret: `PGPASSWORD`
 /// and `authToken` do.
-const SECRET_WORDS: [&str; 18] = [
+const SECRET_WORDS: [&str; 19] = [
     "authorization",
     "token",
     "secret",
@@ -271,6 +277,7 @@ const SECRET_WORDS: [&str; 18] = [
     "passwd",
     "pwd",
     "passphrase",
+    "passcode",
     "credential",
     "credentials",
     "cookie",
@@ -319,9 +326,23 @@ const ABOUT_A_TOKEN: [&str; 14] = [
     "endpoint",
 ];
 
-/// What a name that says what went wrong ends in: `TokenExpiredError: jwt
-/// expired` assigns nothing.
-const WHAT_WENT_WRONG: [&str; 6] = ["error", "errors", "exception", "failed", "failure", "fault"];
+/// What a name that holds no secret ends in: it says what went wrong
+/// (`TokenExpiredError: jwt expired` assigns nothing) or where the secret is
+/// (`DB_PASSWORD_FILE=/run/secrets/db`).
+const NO_SECRET_ITSELF: [&str; 12] = [
+    "error",
+    "errors",
+    "exception",
+    "failed",
+    "failure",
+    "fault",
+    "file",
+    "path",
+    "dir",
+    "name",
+    "id",
+    "version",
+];
 
 /// `AWS_SECRET_ACCESS_KEY`, `accessToken` and `x-api-key` as words.
 fn words(name: &str) -> Vec<String> {
@@ -352,7 +373,7 @@ fn words(name: &str) -> Vec<String> {
 fn names_a_secret(name: &str) -> bool {
     let words = words(name);
     let last = words.last().map(String::as_str).unwrap_or_default();
-    if WHAT_WENT_WRONG.contains(&last) {
+    if NO_SECRET_ITSELF.contains(&last) {
         return false;
     }
     // `DB_PASS`, and neither `bypass` nor `first_pass_turn`.
@@ -409,6 +430,26 @@ fn named_values(assignment: &Regex, always: Option<&Regex>, text: &str) -> Vec<F
             .unwrap_or(whole.start());
         finds.push((start..end, "[redacted:key_value]".to_string()));
         from = end;
+    }
+    finds
+}
+
+/// Values after a flag. "the --token flag is missing" is a sentence too, so
+/// only what is quoted or looks like a secret is one.
+fn flag_values(flag: &Regex, text: &str) -> Vec<Find> {
+    let mut finds = Vec::new();
+    let mut from = 0;
+    while let Some(found) = flag.captures_at(text, from) {
+        let name = found.name("name").expect("always there").as_str();
+        let value = found.name("value").expect("always there").start();
+        // The value may be followed by the next flag, and be no value at all.
+        from = value;
+        if names_a_secret(name)
+            && let Some(end) = value_end(text, value, &words(name), true)
+        {
+            finds.push((value..end, "[redacted:key_value]".to_string()));
+            from = end;
+        }
     }
     finds
 }
@@ -592,8 +633,9 @@ fn unquoted_end(text: &str, at: usize, list: bool) -> usize {
     end
 }
 
-/// The rule that reads names; the others are patterns alone.
+/// The rules that read names; the others are patterns alone.
 const NAMED: &str = "named";
+const FLAG: &str = "flag";
 
 /// Order matters: the widest, most structural shapes first, so a PEM block or
 /// a credentialed URL is taken whole instead of being nibbled by the
@@ -665,13 +707,48 @@ fn builtin_rules() -> Vec<(&'static str, &'static str, &'static str)> {
                 r"|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}|whsec_[A-Za-z0-9]{16,}",
                 r"|AIza[A-Za-z0-9_\-]{16,}|ya29\.[A-Za-z0-9_\-]{16,}|GOCSPX-[A-Za-z0-9_\-]{16,}",
                 r"|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_\-]{16,}|npm_[A-Za-z0-9]{24,}",
-                r"|hf_[A-Za-z0-9]{20,}|xapp-[A-Za-z0-9\-]{10,}|ASIA[0-9A-Z]{16})\b",
+                r"|hf_[A-Za-z0-9]{20,}|xapp-[A-Za-z0-9\-]{10,}|ASIA[0-9A-Z]{16}",
+                // SendGrid, DigitalOcean, Shopify and Twilio.
+                r"|SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|do[opr]_v1_[A-Za-z0-9]{16,}",
+                r"|shp(?:at|ca|pa|ss)_[A-Za-z0-9]{16,}|SK[0-9a-f]{32})\b",
             ),
             "[redacted:api_key]",
         ),
         (
+            "telegram",
+            r"(\bbot|\b)[0-9]{8,10}:[A-Za-z0-9_\-]{32,}",
+            "${1}[redacted:api_key]",
+        ),
+        (
+            // `curl -u user:password`; `docker run -u 1000:1000` is no secret.
+            "curl_user",
+            r#"(?i)(\bcurl\b[^\r\n]*?\s(?:-u|--user)[\s=]*["']?[^\s:"']+:)[^\s"']+"#,
+            "${1}[redacted:password]",
+        ),
+        (
+            "mysql_password",
+            r#"(?i)(\bmysql[a-z]*\b[^\r\n]*?\s-p)["']?[^\s"']+"#,
+            "${1}[redacted:password]",
+        ),
+        (
+            // `ALTER USER app PASSWORD '…'`, `IDENTIFIED BY '…'`.
+            "sql_password",
+            r"(?i)(\b(?:password|identified\s+by)\s+)'[^'\r\n]+'",
+            "${1}[redacted:password]",
+        ),
+        (
+            "element",
+            r"(?i)(<[a-z0-9:._\-]*(?:password|passwd|passphrase|secret|token|api_?key)>)[^<]+</",
+            "${1}[redacted:key_value]</",
+        ),
+        (
             NAMED,
             r#"(?:\\*["'`])?(?P<name>[A-Za-z0-9_\-]+)(?:\\*["'`])?\]?\s*(?P<sign>=>|:=|[:=])\s*"#,
+            "[redacted:key_value]",
+        ),
+        (
+            FLAG,
+            r"(?:^|\s)--?(?P<name>[A-Za-z][A-Za-z0-9_\-]*)\s+(?P<value>)[^\s\-]",
             "[redacted:key_value]",
         ),
         (

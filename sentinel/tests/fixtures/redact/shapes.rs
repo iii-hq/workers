@@ -133,22 +133,9 @@ pub fn hidden() -> Shapes {
         ("bearer lower json", format!("\"auth\":\"bearer {S}\"")),
         ("salt/key", format!("ENCRYPTION_KEY={S}")),
         ("secret_key_base", format!("SECRET_KEY_BASE={S}")),
-    ]
-}
-
-/// Not hidden: the redactor is a list, and these are not on it. One that
-/// becomes hidden moves up.
-pub fn not_hidden() -> Shapes {
-    vec![
         ("cli flag", format!("mysql --password {S} -h db")),
         ("cli -p", format!("mysql -uroot -p{S} db")),
         ("curl -u", format!("curl -u admin:{S} https://api.example")),
-        (
-            "url query key",
-            format!("GET https://maps.example/api?key={S} 403"),
-        ),
-        ("url query code", format!("/callback?code={S}&state=abc")),
-        ("otp", "Your verification code is 482913".into()),
         (
             "twilio",
             concat!("TWILIO_AUTH=SK", "0123456789abcdef0123456789abcdef").into(),
@@ -170,16 +157,33 @@ pub fn not_hidden() -> Shapes {
             .into(),
         ),
         (
-            "mailgun",
-            concat!("key-", "S3cr3tV4lue9xQabcdef0123456789").into(),
-        ),
-        (
             "digitalocean",
             concat!("dop_v1_", "S3cr3tV4lue9xQabcdef").into(),
         ),
         (
             "shopify",
             concat!("shpat_", "S3cr3tV4lue9xQabcdef0123456789").into(),
+        ),
+        ("sql", format!("ALTER USER app PASSWORD '{S}'")),
+        ("sql ident", format!("CREATE USER app IDENTIFIED BY '{S}'")),
+        ("prose for", format!("invalid password '{S}' for user a")),
+        ("passcode", format!("passcode={S}")),
+    ]
+}
+
+/// Not hidden: the redactor is a list, and these are not on it. One that
+/// becomes hidden moves up.
+pub fn not_hidden() -> Shapes {
+    vec![
+        (
+            "url query key",
+            format!("GET https://maps.example/api?key={S} 403"),
+        ),
+        ("url query code", format!("/callback?code={S}&state=abc")),
+        ("otp", "Your verification code is 482913".into()),
+        (
+            "mailgun",
+            concat!("key-", "S3cr3tV4lue9xQabcdef0123456789").into(),
         ),
         ("rust secret", format!("Secret(\"{S}\")")),
         ("yaml block", format!("password: |\n  {S}\n")),
@@ -188,13 +192,9 @@ pub fn not_hidden() -> Shapes {
         ("urlenc", format!("password%3D{S}")),
         ("urlenc json", format!("%22password%22%3A%22{S}%22")),
         ("form multi", format!("name=\"password\"\r\n\r\n{S}\r\n--b")),
-        ("sql", format!("ALTER USER app PASSWORD '{S}'")),
-        ("sql ident", format!("CREATE USER app IDENTIFIED BY '{S}'")),
         ("prose is", format!("the password is {S}")),
-        ("prose for", format!("invalid password '{S}' for user a")),
         ("prose token", format!("invalid token {S}")),
         ("netrc", format!("machine x login a password {S}")),
-        ("passcode", format!("passcode={S}")),
         ("pin/otp name", "otp=482913".into()),
         ("auth", format!("X-Auth: {S}")),
         ("zero width", format!("pass\u{200b}word={S}")),
