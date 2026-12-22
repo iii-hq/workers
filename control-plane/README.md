@@ -291,7 +291,10 @@ With the `iii-cloud` worker on the machine, each project of the briefing also ha
 cloud last answered (`read_at`), and each linked iii cloud project with its production (what is live and since when,
 its health, what waits for a person, the newest deployment, and how many commits of this machine it does not serve).
 A project linked to nothing has `cloud: null` and `cloud_why`. It comes from memory (`federation/cloud.rs`), works
-with sharing off, and without that worker both fields are absent.
+with sharing off, and without that worker both fields are absent. `spend` then also has `month` (`YYYY-MM`, in UTC as
+iii cloud counts it) and `month_usd`, what the agents of this machine spent in it: `null` when something ran and
+nothing said its cost, never zero. The rows of that sum (`usage_events`) outlive the work they came from until their
+month ends.
 
 **New work** (`work::start`, the person and their conversations): starts an agent session in a project with the origin `console`, or,
 with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command). The gateway also

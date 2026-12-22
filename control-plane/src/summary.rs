@@ -125,6 +125,10 @@ pub struct Spend {
     /// covers it; absent without a budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_usd: Option<f64>,
+    /// The month so far, to read beside what iii cloud cost: absent without the `iii-cloud`
+    /// worker.
+    #[serde(flatten)]
+    pub month: Option<usage::Month>,
 }
 
 impl Default for Spend {
@@ -134,6 +138,7 @@ impl Default for Spend {
             input_tokens: 0,
             output_tokens: 0,
             budget_usd: None,
+            month: None,
         }
     }
 }
@@ -514,6 +519,16 @@ pub async fn get(
         })
         .collect();
     projects.sort_by_key(|a| a.name.to_lowercase());
+    // The month is there to be read beside iii cloud's.
+    if projects.iter().any(|p| p.cloud.is_some()) {
+        let months = ctx
+            .store
+            .with_conn(|conn| usage::Months::read(conn, now))
+            .map_err(crate::functions::db)?;
+        for project in &mut projects {
+            project.counts.spend.month = Some(months.of(&project.project_id));
+        }
+    }
     Ok(SummaryResponse {
         at: now,
         window: Window { from, to: now },
@@ -680,6 +695,7 @@ mod tests {
                 input_tokens: 11,
                 output_tokens: 22,
                 budget_usd: None,
+                month: None,
             }
         );
         let other = &counted[&None];

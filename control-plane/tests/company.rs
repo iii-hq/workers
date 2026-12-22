@@ -1158,6 +1158,10 @@ async fn the_briefing_says_what_iii_cloud_runs_only_when_its_worker_is_there() {
         json!({ "count": 2, "on_github": 0 })
     );
     assert!(!keys(&linked[0]).contains(&"cloud_why".to_owned()));
+    // The month of the agents, to read beside the one of iii cloud.
+    let spend = &linked[0]["spend"];
+    assert_eq!(spend["month"].as_str().unwrap().len(), "2026-12".len());
+    assert!(spend["month_usd"].as_f64().is_some(), "{spend}");
     // A project with no link has a `null`, and why.
     assert_eq!(
         (&linked[1]["cloud"], &linked[1]["cloud_why"]),
