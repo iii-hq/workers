@@ -148,6 +148,18 @@ pub(super) fn inline(text: &str) -> String {
     plain(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The same, for a name between the facts, which are never cut: a span says
+/// what its service is called, in as many words as it likes.
+fn name(text: &str) -> String {
+    const LONGEST: usize = 128;
+    let mut name = inline(text);
+    if name.len() > LONGEST {
+        name.truncate(name.floor_char_boundary(LONGEST));
+        name.push('…');
+    }
+    name
+}
+
 /// The same, quoted: none of its lines can pass for one of ours.
 fn quote(out: &mut String, text: &str) {
     for line in plain(text).trim().split('\n') {
@@ -228,14 +240,14 @@ fn suspicion(out: &mut String, context: &MessageContext) {
 /// ends the code it stands in.
 fn facts(out: &mut String, context: &MessageContext, max_bytes: usize) {
     quote(out, &context.title);
-    let _ = writeln!(out, ">\n> - worker: {}", inline(&context.service_name));
+    let _ = writeln!(out, ">\n> - worker: {}", name(&context.service_name));
     if let Some(function) = &context.function_id {
-        let _ = writeln!(out, "> - function: {}", inline(function));
+        let _ = writeln!(out, "> - function: {}", name(function));
     }
     let _ = writeln!(
         out,
         "> - version: {}\n",
-        inline(context.worker_version.as_deref().unwrap_or("unknown"))
+        name(context.worker_version.as_deref().unwrap_or("unknown"))
     );
     let _ = writeln!(out, "- group: `{}`", context.group_id);
     let _ = writeln!(out, "- fingerprint: `{}`", context.fingerprint);
@@ -262,7 +274,7 @@ fn facts(out: &mut String, context: &MessageContext, max_bytes: usize) {
         let _ = writeln!(
             out,
             "- checkout you are reading: {}{}",
-            inline(checkout),
+            name(checkout),
             if context.worker_version.as_deref() == Some(checkout.as_str()) {
                 ""
             } else {

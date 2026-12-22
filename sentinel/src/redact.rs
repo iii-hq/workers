@@ -154,19 +154,23 @@ const CUT: &str = "…";
 const LAST_WORD: usize = 16 * 1024;
 
 /// The beginning of a text that is too long, up to a word that ends: half a
-/// secret, without what comes after it, doesn't read like one.
-fn beginning(text: &str, longest: usize) -> Option<&str> {
+/// secret, without what comes after it, doesn't read like one. Where none
+/// ends, all of it, and the rules' last [`LAST_WORD`] of it go.
+fn beginning(text: &str, longest: usize) -> Option<(&str, bool)> {
     if text.len() <= longest {
         return None;
     }
     let from = text.floor_char_boundary(longest - LAST_WORD);
-    let last = &text[from..text.floor_char_boundary(longest - CUT.len())];
+    let longest = text.floor_char_boundary(longest - CUT.len());
+    let last = &text[from..longest];
     // A document without a space in it has quotes.
     let end = last
         .rfind(char::is_whitespace)
-        .or_else(|| last.rfind(QUOTES))
-        .unwrap_or(0);
-    Some(&text[..from + end])
+        .or_else(|| last.rfind(QUOTES));
+    Some(match end {
+        Some(end) => (&text[..from + end], true),
+        None => (&text[..longest], false),
+    })
 }
 
 #[derive(Debug)]
@@ -239,7 +243,7 @@ impl Redactor {
     /// is too long is cut first.
     pub fn redact(&self, value: &str) -> (String, u64) {
         let cut = beginning(value, self.longest);
-        let mut current = cut.unwrap_or(value).to_string();
+        let mut current = cut.map_or(value, |(text, _)| text).to_string();
         let mut hits = 0;
         for rule in &self.rules {
             let finds = rule.finds(&current, true);
@@ -249,7 +253,11 @@ impl Redactor {
             hits += finds.len() as u64;
             current = rewrite(&current, finds);
         }
-        if cut.is_some() {
+        if let Some((_, whole_words)) = cut {
+            if !whole_words {
+                let kept = current.len().saturating_sub(LAST_WORD);
+                current.truncate(current.floor_char_boundary(kept));
+            }
             current.push_str(CUT);
         }
         (current, hits)
@@ -323,14 +331,13 @@ impl Redactor {
             Value::Array(items) => items.iter_mut().map(|item| self.redact_json(item)).sum(),
             Value::Object(fields) => {
                 // `{"name": "DB_PASSWORD", "value": "…"}`.
-                let described = DESCRIBES.iter().any(|key| {
-                    let name = fields.get(*key).and_then(Value::as_str);
-                    name.is_some_and(Self::is_sensitive_key)
+                let described = fields.iter().any(|(key, name)| {
+                    describes(key) && name.as_str().is_some_and(Self::is_sensitive_key)
                 });
                 fields
                     .iter_mut()
                     .map(|(name, field)| {
-                        if Self::is_sensitive_key(name) || described && name == "value" {
+                        if Self::is_sensitive_key(name) || described && is_the_value(name) {
                             blank(field)
                         } else {
                             self.redact_json(field)
@@ -355,8 +362,15 @@ impl Redactor {
     }
 }
 
-/// What holds the name of a thing whose value stands beside it.
-const DESCRIBES: [&str; 2] = ["name", "key"];
+/// Whether `key` holds the name of a thing whose value stands beside it, as
+/// Kubernetes writes one, and Go and AWS with a capital.
+fn describes(key: &str) -> bool {
+    key.eq_ignore_ascii_case("name") || key.eq_ignore_ascii_case("key")
+}
+
+fn is_the_value(key: &str) -> bool {
+    key.eq_ignore_ascii_case("value")
+}
 
 /// Every text under the name of a secret.
 fn blank(value: &mut Value) -> u64 {
@@ -381,6 +395,13 @@ fn is_a_mark(text: &str) -> bool {
             kind.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
         })
+}
+
+/// Whether a rule writes `[redacted:<kind>]`.
+fn is_a_kind(kind: &str) -> bool {
+    let mark = format!("[redacted:{kind}]");
+    let mut rules = builtin_rules().into_iter();
+    rules.any(|(_, _, written)| written.contains(&mark))
 }
 
 /// A word of a name that ends like one of these names a secret: `PGPASSWORD`
@@ -562,6 +583,9 @@ fn and_what_it_names(text: &str, range: Range<usize>, prose: bool, first: bool) 
                     if names_a_secret(name.as_str())
                         && !text[value.min(end)..end].contains(char::is_alphanumeric) =>
                 {
+                    // That one took up to a space, a sign or a quote, and read
+                    // on from there.
+                    let left = first && end == range.end;
                     let before = text[range.start..at].trim_start_matches(['\\', '"']);
                     let before = match before.get(.."bearer".len()) {
                         Some(word) if word.eq_ignore_ascii_case("bearer") => {
@@ -575,7 +599,7 @@ fn and_what_it_names(text: &str, range: Range<usize>, prose: bool, first: bool) 
                     let sentence = prose
                         && sign.as_str() == ":"
                         && !found["gap"].is_empty()
-                        && (first && one_word || !ALWAYS.is_match(name.as_str()));
+                        && (left && one_word || !ALWAYS.is_match(name.as_str()));
                     value_end(text, value, &words(name.as_str()), sentence)
                 }
                 (Some(_), _) => None,
@@ -605,8 +629,14 @@ fn named_values(assignment: &Regex, prose: bool, text: &str) -> Vec<Find> {
         let sign = found.name("sign").expect("always there");
         let colon = sign.as_str() == ":";
         let gap = sign.end() < whole.end();
-        let beside = described.take().filter(|_| name.as_str() == "value");
-        if let Some(name) = beside {
+        let beside = if is_the_value(name.as_str()) {
+            described.take()
+        } else {
+            None
+        };
+        // Fields may stand between the two, and not the end of what has them.
+        let beside = beside.filter(|(at, _)| !text[*at..whole.start()].contains(['{', '}']));
+        if let Some((_, name)) = beside {
             // `{"name":"DB_PASSWORD","value":"…"}`: the name is there already.
             let ends = |c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']');
             let word = text[whole.end()..].split(ends).next().unwrap_or_default();
@@ -618,11 +648,12 @@ fn named_values(assignment: &Regex, prose: bool, text: &str) -> Vec<Find> {
             }
             continue;
         }
-        if DESCRIBES.contains(&name.as_str()) {
+        if describes(name.as_str()) {
             let name = text[whole.end()..].trim_start_matches(|c| c == '\\' || is_quote(&c));
-            let end = name.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'));
-            described =
-                Some(&name[..end.unwrap_or(name.len())]).filter(|name| names_a_secret(name));
+            let end = name
+                .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/'));
+            let name = &name[..end.unwrap_or(name.len())];
+            described = names_a_secret(name).then_some((whole.end(), name));
         }
         let always = ALWAYS.is_match(name.as_str());
         // `acme::secret::read`, and `arn:aws:secretsmanager:…:secret:db-main`.
@@ -633,16 +664,18 @@ fn named_values(assignment: &Regex, prose: bool, text: &str) -> Vec<Find> {
                     && !gap
                     && whole.start() == name.start()
                     && text[..whole.start()].ends_with(':'));
-        // The kind in a mark names nothing: `[redacted:api_key]: expired`.
-        let mark = text[..name.start()].ends_with("[redacted:");
-        let secret = secret_word(name.as_str()).filter(|_| !path && !mark);
+        let secret = secret_word(name.as_str()).filter(|_| !path);
         let Some(secret) = secret else {
             continue;
         };
         let parts = words(name.as_str());
         // `refresh token: connection reset` and `password: hunter2` look the
         // same: a colon and a space begin a sentence as well as a value.
-        let sentence = colon && gap && prose && !always;
+        // And so does a mark of ours: `[redacted:api_key]: expired`.
+        let mark = text[..name.start()].ends_with("[redacted:")
+            && text[name.end()..].starts_with(']')
+            && is_a_kind(name.as_str());
+        let sentence = colon && gap && prose && (!always || mark);
         let Some(end) = value_end(text, whole.end(), &parts, sentence) else {
             continue;
         };
@@ -654,6 +687,7 @@ fn named_values(assignment: &Regex, prose: bool, text: &str) -> Vec<Find> {
             .rfind(|(at, _)| !ends_with_word(&name.as_str()[..*at], "client"))
             .map(|(at, _)| name.start() + at + 1)
             .unwrap_or(whole.start());
+        let start = if mark { whole.end() } else { start };
         let end = and_what_it_names(text, whole.end()..end, prose, always);
         finds.push((start..end, "[redacted:key_value]".to_string()));
         from = end;

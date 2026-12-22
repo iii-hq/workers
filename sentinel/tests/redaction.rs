@@ -102,7 +102,18 @@ hides! {
     an_address_after_another_value: "authorization: key token: https://u:S3cr3t" => "S3cr3t";
     a_password_after_a_described_value: r#"{"name":"token","value":"x password="S3cr3t"}"# => "S3cr3t";
     a_password_behind_half_a_mark: r#"{"password":"[redacted:x, S3cr3t]"}"# => "S3cr3t";
+    an_address_after_two_names: "Bearer pass=api-key: https://u:S3cr3t" => "S3cr3t";
+    a_token_after_a_mark: "[redacted:api_key]: S3cr3t" => "S3cr3t";
+    a_password_in_half_a_mark: "[redacted:api_key='correct horse']" => "horse";
+    a_password_in_a_mark_with_more_in_it: "[redacted:api_key: correcthorse]" => "correcthorse";
+    a_password_behind_a_mark_of_nobody: "[redacted:password]: correcthorse" => "correcthorse";
+    a_password_with_a_name_in_half_a_mark: "[redacted:DB_PASS=S3cr3t]" => "S3cr3t";
+    a_password_in_a_mark_that_never_closes: "[redacted:DB_PASSWORD=S3cr3t" => "S3cr3t";
+    a_password_behind_a_mark_nobody_writes: "[redacted:DB_PASS]: S3cr3t" => "S3cr3t";
     a_password_in_a_list_of_names: r#"env: [{"name":"DB_PASSWORD","value":"correct horse"}]"# => "correct horse";
+    a_password_as_go_prints_it: r#"[{"Name":"DB_PASSWORD","Value":"correct horse"}]"# => "correct horse";
+    a_parameter_of_aws: r#"{"Name":"/shop/db/password","Type":"SecureString","Value":"S3cr3t"}"# => "S3cr3t";
+    a_password_named_by_a_path: r#"{\"key\":\"db.password\",\"value\":\"S3cr3t\"}"# => "S3cr3t";
     a_password_in_a_manifest: "- name: DB_PASSWORD\n  value: S3cr3t\n" => "S3cr3t";
     a_header_in_an_archive: r#"{\"name\":\"Cookie\",\"value\":\"sid=S3cr3t\"}"# => "S3cr3t";
     a_password_after_an_error_with_its_name: "PasswordError: 401, DB_PASSWORD: hunter2horse" => "hunter2horse";
@@ -567,20 +578,39 @@ fn a_name_that_is_taken_along_reads_as_before_in_a_sentence() {
             r#"{"name":"DB_PASSWORD","value":"correct horse","x":1}"#,
             r#"{"name":"DB_PASSWORD","value":[redacted:key_value],"x":1}"#,
         ),
+        // The value of the next one is its own.
+        (
+            r#"[{"name":"token"},{"name":"replicas","value":"three"}]"#,
+            r#"[{"name":"token"},{"name":"replicas","value":"three"}]"#,
+        ),
+        (
+            r#"[{"name":"token"},{"id":1,"value":"three"}]"#,
+            r#"[{"name":"token"},{"id":1,"value":"three"}]"#,
+        ),
+        (
+            r#"{"name":"token.count","value":"three"}"#,
+            r#"{"name":"token.count","value":"three"}"#,
+        ),
+        (
+            "[redacted:api_key]: S3cr3tS3cr3t42",
+            "[redacted:api_key]: [redacted:key_value]",
+        ),
     ] {
         assert_eq!(redactor.redact(text).0, reads);
     }
     let mut document = json!([
         { "name": "DB_PASSWORD", "value": "correct horse" },
         { "key": "Authorization", "value": { "stringValue": "correct horse" } },
+        { "Name": "db.password", "Type": "SecureString", "Value": "correct horse" },
         { "name": "replicas", "value": "three" },
     ]);
-    assert_eq!(redactor.redact_json(&mut document), 2);
+    assert_eq!(redactor.redact_json(&mut document), 3);
     assert_eq!(
         document,
         json!([
             { "name": "DB_PASSWORD", "value": "[redacted:key_value]" },
             { "key": "Authorization", "value": { "stringValue": "[redacted:key_value]" } },
+            { "Name": "db.password", "Type": "SecureString", "Value": "[redacted:key_value]" },
             { "name": "replicas", "value": "three" },
         ])
     );
@@ -610,6 +640,17 @@ fn a_text_that_is_too_long_ends_after_a_whole_word() {
                 "{over}: {}",
                 &kept[kept.len() - 60..]
             );
+        }
+    }
+    // Nothing ends in all of it: something is left, and nothing of a secret
+    // that either end of the last word goes through.
+    for end in [48 * 1024, LONGEST] {
+        for over in 0..secret.len() + 16 {
+            let filled = "at/x".repeat(LONGEST / 2);
+            let begins = &filled[..end - over - 1];
+            let (kept, _) = redactor.redact(&format!("{begins}+{secret}@db/{filled}"));
+            assert!(kept.len() <= LONGEST && kept.len() > 40 * 1024 && kept.ends_with('…'));
+            assert!(!kept.contains("mira"), "{end} {over}");
         }
     }
     // One word without an end, and a character that the cut stands in.
