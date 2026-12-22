@@ -114,7 +114,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         },
     );
     let iii = Arc::new(iii);
-    voice::dictionary::install(iii.clone());
 
     let seed = cli
         .config
@@ -142,6 +141,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     );
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
+    voice::dictionary::install(iii.clone(), cell.clone()).await;
     events::register(&iii);
     let emitter = Arc::new(Emitter::new(Arc::new(IiiDeliverer::new(iii.clone()))));
     let engine = Engine::new();
@@ -197,6 +197,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Arc::new(move |cfg| {
             let engine = reload_engine.clone();
             tokio::spawn(async move {
+                voice::dictionary::current().await;
                 if let Some(loaded) = engine.current().await
                     && loaded.key != LoadKey::from_config(&cfg)
                 {

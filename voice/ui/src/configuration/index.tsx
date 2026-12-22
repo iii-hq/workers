@@ -687,6 +687,23 @@ export function createVoiceConfigForm(host: Host) {
           </SettingsList>
         </SettingsSection>
 
+        <SettingsSection title="Dictionary">
+          <SettingsList>
+            <SettingsField
+              label="Trusted worker"
+              description="Leave blank to turn off. This worker can change dictated text in any app, including terminals. Its words may go to your transcription provider."
+              renderControl={(c) => (
+                <Input
+                  id={c.id}
+                  value={stringAt(value, ['dictionary', 'worker'])}
+                  onChange={(raw) => set(['dictionary'], raw.trim() ? { worker: raw } : undefined)}
+                  preserveCase
+                />
+              )}
+            />
+          </SettingsList>
+        </SettingsSection>
+
         <SettingsSection title="Storage and limits">
           <SettingsList>
             <SettingsField

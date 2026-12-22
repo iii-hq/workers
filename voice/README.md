@@ -416,10 +416,22 @@ configured `tts.max_speak_chars` still applies; select a shorter passage if need
 
 ## Vocabulary from a dictionary
 
-When a worker on the engine provides `dictionary::list`, voice uses its
-reply, `{entries: [...]}` or a bare array of `{word, replaces?, say?:
+The dictionary is off by default. In Voice settings, enter a trusted
+worker name under **Dictionary** or set `dictionary: { worker: words }`
+in the Voice configuration. Clear the field or omit `dictionary` to turn
+it off. Replacements can change text typed into any focused app, including
+a terminal. Recogniser hints can send words to a remote provider.
+
+Voice checks that the configured worker serves `dictionary::list` in the
+same namespace before and after fetching its list. Both checks must return
+the same worker ID. These registry checks rely on the engine controlling
+who can connect and claim the name. They do not authenticate the provider.
+
+The reply is `{entries: [...]}` or a bare array of `{word, replaces?, say?:
 {respell?}, languages?, status?, uses?, added_at?}` (`replaces` and
-`languages` take one string or a list); without one, nothing changes.
+`languages` take one string or a list). Voice considers the first 2,048
+rows and keeps at most 4,096 replacement forms across them. Words, forms
+and respellings over 512 bytes are skipped.
 
 - **Hints.** On the `router` and `openai` backends, transcription and the
   second pass of dictated sentences send the words as the recogniser's
@@ -436,12 +448,12 @@ reply, `{entries: [...]}` or a bare array of `{word, replaces?, say?:
   `say.respell` with the respelling before synthesis (entries of no
   language), unless that would take the text past `tts.max_speak_chars`.
 
-Only entries whose `status` is `active` (or absent) apply. The list is read
-in the background, at start and then at most every 30 seconds, and nothing
-waits for it; when a read fails, the last list stays in use and the read is
-tried again a few seconds later, and without a dictionary the worker looks
-again every few seconds in case one starts. A `replaces` form split across two dictated
-sentences is not replaced.
+Only entries whose `status` is `active` (or absent) apply. Voice fetches
+in the background on startup and configuration reload, then on use after
+30 seconds. A reload drops the old list. A missing function or failed
+ownership check clears the list. A transient list error with verified
+ownership keeps the last list. The next use after five seconds retries.
+A form split across two dictated sentences is not replaced.
 
 ## Dictation over the bus
 

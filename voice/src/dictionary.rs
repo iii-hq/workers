@@ -1,14 +1,12 @@
-//! Vocabulary from a `dictionary::list` function, when one runs on the
-//! engine: its words become recogniser hints on transcription backends that
+//! Vocabulary from the configured worker's `dictionary::list` function.
+//! Its words become recogniser hints on transcription backends that
 //! take a prompt, its `replaces` fix what a recogniser keeps mishearing, and
 //! its `say` respellings are applied before text is spoken.
 //!
-//! Optional at run time: with no such function the list is empty and every
-//! path behaves as it did, and the worker looks again every few seconds in
-//! case one starts later. The list is shared by every caller and fetched in
+//! Off by default. When enabled, the list is shared by callers and fetched in
 //! the background, at start and once it is older than [`TTL`]; nothing waits
-//! for it, and a failed fetch keeps the last list and is tried again after
-//! a few seconds.
+//! for it. Missing or unverified ownership clears the list. A transient
+//! list error from a verified worker keeps the previous list until retry.
 //!
 //! The reply is `{entries: [...]}` (or a bare array) of
 //! `{word, replaces?, say?: {respell?}, languages?, status?, uses?, added_at?}`.
@@ -17,18 +15,22 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, IIIClient};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+
+mod source;
+pub use source::{current, install};
 
 pub const LIST_FN: &str = "dictionary::list";
 /// How long a fetched list is used before it is refreshed.
 pub const TTL: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT_MS: u64 = 2_000;
+const MAX_ENTRIES: usize = 2_048;
+const MAX_FORMS: usize = 4_096;
+const MAX_TERM_BYTES: usize = 512;
 /// Most words sent as hints: Whisper reads about 224 prompt tokens, and other
 /// recognisers cap their context similarly.
 pub const MAX_HINT_WORDS: usize = 50;
@@ -127,9 +129,29 @@ pub struct Dictionary {
 
 impl Dictionary {
     pub fn new(entries: Vec<Entry>) -> Self {
-        Self {
-            entries: entries.into_iter().filter(Entry::active).collect(),
-        }
+        let mut remaining = MAX_FORMS;
+        let entries = entries
+            .into_iter()
+            .take(MAX_ENTRIES)
+            .filter(|entry| entry.active() && entry.word.len() <= MAX_TERM_BYTES)
+            .map(|mut entry| {
+                entry.replaces.truncate(remaining);
+                entry
+                    .replaces
+                    .retain(|form| form.len() <= MAX_TERM_BYTES && !form.trim().is_empty());
+                remaining -= entry.replaces.len();
+                if entry
+                    .say
+                    .as_ref()
+                    .and_then(|s| s.respell.as_ref())
+                    .is_some_and(|r| r.len() > MAX_TERM_BYTES)
+                {
+                    entry.say = None;
+                }
+                entry
+            })
+            .collect();
+        Self { entries }
     }
 
     /// Read a `dictionary::list` reply: `{entries: [...]}` or a bare array.
@@ -141,7 +163,8 @@ impl Dictionary {
             .map(|items| {
                 items
                     .iter()
-                    .filter_map(|item| serde_json::from_value::<Entry>(item.clone()).ok())
+                    .take(MAX_ENTRIES)
+                    .filter_map(|item| Entry::deserialize(item).ok())
                     .collect()
             })
             .unwrap_or_default();
@@ -321,11 +344,14 @@ impl Store {
     }
 
     async fn refresh(&self) {
-        let fetched = (self.fetch)().await;
+        // Decode and bound the list before locking out transcript readers.
+        let fetched = (self.fetch)()
+            .await
+            .map(|reply| Arc::new(Dictionary::from_reply(&reply)));
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.refreshing = false;
         let dict = match fetched {
-            Ok(reply) => Arc::new(Dictionary::from_reply(&reply)),
+            Ok(dict) => dict,
             Err(FetchError::Missing) => {
                 // No dictionary (yet): none to use, and a look again soon,
                 // since one may start after this worker.
@@ -356,50 +382,10 @@ impl Store {
     }
 }
 
-static STORE: OnceLock<Arc<Store>> = OnceLock::new();
-
-/// Let every path reach `dictionary::list` through this worker's client, and
-/// start the first fetch. Until this is called (in tests, say) the list is
-/// empty. Global so the transcription backends that hold no client reach it.
-pub fn install(iii: Arc<IIIClient>) {
-    let fetch: Fetch = Arc::new(move || {
-        let iii = iii.clone();
-        Box::pin(async move {
-            iii.call(CallRequest {
-                function_id: LIST_FN.to_string(),
-                payload: json!({}),
-                action: None,
-                timeout_ms: Some(LIST_TIMEOUT_MS),
-            })
-            .await
-            .map_err(|e| match &e {
-                Error::Remote { code, .. }
-                    if code.eq_ignore_ascii_case("function_not_found")
-                        || code.eq_ignore_ascii_case("not_found") =>
-                {
-                    FetchError::Missing
-                }
-                other => FetchError::Failed(other.to_string()),
-            })
-        })
-    });
-    let store = Store::new(fetch);
-    if STORE.set(store.clone()).is_ok() {
-        store.current();
-    }
-}
-
-/// The current list; empty when no dictionary runs.
-pub async fn current() -> Arc<Dictionary> {
-    match STORE.get() {
-        Some(store) => store.current(),
-        None => Arc::default(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn dict() -> Dictionary {
@@ -410,6 +396,29 @@ mod tests {
             { "word": "draft", "replaces": ["draught"], "status": "pending" },
             { "word": "New York", "replaces": ["new yolk"], "uses": 3, "languages": null }
         ]}))
+    }
+
+    #[test]
+    fn list_and_replacement_work_are_bounded() {
+        let mut entries = vec![json!({"word":"included"}); MAX_ENTRIES];
+        entries.push(json!({"word":"outside","replaces":"test"}));
+        let d = Dictionary::from_reply(&Value::Array(entries));
+        assert_eq!(d.entries.len(), MAX_ENTRIES);
+        assert_eq!(d.replace("test"), "test");
+        let d = Dictionary::new(vec![
+            Entry {
+                word: "first".into(),
+                replaces: vec!["one".into(); MAX_FORMS + 1],
+                ..Entry::default()
+            },
+            Entry {
+                word: "second".into(),
+                replaces: vec!["two".into()],
+                ..Entry::default()
+            },
+        ]);
+        assert_eq!(d.entries[0].replaces.len(), MAX_FORMS);
+        assert!(d.entries[1].replaces.is_empty());
     }
 
     #[test]

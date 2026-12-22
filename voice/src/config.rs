@@ -39,6 +39,11 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub tts: TtsConfig,
 
+    /// Trusted source for recogniser hints, transcript replacements and
+    /// pronunciation. Omit to disable all dictionary access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictionary: Option<DictionaryConfig>,
+
     /// Largest inline audio payload accepted by `voice::transcribe`, in bytes
     /// (decoded). Larger files must be passed by path.
     #[serde(default = "default_max_audio_bytes")]
@@ -52,6 +57,13 @@ pub struct WorkerConfig {
     /// closes it and emits its final transcript.
     #[serde(default = "default_session_idle_secs")]
     pub session_idle_secs: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DictionaryConfig {
+    /// Named worker serving dictionary::list in this namespace.
+    pub worker: String,
 }
 
 /// Which speech-to-text engine answers.
@@ -517,6 +529,7 @@ impl Default for WorkerConfig {
             setup_completed: false,
             stt: SttConfig::default(),
             tts: TtsConfig::default(),
+            dictionary: None,
             max_audio_bytes: default_max_audio_bytes(),
             max_sessions: default_max_sessions(),
             session_idle_secs: default_session_idle_secs(),
@@ -606,6 +619,16 @@ impl WorkerConfig {
 
     /// Reject values that parse but cannot mean anything.
     fn validate(self) -> Result<Self, String> {
+        if let Some(dictionary) = &self.dictionary {
+            let name = &dictionary.worker;
+            if name.is_empty()
+                || name.starts_with("iii-cli:")
+                || name.contains("::")
+                || name.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err("dictionary.worker must be a plain worker name".into());
+            }
+        }
         if self.models_dir.trim().is_empty() {
             return Err("models_dir must not be empty".to_string());
         }
@@ -749,6 +772,21 @@ fn expand_env(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dictionary_requires_an_explicit_worker_name() {
+        let empty = WorkerConfig::from_json(&serde_json::json!({})).unwrap();
+        assert!(empty.dictionary.is_none());
+        assert!(empty.to_json().get("dictionary").is_none());
+        for worker in ["", " ", "iii-cli:123", "words::list", "two words"] {
+            assert!(
+                WorkerConfig::from_json(&serde_json::json!({"dictionary":{"worker":worker}}))
+                    .is_err()
+            );
+        }
+        let cfg = WorkerConfig::from_yaml("dictionary: { worker: words }").unwrap();
+        assert_eq!(cfg.dictionary.unwrap().worker, "words");
+    }
 
     #[test]
     fn an_empty_object_is_the_full_default() {
