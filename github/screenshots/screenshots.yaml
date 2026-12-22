@@ -1,0 +1,59 @@
+# Store screenshots of the github worker, in display order (the registry CLI's
+# `registry publish --screenshots` list). None is taken yet: each comes from
+# the iii app over the made-up day of acme in ../tests/fixtures/demo-gh.py,
+# dark on black, without a status bar, and takes its line below when it is here.
+#
+# The page opens with what is in the first one from 5 % of its height down:
+# the check that stops #482, "7 wait for you" and the first repository.
+#
+# What each shows:
+#   waits    the opening, from its title: #482 in red, "Run again", 7 in 3 repositories
+#   decide   #482 from its title: the description, and the three answers under it
+#   built    its first artifact: before and after, and the slider of its 3 versions
+#   line     inventory/src/sync.ts: a comment being written under line 43
+#   wide     the list, #482 and its checks side by side
+#   gallery  the same artifact, before beside after
+#
+# - file: android-waits.webp
+#   platform: android
+#   caption: "What waits for you"
+# - file: android-decide.webp
+#   platform: android
+#   caption: "Read one, and decide"
+# - file: android-built.webp
+#   platform: android
+#   caption: "See what the agent built"
+# - file: android-line.webp
+#   platform: android
+#   caption: "Comment on the line"
+# - file: android-wide.webp
+#   platform: android
+#   caption: "Side by side, unfolded"
+# - file: iphone-waits.webp
+#   platform: iphone
+#   caption: "What waits for you"
+# - file: iphone-decide.webp
+#   platform: iphone
+#   caption: "Read one, and decide"
+# - file: iphone-built.webp
+#   platform: iphone
+#   caption: "See what the agent built"
+# - file: iphone-line.webp
+#   platform: iphone
+#   caption: "Comment on the line"
+# - file: ipad-wide.webp
+#   platform: ipad
+#   caption: "All of it, side by side"
+# - file: ipad-gallery.webp
+#   platform: ipad
+#   caption: "Before and after, together"
+# - file: mac-wide.webp
+#   platform: mac
+#   caption: "On a computer"
+# - file: mac-gallery.webp
+#   platform: mac
+#   caption: "Before and after, together"
+# - file: mac-line.webp
+#   platform: mac
+#   caption: "Review it line by line"
+[]
