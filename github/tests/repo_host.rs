@@ -568,6 +568,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         own.remove("remove_milestone");
         if id == "github::pr::artifact-media" {
             own.remove("url");
+            // Not the one that was read for `pr::artifact`, which it would lend.
+            own.insert("artifact".into(), json!(3));
         }
         match id.as_str() {
             "github::issue::reopen" => full["number"] = json!(CLOSED),
@@ -586,7 +588,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         let reads =
             ALLOWED.contains(&format!("\n  - {id}\n")) || ALLOWED.contains(&format!("'!{id}'"));
         assert_eq!(asked.iter().any(|a| a["writes"] == true), !reads, "{id}");
-        for (name, of) in schema["properties"].as_object().unwrap() {
+        // One that takes nothing has no text to fill.
+        for (name, of) in schema["properties"].as_object().into_iter().flatten() {
             for text in addresses(host) {
                 if !name.starts_with("repo")
                     && let Some(value) = filled(of, &schema, &text)
