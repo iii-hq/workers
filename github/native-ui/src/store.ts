@@ -319,11 +319,23 @@ export const filesSlot = (r: api.Ref): Slot<api.Files> =>
 export const logSlot = (repo: string, run: number): Slot<api.FailedStep[]> =>
   slot({ fn: FN.log, payload: { repo, run_id: run }, read: api.failedLog, repo: null, timeoutMs: 60_000 })
 export const artifactsSlot = (r: api.Ref): Slot<api.Artifacts> =>
-  slot({ fn: FN.artifacts, payload: { repo: r.repo, number: r.number }, read: api.artifacts, repo: r.repo, pace: paced })
+  slot({
+    fn: FN.artifacts,
+    payload: { repo: r.repo, number: r.number },
+    read: api.artifacts,
+    repo: r.repo,
+    pace: paced,
+  })
 export const artifactSlot = (r: api.Ref, artifact: number, version: number | null): Slot<api.Artifact> => {
   const payload: JsonObject = { repo: r.repo, number: r.number, artifact }
   if (version !== null) payload.version = version
-  return slot({ fn: FN.artifact, payload, read: api.artifact, repo: r.repo, pace: version === null ? paced : undefined })
+  return slot({
+    fn: FN.artifact,
+    payload,
+    read: api.artifact,
+    repo: r.repo,
+    pace: version === null ? paced : undefined,
+  })
 }
 
 // ── A check asked to run again ──────────────────────────────────────────────
@@ -334,6 +346,7 @@ export interface Rerun extends api.Ref {
   at: number
 }
 const [reruns, setReruns] = createSignal<readonly Rerun[]>([])
+
 export { reruns }
 /** The run of an item that was asked for here and is not answered by a newer reading. */
 export const rerunOf = (r: api.Ref): Rerun | undefined =>
@@ -357,6 +370,7 @@ const SETTINGS = 'settings'
 const [settings, setSettings] = createSignal<Settings>({ repos: null, quiet: false })
 /** False until what was kept is read: the first reading asks for the right repositories. */
 const [ready, setReady] = createSignal(false)
+
 export { ready, settings }
 
 let restored: Promise<void> | null = null

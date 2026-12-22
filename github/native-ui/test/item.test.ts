@@ -19,7 +19,11 @@ async function item(repo: string, number: number, w: World = world(), options: J
 }
 const of = (w: World, repo: string, number: number): Json => w.day[`github::item {"number":${number},"repo":"${repo}"}`]
 const menu = (label: string, more: Json = {}) => ({
-  ui: { confirm: () => true, ...more, actionMenu: (m: unknown) => (m as Json).actions.findIndex((a: Json) => a.label === label) },
+  ui: {
+    confirm: () => true,
+    ...more,
+    actionMenu: (m: unknown) => (m as Json).actions.findIndex((a: Json) => a.label === label),
+  },
 })
 const press = async (tag: string) => {
   await host.press(tag)
@@ -29,11 +33,21 @@ const press = async (tag: string) => {
 describe('a pull request', () => {
   it('says how it stands, what it carries and what it looks like', async () => {
     await item('acme/shop', 482)
-    expect(read(host).slice(0, 6)).toEqual(['#482', 'acme/shop', 'Retry warehouse-api with backoff', 'acme-agent', '+52', '−12'])
+    expect(read(host).slice(0, 6)).toEqual([
+      '#482',
+      'acme/shop',
+      'Retry warehouse-api with backoff',
+      'acme-agent',
+      '+52',
+      '−12',
+    ])
     expect(read(host, 'standing')).toEqual(['Mira approved. 1 of 5 checks failed. Nothing else is missing.'])
     expect(host.findAll('strip')).toHaveLength(1)
     expect(read(host, 'ties')).toEqual(
-      expect.arrayContaining(['Checkout shows an error page when the warehouse is slow', '#478 · Closes when this goes in']),
+      expect.arrayContaining([
+        'Checkout shows an error page when the warehouse is slow',
+        '#478 · Closes when this goes in',
+      ]),
     )
     await press('tie-478')
     expect(deck(host).at(-1)).toEqual(['item', { repo: 'acme/shop', number: 478 }])
@@ -79,7 +93,11 @@ describe('a pull request', () => {
   })
 
   it('keeps the words when GitHub says no', async () => {
-    await item('acme/shop', 482, world({ broken: { 'github::pr::review': new HostError('forbidden', 'Resource not accessible') } }))
+    await item(
+      'acme/shop',
+      482,
+      world({ broken: { 'github::pr::review': new HostError('forbidden', 'Resource not accessible') } }),
+    )
     await press('ask')
     await host.type('ask-text', 'Wait less.')
     await press('ask-send')
@@ -160,7 +178,9 @@ describe('a pull request', () => {
     await press('answer-9008')
     await host.type('thread-answer', 'Then it is fine.')
     await press('thread-answer-send')
-    expect(called(host, 'github::pr::reply')).toEqual([{ repo: 'acme/shop', number: 482, comment_id: 9008, body: 'Then it is fine.' }])
+    expect(called(host, 'github::pr::reply')).toEqual([
+      { repo: 'acme/shop', number: 482, comment_id: 9008, body: 'Then it is fine.' },
+    ])
   })
 
   it('a text of a stranger goes to an agent quoted, line by line, and named', async () => {
@@ -190,7 +210,15 @@ describe('an issue', () => {
   it('says who has it, what closes it and what was said', async () => {
     await item('acme/shop', 478)
     expect(read(host)).toEqual(
-      expect.arrayContaining(['Open', 'bug', 'checkout', 'You have it', 'No release yet', '#482 closes this', 'The error page on a phone']),
+      expect.arrayContaining([
+        'Open',
+        'bug',
+        'checkout',
+        'You have it',
+        'No release yet',
+        '#482 closes this',
+        'The error page on a phone',
+      ]),
     )
     expect(shown(host, 'close')).toBe(true)
   })

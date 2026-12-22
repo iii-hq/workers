@@ -102,7 +102,11 @@ describe('an artifact', () => {
     await host.slide('versions', 1)
     await host.settle()
     expect(called(host, 'github::pr::artifact').at(-1)).toMatchObject({ artifact: 1, version: 1 })
-    expect(read(host, 'older')).toEqual(['This is version 1 of 3', 'Made for 41d0e7c: Wait longer before each try', 'Newest'])
+    expect(read(host, 'older')).toEqual([
+      'This is version 1 of 3',
+      'Made for 41d0e7c: Wait longer before each try',
+      'Newest',
+    ])
     await press('newest')
     expect(shown(host, 'older')).toBe(false)
   })
@@ -117,7 +121,8 @@ describe('an artifact', () => {
 
   it('a link in one opens a page here, or asks for the browser, and a script does nothing', async () => {
     const w = world()
-    w.day['github::pr::artifact {"artifact":3,"number":482,"repo":"acme/shop"}'].body = 'See #478, [this](https://acme.example/a) and [that](javascript:alert(1)).'
+    w.day['github::pr::artifact {"artifact":3,"number":482,"repo":"acme/shop"}'].body =
+      'See #478, [this](https://acme.example/a) and [that](javascript:alert(1)).'
     await page('artifact', { ...PULL, artifact: 3 }, w)
     const words = host.findAll({ type: 'Markdown' })[0]
     await host.link(words.id, 'https://acme.example/a')
@@ -173,7 +178,11 @@ describe('a file', () => {
     await host.type('line', 'Why not keep the words?')
     await press('line-send')
     const [sent] = called(host, 'github::pr::review')
-    expect(sent).toMatchObject({ ...PULL, event: 'comment', comments: [{ path: SYNC, line: 44, side: 'LEFT', body: 'Why not keep the words?' }] })
+    expect(sent).toMatchObject({
+      ...PULL,
+      event: 'comment',
+      comments: [{ path: SYNC, line: 44, side: 'LEFT', body: 'Why not keep the words?' }],
+    })
     expect(sent.commit_sha).toMatch(/^[0-9a-f]{40}$/)
     expect(shown(host, 'line')).toBe(false)
   })
@@ -211,7 +220,12 @@ describe('a file', () => {
     await host.type('note', 'All good.')
     await press('review-yes')
     expect(called(host, 'github::pr::review')).toEqual([
-      expect.objectContaining({ ...PULL, event: 'approve', body: 'All good.', comments: [{ path: SYNC, line: 48, side: 'RIGHT', body: 'Better.' }] }),
+      expect.objectContaining({
+        ...PULL,
+        event: 'approve',
+        body: 'All good.',
+        comments: [{ path: SYNC, line: 48, side: 'RIGHT', body: 'Better.' }],
+      }),
     ])
     expect(shown(host, 'drop-draft')).toBe(false)
   })
@@ -260,7 +274,11 @@ describe('the desk of a wide screen', () => {
     expect(called(host, 'github::repo::overview')).toEqual([])
     await host.select('which', 1)
     await host.settle()
-    expect(called(host, 'github::repo::overview').map((p) => p.repo).sort()).toEqual(['acme/billing', 'acme/docs', 'acme/mailer', 'acme/shop'])
+    expect(
+      called(host, 'github::repo::overview')
+        .map((p) => p.repo)
+        .sort(),
+    ).toEqual(['acme/billing', 'acme/docs', 'acme/mailer', 'acme/shop'])
     expect((host.items('desk-list') as Json[]).map((r) => r.key)).toContain('acme/shop#481')
   })
 
@@ -324,6 +342,9 @@ describe('what waits, one at a time', () => {
     expect(shown(host, 'all-of-it')).toBe(true)
     await press('now-approve')
     expect(called(host, 'github::pr::review')[0]).toMatchObject({ repo: 'acme/billing', number: 212, event: 'approve' })
-    expect(read(host, 'all-done').slice(0, 2)).toEqual(['Nothing waits for you', 'You went through 2 things. New ones show here.'])
+    expect(read(host, 'all-done').slice(0, 2)).toEqual([
+      'Nothing waits for you',
+      'You went through 2 things. New ones show here.',
+    ])
   })
 })

@@ -25,8 +25,8 @@ import {
   Sheet,
   Show,
   Spinner,
-  type StatusVariant,
   StatusPanel,
+  type StatusVariant,
   Steps,
   Text,
   TextField,
@@ -159,7 +159,7 @@ export function PullTabs(props: { item: Item; tab: Tab; pick: (t: Tab) => void; 
     ['talk', 'Conversation', spoken(props.item)],
   ]
   return (
-    <Scroll axis="horizontal" gap={8} testTag="tabs">
+    <Scroll axis="horizontal" gap={8} testTag="tabs" snap="start" at={tabs().findIndex(([id]) => id === props.tab)}>
       <For each={tabs()}>
         {([id, name, n]) => (
           <Chip testTag={`tab-${id}`} selected={props.tab === id} onPress={() => props.pick(id)}>
@@ -222,7 +222,9 @@ export function About(props: { item: Item; artifacts: Reading<Artifacts>; bare?:
 
 export const what = (a: ArtifactCard): string => {
   if (a.kind === 'html') return 'A report you can play with'
-  const parts = [a.pictures ? count(a.pictures, 'picture') : '', a.videos ? count(a.videos, 'video') : ''].filter(Boolean)
+  const parts = [a.pictures ? count(a.pictures, 'picture') : '', a.videos ? count(a.videos, 'video') : ''].filter(
+    Boolean,
+  )
   return parts.join(', ') || 'Text'
 }
 
@@ -250,7 +252,13 @@ export function Thumbs(props: { at: Ref; artifact: ArtifactCard; size: number; m
           <Show
             when={m.kind === 'picture'}
             fallback={
-              <Card a11yLabel="The recording" padding={0} width={props.size * 0.72} height={props.size} onPress={() => show(m.url)}>
+              <Card
+                a11yLabel="The recording"
+                padding={0}
+                width={props.size * 0.72}
+                height={props.size}
+                onPress={() => show(m.url)}
+              >
                 <Column width={-1} height={-1} align="center" justify="center" gap={6}>
                   <Icon name="play" size={22} />
                   <Text role="small" tone="muted">
@@ -279,7 +287,13 @@ export function Thumbs(props: { at: Ref; artifact: ArtifactCard; size: number; m
 /** What it closes, or what closes it. */
 export function Ties(props: { item: Item }) {
   const state = (t: Tie) =>
-    t.state === 'MERGED' ? 'Merged' : t.state === 'CLOSED' ? 'Closed' : t.kind === 'issue' ? 'Closes when this goes in' : 'Open'
+    t.state === 'MERGED'
+      ? 'Merged'
+      : t.state === 'CLOSED'
+        ? 'Closed'
+        : t.kind === 'issue'
+          ? 'Closes when this goes in'
+          : 'Open'
   return (
     <Show when={props.item.ties.length}>
       <Section title="Tied to" testTag="ties">
@@ -350,7 +364,8 @@ export function ArtifactList(props: { at: Ref; of: Reading<Artifacts> }) {
 
 function ArtifactBox(props: { at: Ref; artifact: ArtifactCard }) {
   const a = () => props.artifact
-  const open = () => void iii.nav.push('artifact', { repo: props.at.repo, number: props.at.number, artifact: a().number })
+  const open = () =>
+    void iii.nav.push('artifact', { repo: props.at.repo, number: props.at.number, artifact: a().number })
   return (
     <Card testTag={`artifact-${a().number}`} gap={12} onPress={open}>
       <Show when={a().media.length}>
@@ -389,7 +404,14 @@ export function Checks(props: { item: Item }) {
   return (
     <Show
       when={checks().length}
-      fallback={<EmptyState testTag="no-checks" icon="circle-check" title="No checks" description="Nothing runs on this pull request." />}
+      fallback={
+        <EmptyState
+          testTag="no-checks"
+          icon="circle-check"
+          title="No checks"
+          description="Nothing runs on this pull request."
+        />
+      }
     >
       <Column gap={16} testTag="checks">
         <For each={bad().slice(0, 5)}>{(c) => <Failed item={props.item} check={c} />}</For>
@@ -433,7 +455,10 @@ export function Failed(props: { item: Item; check: Check; brief?: boolean; child
         <Text role="strong" weight={1} maxLines={2}>
           {`${checkName(props.check.name)} ${cancelled() ? 'was cancelled' : 'failed'}`}
         </Text>
-        <Show when={props.brief} fallback={<Timestamp at={props.check.completed} style="time" role="codeSmall" tone="muted" />}>
+        <Show
+          when={props.brief}
+          fallback={<Timestamp at={props.check.completed} style="time" role="codeSmall" tone="muted" />}
+        >
           <Text role="codeSmall" tone="muted">
             {took(props.check.started, props.check.completed)}
           </Text>
@@ -509,7 +534,9 @@ export const fileLine = (f: ChangedFile): string =>
 export function FileList(props: { at: Ref; selected?: string; pick?: (f: ChangedFile) => void }) {
   const files = useSlot(() => filesSlot(props.at))
   const go = (f: ChangedFile) =>
-    props.pick ? props.pick(f) : void iii.nav.push('file', { repo: props.at.repo, number: props.at.number, path: f.path })
+    props.pick
+      ? props.pick(f)
+      : void iii.nav.push('file', { repo: props.at.repo, number: props.at.number, path: f.path })
   return (
     <Show when={files.value()} fallback={<Waiting of={files} />}>
       {(v: Accessor<Files>) => (
@@ -583,25 +610,60 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
     </Button>
   )
   const Yes = (p: { weight?: number }) => (
-    <Button testTag="approve" kind="outline" weight={p.weight ?? 0} visible={reviews()} icon={said() ? 'check' : undefined} loading={busy()} onPress={() => void yes()}>
+    <Button
+      testTag="approve"
+      kind="outline"
+      weight={p.weight ?? 0}
+      visible={reviews()}
+      icon={said() ? 'check' : undefined}
+      loading={busy()}
+      onPress={() => void yes()}
+    >
       {said() ? 'Approved' : 'Approve'}
     </Button>
   )
   const In = (p: { weight?: number; width?: number }) => (
     <>
-      <Button testTag="merge" kind="primary" weight={p.weight ?? 0} width={p.width} visible={merges()} onPress={() => setSheet('merge')}>
-        Merge
+      <Button
+        testTag="merge"
+        kind="primary"
+        weight={p.weight ?? 0}
+        width={p.width}
+        visible={merges()}
+        onPress={() => setSheet('merge')}
+      >
+        {verb()}
       </Button>
-      <Button testTag="stop-auto" kind="outline" weight={p.weight ?? 0} width={p.width} visible={isOpen() && props.item.can.merge && auto()} onPress={() => void stopAuto(card())}>
+      <Button
+        testTag="stop-auto"
+        kind="outline"
+        weight={p.weight ?? 0}
+        width={p.width}
+        visible={isOpen() && props.item.can.merge && auto()}
+        onPress={() => void stopAuto(card())}
+      >
         Don’t merge by itself
       </Button>
-      <Button testTag="revert" kind="outline" weight={p.weight ?? 0} width={p.width} visible={card().state === 'MERGED' && props.item.can.write} onPress={() => void revert(props.item)}>
+      <Button
+        testTag="revert"
+        kind="outline"
+        weight={p.weight ?? 0}
+        width={p.width}
+        visible={card().state === 'MERGED' && props.item.can.write}
+        onPress={() => void revert(props.item)}
+      >
         Take it back out
       </Button>
     </>
   )
+  // Where there is room for it; either way the sheet asks first.
+  const verb = () => {
+    const { step } = mergeStep(card(), pullOf(props.item), props.item.can)
+    if (!props.stacked) return 'Merge'
+    return step === 'rerun' ? 'Run again, then merge' : step === 'auto' ? 'Merge when it passes' : 'Merge'
+  }
   return (
-    <>
+    <Column>
       <Show
         when={props.stacked}
         fallback={
@@ -609,7 +671,13 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
             <Ask />
             <Yes />
             <In weight={1} />
-            <Button testTag="whats-next" kind="primary" weight={1} visible={!isOpen()} onPress={() => void iii.nav.push('next')}>
+            <Button
+              testTag="whats-next"
+              kind="primary"
+              weight={1}
+              visible={!isOpen()}
+              onPress={() => void iii.nav.push('next')}
+            >
               What is next
             </Button>
           </Row>
@@ -628,18 +696,25 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
           <AskFor item={props.item} onDone={() => setSheet('')} />
         </Show>
       </Sheet>
-      <Sheet testTag="merge-sheet" open={sheet() === 'merge'} title={mergeTitle(props.item)} onDismiss={() => setSheet('')}>
+      <Sheet
+        testTag="merge-sheet"
+        open={sheet() === 'merge'}
+        title={mergeTitle(props.item)}
+        onDismiss={() => setSheet('')}
+      >
         <Show when={sheet() === 'merge'}>
           <MergeIt item={props.item} onDone={() => setSheet('')} />
         </Show>
       </Sheet>
-    </>
+    </Column>
   )
 }
 
 export const mergeTitle = (i: Item): string => {
   const { step, why } = mergeStep(i.card, pullOf(i), i.can)
-  return step === 'merge' || step === 'queue' || !why ? `Merge ${whole(i.card)} into ${pullOf(i).base}` : why.replace(/\.$/, '')
+  return step === 'merge' || step === 'queue' || !why
+    ? `Merge ${whole(i.card)} into ${pullOf(i).base}`
+    : why.replace(/\.$/, '')
 }
 
 /** `onSent` hears that it went, `onDone` that the sheet is to go. */
@@ -659,7 +734,11 @@ export function AskFor(props: { item: Pick<Item, 'card'>; onDone: () => void; on
     <Column gap={14} padding={[0, 0, 16, 0]}>
       <TextField
         testTag="ask-text"
-        placeholder={card().author.bot ? `${nameOf(card().author)} reads this and pushes again` : `${nameOf(card().author)} reads this`}
+        placeholder={
+          card().author.bot
+            ? `${nameOf(card().author)} reads this and pushes again`
+            : `${nameOf(card().author)} reads this`
+        }
         lines={5}
         autofocus
         value={typed()}
@@ -669,7 +748,14 @@ export function AskFor(props: { item: Pick<Item, 'card'>; onDone: () => void; on
         <Button weight={1} kind="outline" onPress={props.onDone}>
           Cancel
         </Button>
-        <Button testTag="ask-send" weight={1} kind="primary" enabled={!!typed().trim()} loading={busy()} onPress={() => void go()}>
+        <Button
+          testTag="ask-send"
+          weight={1}
+          kind="primary"
+          enabled={!!typed().trim()}
+          loading={busy()}
+          onPress={() => void go()}
+        >
           Ask for it
         </Button>
       </Row>
@@ -731,7 +817,8 @@ export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (later
     const broken = first()
     const later = now().step === 'auto' || now().step === 'rerun'
     let ok = false
-    if (now().step === 'merge' || now().step === 'queue') ok = await merge(card(), method(), head, branch, now().step === 'queue')
+    if (now().step === 'merge' || now().step === 'queue')
+      ok = await merge(card(), method(), head, branch, now().step === 'queue')
     else {
       ok = await mergeLater(card(), method(), head, branch)
       if (ok && now().step === 'rerun' && broken?.run) await runAgain(card(), broken.run, broken.name)
@@ -746,14 +833,27 @@ export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (later
       <Text testTag="merge-say" tone="muted" visible={!!text()}>
         {text()}
       </Text>
-      <Show when={now().step !== 'no'} fallback={<Button width={-1} kind="outline" onPress={props.onDone}>Close</Button>}>
+      <Show
+        when={now().step !== 'no'}
+        fallback={
+          <Button width={-1} kind="outline" onPress={props.onDone}>
+            Close
+          </Button>
+        }
+      >
         <Show when={now().step !== 'queue'}>
           <Segmented visible={ways().length > 1} options={ways().map(wayName)} selected={way()} onSelect={setWay} />
           <Text role="small" tone="muted">
             {waySay(method(), commits(), pull().base)}
           </Text>
         </Show>
-        <Checkbox testTag="drop-branch" visible={own()} checked={drop()} text={`Delete the branch ${pull().head}`} onChange={setDrop} />
+        <Checkbox
+          testTag="drop-branch"
+          visible={own()}
+          checked={drop()}
+          text={`Delete the branch ${pull().head}`}
+          onChange={setDrop}
+        />
         <Button testTag="merge-go" width={-1} kind="primary" loading={busy()} onPress={() => void go()}>
           {label()}
         </Button>
@@ -766,14 +866,23 @@ export const pullMenu = (item: Item, reload: () => unknown): MenuItem[] => {
   const card = item.card
   const mine = pullOf(item).myReview
   const items: MenuItem[] = [
-    ['Give it to an agent', 'bot', () => giveToAgent(card, item.body, `${pullOf(item).head}, into ${pullOf(item).base}`)],
+    [
+      'Give it to an agent',
+      'bot',
+      () => giveToAgent(card, item.body, `${pullOf(item).head}, into ${pullOf(item).base}`),
+    ],
     ['Copy the link', 'link', () => copy(card.url, 'The link is')],
     ['Copy the branch', 'git-branch', () => copy(pullOf(item).head, 'The branch is')],
     ['Open on GitHub', 'external-link', () => iii.openUrl(card.url)],
     ['Read it again', 'refresh-cw', reload],
   ]
   if (mine && card.state === 'OPEN') {
-    items.push([mine.approved ? 'Take your approval back' : 'Take your review back', 'undo-2', () => dismissMine(card, mine.id, mine.approved), true])
+    items.push([
+      mine.approved ? 'Take your approval back' : 'Take your review back',
+      'undo-2',
+      () => dismissMine(card, mine.id, mine.approved),
+      true,
+    ])
   }
   return items
 }

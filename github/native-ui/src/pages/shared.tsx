@@ -10,6 +10,7 @@ import {
   For,
   Icon,
   Index,
+  iii,
   Match,
   Row,
   Show,
@@ -20,15 +21,20 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { comment, reply } from '../actions'
 import { Body, type Place } from '../body'
-import { type Comment, type Entry, type Item, item as readItem, type Ref, type Thread } from '../model/api'
+import { type Comment, type Entry, type Item, type Ref, item as readItem, type Thread } from '../model/api'
 import { numbersTo } from '../model/diff'
 import { count, eventText, fileName, nameOf, whoOf } from '../model/say'
-import { failOf, FN, type Reading, useSlot } from '../store'
+import { FN, failOf, type Reading, useSlot } from '../store'
 import { isWide, Who } from '../ui'
-import { iii } from '@iii-dev/native-ui'
 
 /** The end of a piece of diff: what somebody spoke about is its last line. */
-export function Hunk(props: { hunk: string; path: string; line: number | null; side?: 'LEFT' | 'RIGHT'; most?: number }) {
+export function Hunk(props: {
+  hunk: string
+  path: string
+  line: number | null
+  side?: 'LEFT' | 'RIGHT'
+  most?: number
+}) {
   const lines = () => props.hunk.split('\n').filter((l) => !l.startsWith('@@'))
   const shown = () => lines().slice(-(props.most ?? 6))
   const numbers = () => numbersTo(shown(), props.line, props.side ?? 'RIGHT')
@@ -37,13 +43,24 @@ export function Hunk(props: { hunk: string; path: string; line: number | null; s
       <Text role="codeSmall" tone="muted" maxLines={1} overflow="middle">
         {`${props.path}${props.line ? `, line ${props.line}` : ''}`}
       </Text>
-      <CodeView text={shown().join('\n')} language="diff" lineNumbers={!!numbers()} numbers={numbers() ?? undefined} highlight={[shown().length]} />
+      <CodeView
+        text={shown().join('\n')}
+        language="diff"
+        lineNumbers={!!numbers()}
+        numbers={numbers() ?? undefined}
+        highlight={[shown().length]}
+      />
     </Column>
   )
 }
 
 /** Somebody who speaks: who, when, and the words. */
-export function Said(props: { comment: Pick<Comment, 'who' | 'at' | 'body'>; at: Place; item: Item; badge?: { text: string; ok: boolean } | null }) {
+export function Said(props: {
+  comment: Pick<Comment, 'who' | 'at' | 'body'>
+  at: Place
+  item: Item
+  badge?: { text: string; ok: boolean } | null
+}) {
   return (
     <Row gap={10} align="start">
       <Who who={props.comment.who} />
@@ -69,7 +86,12 @@ export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?
   return (
     <Column gap={10} testTag={`thread-${props.thread.comment}`}>
       <Show when={!props.bare && props.thread.hunk}>
-        <Hunk hunk={props.thread.hunk ?? ''} path={props.thread.path} line={props.thread.line} side={props.thread.side} />
+        <Hunk
+          hunk={props.thread.hunk ?? ''}
+          path={props.thread.path}
+          line={props.thread.line}
+          side={props.thread.side}
+        />
       </Show>
       <Row gap={6} visible={props.thread.resolved || props.thread.outdated}>
         <Badge text="Resolved" visible={props.thread.resolved} />
@@ -83,7 +105,14 @@ export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?
         <Show
           when={answering()}
           fallback={
-            <Button testTag={`answer-${props.thread.comment}`} kind="ghost" small icon="undo-2" alignSelf="start" onPress={() => setAnswering(true)}>
+            <Button
+              testTag={`answer-${props.thread.comment}`}
+              kind="ghost"
+              small
+              icon="undo-2"
+              alignSelf="start"
+              onPress={() => setAnswering(true)}
+            >
               Answer
             </Button>
           }
@@ -136,7 +165,13 @@ export function Write(props: {
         onChange={setTyped}
       />
       <Show when={typed().trim() || !props.idle} fallback={props.idle}>
-        <Button testTag={`${props.testTag}-send`} kind="primary" loading={busy()} enabled={!!typed().trim()} onPress={() => void go()}>
+        <Button
+          testTag={`${props.testTag}-send`}
+          kind="primary"
+          loading={busy()}
+          enabled={!!typed().trim()}
+          onPress={() => void go()}
+        >
           {props.label ?? 'Send'}
         </Button>
       </Show>
@@ -219,7 +254,12 @@ function Spoke(props: { entry: Entry; item: Item; at: Ref }) {
       }
     >
       <Column gap={12}>
-        <Said comment={{ ...props.entry, body: props.entry.body || about() }} at={props.at} item={props.item} badge={badge()} />
+        <Said
+          comment={{ ...props.entry, body: props.entry.body || about() }}
+          at={props.at}
+          item={props.item}
+          badge={badge()}
+        />
         <For each={props.entry.threads}>
           {(t) => (
             <Column padding={[0, 0, 0, 38]}>
@@ -260,5 +300,6 @@ export const Answer = (props: { item: Item; idle?: import('@iii-dev/native-ui').
     idle={props.idle}
   />
 )
-export const spoken = (item: Item): number => item.talk.filter((e) => e.kind === 'comment' || e.kind === 'review').length
-export { fileName, useSlot, type Reading }
+export const spoken = (item: Item): number =>
+  item.talk.filter((e) => e.kind === 'comment' || e.kind === 'review').length
+export { fileName, type Reading, useSlot }

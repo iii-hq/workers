@@ -48,7 +48,14 @@ export function follow(href: string, from: string): void {
 export function Body(props: { text: string; at: Place; dense?: boolean; empty?: string }) {
   const all = createMemo(() => blocks(props.text))
   return (
-    <Show when={all().length} fallback={<Text tone="muted" visible={!!props.empty}>{props.empty ?? ''}</Text>}>
+    <Show
+      when={all().length}
+      fallback={
+        <Text tone="muted" visible={!!props.empty}>
+          {props.empty ?? ''}
+        </Text>
+      }
+    >
       <Blocks blocks={all()} at={props.at} dense={props.dense} />
     </Show>
   )
@@ -103,7 +110,12 @@ export function Picture(props: { shot: Shot; at: Place; caption?: string }) {
     <Column gap={6}>
       <Markdown
         text={`![](${props.shot.url})`}
-        images={{ [props.shot.url]: { file: fileOf(props.at.repo, props.at.number, props.shot.url), alt: props.shot.alt || 'Picture' } }}
+        images={{
+          [props.shot.url]: {
+            file: fileOf(props.at.repo, props.at.number, props.shot.url),
+            alt: props.shot.alt || 'Picture',
+          },
+        }}
         onOpen={(url) => openPicture(props.at, url)}
       />
       <Text role="small" tone="muted" visible={!!(props.caption ?? props.shot.alt)}>
@@ -120,7 +132,11 @@ function Compare(props: { before: Shot; after: Shot; names: [string, string]; at
   return (
     <Column gap={10}>
       <Segmented options={props.names} selected={side()} onSelect={setSide} />
-      <Picture shot={shot()} at={props.at} caption={side() || !shot().alt ? shot().alt : `${props.names[0]}: ${lower(shot().alt)}`} />
+      <Picture
+        shot={shot()}
+        at={props.at}
+        caption={side() || !shot().alt ? shot().alt : `${props.names[0]}: ${lower(shot().alt)}`}
+      />
     </Column>
   )
 }

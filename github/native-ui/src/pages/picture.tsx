@@ -9,8 +9,8 @@ import {
   EmptyState,
   For,
   IconButton,
-  iii,
   Image,
+  iii,
   type JsonObject,
   Page,
   Row,
@@ -37,7 +37,10 @@ function useFrames(at: Ref, url: string, artifact: number | null, version: numbe
     const has = (f: Frame) => f.url === url || f.before?.url === url
     if (found.some(has)) return found
     // In a comment: all of that comment's.
-    const said = (item.value()?.talk ?? []).flatMap((e) => [e.body, ...e.threads.flatMap((t) => t.comments.map((c) => c.body))])
+    const said = (item.value()?.talk ?? []).flatMap((e) => [
+      e.body,
+      ...e.threads.flatMap((t) => t.comments.map((c) => c.body)),
+    ])
     const there = said.map((b) => (b.includes(url) ? frames(blocks(b)) : [])).find((f) => f.some(has))
     return there ?? [{ url, alt: '', video: false, before: null }]
   })
@@ -49,7 +52,12 @@ export function PicturePage(props: { params: JsonObject }) {
   const url = text(props.params.url)
   const artifact = num(props.params.artifact) || null
   const { all, of, name } = useFrames(at, url, artifact, num(props.params.version) || null)
-  const first = createMemo(() => Math.max(0, all().findIndex((f) => f.url === url || f.before?.url === url)))
+  const first = createMemo(() =>
+    Math.max(
+      0,
+      all().findIndex((f) => f.url === url || f.before?.url === url),
+    ),
+  )
   const [picked, setPicked] = createSignal<number | null>(null)
   const index = () => Math.min(picked() ?? first(), Math.max(0, all().length - 1))
   const [near, setNear] = createSignal(false)
@@ -122,9 +130,27 @@ export function PicturePage(props: { params: JsonObject }) {
           }
         >
           <Row weight={1} align="center">
-            <Scroll testTag="track" weight={1} height={-1} axis="horizontal" gap={16} padding={[8, 16]} snap="center" at={index()} onSelect={(n: number) => go(n)}>
+            <Scroll
+              testTag="track"
+              weight={1}
+              height={-1}
+              axis="horizontal"
+              gap={16}
+              padding={[8, 16]}
+              snap="center"
+              at={index()}
+              onSelect={(n: number) => go(n)}
+            >
               <For each={all()}>
-                {(f, i) => <Slide at={at} frame={f} url={i() === index() ? urlOf(f) : f.url} width={width()} near={Math.abs(i() - index()) <= 1} />}
+                {(f, i) => (
+                  <Slide
+                    at={at}
+                    frame={f}
+                    url={i() === index() ? urlOf(f) : f.url}
+                    width={width()}
+                    near={Math.abs(i() - index()) <= 1}
+                  />
+                )}
               </For>
             </Scroll>
           </Row>

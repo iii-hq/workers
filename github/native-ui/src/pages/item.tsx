@@ -12,7 +12,12 @@ const TABS: readonly string[] = ['about', 'artifacts', 'checks', 'files', 'talk'
 export const refOf = (params: JsonObject): Ref => ({ repo: text(params.repo), number: num(params.number) })
 
 export const itemMenu = (anchor: NodeRef | null, i: Item, of: Reading<Item>): Promise<void> =>
-  menu(anchor, i.card.title, whole(i.card), (i.pull ? pullMenu : issueMenu)(i, () => of.load(true)))
+  menu(
+    anchor,
+    i.card.title,
+    whole(i.card),
+    (i.pull ? pullMenu : issueMenu)(i, () => of.load(true)),
+  )
 
 export function ItemPage(props: { params: JsonObject }) {
   const at = refOf(props.params)

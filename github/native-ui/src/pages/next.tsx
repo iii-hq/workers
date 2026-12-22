@@ -91,20 +91,44 @@ export function NextPage(props: { params: JsonObject }) {
   return (
     <Page
       title="One at a time"
-      subtitle={pending.value() ? (all().length ? `${all().length} ${all().length === 1 ? 'waits' : 'wait'} for you` : 'Nothing waits') : undefined}
+      subtitle={
+        pending.value()
+          ? all().length
+            ? `${all().length} ${all().length === 1 ? 'waits' : 'wait'} for you`
+            : 'Nothing waits'
+          : undefined
+      }
     >
       <LateLine of={pending} />
       <Show when={pending.value()} fallback={<Waiting of={pending} />}>
         <Scroll weight={1} testTag="next">
           <Row justify="center">
             <Column gap={24} padding={16} width={isWide() ? Math.min(720, iii.env.width || 720) : -1}>
-              <Row gap={6} testTag="progress" visible={all().length > 0} a11yLabel={`${log().length} of ${total()} done`}>
+              <Row
+                gap={6}
+                testTag="progress"
+                visible={all().length > 0}
+                a11yLabel={`${log().length} of ${total()} done`}
+              >
                 <For each={Array.from({ length: Math.min(total(), 20) }, (_, i) => i)}>
-                  {(i) => <Progress weight={1} value={i <= log().length ? 1 : 0} tone={i < log().length ? 'success' : 'default'} />}
+                  {(i) => (
+                    <Progress
+                      weight={1}
+                      value={i <= log().length ? 1 : 0}
+                      tone={i < log().length ? 'success' : 'default'}
+                    />
+                  )}
                 </For>
               </Row>
               <Show when={key()} keyed fallback={<AllDone />}>
-                <One card={now() as Card} current={() => all().find((c) => keyOf(c) === key())} me={me()} alone={all().length < 2} later={later} did={did} />
+                <One
+                  card={now() as Card}
+                  current={() => all().find((c) => keyOf(c) === key())}
+                  me={me()}
+                  alone={all().length < 2}
+                  later={later}
+                  did={did}
+                />
               </Show>
               <Show when={all().length > 1}>
                 <Section title="Then" aside={`${all().length - 1} more, in the order that frees the most`}>
@@ -118,7 +142,9 @@ export function NextPage(props: { params: JsonObject }) {
                           subtitleTone={why(c, me()).tone}
                           padding={[4, 0]}
                           leading={<Icon name={kindIcon(c.kind)} size={16} tone="muted" />}
-                          trailing={<Timestamp at={c.waits?.at ?? c.created} style="short" role="codeSmall" tone="muted" />}
+                          trailing={
+                            <Timestamp at={c.waits?.at ?? c.created} style="short" role="codeSmall" tone="muted" />
+                          }
                           onPress={() => setFirst(keyOf(c))}
                         />
                       )}
@@ -143,7 +169,12 @@ function JustNow() {
       <Column>
         <For each={[...log()].reverse()}>
           {(d) => (
-            <ListRow title={d.title} subtitle={`${d.key} · ${d.what}`} padding={[4, 0]} leading={<Icon name={d.icon} size={18} tone="success" />} />
+            <ListRow
+              title={d.title}
+              subtitle={`${d.key} · ${d.what}`}
+              padding={[4, 0]}
+              leading={<Icon name={d.icon} size={18} tone="success" />}
+            />
           )}
         </For>
       </Column>
@@ -197,12 +228,22 @@ function One(props: {
     const i = item.value()
     return i?.pull ? standing(i.card, i.pull, i.viewer, i.milestone).text : sayCard(card(), props.me)
   }
-  const broken = () => (reason() === 'checks' ? item.value()?.pull?.checks.find((c) => c.outcome === 'failed' || c.outcome === 'cancelled') : undefined)
+  const broken = () =>
+    reason() === 'checks'
+      ? item.value()?.pull?.checks.find((c) => c.outcome === 'failed' || c.outcome === 'cancelled')
+      : undefined
   // What somebody else said once it had failed may be the reason.
   const since = (c: Check) =>
     item
       .value()
-      ?.talk.filter((e) => e.kind === 'comment' && !e.hidden && e.body.trim() && (e.at ?? 0) > (c.completed ?? Number.POSITIVE_INFINITY) && e.who.login !== props.me.login)
+      ?.talk.filter(
+        (e) =>
+          e.kind === 'comment' &&
+          !e.hidden &&
+          e.body.trim() &&
+          (e.at ?? 0) > (c.completed ?? Number.POSITIVE_INFINITY) &&
+          e.who.login !== props.me.login,
+      )
       .pop()
   const reruns = () => !!broken()?.run && !!item.value()?.can.write && again() !== 'running'
   const replies = () => reason() === 'reply'
@@ -266,9 +307,21 @@ function One(props: {
         )}
       </Show>
       <Show when={replies() && card().waits?.hunk}>
-        <Hunk hunk={card().waits?.hunk ?? ''} path={card().waits?.path ?? ''} line={card().waits?.line ?? null} side={card().waits?.side} />
+        <Hunk
+          hunk={card().waits?.hunk ?? ''}
+          path={card().waits?.path ?? ''}
+          line={card().waits?.line ?? null}
+          side={card().waits?.side}
+        />
       </Show>
-      <Show when={replies() && card().waits?.text} fallback={<Show when={!deep()}><Body text={card().excerpt} at={card()} dense /></Show>}>
+      <Show
+        when={replies() && card().waits?.text}
+        fallback={
+          <Show when={!deep()}>
+            <Body text={card().excerpt} at={card()} dense />
+          </Show>
+        }
+      >
         <Row gap={10}>
           <Show when={card().waits?.who}>{(who: Accessor<Person>) => <Who who={who()} />}</Show>
           <Column weight={1} gap={4}>
@@ -302,65 +355,109 @@ function One(props: {
         />
       </Show>
 
-      <Row gap={10} wrap={!replies()} testTag="now-buttons">
-        <Button testTag="later" kind="outline" enabled={!props.alone} onPress={props.later}>
-          Later
-        </Button>
-        <Show when={reviews()}>
-          <Button testTag="now-ask" kind="outline" onPress={() => setSheet('ask')}>
-            Ask for changes
+      <Column>
+        <Row gap={10} testTag="now-buttons">
+          <Button testTag="later" kind="outline" enabled={!props.alone} onPress={props.later}>
+            Later
           </Button>
-        </Show>
-        <Button
-          testTag="now-agent"
-          kind="outline"
-          icon="bot"
-          visible={(card().kind === 'issue' && !replies() && !card().closers.length) || reason() === 'conflicts' || reason() === 'changes'}
-          onPress={() => void giveToAgent(card(), card().excerpt)}
-        >
-          Give it to an agent
-        </Button>
-        <Show when={!replies() && !reviews()}>
-          <Button testTag="now-open" kind={(item.value()?.can.merge || reruns()) && deep() ? 'outline' : 'primary'} weight={deep() ? 0 : 1} onPress={() => open(card())}>
-            Open
+          <Show when={reviews()}>
+            <Button testTag="now-ask" kind="outline" onPress={() => setSheet('ask')}>
+              Ask for changes
+            </Button>
+          </Show>
+          <Button
+            testTag="now-agent"
+            kind="outline"
+            icon="bot"
+            visible={
+              (card().kind === 'issue' && !replies() && !card().closers.length) ||
+              reason() === 'conflicts' ||
+              reason() === 'changes'
+            }
+            onPress={() => void giveToAgent(card(), card().excerpt)}
+          >
+            Give it to an agent
           </Button>
-        </Show>
-        <Show when={reruns()}>
-          <Button testTag="now-again" kind="primary" weight={1} onPress={() => void runAgain(card(), broken()?.run as number, broken()?.name as string)}>
-            Run again
-          </Button>
-        </Show>
-        <Show when={replies()}>
-          <Button testTag="now-send" kind="primary" weight={1} loading={busy()} enabled={!!typed().trim()} onPress={() => void go('You answered', () => answer(card(), typed()))}>
-            Send
-          </Button>
-        </Show>
-        <Show when={reviews()}>
-          <Button testTag="now-approve" kind="primary" weight={1} loading={busy()} onPress={() => void go('You approved', () => approve(card(), card().pr?.head ?? ''))}>
-            Approve
-          </Button>
-        </Show>
-        <Show when={deep() && !reruns() && item.value()?.can.merge && !item.value()?.pull?.autoMethod}>
-          <Button testTag="now-merge" kind="primary" weight={1} onPress={() => setSheet('merge')}>
-            {again() === 'running' ? 'Merge when it passes' : 'Merge'}
-          </Button>
-        </Show>
-      </Row>
+          <Show when={!replies() && !reviews()}>
+            <Button
+              testTag="now-open"
+              kind={(item.value()?.can.merge || reruns()) && deep() ? 'outline' : 'primary'}
+              weight={deep() ? 0 : 1}
+              onPress={() => open(card())}
+            >
+              Open
+            </Button>
+          </Show>
+          <Show when={reruns()}>
+            <Button
+              testTag="now-again"
+              kind="primary"
+              weight={1}
+              onPress={() => void runAgain(card(), broken()?.run as number, broken()?.name as string)}
+            >
+              Run again
+            </Button>
+          </Show>
+          <Show when={replies()}>
+            <Button
+              testTag="now-send"
+              kind="primary"
+              weight={1}
+              loading={busy()}
+              enabled={!!typed().trim()}
+              onPress={() => void go('You answered', () => answer(card(), typed()))}
+            >
+              Send
+            </Button>
+          </Show>
+          <Show when={reviews()}>
+            <Button
+              testTag="now-approve"
+              kind="primary"
+              weight={1}
+              loading={busy()}
+              onPress={() => void go('You approved', () => approve(card(), card().pr?.head ?? ''))}
+            >
+              Approve
+            </Button>
+          </Show>
+          <Show when={deep() && !reruns() && item.value()?.can.merge && !item.value()?.pull?.autoMethod}>
+            <Button testTag="now-merge" kind="primary" weight={1} onPress={() => setSheet('merge')}>
+              {again() === 'running' ? 'Merge when it passes' : 'Merge'}
+            </Button>
+          </Show>
+        </Row>
 
-      <Sheet testTag="ask-sheet" open={sheet() === 'ask'} title="What should change?" onDismiss={() => setSheet('')}>
-        <Show when={sheet() === 'ask'}>
-          <AskFor item={{ card: card() }} onDone={() => setSheet('')} onSent={() => props.did(card(), 'You asked for changes')} />
-        </Show>
-      </Sheet>
-      <Sheet testTag="merge-sheet" open={sheet() === 'merge'} title={item.value() ? mergeTitle(item.value() as Item) : undefined} onDismiss={() => setSheet('')}>
-        <Show when={sheet() === 'merge' && item.value()}>
-          <MergeIt
-            item={item.value() as Item}
-            onDone={() => setSheet('')}
-            onSent={(waits) => props.did(card(), waits ? 'Goes in when it passes' : `Merged into ${item.value()?.pull?.base ?? 'the branch'}`, 'git-merge')}
-          />
-        </Show>
-      </Sheet>
+        <Sheet testTag="ask-sheet" open={sheet() === 'ask'} title="What should change?" onDismiss={() => setSheet('')}>
+          <Show when={sheet() === 'ask'}>
+            <AskFor
+              item={{ card: card() }}
+              onDone={() => setSheet('')}
+              onSent={() => props.did(card(), 'You asked for changes')}
+            />
+          </Show>
+        </Sheet>
+        <Sheet
+          testTag="merge-sheet"
+          open={sheet() === 'merge'}
+          title={item.value() ? mergeTitle(item.value() as Item) : undefined}
+          onDismiss={() => setSheet('')}
+        >
+          <Show when={sheet() === 'merge' && item.value()}>
+            <MergeIt
+              item={item.value() as Item}
+              onDone={() => setSheet('')}
+              onSent={(waits) =>
+                props.did(
+                  card(),
+                  waits ? 'Goes in when it passes' : `Merged into ${item.value()?.pull?.base ?? 'the branch'}`,
+                  'git-merge',
+                )
+              }
+            />
+          </Show>
+        </Sheet>
+      </Column>
     </Column>
   )
 }
@@ -394,13 +491,24 @@ function Small(props: { at: Ref; card: Card }) {
                   <Text role="codeSmall" tone="muted" maxLines={1} overflow="middle">
                     {f.path}
                   </Text>
-                  <Show when={f.patch} fallback={<Text role="small" tone="muted">{f.noPatch ?? 'GitHub sends no lines for this file.'}</Text>}>
+                  <Show
+                    when={f.patch}
+                    fallback={
+                      <Text role="small" tone="muted">
+                        {f.noPatch ?? 'GitHub sends no lines for this file.'}
+                      </Text>
+                    }
+                  >
                     <Patch text={f.patch ?? ''} />
                   </Show>
                 </Column>
               )}
             </For>
-            <Text role="small" tone="muted" visible={v().files.length === v().total && v().files.every((f) => !!f.patch)}>
+            <Text
+              role="small"
+              tone="muted"
+              visible={v().files.length === v().total && v().files.every((f) => !!f.patch)}
+            >
               That is all of it.
             </Text>
           </Column>
@@ -412,5 +520,14 @@ function Small(props: { at: Ref; card: Card }) {
 
 function Patch(props: { text: string }) {
   const rows = () => rowsOf(props.text).filter((r) => r.kind !== 'hunk')
-  return <CodeView text={rows().map((r) => r.text).join('\n')} language="diff" lineNumbers numbers={rows().map((r) => r.after ?? r.before)} />
+  return (
+    <CodeView
+      text={rows()
+        .map((r) => r.text)
+        .join('\n')}
+      language="diff"
+      lineNumbers
+      numbers={rows().map((r) => r.after ?? r.before)}
+    />
+  )
 }

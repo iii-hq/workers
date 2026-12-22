@@ -146,9 +146,7 @@ export async function reply(r: Ref, to: number, body: string): Promise<boolean> 
 
 /** Where an answer to what waits goes: its thread on a line, else the conversation. */
 export const answer = (card: Card, body: string): Promise<boolean> =>
-  card.waits?.comment && card.waits.path
-    ? reply(card, card.waits.comment, body)
-    : comment(card, card.kind, body)
+  card.waits?.comment && card.waits.path ? reply(card, card.waits.comment, body) : comment(card, card.kind, body)
 
 export async function setViewed(r: Ref, file: ChangedFile, viewed: boolean): Promise<boolean> {
   const payload = { ...at(r), path: file.path, viewed }
@@ -158,7 +156,13 @@ export async function setViewed(r: Ref, file: ChangedFile, viewed: boolean): Pro
 // ── In, out, closed, open ───────────────────────────────────────────────────
 
 /** The person already chose in a sheet that names the repository and the number. */
-export async function merge(r: Ref, method: string, sha: string, deleteBranch: boolean, queued = false): Promise<boolean> {
+export async function merge(
+  r: Ref,
+  method: string,
+  sha: string,
+  deleteBranch: boolean,
+  queued = false,
+): Promise<boolean> {
   const payload: JsonObject = { ...at(r), method, delete_branch: deleteBranch }
   if (sha) payload.head_sha = sha
   if (!(await act(`merge #${r.number}`, FN.merge, payload, r.repo))) return false
@@ -217,7 +221,12 @@ export async function reopen(r: Ref): Promise<JsonObject | null> {
 
 const minus = (a: readonly string[], b: readonly string[]) => a.filter((x) => !b.includes(x))
 /** The change from one list to another, as the function takes it; null when there is none. */
-function difference(before: readonly string[], after: readonly string[], add: string, remove: string): JsonObject | null {
+function difference(
+  before: readonly string[],
+  after: readonly string[],
+  add: string,
+  remove: string,
+): JsonObject | null {
   const [more, less] = [minus(after, before), minus(before, after)]
   if (!more.length && !less.length) return null
   const out: JsonObject = {}
@@ -234,7 +243,11 @@ export async function setLabels(card: Card, before: string[], after: string[]): 
   const [go, back] = [change(before, after), change(after, before)]
   if (!go || !back) return
   const edit = (c: JsonObject) => act('change the labels', editOf(card), { ...at(card), ...c }, card.repo)
-  await withUndo(`The labels of #${card.number} changed`, () => edit(go), () => edit(back))
+  await withUndo(
+    `The labels of #${card.number} changed`,
+    () => edit(go),
+    () => edit(back),
+  )
 }
 
 export async function setAssignees(card: Card, after: Person[], me: Person): Promise<void> {
@@ -244,20 +257,40 @@ export async function setAssignees(card: Card, after: Person[], me: Person): Pro
   if (!go || !back) return
   const edit = (c: JsonObject) => act('change who has it', FN.issueEdit, { ...at(card), ...c }, card.repo)
   const who = after.length === 1 ? (after[0].login === me.login ? 'You have' : `${nameOf(after[0])} has`) : null
-  const said = who ? `${who} #${card.number}` : after.length ? `${after.length} people have #${card.number}` : `Nobody has #${card.number}`
-  await withUndo(said, () => edit(go), () => edit(back))
+  const said = who
+    ? `${who} #${card.number}`
+    : after.length
+      ? `${after.length} people have #${card.number}`
+      : `Nobody has #${card.number}`
+  await withUndo(
+    said,
+    () => edit(go),
+    () => edit(back),
+  )
 }
 
 export async function setMilestone(card: Card, after: string | null): Promise<void> {
   if (after === card.milestone) return
   const edit = (to: string | null) =>
-    act('change when it goes out', FN.issueEdit, { ...at(card), ...(to ? { milestone: to } : { remove_milestone: true }) }, card.repo)
+    act(
+      'change when it goes out',
+      FN.issueEdit,
+      { ...at(card), ...(to ? { milestone: to } : { remove_milestone: true }) },
+      card.repo,
+    )
   const said = after ? `#${card.number} goes out with ${after}` : `#${card.number} waits in the list`
-  await withUndo(said, () => edit(after), () => edit(card.milestone))
+  await withUndo(
+    said,
+    () => edit(after),
+    () => edit(card.milestone),
+  )
 }
 
 /** Resolves with the new issue's number (0: GitHub did not say), or null when it failed. */
-export async function createIssue(repo: string, fields: { title: string; body: string; labels: string[]; mine: boolean }): Promise<number | null> {
+export async function createIssue(
+  repo: string,
+  fields: { title: string; body: string; labels: string[]; mine: boolean },
+): Promise<number | null> {
   const payload: JsonObject = { repo, title: fields.title.trim(), body: fields.body.trim() }
   if (fields.labels.length) payload.labels = fields.labels
   if (fields.mine) payload.assignees = ['@me']

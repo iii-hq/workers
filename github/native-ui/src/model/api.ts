@@ -376,9 +376,7 @@ export interface Tie extends Ref {
 const tie = (v: unknown): Tie | null => {
   const o = obj(v)
   const r = o && ref(o)
-  return r && o
-    ? { ...r, kind: o.kind === 'issue' ? 'issue' : 'pr', title: text(o.title), state: text(o.state) }
-    : null
+  return r && o ? { ...r, kind: o.kind === 'issue' ? 'issue' : 'pr', title: text(o.title), state: text(o.state) } : null
 }
 
 export interface Commit {

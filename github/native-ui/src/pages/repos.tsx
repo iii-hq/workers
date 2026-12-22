@@ -77,7 +77,8 @@ const since = (c: GitHubCard): number | null => (c.waits?.reason === 'reply' ? c
 export const matches = (c: GitHubCard, query: string, me: Person): boolean => {
   const q = query.trim().toLowerCase()
   if (!q) return true
-  const words = `${c.title} ${c.repo}#${c.number} ${nameOf(c.author)} ${c.author.login} ${why(c, me).text}`.toLowerCase()
+  const words =
+    `${c.title} ${c.repo}#${c.number} ${nameOf(c.author)} ${c.author.login} ${why(c, me).text}`.toLowerCase()
   return q.split(/\s+/).every((w) => words.includes(w))
 }
 
@@ -169,7 +170,11 @@ export function ReposPage() {
   }
 
   const choose = () => (
-    <Choose open={choosing()} shown={(pending.value()?.repos ?? []).map((r) => r.repo)} onClose={() => setChoosing(false)} />
+    <Choose
+      open={choosing()}
+      shown={(pending.value()?.repos ?? []).map((r) => r.repo)}
+      onClose={() => setChoosing(false)}
+    />
   )
   const Wide = () => <DeskPage onSettings={(anchor) => void openMenu(anchor)}>{choose()}</DeskPage>
   const Phone = () => (
@@ -178,7 +183,12 @@ export function ReposPage() {
       subtitle={under()}
       actions={
         <>
-          <IconButton testTag="find" icon={finding() ? 'x' : 'search'} label={finding() ? 'Stop searching' : 'Search'} onPress={find} />
+          <IconButton
+            testTag="find"
+            icon={finding() ? 'x' : 'search'}
+            label={finding() ? 'Stop searching' : 'Search'}
+            onPress={find}
+          />
           <IconButton testTag="more" ref={more} icon="ellipsis-vertical" label="More" onPress={() => void openMenu()} />
         </>
       }
@@ -302,7 +312,9 @@ function Hero(props: { pending: Pending; items: GitHubCard[] }) {
           {n() ? `${n()} ${n() === 1 ? 'waits' : 'wait'} for you` : 'Nothing waits'}
         </Text>
         <Text tone="muted" maxLines={1}>
-          {n() ? `in ${count(places(), 'repository', 'repositories')}` : `in ${count(props.pending.repos.length, 'repository', 'repositories')}`}
+          {n()
+            ? `in ${count(places(), 'repository', 'repositories')}`
+            : `in ${count(props.pending.repos.length, 'repository', 'repositories')}`}
         </Text>
       </Column>
       <Button testTag="go-through" kind="primary" visible={n() > 0} onPress={() => void iii.nav.push('next')}>
@@ -372,7 +384,13 @@ export function Again(props: { asked: Rerun; quiet?: boolean }) {
       <Row gap={12} align="center">
         <Show
           when={state() === 'running'}
-          fallback={<Icon name={state() === 'failed' ? 'circle-alert' : 'circle-check'} tone={state() === 'failed' ? 'danger' : 'success'} size={18} />}
+          fallback={
+            <Icon
+              name={state() === 'failed' ? 'circle-alert' : 'circle-check'}
+              tone={state() === 'failed' ? 'danger' : 'success'}
+              size={18}
+            />
+          }
         >
           <Spinner size={16} />
         </Show>
@@ -486,7 +504,9 @@ function Chooser(props: { shown: string[]; onDone: () => void }) {
               title={repo}
               subtitle={totals(repo)}
               leading={<Avatar name={shortRepo(repo)} shape="rounded" size={36} />}
-              trailing={<Switch testTag={`follow-${repo}`} a11yLabel={repo} checked={has(repo)} onChange={() => flip(repo)} />}
+              trailing={
+                <Switch testTag={`follow-${repo}`} a11yLabel={repo} checked={has(repo)} onChange={() => flip(repo)} />
+              }
             />
           )}
         </For>

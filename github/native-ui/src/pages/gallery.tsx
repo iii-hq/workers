@@ -2,7 +2,6 @@
 
 import {
   type Accessor,
-
   Button,
   Card,
   Column,
@@ -12,8 +11,8 @@ import {
   For,
   Icon,
   IconButton,
-  iii,
   Image,
+  iii,
   ListRow,
   type NodeRef,
   Page,
@@ -31,7 +30,7 @@ import { count, why } from '../model/say'
 import { blocks, type Frame, fileOf, frames } from '../model/text'
 import { artifactsSlot, itemSlot, useSlot } from '../store'
 import { LateLine, Section, Waiting } from '../ui'
-import { artifactMenu, Older, Missing, Report, sayAbout, useArtifact, type Versions } from './artifact'
+import { artifactMenu, Missing, Older, Report, sayAbout, useArtifact, type Versions } from './artifact'
 import { freshness, what } from './pull'
 import { Said, Write } from './shared'
 
@@ -75,7 +74,13 @@ export function Gallery(props: { at: Ref; first: number }) {
             enabled={!!of.shown()}
             onPress={() => {
               const a = of.shown()
-              if (a) void artifactMenu(more ?? null, { ...props.at, artifact: a.number, version: a.version }, a, of.version())
+              if (a)
+                void artifactMenu(
+                  more ?? null,
+                  { ...props.at, artifact: a.number, version: a.version },
+                  a,
+                  of.version(),
+                )
             }}
           />
         </>
@@ -90,7 +95,9 @@ export function Gallery(props: { at: Ref; first: number }) {
             {(a: Accessor<Artifacts>) => (
               <Column testTag="artifacts" padding={[8, 0]}>
                 <For each={a().artifacts}>
-                  {(one) => <Entry at={props.at} artifact={one} on={one.number === on()} pick={() => setOn(one.number)} />}
+                  {(one) => (
+                    <Made at={props.at} artifact={one} on={one.number === on()} pick={() => setOn(one.number)} />
+                  )}
                 </For>
               </Column>
             )}
@@ -125,7 +132,7 @@ export function Gallery(props: { at: Ref; first: number }) {
   )
 }
 
-function Entry(props: { at: Ref; artifact: ArtifactCard; on: boolean; pick: () => void }) {
+function Made(props: { at: Ref; artifact: ArtifactCard; on: boolean; pick: () => void }) {
   const a = () => props.artifact
   const first = () => a().media.find((m) => m.kind === 'picture')
   return (
@@ -144,7 +151,14 @@ function Entry(props: { at: Ref; artifact: ArtifactCard; on: boolean; pick: () =
           }
         >
           {(m: Accessor<{ url: string; alt: string }>) => (
-            <Image file={fileOf(props.at.repo, props.at.number, m().url)} a11yLabel={m().alt || 'Picture'} width={48} height={48} fit="cover" radius={8} />
+            <Image
+              file={fileOf(props.at.repo, props.at.number, m().url)}
+              a11yLabel={m().alt || 'Picture'}
+              width={48}
+              height={48}
+              fit="cover"
+              radius={8}
+            />
           )}
         </Show>
       }
@@ -213,8 +227,21 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact }) {
               <Text weight={1} maxLines={2} testTag="caption">
                 {f().alt || (f().video ? 'The recording' : '')}
               </Text>
-              <Segmented testTag="how" compact visible={!!f().before} options={['Both', 'Same place']} selected={both() ? 0 : 1} onSelect={(i: number) => setBoth(i === 0)} />
-              <Segmented testTag="read" compact options={['Pictures', 'Text']} selected={0} onSelect={() => setReads(true)} />
+              <Segmented
+                testTag="how"
+                compact
+                visible={!!f().before}
+                options={['Both', 'Same place']}
+                selected={both() ? 0 : 1}
+                onSelect={(i: number) => setBoth(i === 0)}
+              />
+              <Segmented
+                testTag="read"
+                compact
+                options={['Pictures', 'Text']}
+                selected={0}
+                onSelect={() => setReads(true)}
+              />
             </Row>
             <Show
               when={!f().video}
@@ -228,8 +255,18 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact }) {
                 when={f().before && both()}
                 fallback={
                   <Column weight={1} gap={10} align="center">
-                    <Large at={props.at} url={side() || !f().before ? f().url : (f().before?.url ?? '')} name={f().alt} />
-                    <Segmented visible={!!f().before} compact options={['Before', 'After']} selected={side()} onSelect={setSide} />
+                    <Large
+                      at={props.at}
+                      url={side() || !f().before ? f().url : (f().before?.url ?? '')}
+                      name={f().alt}
+                    />
+                    <Segmented
+                      visible={!!f().before}
+                      compact
+                      options={['Before', 'After']}
+                      selected={side()}
+                      onSelect={setSide}
+                    />
                   </Column>
                 }
               >
@@ -250,7 +287,13 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact }) {
             <Scroll axis="horizontal" gap={8} visible={shots().length > 1} testTag="film">
               <For each={shots()}>
                 {(s, i) => (
-                  <Card padding={3} selected={i() === picked()} a11yLabel={s.alt || (s.video ? 'The recording' : `Picture ${i() + 1}`)} testTag={`frame-${i()}`} onPress={() => setPicked(i())}>
+                  <Card
+                    padding={3}
+                    selected={i() === picked()}
+                    a11yLabel={s.alt || (s.video ? 'The recording' : `Picture ${i() + 1}`)}
+                    testTag={`frame-${i()}`}
+                    onPress={() => setPicked(i())}
+                  >
                     <Show
                       when={!s.video}
                       fallback={
@@ -259,7 +302,14 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact }) {
                         </Column>
                       }
                     >
-                      <Image file={fileOf(props.at.repo, props.at.number, s.url)} a11yLabel={s.alt || 'Picture'} width={52} height={72} fit="cover" radius={6} />
+                      <Image
+                        file={fileOf(props.at.repo, props.at.number, s.url)}
+                        a11yLabel={s.alt || 'Picture'}
+                        width={52}
+                        height={72}
+                        fit="cover"
+                        radius={6}
+                      />
                     </Show>
                   </Card>
                 )}
@@ -272,7 +322,14 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact }) {
   )
 }
 const Large = (props: { at: Ref; url: string; name: string }) => (
-  <Image weight={1} width={-1} fit="contain" zoom file={fileOf(props.at.repo, props.at.number, props.url)} a11yLabel={props.name || 'Picture'} />
+  <Image
+    weight={1}
+    width={-1}
+    fit="contain"
+    zoom
+    file={fileOf(props.at.repo, props.at.number, props.url)}
+    a11yLabel={props.name || 'Picture'}
+  />
 )
 
 const PREFIX = /^About \[[^\]]*\]\([^)]*\), version (\d+):\s*/
@@ -281,7 +338,9 @@ export function About(props: { at: Ref; item: Item | null; artifact: Artifact | 
   const said = createMemo(() => {
     const a = props.artifact
     if (!a) return []
-    return (props.item?.talk ?? []).filter((e: Entry) => !e.hidden && (e.body.includes(a.url) || e.body.includes(a.name)))
+    return (props.item?.talk ?? []).filter(
+      (e: Entry) => !e.hidden && (e.body.includes(a.url) || e.body.includes(a.name)),
+    )
   })
   const list = () => (
     <Column gap={18}>
@@ -312,7 +371,15 @@ export function About(props: { at: Ref; item: Item | null; artifact: Artifact | 
     </Show>
   )
   return (
-    <Show when={props.fill} fallback={<Column gap={14} padding={16}>{list()}{field()}</Column>}>
+    <Show
+      when={props.fill}
+      fallback={
+        <Column gap={14} padding={16}>
+          {list()}
+          {field()}
+        </Column>
+      }
+    >
       <Scroll weight={1} padding={16}>
         {list()}
       </Scroll>

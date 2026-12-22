@@ -28,11 +28,17 @@ export function isReadable(url: string): boolean {
   // A name or a port in the address is never one of GitHub's.
   if (!u || u.protocol !== 'https:' || !/^https:\/\/[^/@:]+\//i.test(url)) return false
   if (u.host !== 'github.com') {
-    return ['raw.githubusercontent.com', 'user-images.githubusercontent.com', 'private-user-images.githubusercontent.com'].includes(u.host)
+    return [
+      'raw.githubusercontent.com',
+      'user-images.githubusercontent.com',
+      'private-user-images.githubusercontent.com',
+    ].includes(u.host)
   }
   const parts = u.pathname.split('/').slice(1)
   if (parts[0] === 'user-attachments') return parts[1] === 'assets' && parts.length === 3 && !!parts[2]
-  return (parts[2] === 'assets' && parts.length === 5) || ((parts[2] === 'raw' || parts[2] === 'blob') && parts.length > 4)
+  return (
+    (parts[2] === 'assets' && parts.length === 5) || ((parts[2] === 'raw' || parts[2] === 'blob') && parts.length > 4)
+  )
 }
 
 export const MEDIA = 'github::pr::artifact-media'
@@ -55,7 +61,9 @@ const inline = (line: string): string => {
   return line
     .replace(/<img(?:\s[^<>]*)?>/gi, (tag) => {
       const src = attribute(tag, 'src')
-      return src ? `![${attribute(tag, 'alt').replace(/[[\]\n]/g, ' ')}](${src.replace(/[ ()]/g, encodeURIComponent)})` : ''
+      return src
+        ? `![${attribute(tag, 'alt').replace(/[[\]\n]/g, ' ')}](${src.replace(/[ ()]/g, encodeURIComponent)})`
+        : ''
     })
     .replace(/<br\s*\/?>/gi, line.includes('|') ? ' ' : '  \n')
     .replace(/<hr\s*\/?>/gi, '\n---\n')
@@ -87,8 +95,9 @@ const ALERT = /^(\s*>\s*)\[!(note|tip|important|warning|caution)\]\s*$/i
 /** `#482` and `acme/mailer#96` as links of our own; what is a link already stays. */
 const references = (line: string): string =>
   line.includes('#')
-    ? line.replace(/(\[[^[\]]{0,1000}\]\([^()\n]{0,2300}\))|(^|[\s(,;:"“>*_])((?:[\w.-]+\/[\w.-]+)?#\d{1,7})(?![\w-])/g, (all, link, lead, ref) =>
-        link ? all : `${lead}[${ref}](ref:${ref})`,
+    ? line.replace(
+        /(\[[^[\]]{0,1000}\]\([^()\n]{0,2300}\))|(^|[\s(,;:"“>*_])((?:[\w.-]+\/[\w.-]+)?#\d{1,7})(?![\w-])/g,
+        (all, link, lead, ref) => (link ? all : `${lead}[${ref}](ref:${ref})`),
       )
     : line
 
@@ -96,7 +105,9 @@ const PICTURE = /!\[([^[\]]{0,1000})\]\(\s{0,9}<?([^\s()<>]{1,2000})(?=[\s)>])>?
 const PICTURES = new RegExp(PICTURE.source, 'g')
 /** A picture that can't be fetched is a link to it. */
 const faraway = (line: string): string =>
-  line.includes('![') ? line.replace(PICTURES, (all, alt, url) => (isReadable(url) ? all : `[${alt || 'Picture'}](${url})`)) : line
+  line.includes('![')
+    ? line.replace(PICTURES, (all, alt, url) => (isReadable(url) ? all : `[${alt || 'Picture'}](${url})`))
+    : line
 
 const cells = (row: string): string[] =>
   row
@@ -116,7 +127,10 @@ const [FOLDS, DEEP] = [60, 5]
 
 /** A text as the blocks a page draws, one under the other. */
 export function blocks(markdown: string): Block[] {
-  const lines = markdown.replace(/\r\n?/g, '\n').replace(/\n{40,}/g, '\n\n').split('\n')
+  const lines = markdown
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{40,}/g, '\n\n')
+    .split('\n')
   const root: Block[] = []
   const open: { title: string; into: Block[] }[] = [{ title: '', into: root }]
   let kept: string[] = []
@@ -173,7 +187,8 @@ export function blocks(markdown: string): Block[] {
       if (line.slice(0, details.index).trim()) kept.push(line.slice(0, details.index))
       // Its title: here, or in the lines right under.
       let head = line.slice(details.index + details[0].length)
-      for (let more = 0; more < 6 && !/<\/summary>/i.test(head) && n + 1 < lines.length; more++) head += `\n${lines[++n]}`
+      for (let more = 0; more < 6 && !/<\/summary>/i.test(head) && n + 1 < lines.length; more++)
+        head += `\n${lines[++n]}`
       const summary = /<summary(?:\s[^<>]*)?>([\s\S]*?)<\/summary>/i.exec(head)
       const title = summary ? plain(inline(summary[1]).replace(/\s+/g, ' ')) : ''
       const rest = summary ? head.slice(summary.index + summary[0].length) : head
@@ -203,7 +218,10 @@ export function blocks(markdown: string): Block[] {
       put({ kind: 'video', url: src })
       continue
     }
-    line = outsideCode(line, inline).replace(ALERT, (_, quote, word) => `${quote}**${word[0].toUpperCase()}${word.slice(1).toLowerCase()}**\n>`)
+    line = outsideCode(line, inline).replace(
+      ALERT,
+      (_, quote, word) => `${quote}**${word[0].toUpperCase()}${word.slice(1).toLowerCase()}**\n>`,
+    )
     // Before | After over two pictures.
     if (line.includes('|') && /^[\s|:-]*--[\s|:-]*$/.test(lines[n + 1] ?? '')) {
       const names = cells(line).map(plain)
@@ -215,7 +233,8 @@ export function blocks(markdown: string): Block[] {
         pairs.push([a, b])
       }
       if (names.length === 2 && pairs.length && !(lines[at] ?? '').includes('|')) {
-        for (const [before, after] of pairs) put({ kind: 'compare', before, after, names: [names[0] || 'Before', names[1] || 'After'] })
+        for (const [before, after] of pairs)
+          put({ kind: 'compare', before, after, names: [names[0] || 'Before', names[1] || 'After'] })
         n = at - 1
         continue
       }
@@ -236,7 +255,8 @@ export function blocks(markdown: string): Block[] {
 export function imagesIn(text: string): string[] {
   const out: string[] = []
   if (!text.includes('![')) return out
-  for (const m of text.matchAll(PICTURES)) if (isReadable(m[2]) && !out.includes(m[2]) && out.length < 64) out.push(m[2])
+  for (const m of text.matchAll(PICTURES))
+    if (isReadable(m[2]) && !out.includes(m[2]) && out.length < 64) out.push(m[2])
   return out
 }
 
@@ -254,7 +274,9 @@ export function frames(all: readonly Block[]): Frame[] {
     else if (b.kind === 'compare') out.push({ ...b.after, video: false, before: b.before })
     else if (b.kind === 'video') out.push({ url: b.url, alt: '', video: true, before: null })
     else if (b.kind === 'fold') out.push(...frames(b.blocks))
-    else for (const m of b.text.matchAll(PICTURES)) if (isReadable(m[2])) out.push({ url: m[2], alt: m[1], video: false, before: null })
+    else
+      for (const m of b.text.matchAll(PICTURES))
+        if (isReadable(m[2])) out.push({ url: m[2], alt: m[1], video: false, before: null })
   }
   return out
 }
@@ -276,11 +298,13 @@ export function target(href: string, from: string): { repo: string; number: numb
 export function quoted(words: string, max = 4000): string {
   const own = words.trim()
   const cut = own.length > max ? `${own.slice(0, max).trimEnd()}\n[…]` : own
-  return cut
-    // Every character that a reader may take for the end of a line.
-    .split(/\r\n?|[\n\v\f\u0085\u2028\u2029]/)
-    .map((l) => `> ${l}`.trimEnd())
-    .join('\n')
+  return (
+    cut
+      // Every character that a reader may take for the end of a line.
+      .split(/\r\n?|[\n\v\f\u0085\u2028\u2029]/)
+      .map((l) => `> ${l}`.trimEnd())
+      .join('\n')
+  )
 }
 
 /** The words of a text in one paragraph: no pictures, links by their name, no marks. */

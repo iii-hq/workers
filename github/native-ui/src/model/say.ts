@@ -85,7 +85,10 @@ export function why(card: Card, me: Person): Said {
     if (waits?.reason === 'reply' && who) return { text: `${who} wrote to you`, tone: 'warning' }
     if (by) return { text: by, tone: 'muted' }
     const names = card.assignees.map(nameOf)
-    return { text: names.length ? `${listed(names.slice(0, 2))} ${names.length > 1 ? 'have' : 'has'} it` : '', tone: 'muted' }
+    return {
+      text: names.length ? `${listed(names.slice(0, 2))} ${names.length > 1 ? 'have' : 'has'} it` : '',
+      tone: 'muted',
+    }
   }
   const yes = approvers(card, me)
   const [no] = refusers(card, me)
@@ -110,7 +113,8 @@ export function why(card: Card, me: Person): Said {
   const lead = mine ? 'Yours, ' : ''
   if (pr.autoMerge) return { text: `${ok ?? 'Goes in by itself'}${ok ? ', goes in by itself' : ''}`, tone: 'muted' }
   if (pr.ready) return { text: `${lead}${ok ? `${ok}, ready` : 'Ready'}`, tone: 'success' }
-  if (pr.checks.running) return { text: `${ok ? `${ok}, ` : ''}${count(pr.checks.running, 'check')} running`, tone: 'muted' }
+  if (pr.checks.running)
+    return { text: `${ok ? `${ok}, ` : ''}${count(pr.checks.running, 'check')} running`, tone: 'muted' }
   if (pr.waitsFor.length) return { text: `Waits for ${listed(pr.waitsFor.slice(0, 2))}`, tone: 'muted' }
   return { text: ok ?? (mine ? 'Yours, no review yet' : 'No review yet'), tone: 'muted' }
 }
@@ -137,11 +141,16 @@ export function sayCard(card: Card, me: Person): string {
   const out: string[] = []
   if (isMe(card.author, me)) out.push('Yours.')
   if (waits?.reason === 'reply' && who) {
-    out.push(waits.question ? `${who} asks a question${waits.line ? ` on line ${waits.line}` : ''}.` : `${who} wrote to you.`)
+    out.push(
+      waits.question ? `${who} asks a question${waits.line ? ` on line ${waits.line}` : ''}.` : `${who} wrote to you.`,
+    )
   }
   if (waits?.reason === 'review') out.push(who ? `${who} asked for your review.` : 'It waits for your review.')
   // Their question says enough.
-  const theirs = waits?.reason === 'reply' && waits.question && (card.pr?.opinions ?? []).every((o) => same(o.who.login, waits.who?.login ?? ''))
+  const theirs =
+    waits?.reason === 'reply' &&
+    waits.question &&
+    (card.pr?.opinions ?? []).every((o) => same(o.who.login, waits.who?.login ?? ''))
   const said = theirs ? '' : opinionText(card, me)
   if (said) out.push(said)
   if (pr.draft) out.push('It is a draft.')
@@ -160,7 +169,12 @@ export const kindIcon = (kind: 'pr' | 'issue') => (kind === 'pr' ? 'git-pull-req
 export type Standing = 'bad' | 'running' | 'ok' | 'waits' | 'draft' | 'in' | 'closed'
 
 /** What stands between a pull request and its branch, and one sentence for all of it. */
-export function standing(card: Card, pull: Pull, me: Person, milestone: Milestone | null): { state: Standing; text: string } {
+export function standing(
+  card: Card,
+  pull: Pull,
+  me: Person,
+  milestone: Milestone | null,
+): { state: Standing; text: string } {
   const pr = card.pr
   if (card.state === 'MERGED') {
     const left =
@@ -190,7 +204,9 @@ export function standing(card: Card, pull: Pull, me: Person, milestone: Mileston
   else if (pull.mergeState === 'BEHIND') out.push(`It is behind ${pull.base}.`)
   else if (approved && !pr.conflicts && (failed || running)) out.push('Nothing else is missing.')
   else if (approved && !pr.conflicts && pull.mergeState === 'BLOCKED') {
-    out.push(`A rule of ${pull.base} still holds it${pull.openThreads ? `, and ${count(pull.openThreads, 'thread')} ${pull.openThreads === 1 ? 'is' : 'are'} open` : ''}.`)
+    out.push(
+      `A rule of ${pull.base} still holds it${pull.openThreads ? `, and ${count(pull.openThreads, 'thread')} ${pull.openThreads === 1 ? 'is' : 'are'} open` : ''}.`,
+    )
   }
   const state = failed || pr.conflicts ? 'bad' : running ? 'running' : open && !no.length ? 'ok' : 'waits'
   return { state, text: out.join(' ') }
@@ -214,7 +230,10 @@ export function mergeStep(card: Card, pull: Pull, can: Can): { step: MergeStep; 
   }
   if (can.autoMerge) {
     const running = pull.checks.find((c) => c.outcome === 'running')
-    return { step: 'auto', why: running ? `Not yet: ${running.name} still runs` : `Not yet: ${pull.base} asks for more` }
+    return {
+      step: 'auto',
+      why: running ? `Not yet: ${running.name} still runs` : `Not yet: ${pull.base} asks for more`,
+    }
   }
   if (pull.mergeState === 'BEHIND') return { step: 'no', why: `It is behind ${pull.base}.` }
   if (pull.mergeState === 'UNKNOWN') return { step: 'no', why: 'GitHub is still working out whether it can go in.' }
@@ -243,7 +262,15 @@ const ORDER: Record<Outcome, number> = { failed: 0, cancelled: 1, running: 2, pa
 export const byOutcome = (checks: readonly Check[]): Check[] =>
   checks.slice().sort((a, b) => ORDER[a.outcome] - ORDER[b.outcome])
 export const stepState = (o: Outcome): StepState =>
-  o === 'passed' ? 'done' : o === 'failed' ? 'failed' : o === 'running' ? 'active' : o === 'cancelled' ? 'blocked' : 'skipped'
+  o === 'passed'
+    ? 'done'
+    : o === 'failed'
+      ? 'failed'
+      : o === 'running'
+        ? 'active'
+        : o === 'cancelled'
+          ? 'blocked'
+          : 'skipped'
 
 /** A name for a check that may be long: `CI / Unit tests` keeps its end. */
 export const checkName = (name: string): string => (name.length > 40 ? `…${name.slice(-39)}` : name)
@@ -257,7 +284,10 @@ export function eventText(e: Entry, me: Person): { icon: string; text: string } 
     case 'commits':
       return {
         icon: 'git-commit-horizontal',
-        text: e.commits.length === 1 ? `${who}: ${e.commits[0].headline}` : `${who} added ${count(e.commits.length, 'commit')}`,
+        text:
+          e.commits.length === 1
+            ? `${who}: ${e.commits[0].headline}`
+            : `${who} added ${count(e.commits.length, 'commit')}`,
       }
     case 'force_pushed':
       return { icon: 'git-commit-horizontal', text: `${who} rewrote the branch` }
@@ -286,7 +316,10 @@ export function eventText(e: Entry, me: Person): { icon: string; text: string } 
     case 'auto_merge':
       return { icon: 'git-merge', text: `${who} asked for it to go in by itself` }
     case 'dismissed':
-      return { icon: 'circle-x', text: `${who} dismissed ${e.target ? `${isMe(e.target, me) ? 'your' : `${target}’s`} review` : 'a review'}` }
+      return {
+        icon: 'circle-x',
+        text: `${who} dismissed ${e.target ? `${isMe(e.target, me) ? 'your' : `${target}’s`} review` : 'a review'}`,
+      }
     case 'mentioned':
       return e.tie ? { icon: 'link', text: `${who} mentioned it in #${e.tie.number}, ${e.tie.title}` } : null
     default:
@@ -301,9 +334,15 @@ export const folderOf = (path: string): string => path.slice(0, path.lastIndexOf
 export function failureText(code: string, message: string): { title: string; detail: string } {
   switch (code) {
     case 'not_signed_in':
-      return { title: 'GitHub is not signed in here', detail: 'On the engine’s computer, run gh auth login, or give the github worker a token in its settings.' }
+      return {
+        title: 'GitHub is not signed in here',
+        detail: 'On the engine’s computer, run gh auth login, or give the github worker a token in its settings.',
+      }
     case 'bad_token':
-      return { title: 'GitHub refused the login', detail: 'It has expired or was taken back. Sign in again with gh auth login on the engine’s computer.' }
+      return {
+        title: 'GitHub refused the login',
+        detail: 'It has expired or was taken back. Sign in again with gh auth login on the engine’s computer.',
+      }
     case 'missing_scope':
       return { title: 'The login may not see this', detail: message }
     case 'saml':
@@ -317,7 +356,10 @@ export function failureText(code: string, message: string): { title: string; det
     case 'offline':
       return { title: 'GitHub did not answer', detail: 'The engine could not reach it.' }
     case 'gh_not_found':
-      return { title: 'The engine’s computer has no gh', detail: 'The github worker talks to GitHub with it: install the GitHub CLI there.' }
+      return {
+        title: 'The engine’s computer has no gh',
+        detail: 'The github worker talks to GitHub with it: install the GitHub CLI there.',
+      }
     case 'token_unavailable':
     case 'token_not_found':
     case 'token_forbidden':

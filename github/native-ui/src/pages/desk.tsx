@@ -86,10 +86,32 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
   createEffect(() => {
     const out: DeskRow[] = []
     for (const g of groups()) {
-      out.push({ key: g.repo, kind: 0, title: g.repo, detail: String(g.cards.length), tone: 'default', who: shortRepo(g.repo), icon: null, hue: 'none', on: false, at: null })
+      out.push({
+        key: g.repo,
+        kind: 0,
+        title: g.repo,
+        detail: String(g.cards.length),
+        tone: 'default',
+        who: shortRepo(g.repo),
+        icon: null,
+        hue: 'none',
+        on: false,
+        at: null,
+      })
       for (const c of g.cards) {
         const r = itemRow(c, me())
-        out.push({ key: r.key, kind: 1, title: r.title, detail: r.detail, tone: r.tone, who: r.who, icon: r.icon, hue: r.hue, on: r.key === key(), at: r.at })
+        out.push({
+          key: r.key,
+          kind: 1,
+          title: r.title,
+          detail: r.detail,
+          tone: r.tone,
+          who: r.who,
+          icon: r.icon,
+          hue: r.hue,
+          on: r.key === key(),
+          at: r.at,
+        })
       }
     }
     rows.set(out)
@@ -115,13 +137,32 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
       subtitle={under()}
       actions={
         <>
-          <Button testTag="go-through" kind="outline" small visible={mine() > 0} onPress={() => void iii.nav.push('next')}>
+          <Button
+            testTag="go-through"
+            kind="outline"
+            small
+            visible={mine() > 0}
+            onPress={() => void iii.nav.push('next')}
+          >
             Go through them
           </Button>
-          <Button testTag="new-issue" kind="outline" small icon="plus" visible={repos().length > 0} onPress={() => setWriting(true)}>
+          <Button
+            testTag="new-issue"
+            kind="outline"
+            small
+            icon="plus"
+            visible={repos().length > 0}
+            onPress={() => setWriting(true)}
+          >
             New issue
           </Button>
-          <IconButton testTag="more" ref={more} icon="ellipsis-vertical" label="More" onPress={() => props.onSettings(more ?? null)} />
+          <IconButton
+            testTag="more"
+            ref={more}
+            icon="ellipsis-vertical"
+            label="More"
+            onPress={() => props.onSettings(more ?? null)}
+          />
         </>
       }
       shortcuts={[
@@ -147,8 +188,21 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
         list={
           <Column weight={1}>
             <Column gap={10} padding={[12, 16]}>
-              <Segmented testTag="which" options={[`For you ${mine()}`, `All open ${all()}`]} selected={every() ? 1 : 0} onSelect={(i: number) => setEvery(i === 1)} />
-              <TextField testTag="query" leadingIcon="search" placeholder="A title, a number, a person" value={query()} clearable autocorrect={false} onChange={setQuery} />
+              <Segmented
+                testTag="which"
+                options={[`For you ${mine()}`, `All open ${all()}`]}
+                selected={every() ? 1 : 0}
+                onSelect={(i: number) => setEvery(i === 1)}
+              />
+              <TextField
+                testTag="query"
+                leadingIcon="search"
+                placeholder="A title, a number, a person"
+                value={query()}
+                clearable
+                autocorrect={false}
+                onChange={setQuery}
+              />
             </Column>
             <LateLine of={pending} />
             <KeptBack problems={pending.value()?.problems} />
@@ -187,7 +241,9 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
                     testTag="empty"
                     icon="inbox"
                     title={query().trim() ? 'Nothing with that' : 'Nothing waits'}
-                    description={query().trim() ? 'It looks in titles, numbers and people.' : 'You went through all of it.'}
+                    description={
+                      query().trim() ? 'It looks in titles, numbers and people.' : 'You went through all of it.'
+                    }
                   />
                 }
               />
@@ -199,11 +255,24 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
             <One at={now() as Ref} bind={(a) => (answers = a)} />
           </Show>
         }
-        emptyDetail={<EmptyState icon="git-pull-request" title="Nothing waits for you" description="What does shows here, with what to do about it." />}
+        emptyDetail={
+          <EmptyState
+            icon="git-pull-request"
+            title="Nothing waits for you"
+            description="What does shows here, with what to do about it."
+          />
+        }
       />
       <Sheet testTag="writing" open={writing()} title="New issue" onDismiss={() => setWriting(false)}>
         <Show when={writing()}>
-          <NewIssue repo={now()?.repo ?? repos()[0]?.repo ?? ''} repos={repos().slice(0, MOST).map((r) => r.repo)} triage onDone={() => setWriting(false)} />
+          <NewIssue
+            repo={now()?.repo ?? repos()[0]?.repo ?? ''}
+            repos={repos()
+              .slice(0, MOST)
+              .map((r) => r.repo)}
+            triage
+            onDone={() => setWriting(false)}
+          />
         </Show>
       </Sheet>
       {props.children}
@@ -248,7 +317,15 @@ function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
                 <LateLine of={item} />
                 <Head
                   item={i()}
-                  more={<IconButton testTag="item-more" ref={more} icon="ellipsis-vertical" label={`More for #${props.at.number}`} onPress={() => void itemMenu(more ?? null, i(), item)} />}
+                  more={
+                    <IconButton
+                      testTag="item-more"
+                      ref={more}
+                      icon="ellipsis-vertical"
+                      label={`More for #${props.at.number}`}
+                      onPress={() => void itemMenu(more ?? null, i(), item)}
+                    />
+                  }
                 />
                 <Show when={i().pull}>
                   <Strip at={props.at} of={artifacts.value()} />

@@ -1,5 +1,6 @@
 /** One repository (G12): what goes out next, its pull requests and issues, and how to open an issue. */
 
+import type { JsonObject } from '@iii-dev/native-ui'
 import {
   type Accessor,
   Button,
@@ -34,8 +35,7 @@ import {
   Timestamp,
   type Tone,
 } from '@iii-dev/native-ui'
-import type { JsonObject } from '@iii-dev/native-ui'
-import { cardMenu, createIssue, menu, type MenuItem, open } from '../actions'
+import { cardMenu, createIssue, type MenuItem, menu, open } from '../actions'
 import { type Card as GitHubCard, keyOf, type Milestone, type Overview, type Person } from '../model/api'
 import { count, dueText, hueOf, isMe, kindIcon, listed, nameOf, same, why } from '../model/say'
 import { choicesSlot, overviewSlot, type Reading, usePending, useSlot } from '../store'
@@ -82,7 +82,8 @@ const row = (c: GitHubCard, me: Person): ThingRow => {
 
 /** The one that goes out next: open, with something in it, the nearest date first. */
 export const nextOut = (all: readonly Milestone[]): Milestone | null =>
-  [...all].filter((m) => m.open > 0).sort((a, b) => (a.due ?? Number.MAX_VALUE) - (b.due ?? Number.MAX_VALUE))[0] ?? null
+  [...all].filter((m) => m.open > 0).sort((a, b) => (a.due ?? Number.MAX_VALUE) - (b.due ?? Number.MAX_VALUE))[0] ??
+  null
 
 export function RepoPage(props: { params: JsonObject }) {
   const [name, setName] = createSignal(String(props.params.repo ?? ''))
@@ -104,7 +105,9 @@ export function RepoPage(props: { params: JsonObject }) {
     return !!o && (kind() === 'pr' ? o.prsTotal > o.prs.length : o.issuesTotal > o.issues.length)
   }
   const looks = () => closed() || (partly() && !!asked())
-  const found = useSlot(() => (looks() ? overviewSlot(name(), { closed: closed(), search: asked() || undefined }) : null))
+  const found = useSlot(() =>
+    looks() ? overviewSlot(name(), { closed: closed(), search: asked() || undefined }) : null,
+  )
   createEffect(() => {
     const q = query().trim()
     const wait = setTimeout(() => setAsked(q.length > 1 ? q : ''), 600)
@@ -121,7 +124,9 @@ export function RepoPage(props: { params: JsonObject }) {
         matches(c, local, o.viewer) &&
         (!release() || c.milestone === release()) &&
         on().every((f) =>
-          (FILTERS as readonly string[]).includes(f) ? passes(f as Filter, c, o.viewer) : c.labels.some((l) => l.name === f),
+          (FILTERS as readonly string[]).includes(f)
+            ? passes(f as Filter, c, o.viewer)
+            : c.labels.some((l) => l.name === f),
         ),
     )
   })
@@ -183,10 +188,23 @@ export function RepoPage(props: { params: JsonObject }) {
       subtitle={main.value()?.archived ? 'Archived: nothing changes here' : undefined}
       actions={
         <>
-          <Button testTag="new-issue" kind="outline" small icon="plus" visible={writes()} onPress={() => setWriting(true)}>
+          <Button
+            testTag="new-issue"
+            kind="outline"
+            small
+            icon="plus"
+            visible={writes()}
+            onPress={() => setWriting(true)}
+          >
             New issue
           </Button>
-          <IconButton testTag="switch-repo" ref={switcher} icon="chevrons-up-down" label="Another repository" onPress={() => void change()} />
+          <IconButton
+            testTag="switch-repo"
+            ref={switcher}
+            icon="chevrons-up-down"
+            label="Another repository"
+            onPress={() => void change()}
+          />
         </>
       }
     >
@@ -199,7 +217,9 @@ export function RepoPage(props: { params: JsonObject }) {
             refreshing={pulling()}
             onRefresh={() => {
               setPulling(true)
-              void shown().load(true).finally(() => setPulling(false))
+              void shown()
+                .load(true)
+                .finally(() => setPulling(false))
             }}
             header={
               <Column>
@@ -249,11 +269,19 @@ export function RepoPage(props: { params: JsonObject }) {
                   />
                   <Show when={!closed()}>
                     <For each={kind() === 'pr' ? FILTERS : FILTERS.slice(0, 2)}>
-                      {(f) => <Chip testTag={`filter-${f}`} text={f} selected={on().includes(f)} onPress={() => flip(f)} />}
+                      {(f) => (
+                        <Chip testTag={`filter-${f}`} text={f} selected={on().includes(f)} onPress={() => flip(f)} />
+                      )}
                     </For>
                     <For each={labels()}>
                       {([l, color]) => (
-                        <Chip testTag={`label-${l}`} text={l} hue={hueOf(color)} selected={on().includes(l)} onPress={() => flip(l)} />
+                        <Chip
+                          testTag={`label-${l}`}
+                          text={l}
+                          hue={hueOf(color)}
+                          selected={on().includes(l)}
+                          onPress={() => flip(l)}
+                        />
                       )}
                     </For>
                   </Show>
@@ -285,7 +313,13 @@ export function RepoPage(props: { params: JsonObject }) {
               ),
             ]}
             footer={
-              <Text testTag="more" role="small" tone="muted" padding={[12, 16, 24, 16]} visible={read() > 0 && total() > read()}>
+              <Text
+                testTag="more"
+                role="small"
+                tone="muted"
+                padding={[12, 16, 24, 16]}
+                visible={read() > 0 && total() > read()}
+              >
                 {`These are the ${read()} newest of ${total()}. Search finds the others.`}
               </Text>
             }
@@ -303,7 +337,13 @@ export function RepoPage(props: { params: JsonObject }) {
                 <EmptyState
                   testTag="empty"
                   icon="inbox"
-                  title={query().trim() ? 'Nothing with that' : closed() ? 'Nothing closed yet' : 'Nothing with these filters'}
+                  title={
+                    query().trim()
+                      ? 'Nothing with that'
+                      : closed()
+                        ? 'Nothing closed yet'
+                        : 'Nothing with these filters'
+                  }
                   description={
                     query().trim()
                       ? `No ${thing()} here says “${query().trim()}”.`
@@ -415,17 +455,44 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
           </For>
         </Row>
       </Show>
-      <TextField testTag="issue-title" placeholder="What is wrong, in one line" value={title()} autofocus onChange={setTitle} />
-      <TextField testTag="issue-body" placeholder="What you did, what you saw, what you expected" value={body()} lines={4} onChange={setBody} />
+      <TextField
+        testTag="issue-title"
+        placeholder="What is wrong, in one line"
+        value={title()}
+        autofocus
+        onChange={setTitle}
+      />
+      <TextField
+        testTag="issue-body"
+        placeholder="What you did, what you saw, what you expected"
+        value={body()}
+        lines={4}
+        onChange={setBody}
+      />
       <Show when={choices.value()?.labels.length}>
         <Row gap={8} wrap testTag="issue-labels">
           <For each={choices.value()?.labels.slice(0, 16)}>
-            {(l) => <Chip testTag={`put-${l.name}`} text={l.name} hue={hueOf(l.color)} selected={labels().includes(l.name)} onPress={() => flip(l.name)} />}
+            {(l) => (
+              <Chip
+                testTag={`put-${l.name}`}
+                text={l.name}
+                hue={hueOf(l.color)}
+                selected={labels().includes(l.name)}
+                onPress={() => flip(l.name)}
+              />
+            )}
           </For>
         </Row>
       </Show>
       <Switch testTag="issue-mine" visible={props.triage} label="Give it to me" checked={mine()} onChange={setMine} />
-      <Button testTag="create-issue" width={-1} kind="primary" loading={busy()} enabled={!!title().trim()} onPress={() => void create()}>
+      <Button
+        testTag="create-issue"
+        width={-1}
+        kind="primary"
+        loading={busy()}
+        enabled={!!title().trim()}
+        onPress={() => void create()}
+      >
         Create issue
       </Button>
     </Column>

@@ -23,10 +23,21 @@ import {
   TextField,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { closeIssue, copy, giveToAgent, type MenuItem, open, reopen, setAssignees, setLabels, setMilestone, whole } from '../actions'
+import {
+  closeIssue,
+  copy,
+  giveToAgent,
+  type MenuItem,
+  open,
+  reopen,
+  setAssignees,
+  setLabels,
+  setMilestone,
+  whole,
+} from '../actions'
 import { Body } from '../body'
 import type { Card, Choices, Item, Milestone, Person, Tie } from '../model/api'
-import { count, hueOf, isMe, kindIcon, listed, nameOf, same, why, whoOf } from '../model/say'
+import { count, hueOf, isMe, kindIcon, listed, nameOf, same, whoOf, why } from '../model/say'
 import { choicesSlot, pendingSlot, type Reading, useSlot } from '../store'
 import { Section, Waiting, Who } from '../ui'
 import { Answer, spoken, Talk } from './shared'
@@ -34,7 +45,13 @@ import { Answer, spoken, Talk } from './shared'
 type Which = '' | 'labels' | 'who' | 'when' | 'close'
 
 export const stateText = (c: Card): string =>
-  c.state === 'OPEN' ? 'Open' : c.reason === 'NOT_PLANNED' ? 'Closed, not planned' : c.reason === 'DUPLICATE' ? 'Closed, a duplicate' : 'Closed, done'
+  c.state === 'OPEN'
+    ? 'Open'
+    : c.reason === 'NOT_PLANNED'
+      ? 'Closed, not planned'
+      : c.reason === 'DUPLICATE'
+        ? 'Closed, a duplicate'
+        : 'Closed, done'
 
 export function IssueView(props: { item: Item; reading: Reading<Item>; bare?: boolean }) {
   return (
@@ -102,34 +119,34 @@ function IssueFacts(props: { item: Item; pick: (w: Which) => (() => void) | unde
     return `${said} ${names.length > 1 || own ? 'have' : 'has'} it`
   }
   return (
-      <Column>
-        <Divider />
-        <ListRow
-          testTag="who"
-          title={has()}
-          padding={[4, 0]}
-          chevron={may()}
-          leading={
-            <Show when={card().assignees[0]} fallback={<Icon name="user-round" size={18} tone="muted" />}>
-              {(p: Accessor<Person>) => <Who who={p()} size={24} />}
-            </Show>
-          }
-          onPress={props.pick('who')}
-        />
-        <Divider />
-        <ListRow
-          testTag="when"
-          title={card().milestone ?? 'No release yet'}
-          subtitle={milestoneText(props.item.milestone)}
-          padding={[4, 0]}
-          tone={card().milestone ? 'default' : 'muted'}
-          chevron={may()}
-          leading={<Icon name="milestone" size={18} tone="muted" />}
-          onPress={props.pick('when')}
-        />
-        <Divider />
-        <For each={props.item.ties}>{(t) => <Closer tie={t} me={me()} />}</For>
-      </Column>
+    <Column>
+      <Divider />
+      <ListRow
+        testTag="who"
+        title={has()}
+        padding={[4, 0]}
+        chevron={may()}
+        leading={
+          <Show when={card().assignees[0]} fallback={<Icon name="user-round" size={18} tone="muted" />}>
+            {(p: Accessor<Person>) => <Who who={p()} size={24} />}
+          </Show>
+        }
+        onPress={props.pick('who')}
+      />
+      <Divider />
+      <ListRow
+        testTag="when"
+        title={card().milestone ?? 'No release yet'}
+        subtitle={milestoneText(props.item.milestone)}
+        padding={[4, 0]}
+        tone={card().milestone ? 'default' : 'muted'}
+        chevron={may()}
+        leading={<Icon name="milestone" size={18} tone="muted" />}
+        onPress={props.pick('when')}
+      />
+      <Divider />
+      <For each={props.item.ties}>{(t) => <Closer tie={t} me={me()} />}</For>
+    </Column>
   )
 }
 
@@ -147,7 +164,13 @@ export function IssueSide(props: { item: Item }) {
             Close it
           </Button>
         </Row>
-        <Button testTag="reopen" width={-1} kind="outline" visible={!isOpen() && props.item.can.reopen} onPress={() => void reopen(card())}>
+        <Button
+          testTag="reopen"
+          width={-1}
+          kind="outline"
+          visible={!isOpen() && props.item.can.reopen}
+          onPress={() => void reopen(card())}
+        >
           Open again
         </Button>
         <Button
@@ -191,7 +214,13 @@ function Closer(props: { tie: Tie; me: Person }) {
         subtitle={line()}
         padding={[4, 0]}
         chevron
-        leading={<Icon name={kindIcon(props.tie.kind)} size={18} tone={known() ? toneOf(known() as Card, props.me) : 'muted'} />}
+        leading={
+          <Icon
+            name={kindIcon(props.tie.kind)}
+            size={18}
+            tone={known() ? toneOf(known() as Card, props.me) : 'muted'}
+          />
+        }
         onPress={() => open(props.tie)}
       />
       <Divider />
@@ -222,14 +251,25 @@ export function IssueFooter(props: { item: Item }) {
           </Button>
         }
       />
-      <IssueSheets testTag="close-sheet" item={props.item} which={closing() ? 'close' : ''} onClose={() => setClosing(false)} />
+      <IssueSheets
+        testTag="close-sheet"
+        item={props.item}
+        which={closing() ? 'close' : ''}
+        onClose={() => setClosing(false)}
+      />
     </Column>
   )
 }
 
 function IssueSheets(props: { item: Item; which: Which; testTag: string; onClose: () => void }) {
   const title = () =>
-    ({ '': undefined, labels: 'Labels', who: 'Who has it', when: 'When it goes out', close: `Close ${whole(props.item.card)}` })[props.which]
+    ({
+      '': undefined,
+      labels: 'Labels',
+      who: 'Who has it',
+      when: 'When it goes out',
+      close: `Close ${whole(props.item.card)}`,
+    })[props.which]
   return (
     <Sheet testTag={props.testTag} open={props.which !== ''} title={title()} onDismiss={props.onClose}>
       <Show when={props.which === 'labels'}>
@@ -277,7 +317,13 @@ export function LabelChecks(props: { choices: Choices; on: readonly string[]; fl
         <For each={shown()}>
           {(l) => (
             <Row gap={10} align="center" padding={[6, 0]}>
-              <Checkbox testTag={`label-${l.name}`} weight={1} checked={props.on.includes(l.name)} text={l.name} onChange={() => props.flip(l.name)} />
+              <Checkbox
+                testTag={`label-${l.name}`}
+                weight={1}
+                checked={props.on.includes(l.name)}
+                text={l.name}
+                onChange={() => props.flip(l.name)}
+              />
               <StatusDot hue={hueOf(l.color)} />
             </Row>
           )}
@@ -287,7 +333,8 @@ export function LabelChecks(props: { choices: Choices; on: readonly string[]; fl
   )
 }
 
-const flipIn = (all: readonly string[], one: string) => (all.includes(one) ? all.filter((x) => x !== one) : [...all, one])
+const flipIn = (all: readonly string[], one: string) =>
+  all.includes(one) ? all.filter((x) => x !== one) : [...all, one]
 
 function PickLabels(props: { item: Item; onDone: () => void }) {
   const card = () => props.item.card
@@ -295,7 +342,13 @@ function PickLabels(props: { item: Item; onDone: () => void }) {
   const before = card().labels.map((l) => l.name)
   const [on, setOn] = createSignal<string[]>(before)
   return (
-    <Picker of={choices} done={() => { props.onDone(); void setLabels(card(), before, on()) }}>
+    <Picker
+      of={choices}
+      done={() => {
+        props.onDone()
+        void setLabels(card(), before, on())
+      }}
+    >
       {(c) => <LabelChecks choices={c()} on={on()} flip={(n) => setOn(flipIn(on(), n))} />}
     </Picker>
   )
@@ -314,11 +367,17 @@ function PickWho(props: { item: Item; onDone: () => void }) {
   }
   const shown = () => {
     const q = find().trim().toLowerCase()
-    return people().filter((p) => !q || `${p.login} ${p.name ?? ''}`.toLowerCase().includes(q)).slice(0, 60)
+    return people()
+      .filter((p) => !q || `${p.login} ${p.name ?? ''}`.toLowerCase().includes(q))
+      .slice(0, 60)
   }
   const done = () => {
     props.onDone()
-    void setAssignees(card(), people().filter((p) => on().includes(p.login)), me())
+    void setAssignees(
+      card(),
+      people().filter((p) => on().includes(p.login)),
+      me(),
+    )
   }
   return (
     <Picker of={choices} done={done}>
@@ -330,7 +389,13 @@ function PickWho(props: { item: Item; onDone: () => void }) {
               {(p) => (
                 <Row gap={10} align="center" padding={[6, 0]}>
                   <Who who={p} />
-                  <Checkbox testTag={`who-${p.login}`} weight={1} checked={on().includes(p.login)} text={whoOf(p, me())} onChange={() => setOn(flipIn(on(), p.login))} />
+                  <Checkbox
+                    testTag={`who-${p.login}`}
+                    weight={1}
+                    checked={on().includes(p.login)}
+                    text={whoOf(p, me())}
+                    onChange={() => setOn(flipIn(on(), p.login))}
+                  />
                 </Row>
               )}
             </For>
@@ -341,7 +406,11 @@ function PickWho(props: { item: Item; onDone: () => void }) {
   )
 }
 
-function Picker(props: { of: Reading<Choices>; done: () => void; children: (c: Accessor<Choices>) => import('@iii-dev/native-ui').JSX.Element }) {
+function Picker(props: {
+  of: Reading<Choices>
+  done: () => void
+  children: (c: Accessor<Choices>) => import('@iii-dev/native-ui').JSX.Element
+}) {
   return (
     <Show when={props.of.value()} fallback={<Waiting of={props.of} />}>
       {(c: Accessor<Choices>) => (
@@ -416,7 +485,14 @@ function CloseIt(props: { item: Item; onDone: () => void }) {
       <Column>
         <For each={REASONS}>
           {([id, name, about]) => (
-            <ListRow testTag={`reason-${id}`} title={name} subtitle={about} selected={reason() === id} icon={reason() === id ? 'circle-check' : 'circle'} onPress={() => setReason(id)} />
+            <ListRow
+              testTag={`reason-${id}`}
+              title={name}
+              subtitle={about}
+              selected={reason() === id}
+              leading={<Checkbox text="" a11yLabel={name} checked={reason() === id} onChange={() => setReason(id)} />}
+              onPress={() => setReason(id)}
+            />
           )}
         </For>
       </Column>

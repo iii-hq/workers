@@ -28,7 +28,7 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { comment, copy, menu, type MenuItem } from '../actions'
+import { comment, copy, type MenuItem, menu } from '../actions'
 import { Body, follow, openPicture, type Place } from '../body'
 import { type Artifact, num, type Ref, type Version } from '../model/api'
 import { count, failureText, nameOf } from '../model/say'
@@ -68,7 +68,13 @@ export function Behind(props: { version: Version | undefined }) {
     <Badge
       testTag="behind"
       visible={!!props.version}
-      text={behind() === 0 ? 'newest commit' : behind() ? `${count(behind() as number, 'commit')} behind` : 'an older commit'}
+      text={
+        behind() === 0
+          ? 'newest commit'
+          : behind()
+            ? `${count(behind() as number, 'commit')} behind`
+            : 'an older commit'
+      }
       variant={behind() === 0 ? 'ok' : 'warn'}
     />
   )
@@ -108,7 +114,12 @@ export function Report(props: { at: Ref; artifact: Artifact }) {
           label={props.artifact.name}
           src={{
             fn: FN.media,
-            payload: { repo: props.at.repo, number: props.at.number, artifact: props.artifact.number, version: props.artifact.version },
+            payload: {
+              repo: props.at.repo,
+              number: props.at.number,
+              artifact: props.artifact.number,
+              version: props.artifact.version,
+            },
           }}
           onLink={(href) => follow(href, props.at.repo)}
           onError={setFailed}
@@ -143,7 +154,12 @@ export async function askAgain(at: Ref, a: Artifact, of: Version | undefined): P
   if (typed?.trim()) await comment(at, 'pr', typed)
 }
 
-export const artifactMenu = (anchor: NodeRef | null, at: Place, a: Artifact, of: Version | undefined): Promise<void> => {
+export const artifactMenu = (
+  anchor: NodeRef | null,
+  at: Place,
+  a: Artifact,
+  of: Version | undefined,
+): Promise<void> => {
   const first = frames(blocks(a.body)).find((f) => !f.video)
   const items: MenuItem[] = [['Copy the link', 'link', () => copy(a.url, 'The link is')]]
   if (first) items.push(['Only the pictures', 'image', () => openPicture(at, first.url)])
@@ -198,9 +214,16 @@ function OneArtifact(props: { at: Ref; number: number }) {
               <Pick of={of} />
               <Row gap={12} align="center" visible={a().kind === 'html' && of.version()?.behind !== 0}>
                 <Text role="small" tone="muted" weight={1} maxLines={2}>
-                  {of.version()?.commit ? `Made for ${of.version()?.commit?.sha.slice(0, 7)}: ${of.version()?.commit?.headline}` : ''}
+                  {of.version()?.commit
+                    ? `Made for ${of.version()?.commit?.sha.slice(0, 7)}: ${of.version()?.commit?.headline}`
+                    : ''}
                 </Text>
-                <Button testTag="ask-again" small kind="outline" onPress={() => void askAgain(props.at, a(), of.version())}>
+                <Button
+                  testTag="ask-again"
+                  small
+                  kind="outline"
+                  onPress={() => void askAgain(props.at, a(), of.version())}
+                >
                   Ask for a new one
                 </Button>
               </Row>

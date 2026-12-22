@@ -131,9 +131,7 @@
         "head_sha": "0199dec000000000000000000000000000000000",
         "opinions": [],
         "ready": false,
-        "waits_for": [
-          "ana"
-        ]
+        "waits_for": ["ana"]
       },
       "repo": "acme/billing",
       "state": "OPEN",
@@ -202,11 +200,7 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -387,11 +381,7 @@
         "login": "ana",
         "name": "Ana"
       },
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -473,9 +463,7 @@
         "head_sha": "039a353000000000000000000000000000000000",
         "opinions": [],
         "ready": false,
-        "waits_for": [
-          "ana"
-        ]
+        "waits_for": ["ana"]
       },
       "repo": "acme/shop",
       "state": "OPEN",
@@ -562,11 +550,7 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -916,11 +900,7 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 1,
       "queue": false
@@ -1326,11 +1306,7 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 1,
       "queue": false
@@ -1577,9 +1553,7 @@
               "head_sha": "039a353000000000000000000000000000000000",
               "opinions": [],
               "ready": false,
-              "waits_for": [
-                "ana"
-              ]
+              "waits_for": ["ana"]
             },
             "repo": "acme/shop",
             "state": "OPEN",
@@ -1836,9 +1810,7 @@
               "head_sha": "0199dec000000000000000000000000000000000",
               "opinions": [],
               "ready": false,
-              "waits_for": [
-                "ana"
-              ]
+              "waits_for": ["ana"]
             },
             "repo": "acme/billing",
             "state": "OPEN",
@@ -3101,9 +3073,7 @@
           "head_sha": "0199dec000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
-          "waits_for": [
-            "ana"
-          ]
+          "waits_for": ["ana"]
         },
         "repo": "acme/billing",
         "state": "OPEN",
@@ -3218,9 +3188,7 @@
           "head_sha": "018e452000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
-          "waits_for": [
-            "leo"
-          ]
+          "waits_for": ["leo"]
         },
         "repo": "acme/billing",
         "state": "OPEN",
@@ -3374,9 +3342,7 @@
           "head_sha": "0070226000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
-          "waits_for": [
-            "leo"
-          ]
+          "waits_for": ["leo"]
         },
         "repo": "acme/docs",
         "state": "OPEN",
@@ -3977,9 +3943,7 @@
           "head_sha": "039a353000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
-          "waits_for": [
-            "ana"
-          ]
+          "waits_for": ["ana"]
         },
         "repo": "acme/shop",
         "state": "OPEN",
@@ -4658,9 +4622,7 @@
           "head_sha": "03a1f0f000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
-          "waits_for": [
-            "mira"
-          ]
+          "waits_for": ["mira"]
         },
         "repo": "acme/shop",
         "state": "OPEN",
@@ -4710,9 +4672,7 @@
           "head_sha": "039a353000000000000000000000000000000000",
           "opinions": [],
           "ready": false,
-          "waits_for": [
-            "ana"
-          ]
+          "waits_for": ["ana"]
         },
         "repo": "acme/shop",
         "state": "OPEN",

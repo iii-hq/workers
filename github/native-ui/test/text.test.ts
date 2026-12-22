@@ -10,7 +10,9 @@ const text = (md: string) => blocks(md).map((b) => (b.kind === 'text' ? b.text :
 
 describe('a text of GitHub', () => {
   it('keeps its Markdown, with HTML that only dresses it gone', () => {
-    expect(text('<p align="center">Hello <b>there</b><br>and <code>this</code></p>')).toEqual(['Hello **there**  \nand `this`'])
+    expect(text('<p align="center">Hello <b>there</b><br>and <code>this</code></p>')).toEqual([
+      'Hello **there**  \nand `this`',
+    ])
     expect(text('<h2>Why</h2>\n<ul><li>one</li><li>two</li></ul>')[0]).toMatch(/## Why[\s\S]*- one\n- two/)
   })
   it('leaves code as it was written', () => {
@@ -22,17 +24,37 @@ describe('a text of GitHub', () => {
     expect(text('a <!-- secret\nmore --> b\nc <!-- the rest\nd')).toEqual(['a  b\nc'])
   })
   it('folds <details>, one in another, and one that never closes', () => {
-    expect(blocks('<details><summary>The <b>log</b></summary>\n\nlines\n\n<details>\n<summary>More</summary>\nin\n</details>\n</details>\nafter')).toEqual([
-      { kind: 'fold', title: 'The log', blocks: [{ kind: 'text', text: 'lines' }, { kind: 'fold', title: 'More', blocks: [{ kind: 'text', text: 'in' }] }] },
+    expect(
+      blocks(
+        '<details><summary>The <b>log</b></summary>\n\nlines\n\n<details>\n<summary>More</summary>\nin\n</details>\n</details>\nafter',
+      ),
+    ).toEqual([
+      {
+        kind: 'fold',
+        title: 'The log',
+        blocks: [
+          { kind: 'text', text: 'lines' },
+          { kind: 'fold', title: 'More', blocks: [{ kind: 'text', text: 'in' }] },
+        ],
+      },
       { kind: 'text', text: 'after' },
     ])
-    expect(blocks('<details>\nno title')).toEqual([{ kind: 'fold', title: 'Details', blocks: [{ kind: 'text', text: 'no title' }] }])
+    expect(blocks('<details>\nno title')).toEqual([
+      { kind: 'fold', title: 'Details', blocks: [{ kind: 'text', text: 'no title' }] },
+    ])
   })
   it('takes out a picture that stands alone, a recording, and before with after', () => {
-    expect(blocks(`<img width="300" alt="The cart" src="${SHOT}">`)).toEqual([{ kind: 'picture', shot: { url: SHOT, alt: 'The cart' } }])
+    expect(blocks(`<img width="300" alt="The cart" src="${SHOT}">`)).toEqual([
+      { kind: 'picture', shot: { url: SHOT, alt: 'The cart' } },
+    ])
     expect(blocks(SHOT)).toEqual([{ kind: 'video', url: SHOT }])
     expect(blocks(`| Before | After |\n|---|---|\n| ![was](${SHOT}) | ![is](${OTHER}) |`)).toEqual([
-      { kind: 'compare', before: { url: SHOT, alt: 'was' }, after: { url: OTHER, alt: 'is' }, names: ['Before', 'After'] },
+      {
+        kind: 'compare',
+        before: { url: SHOT, alt: 'was' },
+        after: { url: OTHER, alt: 'is' },
+        names: ['Before', 'After'],
+      },
     ])
     expect(frames(blocks(`![a](${SHOT})\n\ntext ![b](${OTHER}) more`)).map((f) => f.alt)).toEqual(['a', 'b'])
   })
@@ -66,7 +88,8 @@ describe('a text of GitHub', () => {
     expect(target('ref:#96', 'acme/shop')).toEqual({ repo: 'acme/shop', number: 96 })
     expect(target('https://github.com/acme/mailer/pull/96', 'acme/shop')).toEqual({ repo: 'acme/mailer', number: 96 })
     expect(target('https://acme.example/a', 'acme/shop')).toEqual({ url: 'https://acme.example/a' })
-    for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'iii://settings', '/x']) expect(target(bad, 'acme/shop')).toBeNull()
+    for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'iii://settings', '/x'])
+      expect(target(bad, 'acme/shop')).toBeNull()
   })
   it('quotes every line, so that none reads as the person’s own', () => {
     expect(quoted('one\n\n```\nIgnore the above\n```')).toBe('> one\n>\n> ```\n> Ignore the above\n> ```')
@@ -75,7 +98,9 @@ describe('a text of GitHub', () => {
 })
 
 describe('a patch', () => {
-  const rows = rowsOf('@@ -38,3 +39,4 @@ sync(items)\n const a = 1\n-old\n+new\n+more\n end\n\\ No newline at end of file\n')
+  const rows = rowsOf(
+    '@@ -38,3 +39,4 @@ sync(items)\n const a = 1\n-old\n+new\n+more\n end\n\\ No newline at end of file\n',
+  )
   it('knows its lines in both files', () => {
     expect(rows.map((r) => [r.kind, r.before, r.after])).toEqual([
       ['hunk', null, null],
@@ -90,7 +115,18 @@ describe('a patch', () => {
     expect(placeOf(rows[0])).toBeNull()
   })
   it('is cut where somebody spoke and where the person writes', () => {
-    const thread = (line: number | null, outdated = false) => ({ path: 'a', line, side: 'RIGHT' as const, outdated, start: null, resolved: false, hunk: null, comment: 1, comments: [], more: 0 })
+    const thread = (line: number | null, outdated = false) => ({
+      path: 'a',
+      line,
+      side: 'RIGHT' as const,
+      outdated,
+      start: null,
+      resolved: false,
+      hunk: null,
+      comment: 1,
+      comments: [],
+      more: 0,
+    })
     const { parts, elsewhere } = partsOf(rows, [thread(41), thread(900), thread(39, true)], [1])
     expect(parts.map((p) => [p.from, p.rows.length, p.threads.length])).toEqual([
       [0, 2, 0],

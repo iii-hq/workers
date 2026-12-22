@@ -29,11 +29,18 @@ export function rowsOf(patch: string): Row[] {
 }
 
 /** The numbers of the last rows of a hunk that ends at `line` of one side; the other side's are not known there. */
-export function numbersTo(rows: readonly string[], line: number | null, side: 'LEFT' | 'RIGHT'): (number | null)[] | null {
+export function numbersTo(
+  rows: readonly string[],
+  line: number | null,
+  side: 'LEFT' | 'RIGHT',
+): (number | null)[] | null {
   if (line === null) return null
   const other = side === 'RIGHT' ? '-' : '+'
   let at = line
-  return rows.map((_, i) => rows[rows.length - 1 - i]).map((r) => (r[0] === other || r[0] === '\\' || at < 1 ? null : at--)).reverse()
+  return rows
+    .map((_, i) => rows[rows.length - 1 - i])
+    .map((r) => (r[0] === other || r[0] === '\\' || at < 1 ? null : at--))
+    .reverse()
 }
 
 /** Where a comment on a row goes; null on a hunk's title. */
@@ -50,7 +57,9 @@ export const lineOf = (row: Row): string => {
 
 /** The row a line of a file is in, or -1. */
 export const rowAt = (rows: readonly Row[], line: number | null, side: 'LEFT' | 'RIGHT'): number =>
-  line === null ? -1 : rows.findIndex((r) => (side === 'LEFT' ? r.before === line && r.kind !== 'new' : r.after === line))
+  line === null
+    ? -1
+    : rows.findIndex((r) => (side === 'LEFT' ? r.before === line && r.kind !== 'new' : r.after === line))
 
 export interface Part {
   /** Its first row's index. */
@@ -85,7 +94,23 @@ export function partsOf(
 }
 
 const LANGUAGES: Record<string, string> = {
-  ts: 'ts', tsx: 'tsx', js: 'js', jsx: 'js', mjs: 'js', json: 'json', rs: 'rust', py: 'python', go: 'go', swift: 'swift',
-  kt: 'kotlin', sh: 'sh', yaml: 'yaml', yml: 'yaml', toml: 'toml', sql: 'sql', md: 'md',
+  ts: 'ts',
+  tsx: 'tsx',
+  js: 'js',
+  jsx: 'js',
+  mjs: 'js',
+  json: 'json',
+  rs: 'rust',
+  py: 'python',
+  go: 'go',
+  swift: 'swift',
+  kt: 'kotlin',
+  sh: 'sh',
+  yaml: 'yaml',
+  yml: 'yaml',
+  toml: 'toml',
+  sql: 'sql',
+  md: 'md',
 }
-export const languageOf = (path: string): string | null => LANGUAGES[path.slice(path.lastIndexOf('.') + 1).toLowerCase()] ?? null
+export const languageOf = (path: string): string | null =>
+  LANGUAGES[path.slice(path.lastIndexOf('.') + 1).toLowerCase()] ?? null

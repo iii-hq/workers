@@ -83,7 +83,11 @@ describe('what waits', () => {
     await host.back()
     await touch(96)
     expect(read(host, 'peek')).toEqual(
-      expect.arrayContaining(['acme/mailer #96', 'Yours. Leo asks a question on line 31. The 4 checks passed.', 'Send']),
+      expect.arrayContaining([
+        'acme/mailer #96',
+        'Yours. Leo asks a question on line 31. The 4 checks passed.',
+        'Send',
+      ]),
     )
     expect(host.prop('peek-do', 'enabled')).toBe(false)
     await host.type('peek-answer', '4 for all of them.')
@@ -179,7 +183,8 @@ describe('the repositories on the page', () => {
   })
   it('are chosen from the ones the person works in, or by name, and kept on the device', async () => {
     const w = world()
-    w.day['github::pending {"repos":["acme/shop","acme/billing","acme/docs","acme/tools"]}'] = w.day['github::pending {}']
+    w.day['github::pending {"repos":["acme/shop","acme/billing","acme/docs","acme/tools"]}'] =
+      w.day['github::pending {}']
     await repos(w, pick('Choose repositories'))
     await host.press('more')
     expect(read(host, 'choose')).toEqual(expect.arrayContaining(['acme/shop', '6 pull requests · 12 issues']))
@@ -187,8 +192,13 @@ describe('the repositories on the page', () => {
     await host.type('repo-name', 'acme/tools')
     await host.press('add-repo')
     await host.press('chosen')
-    expect(host.storage.get('settings')).toEqual({ repos: ['acme/shop', 'acme/billing', 'acme/docs', 'acme/tools'], quiet: false })
-    expect(called(host, 'github::pending').at(-1)).toEqual({ repos: ['acme/shop', 'acme/billing', 'acme/docs', 'acme/tools'] })
+    expect(host.storage.get('settings')).toEqual({
+      repos: ['acme/shop', 'acme/billing', 'acme/docs', 'acme/tools'],
+      quiet: false,
+    })
+    expect(called(host, 'github::pending').at(-1)).toEqual({
+      repos: ['acme/shop', 'acme/billing', 'acme/docs', 'acme/tools'],
+    })
   })
   it('the quiet ones can be hidden', async () => {
     await repos(world(), pick('Hide quiet ones'))

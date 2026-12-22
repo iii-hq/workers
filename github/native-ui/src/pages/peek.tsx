@@ -1,6 +1,17 @@
 /** Something small, read and answered without leaving the list (G11 A). */
 
-import { type Accessor, Button, Column, createSignal, Divider, Row, Sheet, Show, Text, TextField } from '@iii-dev/native-ui'
+import {
+  type Accessor,
+  Button,
+  Column,
+  createSignal,
+  Divider,
+  Row,
+  Sheet,
+  Show,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
 import { answer, approve, open } from '../actions'
 import { Body } from '../body'
 import type { Card, Person } from '../model/api'

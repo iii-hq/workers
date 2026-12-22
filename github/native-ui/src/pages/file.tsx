@@ -30,18 +30,10 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import {
-  approve,
-  approveAsking,
-  askForChanges,
-  commentLine,
-  commentReview,
-  type Remark,
-  setViewed,
-} from '../actions'
+import { approve, approveAsking, askForChanges, commentLine, commentReview, type Remark, setViewed } from '../actions'
 import type { ChangedFile, Files, Item, Ref } from '../model/api'
 import { keyOf, text } from '../model/api'
-import { type Part, partsOf, placeOf, type Row as Line, rowAt, rowsOf } from '../model/diff'
+import { type Row as Line, type Part, partsOf, placeOf, rowAt, rowsOf } from '../model/diff'
 import { count, fileName, folderOf, isMe } from '../model/say'
 import { filesSlot, itemSlot, useSlot } from '../store'
 import { isWide, LateLine, Section, Waiting } from '../ui'
@@ -62,7 +54,11 @@ export function FilePage(props: { params: JsonObject }) {
   const files = useSlot(() => filesSlot(at))
   const item = useSlot(() => itemSlot(at))
   const all = () => files.value()?.files ?? []
-  const index = () => Math.max(0, all().findIndex((f) => f.path === path()))
+  const index = () =>
+    Math.max(
+      0,
+      all().findIndex((f) => f.path === path()),
+    )
   const file = (): ChangedFile | undefined => all()[index()]
   const go = (step: number) => {
     const next = all()[index() + step]
@@ -73,7 +69,10 @@ export function FilePage(props: { params: JsonObject }) {
     const v = files.value()
     if (!v) return
     const put = (to: boolean) =>
-      files.put({ ...v, files: v.files.map((x) => (x.path === f.path ? { ...x, viewed: to, changedSince: false } : x)) })
+      files.put({
+        ...v,
+        files: v.files.map((x) => (x.path === f.path ? { ...x, viewed: to, changedSince: false } : x)),
+      })
     put(viewed)
     void setViewed(at, f, viewed).then((ok) => {
       if (!ok) put(!viewed)
@@ -107,7 +106,9 @@ function Narrow(props: { of: Reading }) {
     <Page
       title={of.file() ? fileName(of.file()?.path as string) : 'Files'}
       subtitle={
-        of.file() ? `${folderOf(of.file()?.path as string)} · ${of.index() + 1} of ${of.files.value()?.total}` : `#${of.at.number}`
+        of.file()
+          ? `${folderOf(of.file()?.path as string)} · ${of.index() + 1} of ${of.files.value()?.total}`
+          : `#${of.at.number}`
       }
       actions={
         <Show when={of.file()}>
@@ -128,7 +129,14 @@ function Narrow(props: { of: Reading }) {
       bottom={
         <Show when={of.file()}>
           <Row gap={12} align="center" padding={[12, 16]}>
-            <IconButton testTag="file-before" icon="chevron-left" size={44} label="The file before" enabled={of.index() > 0} onPress={() => of.go(-1)} />
+            <IconButton
+              testTag="file-before"
+              icon="chevron-left"
+              size={44}
+              label="The file before"
+              enabled={of.index() > 0}
+              onPress={() => of.go(-1)}
+            />
             <Text role="small" tone="muted" weight={1} align="center" maxLines={2}>
               {of.item.value()?.can.review && of.file()?.patch ? 'Touch a line to comment' : ''}
             </Text>
@@ -141,7 +149,11 @@ function Narrow(props: { of: Reading }) {
     >
       <LateLine of={of.files} />
       <Show when={of.files.value()} fallback={<Waiting of={of.files} />}>
-        <Show when={of.file()} keyed fallback={<EmptyState icon="file" title="No files" description="Nothing changes here." />}>
+        <Show
+          when={of.file()}
+          keyed
+          fallback={<EmptyState icon="file" title="No files" description="Nothing changes here." />}
+        >
           {(f: ChangedFile) => (
             <Scroll weight={1} testTag="file">
               <Changes of={of} path={f.path} />
@@ -191,7 +203,11 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
           title="No lines to show here"
           description={file()?.noPatch ?? 'GitHub sends none for this file.'}
           actions={
-            <Button small kind="outline" onPress={() => void iii.openUrl(`https://github.com/${of.at.repo}/pull/${of.at.number}/files`)}>
+            <Button
+              small
+              kind="outline"
+              onPress={() => void iii.openUrl(`https://github.com/${of.at.repo}/pull/${of.at.number}/files`)}
+            >
               Open on GitHub
             </Button>
           }
@@ -224,7 +240,9 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
                 <Show when={part.threads.length || drafted().length || on() === end}>
                   <Column gap={16} padding={[14, 16]}>
                     <Show when={item()}>
-                      <For each={part.threads}>{(t) => <ThreadView thread={t} item={item() as Item} at={of.at} bare />}</For>
+                      <For each={part.threads}>
+                        {(t) => <ThreadView thread={t} item={item() as Item} at={of.at} bare />}
+                      </For>
                     </Show>
                     <For each={drafted()}>
                       {(d) => (
@@ -302,7 +320,13 @@ function Desk(props: { of: Reading }) {
         <Column width={tight() ? 240 : 288}>
           <Column gap={8} padding={[14, 16]}>
             <Section title="Files" aside={`${done()} of ${of.files.value()?.total ?? 0} read`} />
-            <Meter values={[done()]} hues={['green']} labels={['Read']} max={of.files.value()?.total || 1} thickness={4} />
+            <Meter
+              values={[done()]}
+              hues={['green']}
+              labels={['Read']}
+              max={of.files.value()?.total || 1}
+              thickness={4}
+            />
           </Column>
           <Scroll weight={1}>
             <LateLine of={of.files} />
@@ -346,7 +370,13 @@ function Desk(props: { of: Reading }) {
                   <Text role="codeSmall" weight={1} maxLines={1} overflow="middle">
                     {f.path}
                   </Text>
-                  <Button testTag="mark-read" small kind="outline" icon={of.file()?.viewed ? 'check' : undefined} onPress={flip}>
+                  <Button
+                    testTag="mark-read"
+                    small
+                    kind="outline"
+                    icon={of.file()?.viewed ? 'check' : undefined}
+                    onPress={flip}
+                  >
                     {of.file()?.viewed ? 'Read' : 'Mark as read'}
                   </Button>
                 </Row>
@@ -405,7 +435,10 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
   }
   const drop = (d: Remark) => {
     const before = all()
-    putDraft(of.at, before.filter((x) => x !== d))
+    putDraft(
+      of.at,
+      before.filter((x) => x !== d),
+    )
     void iii.ui.toast('Taken out of your review', { action: 'Undo' }).then((back) => {
       if (back) putDraft(of.at, before)
     })
@@ -438,15 +471,35 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
         <Show
           when={!mine()}
           fallback={
-            <Button testTag="review-say" width={-1} kind="primary" enabled={words()} loading={busy() === 'say'} onPress={() => void send('say')}>
+            <Button
+              testTag="review-say"
+              width={-1}
+              kind="primary"
+              enabled={words()}
+              loading={busy() === 'say'}
+              onPress={() => void send('say')}
+            >
               {all().length ? `Send ${count(all().length, 'comment')}` : 'Send'}
             </Button>
           }
         >
-          <Button testTag="review-yes" width={-1} kind="primary" loading={busy() === 'yes'} onPress={() => void send('yes')}>
+          <Button
+            testTag="review-yes"
+            width={-1}
+            kind="primary"
+            loading={busy() === 'yes'}
+            onPress={() => void send('yes')}
+          >
             {all().length ? `Approve, send ${all().length}` : 'Approve'}
           </Button>
-          <Button testTag="review-no" width={-1} kind="outline" enabled={words()} loading={busy() === 'no'} onPress={() => void send('no')}>
+          <Button
+            testTag="review-no"
+            width={-1}
+            kind="outline"
+            enabled={words()}
+            loading={busy() === 'no'}
+            onPress={() => void send('no')}
+          >
             Ask for changes
           </Button>
         </Show>
@@ -454,7 +507,15 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
     </Show>
   )
   return (
-    <Show when={props.fill} fallback={<Column><Column padding={16}>{list()}</Column>{answers()}</Column>}>
+    <Show
+      when={props.fill}
+      fallback={
+        <Column>
+          <Column padding={16}>{list()}</Column>
+          {answers()}
+        </Column>
+      }
+    >
       <Scroll weight={1} padding={16}>
         {list()}
       </Scroll>
