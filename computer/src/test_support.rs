@@ -28,6 +28,9 @@ pub(crate) struct FakeDesktop {
     pub fail_input: AtomicBool,
     /// What the screen shows, when a test looks at it.
     pub screen: std::sync::Mutex<Option<Shot>>,
+    /// Something at (400, 300) never rests: no two of 512 screenshots are alike
+    /// there, however slow the machine.
+    pub film: AtomicBool,
 }
 
 /// A picture of a 1280 × 800 screen: white, with a box at each `(x, y, width,
@@ -77,6 +80,15 @@ impl Driver for FakeDesktop {
             return Err("display went away".to_string());
         }
         let n = self.shots.fetch_add(1, Ordering::SeqCst);
+        if self.film.load(Ordering::SeqCst) {
+            // Three bars, each eight times slower than the one before.
+            let at = |every: u64| 5 * (n / every % 8) as u32;
+            return Ok(painted(&[
+                (380 + at(1), 280, 5, 40),
+                (380, 280 + at(8), 40, 5),
+                (380 + at(64), 280, 5, 40),
+            ]));
+        }
         if let Some(shot) = self.screen.lock().unwrap().clone() {
             return Ok(shot);
         }
