@@ -1117,7 +1117,7 @@
 [data-iii-ui='control-plane'] .cp-scd-err { display: block; color: var(--color-ink-faint); font-size: 12px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* when: two pickers and the next seven days */
-[data-iii-ui='control-plane'] .cp-ev { display: inline-flex; align-items: center; gap: 8px; }
+[data-iii-ui='control-plane'] .cp-ev { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px; font-weight: var(--font-weight-normal); color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-ev-day { width: 132px; }
 [data-iii-ui='control-plane'] .cp-ev-time { width: 108px; }
 [data-iii-ui='control-plane'] .cp-wkd { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }

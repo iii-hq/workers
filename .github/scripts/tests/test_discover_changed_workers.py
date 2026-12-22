@@ -147,6 +147,18 @@ def test_fp_sources_run_the_workflow_suite(
     assert "workflow" not in payload["source_changed"]
 
 
+def test_the_cron_apps_model_runs_the_control_plane_ui(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["cron/native-ui/src/model/words.ts"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"cron", "control-plane"} <= set(payload["changed_workers"])
+    assert "control-plane" not in payload["source_changed"]
+
+
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:
     files = {
         "packages/native-ui/package.json": '{"name": "@iii-dev/native-ui"}',

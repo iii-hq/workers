@@ -12,6 +12,7 @@
     "@iii-dev/console-ui": "workspace:*"
   },
   "devDependencies": {
+    "@iii-workers/cron-native-ui": "workspace:*",
     "@iii-workers/icons": "workspace:*",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

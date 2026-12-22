@@ -441,11 +441,12 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   else if (state === 'error') body = <WorkError message={work.error ?? ''} onRetry={work.refresh} />
   else if (snapshot) {
     const rowLine = lineAt('row') && question.request?.target.activity_id ? { id: question.request.target.activity_id, node: lineAt('row') } : null
-    const detail = selectedSchedule && selectedActivity ? (
+    const detail = selectedSchedule && selectedActivity && schedules.data ? (
       <ScheduleDetail
         host={host}
         key={selectedSchedule.id}
         row={selectedSchedule}
+        all={schedules.data}
         activity={selectedActivity}
         layout={wide ? 'side' : 'drill'}
         projectName={projectName}
