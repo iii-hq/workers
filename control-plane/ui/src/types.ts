@@ -594,7 +594,14 @@ export interface MessageContext {
 }
 
 export interface MessageBrief {
-  text: string
+  /** What the person wants, in one line. */
+  wants?: string | null
+  /** What matters to answer it. */
+  matters?: string | null
+  /** What to say back. */
+  reply?: string | null
+  /** The summary of an older worker, one line per bullet. */
+  text?: string
   facts?: { kind: string; ref: string; label: string }[]
 }
 

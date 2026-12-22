@@ -4,6 +4,7 @@ import {
   answerEvent,
   boxState,
   briefBullets,
+  briefLines,
   briefState,
   bubbles,
   canSend,
@@ -208,6 +209,11 @@ describe('the context column', () => {
     expect(briefState(thread({ brief_state: 'skipped' }))).toBe('skipped')
     expect(briefState(thread())).toBe('none')
     expect(briefBullets('- One\n• Two\n\n* Three')).toEqual(['One', 'Two', 'Three'])
+    // An older worker sends `text`; one saved before the three lines arrives as `wants` alone.
+    expect(briefLines({ text: '- One\n- Two' })).toEqual(['One', 'Two'])
+    expect(briefLines({ wants: '- One\n- Two', matters: null, reply: null })).toEqual(['One', 'Two'])
+    expect(briefLines({ wants: 'One', matters: 'Two', reply: 'Three' })).toEqual(['One', 'Two', 'Three'])
+    expect(briefLines({})).toEqual([])
   })
   it('says how the project was linked', () => {
     expect(howWords({ by: 'ticket', ref: 'MOT-12' })).toBe('Linked by ticket MOT-12')

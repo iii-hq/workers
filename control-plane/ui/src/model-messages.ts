@@ -7,7 +7,7 @@
 
 import { channelState, channelWord } from './company'
 import { resolverText } from './model'
-import type { ActivitySummary, AttentionItem, ChannelRow, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
+import type { ActivitySummary, AttentionItem, ChannelRow, MessageBrief, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
 /**
  * Q13 (a), the recommended answer: a message no clue links to a project is not in Needs you. It sits in the folded
@@ -407,6 +407,12 @@ export function briefState(thread: Pick<ThreadAnswer, 'brief' | 'brief_state'> |
 }
 
 /** The brief's bullets: its text, a line each, without list marks. */
+/** The lines of a summary: the three of today, or the bullets of an older worker. */
+export function briefLines(brief: Pick<MessageBrief, 'wants' | 'matters' | 'reply' | 'text'>): string[] {
+  const three = [brief.wants, brief.matters, brief.reply].filter((line): line is string => Boolean(line))
+  return three.length > 1 ? three : briefBullets(three[0] ?? brief.text ?? '')
+}
+
 export function briefBullets(text: string): string[] {
   return text
     .split('\n')

@@ -37,7 +37,7 @@ import {
   answerEvent,
   boxState,
   type BoxState,
-  briefBullets,
+  briefLines,
   briefState,
   bubbles,
   canSend,
@@ -495,7 +495,7 @@ function ContextColumn({
             </div>
           ) : brief === 'ready' && t.brief ? (
             <ul className="cp-ms-bul">
-              {briefBullets(t.brief.text).map((b) => (
+              {briefLines(t.brief).map((b) => (
                 <li key={b}>{b}</li>
               ))}
             </ul>
@@ -786,7 +786,7 @@ export function MessageScreen(props: MessageScreenProps) {
               Prepared by the agent when the message arrived
             </p>
             <ul className="cp-ms-bul">
-              {briefBullets(t.brief.text).map((b) => (
+              {briefLines(t.brief).map((b) => (
                 <li key={b}>{b}</li>
               ))}
             </ul>
