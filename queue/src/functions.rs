@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, SwappableAdapter};
 use crate::adapters::builtin::is_envelope;
+use crate::cut::{Cut, shorten};
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
 use crate::store::{Job, Look, Waiting};
 use crate::tries::Try;
@@ -189,6 +190,10 @@ pub struct DeadInput {
     /// they gave up is all there is then.
     #[serde(default = "yes")]
     pub payloads: bool,
+    /// `true`: of a message that holds a lot, only the start, and `cut` says
+    /// of what. Enough to show it, not to send it on.
+    #[serde(default)]
+    pub shorten: bool,
 }
 
 fn yes() -> bool {
@@ -240,7 +245,7 @@ pub struct Change {
     pub value: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Step {
     Item(u64),
@@ -264,6 +269,10 @@ pub struct DeadMessage {
     /// What it holds; absent when the call asked for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Value>,
+    /// What of `payload` is here only from its start, as the call asked for;
+    /// absent when all of it is here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut: Vec<Cut>,
     /// The function a named queue's message calls, when its payload, which
     /// says so, was left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,13 +293,18 @@ pub struct DeadMessage {
 }
 
 impl DeadMessage {
-    fn new(message: DlqMessage, payload: bool) -> Self {
+    fn new(mut message: DlqMessage, payload: bool, short: bool) -> Self {
+        let cut = match payload && short {
+            true => shorten(&mut message.payload),
+            false => Vec::new(),
+        };
         let function_id = (!payload && is_envelope(&message.payload))
             .then(|| message.payload["function_id"].as_str().map(str::to_owned))
             .flatten();
         Self {
             id: message.id,
             payload: payload.then_some(message.payload),
+            cut,
             function_id,
             error: message.error,
             failed_at: message.failed_at,
@@ -312,6 +326,9 @@ pub struct WaitingInput {
     /// Also what each one holds.
     #[serde(default)]
     pub payloads: bool,
+    /// As in `queue::dead`: of one that holds a lot, only the start.
+    #[serde(default)]
+    pub shorten: bool,
     /// Only the ones with these ids (at most 300), wherever they are in the
     /// line: `limit` doesn't count then, and `running` has only these too.
     /// One that is in neither doesn't wait and doesn't run.
@@ -338,6 +355,9 @@ pub struct WaitingMessage {
     pub next_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Value>,
+    /// What of `payload` is here only from its start, as the call asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut: Vec<Cut>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -981,7 +1001,11 @@ pub async fn waiting(
         messages: waiting
             .jobs
             .into_iter()
-            .map(|job| WaitingMessage {
+            .map(|mut job| WaitingMessage {
+                cut: match input.payloads && input.shorten {
+                    true => shorten(&mut job.payload),
+                    false => Vec::new(),
+                },
                 id: job.id,
                 sent_at: job.enqueued_at_ms,
                 tries: job.attempts,
@@ -1074,7 +1098,7 @@ pub async fn dead(
         let Some(message) = dlq_message(value) else {
             continue;
         };
-        let message = DeadMessage::new(message, input.payloads);
+        let message = DeadMessage::new(message, input.payloads, input.shorten);
         if input.max_bytes.is_some() {
             let bytes = serde_json::to_vec(&message).map_or(0, |bytes| bytes.len() as u64);
             if bytes > room && !messages.is_empty() {
@@ -1814,7 +1838,7 @@ mod tests {
             let message = json!({"id": "a", "payload": payload, "error": "", "failed_at": 1,
                 "retries": 1, "size_bytes": 2});
             let message = serde_json::from_value(message).unwrap();
-            serde_json::to_value(DeadMessage::new(message, false)).unwrap()
+            serde_json::to_value(DeadMessage::new(message, false, true)).unwrap()
         };
         let mut sent = json!({"function_id": "emails::send", "data": {}, "message_id": "a",
             "max_retries": 3, "backoff_ms": 1000});
@@ -1843,6 +1867,64 @@ mod tests {
         assert_eq!((one.waiting, one.messages.len()), (3, 1));
         assert_eq!(one.messages[0].id, ids[2]);
         assert!(one.messages[0].payload.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_long_message_comes_as_its_start_when_asked_short() {
+        use crate::store::QueueStore;
+
+        let (store, adapter, ids) = orders().await;
+        let rows: Vec<Value> = (0..10_000).map(|i| json!({"sku": i, "n": 1})).collect();
+        let long = json!({"to": "lisbon", "rows": rows});
+        let queue = "orders::observer:here";
+        let id = store.enqueue(queue, long.clone()).await.unwrap();
+        let line = |input: Value| waiting(adapter.clone(), serde_json::from_value(input).unwrap());
+        let list = |input: Value| dead(adapter.clone(), dead_input(input));
+        let cut = json!([{"path": ["rows"], "kept": 200, "of": 10_000}]);
+
+        let ask = json!({"queue": "orders", "message_ids": [id], "payloads": true});
+        assert_eq!(
+            line(ask.clone()).await.unwrap().messages[0].payload,
+            Some(long.clone())
+        );
+        let mut short = ask;
+        short["shorten"] = json!(true);
+        let [one] = &line(short.clone()).await.unwrap().messages[..] else {
+            panic!("it waits");
+        };
+        assert_eq!(serde_json::to_value(&one.cut).unwrap(), cut);
+        assert_eq!(one.payload.as_ref().unwrap()["to"], "lisbon");
+        short["payloads"] = json!(false);
+        assert!(line(short).await.unwrap().messages[0].cut.is_empty());
+
+        let job = store.dequeue(queue).await.unwrap().unwrap();
+        store.nack(queue, job, 1, 1).await.unwrap();
+        let ask = json!({"topic": "orders", "message_ids": [id]});
+        let whole = list(ask.clone()).await.unwrap();
+        assert_eq!(whole[0].payload, Some(long.clone()));
+        assert!(
+            serde_json::to_value(&whole[0])
+                .unwrap()
+                .get("cut")
+                .is_none()
+        );
+        let mut short = ask;
+        short["shorten"] = json!(true);
+        let one = list(short.clone()).await.unwrap().remove(0);
+        assert_eq!(serde_json::to_value(&one.cut).unwrap(), cut);
+        let kept = &one.payload.as_ref().unwrap()["rows"];
+        assert_eq!(kept.as_array().unwrap()[..], rows[..200]);
+        // Its size is still the whole one's.
+        assert_eq!(one.size_bytes, whole[0].size_bytes);
+        short["payloads"] = json!(false);
+        assert!(list(short).await.unwrap()[0].cut.is_empty());
+
+        // An answer is as long as what is in it: the short one leaves room.
+        let room = json!({"topic": "orders", "max_bytes": 20_000, "shorten": true});
+        assert_eq!(list(room.clone()).await.unwrap().len(), ids.len() + 1);
+        let mut whole = room;
+        whole["shorten"] = json!(false);
+        assert!(list(whole).await.unwrap().len() < ids.len() + 1);
     }
 
     /// Without its group a FIFO message would be dead-lettered without a try.

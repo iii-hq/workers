@@ -3,6 +3,7 @@ pub mod adapters;
 pub mod boot;
 pub mod config;
 pub mod configuration;
+pub mod cut;
 pub mod functions;
 pub mod manifest;
 pub mod native_ui;
