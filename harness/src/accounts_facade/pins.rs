@@ -303,6 +303,25 @@ async fn pin_window(
     if !tmux::has_pane(&read_sessions(deps).await?, pane) {
         return Err(unknown_target("tmux window with this pane"));
     }
+    // An older tmux ignores `over_project` and gives the window to the
+    // default account: never that in its project's place.
+    if account.is_none() {
+        match super::takes(deps, tmux::PANE_ACCOUNT_ID, "over_project").await {
+            Some(true) => {}
+            Some(false) => {
+                return Err(refused(
+                    "not_supported",
+                    "This tmux gives the window to the default account; update tmux to give it \
+                     back to its project.",
+                ));
+            }
+            None => {
+                return Err(super::owner_unavailable(
+                    "What the tmux worker takes could not be read: try again.",
+                ));
+            }
+        }
+    }
     let payload = tmux::pane_account_payload(pane, account.as_deref());
     let answer = ask(deps, tmux::PANE_ACCOUNT_ID, payload, SWITCH_MS).await?;
     let state: PinState = super::parse(tmux::PANE_ACCOUNT_ID, answer["state"].clone())?;

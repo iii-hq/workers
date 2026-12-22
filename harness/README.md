@@ -1975,8 +1975,10 @@ waits) or `rejected` / `expired` (`retry: "new_link"`: start again with the
 same `account`). An ended sign-in is kept a minute, then `gone`. The field is
 `secret_value` because iii's traces keep a call's payload and mask a field by
 its name; the call it makes to tmux (`tmux::accounts::login_code`) sends it as
-`secret_code`, masked too, where tmux's schema takes it, and as `code`, kept
-in the clear, to an older tmux. A sign-in asked about before its `start` answered
+`secret_code`, masked too, unless tmux's schema says it takes only `code`
+(read once until tmux's functions change); then as `code`, kept in the clear.
+When the schema can't be read, `secret_code` goes first, and `code` only to a
+tmux that turns that down for its shape. A sign-in asked about before its `start` answered
 is told with `version: 0`.
 
 The rest of this section, and **Removing**, is how Claude Code's go; the other
@@ -2008,7 +2010,9 @@ account it landed on (the default changed again meanwhile, or the account
 became the default before tmux placed the sign-in, or tmux's accounts can't be
 read, or tmux signed somebody in and can't tell as whom: `failed` with
 `unreadable`), it is `done` with no `result`, a `problem` with the code
-`unreadable`, and no switch of the default account. One finished in the browser of
+`unreadable`, and no switch of the default account. A code tmux answers
+`failed` while its list can't be read leaves the sign-in `checking` until the
+list tells which it was. One finished in the browser of
 the engine's computer is completed (`make_default` included) within 15 s when
 no client asks.
 
@@ -2019,8 +2023,9 @@ a sign-in is never removed by itself**, the person's own cancel included: it
 stays, signed in, for the person to use or remove. So the facade reads tmux's
 list last, right before it removes one, keeps what tmux doesn't answer
 about or can't read, and asks tmux to keep it too when it holds a sign-in or
-may (`only_if_signed_out`; an older tmux doesn't read it): one tmux says is
-signed in stays, the person's. It tries again after 2 s, 15 s and 60 s (tmux also
+may (`only_if_signed_out`): one tmux says is signed in stays, the person's.
+Only a tmux whose schema takes `only_if_signed_out` has one removed: with an
+older one the account stays, signed out, for the person to remove. It tries again after 2 s, 15 s and 60 s (tmux also
 refuses while Claude Code runs there), then leaves a signed-out account the
 person can remove. When tmux does not answer the request for a new account,
 or not readably, `start` fails and says that the account may be there all the
@@ -2111,8 +2116,9 @@ or "Switch now" again, starts it there).
 default account, even in a pinned project) or `null` (no pin: inherit). A
 window that inherits runs on its folder's project's account, or the default
 one: its `effective.source` is `project`, with `project_id`, when tmux says
-its project pins it (an older tmux doesn't, and moves it to the default
-account). `pins` leaves out the windows only their project pins. A pin
+its project pins it. An older tmux, which can't give a window back to its
+project, gets no such call: `not_supported`, and nothing changes. `pins`
+leaves out the windows only their project pins. A pin
 is written where it is read today: the conversation's
 `metadata.claude_account`, the project's `account`, tmux's pane. The other
 families' are an entry of `accounts` by family id, in the conversation's

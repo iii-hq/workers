@@ -160,6 +160,9 @@ struct Before {
     last_switch: Option<Value>,
     /// When the default account had last changed (tmux's `global_history`).
     changed_at_ms: u64,
+    /// When the sign-in began, by tmux's clock: a switch before it is no
+    /// part of it. 0 when not known yet.
+    began_ms: u64,
 }
 
 fn at_ms(change: &Value) -> u64 {
@@ -184,6 +187,16 @@ impl Before {
             default: snapshot.global.clone(),
             last_switch: snapshot.last_switch.clone(),
             changed_at_ms: snapshot.global_history.last().map_or(0, at_ms),
+            began_ms: 0,
+        }
+    }
+
+    /// Its sign-in began when the link that expires at `expires_at_ms` was
+    /// made.
+    fn began(self, expires_at_ms: u64) -> Self {
+        Self {
+            began_ms: expires_at_ms.saturating_sub(LINK_MS),
+            ..self
         }
     }
 
@@ -202,6 +215,7 @@ impl Before {
             changed_at_ms: default.map_or(0, at_ms),
             last_switch,
             account: of_now.account,
+            began_ms: began,
         }
     }
 
@@ -253,7 +267,8 @@ impl Before {
     /// The account that a sign-in on ~/.claude as another one made the
     /// default (tmux's `login` and `login_new` switches).
     fn became_default(&self, account: &str, now: &Snapshot) -> Option<String> {
-        let last = now.last_switch.as_ref()?;
+        let since_began = |last: &&Value| at_ms(last) > self.began_ms;
+        let last = now.last_switch.as_ref().filter(since_began)?;
         let by_sign_in = matches!(last["reason"].as_str(), Some("login" | "login_new"));
         let new = !same_switch(self.last_switch.as_ref(), Some(last));
         (by_sign_in && last["from"] == account && new)
@@ -657,7 +672,7 @@ async fn start_one(
             result: None,
         };
         // Nobody took it up before ([`Mark::Starting`]).
-        let mut tracked = Tracked::new(shown, before);
+        let mut tracked = Tracked::new(shown, before.began(started.expires_at_ms));
         tracked.client_ref = client_ref;
         tracked.asked = asked;
         tracked.make_default = request.make_default.unwrap_or(false);
@@ -948,7 +963,7 @@ fn adopted(snapshot: &Snapshot, login: &TmuxLogin, new: bool) -> Tracked {
     let before = if over {
         Before::of_earlier(snapshot, login)
     } else {
-        Before::of(snapshot, &login.account)
+        Before::of(snapshot, &login.account).began(login.expires_at_ms)
     };
     let mut tracked = Tracked::new(shown, before);
     tracked.ended = state.ended().then(Instant::now);
@@ -1040,20 +1055,26 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
         (tracked.shown.account.clone(), tracked.make_default)
     };
     let snapshot = read_landed(deps, deadline).await;
+    // tmux signed somebody in, and can't tell on which account: nothing
+    // else tells better.
+    let listed = snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.login(login_id));
+    if landed.is_none() && listed.is_some_and(TmuxLogin::unplaced) {
+        return signed_in_somewhere(deps, login_id);
+    }
     // A sign-in on ~/.claude to another account lands on that one (G6).
-    let (was_default, holder) = {
+    let (default_before, holder) = {
         let book = deps.accounts_facade.book();
         let Some(tracked) = book.sign_ins.get(login_id) else {
             return;
         };
         let holder = tracked.before.holder(&account, snapshot.as_ref());
-        (tracked.before.default == account, holder)
+        (tracked.before.default.clone(), holder)
     };
+    let was_default = default_before == account;
     // Where tmux placed it (W2 on), before what the switches since tell.
-    let listed = snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.login(login_id))
-        .and_then(|login| login.landed_on.clone());
+    let listed = listed.and_then(|login| login.landed_on.clone());
     let landed_id = landed.as_ref().map(|landed| landed.id.clone());
     let Some(id) = landed_id.or(listed).or(holder) else {
         return signed_in_somewhere(deps, login_id);
@@ -1069,12 +1090,12 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
     // or the one it landed on, the default.
     let mut default = match &snapshot {
         Some(snapshot) => snapshot.global == id,
-        None => was_default,
+        None => default_before == id,
     };
     let mut why = None;
     if make_default && !default {
         // Another one now is a newer choice.
-        if was_default {
+        if was_default && snapshot.is_some() {
             why = Some("another one was made the default meanwhile.".to_string());
         } else {
             match switch_by(deps, &id, deadline).await {
@@ -1255,6 +1276,18 @@ async fn remove_provisional(deps: &Deps, account: &str, turn: u64) -> Removal {
     };
     if !stands(deps) {
         return Removal::Settled;
+    }
+    // Only a tmux that keeps an account holding a sign-in (`only_if_signed_out`)
+    // removes one by itself: with an older one, a sign-in that lands after
+    // the look below would go with it.
+    match super::takes(deps, tmux::REMOVE_ID, "only_if_signed_out").await {
+        Some(true) => {}
+        Some(false) => {
+            forget_made(deps, account);
+            tracing::info!(%account, "tmux can't keep a sign-in on removal; the account stays signed out");
+            return Removal::Settled;
+        }
+        None => return Removal::Again,
     }
     let Ok(reserved) = conversations::reserve(deps, account).await else {
         return Removal::Again;
@@ -1444,31 +1477,26 @@ pub(super) async fn input(
     };
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
     let began = Instant::now();
-    // `secret_code`, which iii masks in its traces, where tmux takes it.
-    let field = match calls::takes(&deps.iii, tmux::LOGIN_CODE_ID, "secret_code").await {
-        true => "secret_code",
-        false => "code",
-    };
-    let mut payload = json!({ "login_id": login_id });
-    payload[field] = json!(request.secret_value);
-    let checked = calls::call(&deps.iii, tmux::LOGIN_CODE_ID, payload, INPUT_MS).await;
+    let checked = pass_code(deps, login_id, &request.secret_value).await;
+    // `failed` may be a sign-in tmux can't place: its list says which.
     let unplaced = match &checked {
         Err(CallError::Refused(object)) if object["code"] == "failed" => {
             unplaced_in_tmux(deps, login_id).await
         }
-        _ => false,
+        _ => Some(false),
     };
-    let claimed = (checked.is_ok() || unplaced) && claim(deps, login_id);
-    if unplaced {
-        if claimed {
-            signed_in_somewhere(deps, login_id);
+    let claimed = (checked.is_ok() || unplaced == Some(true)) && claim(deps, login_id);
+    match (&checked, unplaced) {
+        (_, Some(true)) if claimed => signed_in_somewhere(deps, login_id),
+        (Err(CallError::Refused(object)), Some(false)) => {
+            value_refused(deps, login_id, &refusal_of(object));
         }
-    } else if let Err(CallError::Refused(object)) = &checked {
-        value_refused(deps, login_id, &refusal_of(object));
+        // Unread: still checking, until a look at tmux settles it.
+        _ => {}
     }
     drop(checking);
     match checked {
-        Err(_) if unplaced => shown(deps, login_id)
+        Err(_) if unplaced != Some(false) => shown(deps, login_id)
             .ok_or_else(no_such_sign_in)
             .and_then(|(sign_in, _)| answer(&sign_in)),
         Ok(value) => {
@@ -1499,11 +1527,30 @@ pub(super) async fn input(
     }
 }
 
+/// The code to tmux: as `secret_code`, which iii masks in its traces,
+/// unless tmux's schema says it takes `code` only; once more as `code` when
+/// a tmux whose schema couldn't be read turns `secret_code` down.
+async fn pass_code(deps: &Deps, login_id: &str, code: &str) -> Result<Value, CallError> {
+    let send = |field: &str| {
+        let mut payload = json!({ "login_id": login_id });
+        payload[field] = json!(code);
+        calls::call(&deps.iii, tmux::LOGIN_CODE_ID, payload, INPUT_MS)
+    };
+    match super::takes(deps, tmux::LOGIN_CODE_ID, "secret_code").await {
+        Some(true) => send("secret_code").await,
+        Some(false) => send("code").await,
+        None => match send("secret_code").await {
+            Err(error) if calls::refused_shape(&error) => send("code").await,
+            checked => checked,
+        },
+    }
+}
+
 /// Whether tmux lists `login_id` as signed in on an account nobody can
-/// tell (W2 on).
-async fn unplaced_in_tmux(deps: &Deps, login_id: &str) -> bool {
-    let snapshot = tmux_list(deps).await;
-    snapshot.is_ok_and(|snapshot| snapshot.login(login_id).is_some_and(TmuxLogin::unplaced))
+/// tell (W2 on); `None` when its list can't be read.
+async fn unplaced_in_tmux(deps: &Deps, login_id: &str) -> Option<bool> {
+    let snapshot = tmux_list(deps).await.ok()?;
+    Some(snapshot.login(login_id).is_some_and(TmuxLogin::unplaced))
 }
 
 fn refusal_of(object: &Value) -> Problem {
@@ -1661,6 +1708,8 @@ async fn code_answered(deps: &Deps, login_id: &str) {
 /// caller's to complete. `None` when they could not be read.
 async fn landed_all_the_same(deps: &Deps, login_id: &str) -> Option<bool> {
     let snapshot = tmux_list(deps).await.ok()?;
+    // Signed in on an account tmux can't tell is finished too.
+    let unplaced = snapshot.login(login_id).is_some_and(TmuxLogin::unplaced);
     let landed = {
         let book = deps.accounts_facade.book();
         book.sign_ins.get(login_id).is_some_and(|tracked| {
@@ -1668,7 +1717,7 @@ async fn landed_all_the_same(deps: &Deps, login_id: &str) -> Option<bool> {
             landed.is_some()
         })
     };
-    Some(landed && claim(deps, login_id))
+    Some((landed || unplaced) && claim(deps, login_id))
 }
 
 /// Follow a sign-in given up while Claude Code checked its code until it is
@@ -1807,6 +1856,17 @@ mod tests {
         // A sign-in of `a` that tmux's old switch from `a` doesn't place.
         let before = Before::of(&at("b", &[("a", 0), ("b", 1)], earlier), "a");
         assert_eq!(before.became_default("a", &now), None);
+        // Taken up after a restart from a list that showed no switch: one
+        // from before it began is no part of it.
+        let began = 50;
+        let login = json!({ "login_id": "l1", "account": "a", "state": "done",
+            "expires_at_ms": began + LINK_MS });
+        let login: TmuxLogin = serde_json::from_value(login).unwrap();
+        let before = Before::of_earlier(&at("a", &[("a", 0)], Value::Null), &login);
+        let old = at("c", &[("a", 0), ("c", 40)], switch("a", "c", "login", 40));
+        assert_eq!(before.became_default("a", &old), None);
+        let new = at("c", &[("a", 0), ("c", 60)], switch("a", "c", "login", 60));
+        assert_eq!(before.became_default("a", &new).as_deref(), Some("c"));
         assert!(same_switch(None, None));
         assert!(!same_switch(Some(&touched), None));
     }
