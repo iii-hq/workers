@@ -486,6 +486,22 @@ struct Candidate {
     envs: Vec<EnvironmentInfo>,
 }
 
+/// The teams in the answer of `/me`.
+pub fn teams_of(me: &Value) -> Vec<TeamRef> {
+    me.get("teams")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            Some(TeamRef {
+                id: str_of(t, "id")?,
+                name: str_of(t, "name")?,
+                slug: str_of(t, "slug")?,
+            })
+        })
+        .collect()
+}
+
 /// Every cloud project that uses `repository` (lowercase `owner/name`), across
 /// the teams, each with its environments as the cloud has them now.
 async fn read_cloud_projects(
@@ -580,19 +596,7 @@ pub async fn refresh_cloud_projects(ctx: &Ctx) {
     let Ok(me) = ctx.call(&Req::get("/me")).await else {
         return;
     };
-    let teams: Vec<TeamRef> = me
-        .get("teams")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|t| {
-            Some(TeamRef {
-                id: str_of(t, "id")?,
-                name: str_of(t, "name")?,
-                slug: str_of(t, "slug")?,
-            })
-        })
-        .collect();
+    let teams = teams_of(&me);
     let Ok((found, others)) =
         read_cloud_projects(ctx, &teams, &project.repository.to_lowercase()).await
     else {
@@ -652,18 +656,8 @@ async fn resolve_cloud(
     environment_id: Option<&str>,
 ) -> Res<()> {
     let me = ctx.call(&Req::get("/me")).await?;
-    let teams: Vec<TeamRef> = me
-        .get("teams")
-        .and_then(Value::as_array)
+    let teams: Vec<TeamRef> = teams_of(&me)
         .into_iter()
-        .flatten()
-        .filter_map(|t| {
-            Some(TeamRef {
-                id: str_of(t, "id")?,
-                name: str_of(t, "name")?,
-                slug: str_of(t, "slug")?,
-            })
-        })
         .filter(|t| only_team.is_none_or(|id| id == t.id))
         .collect();
     let want = project.repository.to_lowercase();

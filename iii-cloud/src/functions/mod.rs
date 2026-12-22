@@ -364,6 +364,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
     register(
         iii,
         ctx,
+        PROJECT_STATUS_ID,
+        PROJECT_STATUS_DESC,
+        false,
+        |c, r: ProjectStatusRequest| async move { crate::linked::status(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
         USE_ID,
         USE_DESC,
         false,

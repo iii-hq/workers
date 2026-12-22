@@ -21,6 +21,7 @@ pub mod fleet;
 pub mod follow;
 pub mod functions;
 pub mod handoff;
+pub mod linked;
 pub mod local;
 pub mod minichat;
 pub mod preview;
