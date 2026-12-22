@@ -437,9 +437,9 @@ namespace; register them `internal`, as nobody else should be offered them.
   `offset` and `length` (at most 768 KiB), answered with
   `{ data, size, mime }`: `data` the base64 of at most `length` bytes from
   `offset`, `size` the whole file's, `mime` its type.
-  - Parts come in any order, two at a time, and one that failed again: keep
-    nothing between calls. Seek and read the part; don't load a recording of
-    80 MB for each.
+  - Parts come in any order, two at a time for a file and four for the whole
+    worker, and one that failed again: keep nothing between calls. Seek and
+    read the part; don't load a recording of 80 MB for each.
   - `size` is the same in every answer. A file that may change is named by
     its version in `payload` (a commit, an artifact's id).
   - `payload` comes from a device: look the file up by an id the worker
