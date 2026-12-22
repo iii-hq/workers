@@ -32,16 +32,43 @@ pub struct Request {
     /// Speaking rate in words per minute (host backend).
     #[serde(default)]
     pub rate_wpm: Option<u32>,
+    /// BCP-47 language of the text, for multilingual voices (router backend).
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Speaking-rate multiplier from 0.25 to 4.0; 1.0 is the voice's own
+    /// pace (router backend).
+    #[serde(default)]
+    pub speed: Option<f64>,
+}
+
+/// The slowest and fastest speaking rates a caller may ask for.
+pub const SPEED_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+
+/// Refuse a speed no provider can mean.
+pub fn check_speed(speed: Option<f64>) -> Result<(), String> {
+    match speed {
+        Some(speed) if !(speed.is_finite() && SPEED_RANGE.contains(&speed)) => Err(format!(
+            "speed must be between {} and {}, got {speed}",
+            SPEED_RANGE.start(),
+            SPEED_RANGE.end()
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub type Response = Spoken;
 
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
+    check_speed(req.speed)?;
     let text = crate::speech_text::prepare(&req.text, req.text_format, cfg.tts.max_speak_chars)?;
     if cfg.tts.backend == TtsBackend::Router {
-        let (audio, mime, _model) =
-            crate::router::speak(&state.iii, &cfg, &text, req.voice.as_deref()).await?;
+        let opts = crate::router::SpeakOptions {
+            voice: req.voice.as_deref(),
+            language: req.language.as_deref(),
+            speed: req.speed,
+        };
+        let (audio, mime, _model) = crate::router::speak(&state.iii, &cfg, &text, opts).await?;
         return Ok(Spoken {
             backend: "router".into(),
             speech_id: format!("s_{}", uuid::Uuid::new_v4().simple()),
@@ -73,4 +100,32 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
     Ok(StopResponse {
         stopped: state.speaker.stop(req.speech_id.as_deref()).await,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_speed_outside_the_range_is_refused() {
+        assert!(check_speed(None).is_ok());
+        assert!(check_speed(Some(1.0)).is_ok());
+        assert!(check_speed(Some(0.25)).is_ok());
+        assert!(check_speed(Some(4.0)).is_ok());
+        for bad in [0.0, -1.0, 0.2, 4.5, f64::NAN, f64::INFINITY] {
+            assert!(check_speed(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn language_and_speed_are_optional() {
+        let req: Request = serde_json::from_value(serde_json::json!({ "text": "hi" })).unwrap();
+        assert!(req.language.is_none() && req.speed.is_none());
+        let req: Request = serde_json::from_value(
+            serde_json::json!({ "text": "hi", "language": "de", "speed": 1.5 }),
+        )
+        .unwrap();
+        assert_eq!(req.language.as_deref(), Some("de"));
+        assert_eq!(req.speed, Some(1.5));
+    }
 }
