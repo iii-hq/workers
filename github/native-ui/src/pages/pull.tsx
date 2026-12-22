@@ -490,14 +490,9 @@ export function Failed(props: { item: Item; check: Check; brief?: boolean; child
         <Text role="strong" weight={1} maxLines={2}>
           {`${checkName(props.check.name)} ${cancelled() ? 'was cancelled' : 'failed'}`}
         </Text>
-        <Show
-          when={props.brief}
-          fallback={<Timestamp at={props.check.completed} style="time" role="codeSmall" tone="muted" />}
-        >
-          <Text role="codeSmall" tone="muted">
-            {took(props.check.started, props.check.completed)}
-          </Text>
-        </Show>
+        <Text role="codeSmall" tone="muted">
+          {took(props.check.started, props.check.completed)}
+        </Text>
       </Row>
       <Show when={error()}>{(e: Accessor<string>) => <Text selectable>{e()}</Text>}</Show>
       <Show when={props.check.run && !log.value() && !log.error()}>

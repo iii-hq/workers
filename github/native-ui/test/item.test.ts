@@ -55,6 +55,8 @@ describe('a pull request', () => {
     await press('tab-checks')
     expect(read(host, 'failed-e2e phone')).toEqual([
       'e2e phone failed',
+      // How long it took, as beside the checks that passed: a time of day there reads as one.
+      '9:50',
       'The banner was still there after 30 s: the warehouse answered 504 five times.',
       'Run again',
       'See the log',
