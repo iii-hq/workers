@@ -366,3 +366,20 @@ describe('much of it', () => {
     expect(reuse<unknown>({ a: null }, { a: [] })).toEqual({ a: [] })
   })
 })
+
+describe('a picture in a text', () => {
+  it.each([
+    [390, 844, 380],
+    [411, 923, 459],
+    [360, 640, 300],
+  ])('on a phone of %i by %i stands whole with its caption over the foot', async (width, height, most) => {
+    host = await app(world(), { env: { width, height } })
+    await host.mount('artifact', { ...PULL, artifact: 1 })
+    await host.settle()
+    const first = host.findAll({ type: 'Image' })[0].props as Json
+    expect(first.height).toBeLessThanOrEqual(most)
+    // In its own shape, and no wider than its stage.
+    expect(Math.abs(first.width / first.height - 390 / 844)).toBeLessThan(0.01)
+    expect(first.width).toBeLessThanOrEqual(width - 66)
+  })
+})

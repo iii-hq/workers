@@ -126,6 +126,11 @@ export function Staged(props: {
   onPress: () => void
 }) {
   const room = () => (isWide() ? 520 : Math.min(600, (iii.env.width || 390) - 66))
+  // With its caption under it, over the page's foot, below a title and a few lines of text.
+  const most = () => {
+    const page = iii.env.height || 844
+    return isWide() ? Math.min(560, Math.max(320, page - 340)) : Math.min(500, Math.max(300, page - 464))
+  }
   return (
     <Card padding={16} onPress={props.onPress}>
       <Column width={-1} align="center">
@@ -135,7 +140,7 @@ export function Staged(props: {
           alt={props.alt}
           size={props.size}
           room={props.small ? Math.min(280, room()) : room()}
-          most={props.small ? 260 : isWide() ? 560 : 500}
+          most={props.small ? 260 : most()}
           onPress={props.onPress}
         />
       </Column>
