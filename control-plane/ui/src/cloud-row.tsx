@@ -32,8 +32,7 @@ function Ring({ s }: { s: Station }) {
             ),
           )}
       </svg>
-      {/* lint-allow icon-size: part of the drawing, inside a 22 px ring, as iii cloud draws it */}
-      {Icon ? <Icon size={12} /> : <b>{s.inside}</b>}
+      {Icon ? <Icon size={16} /> : <b>{s.inside}</b>}
     </span>
   )
 }

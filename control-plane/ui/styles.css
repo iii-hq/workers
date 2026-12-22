@@ -1223,7 +1223,7 @@
 [data-iii-ui='control-plane'] .cp-cl-place.is-loud.is-stuck { background: var(--color-alert-muted); }
 [data-iii-ui='control-plane'] .cp-cl-place.is-loud.is-run { background: var(--color-accent-muted); }
 [data-iii-ui='control-plane'] .cp-cl-place.is-loud.is-dashed { background: transparent; border: 1px dashed var(--color-ink-disabled); }
-[data-iii-ui='control-plane'] .cp-cl-ring { position: relative; display: grid; place-items: center; flex: none; width: 22px; height: 22px; color: var(--color-ink); }
+[data-iii-ui='control-plane'] .cp-cl-ring { position: relative; display: grid; place-items: center; flex: none; width: 24px; height: 24px; color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-cl-ring > svg:first-child { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 [data-iii-ui='control-plane'] .cp-cl-ring > svg:last-child, [data-iii-ui='control-plane'] .cp-cl-ring > b { position: relative; }
 [data-iii-ui='control-plane'] .cp-cl-ring > b { font-family: var(--font-mono); font-size: 11px; line-height: 1; font-weight: var(--font-weight-medium); }
