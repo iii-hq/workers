@@ -24,7 +24,7 @@ describe('what needs the person', () => {
     expect(host.prop('need', 'text')).toBe('Two computers need you')
     expect(read(host, 'ask-c1').slice(0, 2)).toEqual([
       'What goes in “Shelf”?',
-      'This Mac stopped here. Your task: delivery 4418 is on the stock sheet.',
+      'This Mac stopped here. The task: delivery 4418 is on the stock sheet.',
     ])
     expect(read(host, 'stuck-c2').slice(0, 2)).toEqual(['Sandbox', 'The last 3 clicks changed nothing'])
     const [place] = host.findAll({ type: 'Image' }, { within: host.find('stuck-c2').id })

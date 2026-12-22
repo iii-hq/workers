@@ -102,7 +102,7 @@ export function WallPage() {
     if (!one) return null
     const st = stuck(one)
     if (st) return { text: `${triedText(st)} on ${nameOf(one)} changed nothing`, go: () => go.live(one) }
-    return { text: `Your task on ${nameOf(one)} waits for an answer`, go: () => go.task(one) }
+    return { text: `A task on ${nameOf(one)} waits for an answer`, go: () => go.task(one) }
   }
   const noticed = useAimed(notice, (n) => n?.text ?? '')
   return (

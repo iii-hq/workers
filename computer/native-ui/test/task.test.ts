@@ -28,7 +28,7 @@ const runs = () => called(host, 'computer::run')
 describe('a task that asks', () => {
   it('is a sentence, its steps, and the field it stopped at', async () => {
     await task()
-    expect(read(host).slice(0, 2)).toEqual(['This Mac', 'Your task waits for you'])
+    expect(read(host).slice(0, 2)).toEqual(['This Mac', 'A task waits for you'])
     const parts = host.prop('sentence', 'parts') as (string | { text: string })[]
     expect(parts.map((p) => (typeof p === 'string' ? p : p.text)).join(' ')).toBe(
       'In Tally , until delivery 4418 is on the stock sheet',
@@ -59,7 +59,7 @@ describe('a task that asks', () => {
       },
     ])
     expect(visible(host, 'question')).toBe(false)
-    expect(read(host)[1]).toBe('Your task is on')
+    expect(read(host)[1]).toBe('A task is on')
   })
 
   it('what was written for one question is not the answer to the next one', async () => {
@@ -162,7 +162,7 @@ describe('a new one', () => {
         background: true,
       }),
     ])
-    expect(read(host)[1]).toBe('Your task is on')
+    expect(read(host)[1]).toBe('A task is on')
     await changes(host, world, 'c1', { run: { ...ASKING, run: 'run-2', stage: 'ended', ended_ms: NOW } }, 'run')
     expect(visible(host, 'steps')).toBe(true)
   })

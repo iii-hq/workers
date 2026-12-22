@@ -45,6 +45,22 @@ describe('one computer, live', () => {
     expect(host.prop('live', 'wire')).not.toHaveProperty('input')
   })
 
+  it('another computer under the same number gets a screen of its own', async () => {
+    const world = await live('c3')
+    const screen = () => host.find('live').id
+    const first = screen()
+    // It was off while the worker started again, and is open once more: the page heard of neither.
+    world.sessions = world.sessions.map((s) => (s.session_id === 'c3' ? { ...s, name: 'Shelves' } : s))
+    await host.emitObserved('computer::on-session-changed', { session_id: 'c3', what: 'name' } as never)
+    await host.tick(100)
+    expect(read(host)[0]).toBe('Shelves')
+    expect(screen()).toBe(first)
+    world.sessions = world.sessions.map((s) => (s.session_id === 'c3' ? { ...s, computer: 'c3-9' } : s))
+    await host.emitObserved('computer::on-session-started', { session_id: 'c3' } as never)
+    await host.tick(100)
+    expect(screen()).not.toBe(first)
+  })
+
   it('says that it goes nowhere, since when, and shows it', async () => {
     await live('c2')
     expect(host.prop('stuck-text', 'text')).toBe('Clicked here 3 times')

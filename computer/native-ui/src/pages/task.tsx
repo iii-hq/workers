@@ -82,7 +82,7 @@ function TaskOn(props: { of: Session }) {
   const subtitle = () => {
     if (form()) return 'It uses the screen like a person would'
     const stage = run()?.stage
-    const whose = run()?.conversation ? 'An agent’s task' : 'Your task'
+    const whose = run()?.conversation ? 'An agent’s task' : 'A task'
     return `${whose} ${stage === 'asking' ? 'waits for you' : stage === 'running' ? 'is on' : 'ended'}`
   }
   return (
@@ -381,8 +381,8 @@ export function Ask(props: { of: Session; task: Task; wide?: boolean }) {
       <Text role={props.wide ? 'heading' : 'strong'} testTag="asks">{`What goes in “${answer.field()}”?`}</Text>
       <Text role="small" tone="secondary" maxLines={3}>
         {props.wide
-          ? `${nameOf(props.of)} stopped here. Your task: ${props.task.goal}.`
-          : `Your task on ${nameOf(props.of)} waits: ${props.task.goal}.`}
+          ? `${nameOf(props.of)} stopped here. The task: ${props.task.goal}.`
+          : `A task on ${nameOf(props.of)} waits: ${props.task.goal}.`}
       </Text>
     </Column>
   )

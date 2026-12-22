@@ -31,7 +31,7 @@ describe('a wide window', () => {
     expect(host.prop('screen-c2', 'selected')).toBe(true)
     expect(read(host, 'ask-c1').slice(0, 2)).toEqual([
       'What goes in “Shelf”?',
-      'Your task on This Mac waits: delivery 4418 is on the stock sheet.',
+      'A task on This Mac waits: delivery 4418 is on the stock sheet.',
     ])
     expect(host.prop('acts-title', 'text')).toBe('ON SANDBOX')
   })
@@ -78,7 +78,7 @@ describe('a wide window', () => {
     expect(holds()).toEqual([])
     await host.press('wheel')
     await host.tick(500)
-    expect(host.prop('main-state', 'text')).toBe('You have the wheel, 0:00. No agent can click')
+    expect(host.prop('main-state', 'text')).toBe('You have the wheel, 0:00. No agent of a chat can click or look')
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     expect(visible(host, 'crops')).toBe(false)
     await host.press('key-tab')

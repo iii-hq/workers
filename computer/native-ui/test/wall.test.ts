@@ -86,7 +86,7 @@ describe('the wall at 14:26:08', () => {
     const rows = host.findAll({ type: 'ListRow' }).filter((n) => /^(act|asked)-/.test(String(n.props?.testTag)))
     expect(rows.map((n) => [n.props?.title, n.props?.subtitle])).toEqual([
       ['Clicked the same place 3 times', 'Sandbox. Nothing changed'],
-      ['Your task stopped to ask', 'This Mac. It needs “Shelf”'],
+      ['A task stopped to ask', 'This Mac. It needs “Shelf”'],
       ['Typed into “Count”', 'This Mac. The text isn’t shown'],
       ['Typed into “Delivery”', 'This Mac. The text isn’t shown'],
       ['Pressed “Add a line”', 'This Mac. The screen changed'],

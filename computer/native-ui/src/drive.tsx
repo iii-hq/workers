@@ -45,7 +45,7 @@ export interface Wheel {
   lost: Accessor<boolean>
   /** From whoever has it. */
   take: () => void
-  /** `0:42. No agent can click` */
+  /** `0:42. No agent of a chat can click or look` */
   said: Accessor<string>
   time: Accessor<string>
   /** Gives back what this page has; of somebody else's there is nothing to give. */
@@ -140,7 +140,7 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
     },
     time,
     // Without a connection it can't be asked for again, and ends by itself.
-    said: () => `${time()}. ${iii.env.online ? 'No agent can click' : 'Not connected'}`,
+    said: () => `${time()}. ${iii.env.online ? 'No agent of a chat can click or look' : 'Not connected'}`,
     back: async () => {
       const s = untrack(of)
       if (!s || !untrack(mine)) return
@@ -187,27 +187,31 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
       height={props.height}
       testTag="wheel-frame"
     >
-      <RemoteScreen
-        testTag="wheel-screen"
-        a11yLabel={`The screen of ${nameOf(props.of)}. A tap clicks there`}
-        session={props.of.session}
-        wire={wire()}
-        mode={open() ? 'interact' : 'view'}
-        mobile={false}
-        width={-1}
-        weight={1}
-        zoom
-        region={props.view.region()}
-        point={pointOf(lastPlaced(props.of))}
-        placeholder="Waiting for its screen"
-        onRegion={(x, y, w, h) => props.view.moved(x, y, w, h)}
-        onError={(message) => {
-          // A lost connection says it again and again.
-          if (Date.now() - said < 5000) return
-          said = Date.now()
-          iii.ui.toast(message || 'The computer didn’t take that', 'error')
-        }}
-      />
+      {/* Anew for another computer, also one opened with the number of one that is gone: nobody shows
+          the old one's screen any more. */}
+      <Show when={props.of.computer} keyed>
+        <RemoteScreen
+          testTag="wheel-screen"
+          a11yLabel={`The screen of ${nameOf(props.of)}. A tap clicks there`}
+          session={props.of.session}
+          wire={wire()}
+          mode={open() ? 'interact' : 'view'}
+          mobile={false}
+          width={-1}
+          weight={1}
+          zoom
+          region={props.view.region()}
+          point={pointOf(lastPlaced(props.of))}
+          placeholder="Waiting for its screen"
+          onRegion={(x, y, w, h) => props.view.moved(x, y, w, h)}
+          onError={(message) => {
+            // A lost connection says it again and again.
+            if (Date.now() - said < 5000) return
+            said = Date.now()
+            iii.ui.toast(message || 'The computer didn’t take that', 'error')
+          }}
+        />
+      </Show>
     </Card>
   )
 }
@@ -218,6 +222,8 @@ export const KEYS: readonly [id: string, face: string, name: string, key: string
   ['enter', 'enter', 'Enter', 'enter'],
   ['del', 'del', 'Delete', 'backspace'],
 ]
+/** Plays and pauses: a film never takes a tap on what moves in it. */
+export const SPACE: (typeof KEYS)[number] = ['space', 'Space', 'Space', 'space']
 export const ARROWS = [
   ['left', 'arrow-left', 'Left'],
   ['up', 'arrow-up', 'Up'],
@@ -277,6 +283,9 @@ export const chord = (s: Session, id: Chord): Promise<boolean> => {
 export const ChordRow = (props: { of: Session; enabled: boolean; padding?: number }) => (
   <Scroll axis="horizontal">
     <Row gap={8} padding={[0, props.padding ?? 0]}>
+      <Chip testTag="key-space" enabled={props.enabled} onPress={() => void press(props.of, ['space'])}>
+        Space
+      </Chip>
       <For each={CHORDS}>
         {([id, name]) => (
           <Chip testTag={`chord-${id}`} enabled={props.enabled} onPress={() => void chord(props.of, id)}>
@@ -290,6 +299,9 @@ export const ChordRow = (props: { of: Session; enabled: boolean; padding?: numbe
 
 /** Of an address without encryption. */
 export const READABLE = 'The way there isn’t encrypted: what you type can be read on that network.'
+
+/** Of any computer: the wheel keeps out chats, and nothing tells the app from a program (the README's "What it can't do"). */
+export const WATCHED = 'A program on the computer that runs iii can still watch.'
 
 /** What is written here is typed there. It is hidden until the person shows it, and it is kept nowhere. */
 export function TypeField(props: { of: Session; enabled: boolean; placeholder?: string }) {
@@ -347,6 +359,10 @@ export function TypeField(props: { of: Session; enabled: boolean; placeholder?: 
       </Row>
       <Text role="small" tone="attention" visible={readable(props.of.endpoint)} testTag="readable">
         {READABLE}
+      </Text>
+      {/* Before a password is written here, not once it was. */}
+      <Text role="small" tone="muted" testTag="watched">
+        {WATCHED}
       </Text>
     </Column>
   )

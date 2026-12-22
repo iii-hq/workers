@@ -2,7 +2,7 @@
 import { iii, type JsonObject, type MenuAction, type NodeRef } from '@iii-dev/native-ui'
 import { type Act, FN, type Picture, type Session, why } from './model/api'
 import { asks, factsOf, isSandbox, span, works } from './model/words'
-import { call, change, holder, holds, iHold, load, loadSessions, nameOf, now } from './store'
+import { call, change, holder, holds, iHold, load, loadSessions, nameOf, now, session } from './store'
 
 const fail = (e: unknown) => iii.ui.toast(why(e), 'error')
 
@@ -28,6 +28,9 @@ export async function stop(s: Session): Promise<boolean> {
   })
   if (!ok) return false
   try {
+    // The wheel is the screen's: with another way to it open, it would stay taken until it ends by itself.
+    const mine = session(s.session)
+    if (mine && iHold(mine)) await giveBack(mine)
     const { was_running } = (await change(FN.stop, { session_id: s.session }, 60_000)) as { was_running?: unknown }
     iii.ui.toast(was_running === false ? `${name} was not open any more` : `${name} stopped`)
     await load()

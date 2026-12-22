@@ -18,7 +18,7 @@ import {
   Text,
   usePage,
 } from '@iii-dev/native-ui'
-import { ARROWS, ChordRow, chord, Driven, KEYS, NotYours, press, TypeField, useWheel } from '../drive'
+import { ARROWS, ChordRow, chord, Driven, KEYS, NotYours, press, SPACE, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
 import { LiveScreen, stateOf, useBusy, useView, Waiting } from '../ui'
@@ -79,7 +79,7 @@ function Wheel(props: { of: Session }) {
   /** Held upright there is no room at the sides: the keys go under it. */
   const upright = () => iii.env.height > iii.env.width
   const key = (id: string) => {
-    const [, face, name, key] = KEYS.find(([one]) => one === id) ?? KEYS[0]
+    const [, face, name, key] = KEYS.find(([one]) => one === id) ?? SPACE
     return (
       <Button
         testTag={`key-${id}`}
@@ -184,6 +184,7 @@ function Wheel(props: { of: Session }) {
               {key('enter')}
               {key('del')}
             </Row>
+            <Row>{key('space')}</Row>
             <Button
               testTag="copy"
               kind="outline"

@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, NOW, SANDBOX } from './data'
-import { acme, acts, app, called, changes, finger, held, read, visible, type World } from './fake'
+import { acme, acts, app, called, changes, finger, gate, held, read, visible, type World } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -32,13 +32,16 @@ describe('at the wheel', () => {
     await open('wheel', { session: 'c2' })
     const mine = { session_id: 'c2', seconds: 30, holder: expect.stringMatching(/^app-.{16,}/) }
     expect(holds()).toEqual([mine])
-    expect(read(host).slice(0, 2)).toEqual(['You have the wheel', 'Sandbox, 0:00. No agent can click'])
+    expect(read(host).slice(0, 2)).toEqual([
+      'You have the wheel',
+      'Sandbox, 0:00. No agent of a chat can click or look',
+    ])
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     await host.tick(10_000)
     expect(holds()).toEqual([mine, { ...mine, renew: true }])
-    expect(read(host)[1]).toBe('Sandbox, 0:10. No agent can click')
+    expect(read(host)[1]).toBe('Sandbox, 0:10. No agent of a chat can click or look')
     await host.tick(60_000)
-    expect(read(host)[1]).toBe('Sandbox, 1:10. No agent can click')
+    expect(read(host)[1]).toBe('Sandbox, 1:10. No agent of a chat can click or look')
   })
 
   it('says with everything it does that the wheel is its own, and nothing else is taken', async () => {
@@ -57,7 +60,69 @@ describe('at the wheel', () => {
     }
     await host.press('key-esc')
     await host.press('chord-copy')
-    expect(did().map((c) => c.holder)).toEqual([word, word])
+    // What pauses a film, which takes no tap.
+    await host.press('key-space')
+    expect(did().map((c) => c.holder)).toEqual([word, word, word])
+    expect(did().at(-1)).toMatchObject({ action: 'press', keys: ['space'] })
+  })
+
+  it('another computer under the same number gets a screen of its own', async () => {
+    const world = await open('wheel', { session: 'c2' })
+    const screen = () => host.find('wheel-screen').id
+    const first = screen()
+    await host.tick(10_000)
+    expect(screen()).toBe(first)
+    await changes(host, world, 'c2', { computer: 'c2-9', hold: undefined })
+    expect(screen()).not.toBe(first)
+  })
+
+  it('says who can still watch before anything is typed', async () => {
+    await open('wheel', { session: 'c2' })
+    expect(host.prop('watched', 'text')).toBe('A program on the computer that runs iii can still watch.')
+    host.dispose()
+    await open('sideways', { session: 'c2' }, acme(), { env: { width: 844, height: 390 } })
+    await host.press('keyboard')
+    expect(visible(host, 'watched')).toBe(true)
+  })
+
+  it('a renewal that is answered "not yours" loses it, whatever else is known', async () => {
+    const world = acme()
+    const { wait, open: answered } = gate()
+    world.slow = { 'computer::sessions::hold': wait }
+    await open('wheel', { session: 'c2' }, world)
+    // It is given, and since then nobody says whose it is.
+    world.broken['computer::sessions::list'] = new HostError('timeout', 'no answer')
+    world.slow = {}
+    answered()
+    await host.tick(100)
+    expect(visible(host, 'lost')).toBe(false)
+    world.sessions = [{ ...SANDBOX, ...held(world, 'c2', NOW + 1_000, 'another phone', 600) }]
+    await host.tick(10_000)
+    expect(holds().at(-1)).toMatchObject({ renew: true })
+    expect(visible(host, 'lost')).toBe(true)
+    const asked = holds().length
+    await host.tick(30_000)
+    expect(holds()).toHaveLength(asked)
+  })
+
+  it('closing the computer gives the wheel back first', async () => {
+    let more: string[] = []
+    const ui = {
+      actionMenu: (args: unknown) => {
+        more = (args as { actions: { label: string }[] }).actions.map((a) => a.label)
+        return more.indexOf('Stop')
+      },
+      confirm: () => true,
+    }
+    await open('wheel', { session: 'c2' }, acme(), { ui })
+    await host.press('more')
+    await host.tick(100)
+    const asked = host.requests.filter((r) => r.method === 'call').map((r) => r.args)
+    const at = (fn: string, seconds?: number) =>
+      asked.findIndex((a) => a.fn === fn && (a.payload as { seconds?: number }).seconds === seconds)
+    expect(more).toContain('Stop')
+    expect(at('computer::sessions::hold', 0)).toBeGreaterThan(0)
+    expect(at('computer::sessions::stop')).toBeGreaterThan(at('computer::sessions::hold', 0))
   })
 
   it('shows where it was last pressed, on the picture', async () => {
@@ -143,9 +208,9 @@ describe('at the wheel', () => {
   it('counts by the worker’s clock, wherever the phone’s is', async () => {
     for (const ahead of [-5 * 60_000, 5 * 60_000]) {
       await open('wheel', { session: 'c2' }, acme({ ahead }))
-      expect(read(host)[1]).toBe('Sandbox, 0:00. No agent can click')
+      expect(read(host)[1]).toBe('Sandbox, 0:00. No agent of a chat can click or look')
       await host.tick(10_000)
-      expect(read(host)[1]).toBe('Sandbox, 0:10. No agent can click')
+      expect(read(host)[1]).toBe('Sandbox, 0:10. No agent of a chat can click or look')
       host.dispose()
     }
   })
@@ -302,6 +367,7 @@ describe('something else has the wheel', () => {
     expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
     expect(host.prop('wheel-screen', 'mode')).toBe('view')
     expect(host.prop('key-esc', 'enabled')).toBe(false)
+    expect(host.prop('take-again', 'text')).toBe('Take it over')
     await host.press('take-again')
     await host.tick(100)
     expect(holds()).toHaveLength(1)
@@ -357,6 +423,7 @@ describe('something else has the wheel', () => {
     expect(host.prop('how', 'text')).toBe('Only watching, nothing is sent')
     await changes(host, world, 'c2', { hold: undefined })
     expect(host.prop('lost-text', 'text')).toBe('Nobody has the wheel now')
+    expect(host.prop('take-again', 'text')).toBe('Take it')
     // There is nothing of theirs to give back, and nothing says that it was.
     expect(host.prop('give-back', 'text')).toBe('Leave')
     const said = host.toasts.length
@@ -375,7 +442,8 @@ describe('only the screen', () => {
     expect(host.prop('leave', 'label')).toBe('Show the whole page')
     await host.press('key-enter')
     await host.press('paste')
-    expect(did().map((c) => c.keys)).toEqual([['enter'], ['ctrl', 'v']])
+    await host.press('key-space')
+    expect(did().map((c) => c.keys)).toEqual([['enter'], ['ctrl', 'v'], ['space']])
     expect(visible(host, 'text')).toBe(false)
     await host.press('keyboard')
     expect(visible(host, 'text')).toBe(true)

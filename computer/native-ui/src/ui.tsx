@@ -347,21 +347,24 @@ export const LiveScreen = (props: {
   <Show when={props.of.sees} fallback={<Blind of={props.of} height={props.height} weight={props.weight} />}>
     {/* The column has the height: a computer's app gives a live screen none of its own. */}
     <Column height={props.height} weight={props.weight}>
-      <RemoteScreen
-        testTag={props.testTag ?? 'live'}
-        a11yLabel={`The screen of ${nameOf(props.of)}, live`}
-        session={props.of.session}
-        wire={WATCH}
-        mode="view"
-        mobile={false}
-        width={-1}
-        weight={1}
-        zoom={!!props.view}
-        region={props.view?.region() ?? null}
-        point={pointOf(lastPlaced(props.of))}
-        placeholder="Waiting for its screen"
-        onRegion={(x, y, w, h) => props.view?.moved(x, y, w, h)}
-      />
+      {/* Anew for another computer, also one opened with the number of one that is gone. */}
+      <Show when={props.of.computer} keyed>
+        <RemoteScreen
+          testTag={props.testTag ?? 'live'}
+          a11yLabel={`The screen of ${nameOf(props.of)}, live`}
+          session={props.of.session}
+          wire={WATCH}
+          mode="view"
+          mobile={false}
+          width={-1}
+          weight={1}
+          zoom={!!props.view}
+          region={props.view?.region() ?? null}
+          point={pointOf(lastPlaced(props.of))}
+          placeholder="Waiting for its screen"
+          onRegion={(x, y, w, h) => props.view?.moved(x, y, w, h)}
+        />
+      </Show>
     </Column>
   </Show>
 )
@@ -414,7 +417,7 @@ export const AskedRow = (props: { of: Session; onPress: () => void }) => {
       testTag={`asked-${props.of.session}`}
       time={props.of.run?.endedAt ?? null}
       hue="amber"
-      title={props.of.run?.conversation ? 'A task stopped to ask' : 'Your task stopped to ask'}
+      title="A task stopped to ask"
       subtitle={`${nameOf(props.of)}.${task()?.asks ? ` It needs “${task()?.asks}”` : ' It needs a text'}`}
       onPress={() => props.onPress()}
     />
