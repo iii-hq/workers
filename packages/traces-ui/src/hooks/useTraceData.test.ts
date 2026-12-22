@@ -4,12 +4,15 @@ import {
   buildTraceListRequestParams,
   fillShortPage,
   filterHiddenTraceRows,
+  heldArrivalCount,
   hiddenFunctionsKey,
   isShortPage,
   mergeHeldUpdates,
   mergeNewTraceIds,
+  previousAnswerState,
   shouldDeferTraceUpdate,
   type TraceListItem,
+  traceRowComparator,
   traceTotalForResponse,
 } from './useTraceData'
 
@@ -220,5 +223,119 @@ describe('fillShortPage', () => {
         (t) => t.traceId,
       ),
     ).toEqual(['c', 'a'])
+  })
+})
+
+describe('heldArrivalCount', () => {
+  const base = { heldPageSize: 50, totalNow: 1_340, totalLanded: 1_000 }
+
+  it('counts the page exactly when some held rows were already on screen', () => {
+    expect(
+      heldArrivalCount({ ...base, newVisible: 12, newOnPage: 12 }),
+    ).toEqual({ count: 12, more: false })
+  })
+
+  it('reads the real count off the total once the page is all new', () => {
+    expect(
+      heldArrivalCount({ ...base, newVisible: 50, newOnPage: 50 }),
+    ).toEqual({ count: 340, more: false })
+  })
+
+  it('says 50+ when the total cannot vouch for more (eviction, filters)', () => {
+    expect(
+      heldArrivalCount({
+        ...base,
+        totalNow: 1_020,
+        newVisible: 50,
+        newOnPage: 50,
+      }),
+    ).toEqual({ count: 50, more: true })
+    expect(
+      heldArrivalCount({ ...base, newVisible: 41, newOnPage: 50 }),
+    ).toEqual({ count: 41, more: true })
+    expect(
+      heldArrivalCount({
+        ...base,
+        totalLanded: null,
+        newVisible: 50,
+        newOnPage: 50,
+      }),
+    ).toEqual({ count: 50, more: true })
+  })
+
+  it('is zero when nothing new will show', () => {
+    expect(heldArrivalCount({ ...base, newVisible: 0, newOnPage: 3 })).toEqual({
+      count: 0,
+      more: false,
+    })
+  })
+})
+
+describe('previousAnswerState', () => {
+  it('is not previous before any answer, or once the scope answered', () => {
+    expect(previousAnswerState(null, 'a', false)).toEqual({
+      showingPrevious: false,
+      previousFailed: false,
+    })
+    expect(previousAnswerState('a', 'a', true)).toEqual({
+      showingPrevious: false,
+      previousFailed: false,
+    })
+  })
+
+  it('keeps the previous rows (to dim) while the new scope loads', () => {
+    expect(previousAnswerState('page-1', 'page-2', false)).toEqual({
+      showingPrevious: true,
+      previousFailed: false,
+    })
+  })
+
+  it('drops the previous rows when the new scope failed', () => {
+    expect(previousAnswerState('page-1', 'page-2', true)).toEqual({
+      showingPrevious: false,
+      previousFailed: true,
+    })
+  })
+})
+
+describe('traceRowComparator', () => {
+  const rows = [
+    item('a', { startTime: 100, duration: 5, workers: ['b-worker'] }),
+    item('b', { startTime: 300, duration: 50, workers: ['a-worker'] }),
+    item('c', { startTime: 200, duration: 500, workers: ['c-worker'] }),
+  ]
+  const order = (...args: Parameters<typeof traceRowComparator>) =>
+    [...rows].sort(traceRowComparator(...args)).map((r) => r.traceId)
+
+  it('orders by the chosen sort, not always newest first', () => {
+    expect(order('start_time', 'desc')).toEqual(['b', 'c', 'a'])
+    expect(order('start_time', 'asc')).toEqual(['a', 'c', 'b'])
+    expect(order('duration', 'desc')).toEqual(['c', 'b', 'a'])
+    expect(order('duration', 'asc')).toEqual(['a', 'b', 'c'])
+    expect(order('service_name', 'asc')).toEqual(['b', 'a', 'c'])
+  })
+
+  it('times a running trace until now and breaks ties by trace id', () => {
+    const running = item('r', { startTime: 0, duration: undefined })
+    const sorted = [rows[0], running].sort(
+      traceRowComparator('duration', 'desc', 1_000),
+    )
+    expect(sorted[0].traceId).toBe('r')
+    const tied = [item('y', { startTime: 1 }), item('x', { startTime: 1 })]
+    expect(
+      tied.sort(traceRowComparator('start_time', 'asc')).map((r) => r.traceId),
+    ).toEqual(['x', 'y'])
+  })
+})
+
+describe('fillShortPage with a sort', () => {
+  it('fills in the sort order of the page, not newest first', () => {
+    const filled = fillShortPage(
+      [item('slow', { duration: 900 }), item('mid', { duration: 50 })],
+      [item('fast', { duration: 1 })],
+      50,
+      traceRowComparator('duration', 'asc'),
+    )
+    expect(filled.map((t) => t.traceId)).toEqual(['fast', 'mid', 'slow'])
   })
 })

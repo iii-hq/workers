@@ -35,6 +35,11 @@ interface TraceListRowProps {
    * pending root does, per `isTraceLive`.
    */
   isLive?: boolean
+  /**
+   * The row's tab stop. The flat list roves one stop between its rows
+   * (arrows, j/k): every row but the current one passes -1.
+   */
+  tabIndex?: number
 }
 
 /**
@@ -51,6 +56,7 @@ export function TraceListRow({
   label,
   onHideFunction,
   isLive,
+  tabIndex,
 }: TraceListRowProps) {
   const resolved = resolveRowLabel(trace, label)
   const canHide = !!onHideFunction && !!trace.functionId
@@ -62,6 +68,8 @@ export function TraceListRow({
   return (
     <button
       type="button"
+      tabIndex={tabIndex}
+      data-trace-row-button
       data-trace-status={trace.status}
       data-trace-function={trace.functionId}
       onClick={onSelect}
@@ -94,7 +102,12 @@ export function TraceListRow({
       />
       <span className="flex min-w-0 items-center gap-2">
         {resolved.prefix ? (
-          <span className="shrink-0 text-[11px] text-muted-foreground">
+          <span
+            className={cn(
+              'shrink-0 text-[11px] text-muted-foreground',
+              resolved.prefixOptional && 'hidden @md:inline',
+            )}
+          >
             {resolved.prefix}
           </span>
         ) : null}
@@ -113,7 +126,7 @@ export function TraceListRow({
           // biome-ignore lint/a11y/useSemanticElements: nested interactive inside the row button
           <span
             role="button"
-            tabIndex={0}
+            tabIndex={tabIndex ?? 0}
             title={`hide ${trace.functionId} from the list`}
             aria-label={`hide ${trace.functionId} from the list`}
             onClick={(e) => {
