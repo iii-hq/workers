@@ -35,6 +35,9 @@ pub struct Known {
     /// The row is in a final state.
     pub terminal: bool,
     pub finished_at: Option<i64>,
+    /// Stopped and still in Docker, as far as the row knows: it ends as
+    /// `removed` once Docker no longer lists it.
+    pub stopped: bool,
 }
 
 fn is_running(state: &str) -> bool {
@@ -165,7 +168,7 @@ impl ContainersProvider {
         ctx.store
             .with_conn(|conn| {
                 let mut statement = conn.prepare(
-                    "SELECT external_id, observed_state, finished_at FROM activities WHERE provider = ?1",
+                    "SELECT external_id, observed_state, finished_at, reason FROM activities WHERE provider = ?1",
                 )?;
                 statement
                     .query_map([PROVIDER], |r| {
@@ -175,6 +178,7 @@ impl ContainersProvider {
                             Known {
                                 terminal: matches!(state.as_str(), "stopped" | "completed" | "failed"),
                                 finished_at: r.get(2)?,
+                                stopped: r.get::<_, Option<String>>(3)?.as_deref() == Some("stopped"),
                             },
                         ))
                     })?
@@ -207,6 +211,7 @@ impl ContainersProvider {
         let now = now_ms();
         let mut records = Vec::new();
         let mut shown = HashSet::new();
+        let in_docker: HashSet<&str> = listed.iter().filter_map(|c| c["id"].as_str()).collect();
         for container in &listed {
             let id = container["id"].as_str().unwrap_or_default();
             let project = feed::project_of(ctx, container["labels"][COMPOSE_DIR].as_str()).await;
@@ -237,9 +242,16 @@ impl ContainersProvider {
             }
             last.retain(|id, _| shown.contains(id));
         }
-        // A container the Docker no longer lists, or that iii now owns, is over.
+        // A container the Docker no longer lists, or that iii now owns, is over;
+        // so is a stopped one that left Docker since (D-48: it would stay a day
+        // with a Restart that has nothing to restart).
         for (id, row) in &known {
-            if !row.terminal && !shown.contains(id) {
+            let over = if row.terminal {
+                row.stopped && !in_docker.contains(id.as_str())
+            } else {
+                !shown.contains(id)
+            };
+            if over {
                 let name = ctx
                     .store
                     .with_conn(|conn| {
@@ -255,7 +267,11 @@ impl ContainersProvider {
                 gone.management = Management::Observed;
                 gone.observed_state = ObservedState::Stopped;
                 gone.reason = Some("removed".into());
-                gone.finished_at = Some(now);
+                gone.finished_at = Some(if row.terminal {
+                    row.finished_at.unwrap_or(now)
+                } else {
+                    now
+                });
                 writes.push(gone);
             }
         }
@@ -317,6 +333,7 @@ mod tests {
         let stopped = |terminal, at| Known {
             terminal,
             finished_at: at,
+            stopped: terminal,
         };
         // It was running when we last wrote it: it stopped just now.
         let fresh =
