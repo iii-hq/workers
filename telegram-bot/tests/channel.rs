@@ -187,6 +187,7 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             "approval::resolve" => {
                 Ok(json!({ "resolved": data["pending_at"].as_i64().is_none_or(|at| at == 1_800) }))
             }
+            "approval::approve-always" => Ok(json!({})),
             other => Err(other.to_string()),
         };
         let mut reply = json!({
@@ -711,6 +712,42 @@ async fn a_message_answers_only_the_hold_it_shows() {
     }
     // Only the message that decided nothing loses its buttons here.
     assert_eq!(rig.telegram.calls("editMessageReplyMarkup").len(), 1);
+}
+
+/// An answer nobody took is told so, and the same button gives it again.
+#[tokio::test]
+async fn an_answer_that_failed_is_not_shown_as_given() {
+    let rig = rig(true, polling()).await;
+    rig.store("session:s_9:chat", json!(PAIRED));
+    let record = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
+        "function_id": "shell::fs::rm", "pending_at": 1_800 }))
+    .unwrap();
+    telegram_bot::functions::bindings::pending_created::handle_internal(&rig.deps, record)
+        .await
+        .unwrap();
+    let asked = &rig.telegram.calls("sendMessage")[0]["reply_markup"]["inline_keyboard"];
+    let always = (asked.as_array().unwrap().iter())
+        .flat_map(|row| row.as_array().unwrap())
+        .find_map(|button| {
+            button["callback_data"]
+                .as_str()
+                .filter(|d| d.starts_with("w:"))
+        })
+        .unwrap();
+
+    rig.missing(&["approval::resolve"]);
+    let _ = webhook::process_update(&rig.deps, press(PAIRED, always)).await;
+    assert_eq!(
+        answered_with(&rig),
+        "Your answer was not recorded. Try again."
+    );
+    assert!(rig.telegram.calls("editMessageReplyMarkup").is_empty());
+
+    rig.missing(&[]);
+    webhook::process_update(&rig.deps, press(PAIRED, always))
+        .await
+        .unwrap();
+    assert_eq!(answered_with(&rig), "Approved always");
 }
 
 #[tokio::test]

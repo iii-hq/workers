@@ -259,6 +259,9 @@ async fn mentions_bot(deps: &Deps, text: &str) -> bool {
     }
 }
 
+/// What whoever pressed a button is told when nobody took the answer.
+const NOT_RECORDED: &str = "Your answer was not recorded. Try again.";
+
 pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
     if payload.kind != "block_actions" {
         return;
@@ -310,7 +313,20 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
         // Before the call runs: held again while it does, its newer card
         // stores its own callback here.
         kv::delete_approval_cb(deps, call).await;
-        let result = approval::resolve(&deps.iii, &cb, allow, cfg.timeout_ms).await;
+        let counted = match approval::resolve(&deps.iii, &cb, allow, cfg.timeout_ms).await {
+            Ok(counted) => counted,
+            // The request still waits: its card keeps its buttons.
+            Err(e) => {
+                tracing::warn!(error = %e, "approval resolve failed");
+                if kv::load_approval_cb(deps, call).await.is_none()
+                    && let Err(e) = kv::store_approval_cb(deps, call, &cb).await
+                {
+                    tracing::warn!(error = %e, "an approval card lost its buttons");
+                }
+                crate::channel::ephemeral(deps, &payload, NOT_RECORDED).await;
+                continue;
+            }
+        };
         if action.action_id == "slack_approve_always"
             && let Err(e) = approval::approve_always(
                 &deps.iii,
@@ -323,21 +339,14 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
         {
             tracing::warn!(error = %e, "approve always failed");
         }
-        let said = match result {
-            Ok(false) => {
-                "Nothing was decided: this request was already answered, or changed.".to_owned()
-            }
-            result => {
-                if let Err(e) = result {
-                    tracing::warn!(error = %e, "approval resolve failed");
-                }
-                format!(
-                    "Approval resolved: {}",
-                    action.action_id.trim_start_matches("slack_")
-                )
-            }
+        // What was approved may still run.
+        let said = match (counted, action.action_id.as_str()) {
+            (false, _) => "Nothing was decided: this request was already answered, or changed.",
+            (_, "slack_approve_always") => "Approved always",
+            (_, "slack_approve") => "Approved",
+            _ => "Rejected",
         };
-        close_card(deps, &cb.channel, &cb.message_ts, &said).await;
+        close_card(deps, &cb.channel, &cb.message_ts, said).await;
     }
 }
 

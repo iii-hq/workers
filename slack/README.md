@@ -295,7 +295,8 @@ channel manifest (`slack`, "Slack", pairing `config`) in the first one's metadat
 - **Session threads.** The approval buttons in the threads of harness sessions
   accept only the place the worker posts to (when it is a DM, the person of that
   DM, in any thread), once there is one; a thread where nobody can answer gets no
-  buttons. An approval resolved somewhere else also loses
+  buttons. An answer the gate did not take is told so, and the buttons stay. An
+  approval resolved somewhere else also loses
   its buttons in the thread.
 - **Status, link and more kinds.** `slack::attention::status` answers
   `{ready, account}` (the workspace name); `slack::origin::link {ref}` answers the

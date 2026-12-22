@@ -196,9 +196,10 @@ while the functions keep this worker's `telegram-bot::` prefix.
   nothing more.
 - **Session chats.** The approval buttons in the chats of harness sessions (`a:`,
   `d:`, `w:`) work only in the chat the channel sends to, once it has one. A
-  `bridge_users` chat that talks to the agent is told that its owner has to
-  answer, and the approval goes to that chat. An approval resolved somewhere else
-  already edits its prompt and removes its buttons.
+  `bridge_users` chat that talks to the agent is told that the owner of the
+  machine has to answer, and the approval goes where the channel sends. An answer
+  the gate did not take is told so, and the buttons stay. An approval resolved
+  somewhere else already edits its prompt and removes its buttons.
 - **Disconnect.** `telegram-bot::attention::connect {connected: false}`: the bot
   forgets the chat at once, and no message links another, also after a restart,
   until the person presses Connect in the Console. Meanwhile every chat is one

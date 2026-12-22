@@ -49,6 +49,10 @@ struct Bus {
     /// Where the control plane says the channel sends already; without it, it
     /// does not say (an older one, or none).
     sends_to: Option<&'static str>,
+    /// The approval gate does not answer.
+    gate_down: bool,
+    /// The callback a newer card stores while the gate is asked.
+    newer_card: Option<Value>,
 }
 
 struct Rig {
@@ -191,7 +195,15 @@ async fn rig(pair_ok: bool) -> Rig {
             "harness::send" => {
                 Ok(json!({ "session_id": "s_1", "turn_id": "t_1", "accepted": true }))
             }
-            "approval::resolve" => Ok(json!({ "resolved": data["pending_at"] != 1_900 })),
+            "approval::resolve" if !bus.gate_down => {
+                Ok(json!({ "resolved": data["pending_at"] != 1_900 }))
+            }
+            "approval::resolve" => {
+                if let Some(card) = bus.newer_card.take() {
+                    bus.kv.insert("cb:c_1".into(), card);
+                }
+                Err(function_id.clone())
+            }
             other => Err(other.to_string()),
         };
         let mut reply = json!({
@@ -729,7 +741,7 @@ async fn a_card_answers_only_the_hold_it_shows() {
         1_800
     );
     let told = rig.slack_calls("chat.update").pop().unwrap();
-    assert_eq!(told["text"], "Approval resolved: approve");
+    assert_eq!(told["text"], "Approved");
 
     // Held again before its card came: the gate refuses, and the card does not say approved.
     slack::functions::bindings::post_approval(&rig.deps, &hold(1_900))
@@ -745,6 +757,39 @@ async fn a_card_answers_only_the_hold_it_shows() {
             .unwrap()
             .starts_with("Nothing was decided")
     );
+}
+
+/// An answer nobody took leaves the card as it was: the same button gives it again.
+#[tokio::test]
+async fn an_answer_that_failed_is_not_shown_as_given() {
+    let rig = rig(true).await;
+    let card = json!({ "session_id": "s_9", "function_call_id": "c_1",
+                       "function_id": "shell::exec", "channel": "C9", "message_ts": "5.5" });
+    rig.store("cb:c_1", card.clone());
+    rig.bus.lock().unwrap().gate_down = true;
+    let press = || click("UANA", "slack_approve_always", "c_1");
+    slack::dispatch::process_interaction(&rig.deps, press()).await;
+    assert_eq!(rig.calls_of("approval::resolve").len(), 1);
+    let told = rig.slack_calls("chat.postEphemeral");
+    assert_eq!(told[0]["text"], "Your answer was not recorded. Try again.");
+    assert!(
+        rig.slack_calls("chat.update").is_empty(),
+        "it keeps its buttons"
+    );
+    assert!(rig.stored("cb:c_1").is_some(), "they still answer");
+
+    // A newer card came while the gate was asked: its buttons stay its own.
+    let mut newer = card.clone();
+    newer["message_ts"] = json!("6.6");
+    rig.bus.lock().unwrap().newer_card = Some(newer.clone());
+    slack::dispatch::process_interaction(&rig.deps, press()).await;
+    assert_eq!(rig.stored("cb:c_1"), Some(newer));
+
+    rig.bus.lock().unwrap().gate_down = false;
+    slack::dispatch::process_interaction(&rig.deps, press()).await;
+    assert_eq!(rig.calls_of("approval::resolve").len(), 3);
+    assert_eq!(rig.slack_calls("chat.update")[0]["text"], "Approved always");
+    assert!(rig.stored("cb:c_1").is_none());
 }
 
 #[tokio::test]
@@ -1042,7 +1087,7 @@ async fn a_click_from_elsewhere_decides_nothing_even_on_an_old_card() {
             slack::dispatch::process_interaction(&rig.deps, click).await;
         }
         assert!(rig.calls_of("approval::resolve").is_empty());
-        assert!(rig.calls_of("approval::approve_always").is_empty());
+        assert!(rig.calls_of("approval::approve-always").is_empty());
         let told = rig.slack_calls("chat.postEphemeral");
         assert_eq!(told.len(), before + 3);
         assert_eq!(told.last().unwrap()["text"], CANNOT_ANSWER);

@@ -537,7 +537,15 @@ async fn handle_callback(
             telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
             return Ok(());
         }
-        let counted = resolve_callback(deps, token, decision, always, &cfg).await?;
+        let counted = match resolve_callback(deps, token, decision, always, &cfg).await {
+            Ok(counted) => counted,
+            // The request still waits, and its buttons still answer.
+            Err(e) => {
+                let said = "Your answer was not recorded. Try again.";
+                telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
+                return Err(e);
+            }
+        };
         // Its buttons decide nothing any more; a newer message, if the call
         // is held for something else, keeps its own.
         if let (false, Some(message)) = (counted, &cb.message) {
