@@ -353,6 +353,7 @@ mod tests {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         assert_eq!(settings_mode(&config, &cwd), None);
         std::fs::write(
@@ -406,6 +407,7 @@ mod tests {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config)
     }
