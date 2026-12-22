@@ -681,13 +681,17 @@ describe('examples/catalog6', () => {
     const h = await open('patch')
     const own = [null, 12, 13, 14, 15, 15, 16, 17, 18, 19, null, 1039, 1040, 1040, 1041, 1042, 1043]
     expect(h.prop('pt-own', 'numbers')).toEqual(own)
-    expect((h.prop('pt-own', 'text') as string).split('\n')).toHaveLength(own.length)
+    const lines = (h.prop('pt-own', 'text') as string).split('\n')
+    expect(lines).toHaveLength(own.length)
+    // Marked: the second hunk's title. Numbered in the short one: the first hunk, whole.
+    const second = lines.map((line) => line.startsWith('@@')).lastIndexOf(true)
+    expect(h.prop('pt-own', 'highlight')).toEqual([second + 1])
+    expect(h.prop('pt-short', 'numbers')).toEqual(own.slice(0, second))
     await h.select('pt-own', 12)
     expect(last(h, 'pt')).toBe('12 shows 1039')
     await h.select('pt-own', 11)
     expect(last(h, 'pt')).toBe('11 shows nothing')
     await expect(h.select('pt-own', 1039)).rejects.toThrow(/1039 is not a line of CodeView/)
-    expect(h.prop('pt-short', 'numbers')).toHaveLength(9)
     expect(h.prop('pt-counted', 'numbers')).toBeUndefined()
   })
 
