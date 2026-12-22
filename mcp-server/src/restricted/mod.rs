@@ -273,9 +273,9 @@ async fn endpoint<B: Bus + 'static>(
         tracing::info!(client_id=%principal.id,"restricted MCP session opened");
         sessions.insert(sid.clone(), (principal, Instant::now()));
         let instructions = if grant.offers_skills() {
-            "Search for available reads, describe an exact id before calling, and use skills for worker guidance. Refusals are final. Never supply credentials."
+            "Search for available reads, describe an exact id before calling, and use skills for worker guidance. A refusal is final unless it says when to try again. Never supply credentials."
         } else {
-            "Search for available reads and describe an exact id before calling. Refusals are final. Never supply credentials."
+            "Search for available reads and describe an exact id before calling. A refusal is final unless it says when to try again. Never supply credentials."
         };
         return ([(SESSION_HEADER,sid)],Json(json_rpc_success(id,json!({
             "protocolVersion":PROTOCOL_VERSION,"capabilities":{"tools":{}},
@@ -313,7 +313,10 @@ async fn endpoint<B: Bus + 'static>(
                     }
                 }
                 Ok(_) => ("Sensitive result withheld.".to_string(), true),
-                Err(reason) => (reason.to_string(), true),
+                // A refusal can hold the guard's own words. Cut them last, so
+                // that no part of the bearer is left.
+                Err(reason) if reason.contains(token) => (tools::DENIED.to_string(), true),
+                Err(reason) => (reason.chars().take(500).collect(), true),
             };
             // Only the operator-supplied account id and manifest ids are
             // safe to log. Unknown names and arbitrary input stay out.
