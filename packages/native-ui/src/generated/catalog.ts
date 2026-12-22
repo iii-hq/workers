@@ -352,6 +352,7 @@ export const ENUMS = {
   keyboardType: ['text', 'url', 'search', 'email', 'number', 'password'],
   imeAction: ['default', 'go', 'search', 'send', 'done', 'next'],
   chipTone: ['neutral', 'accent', 'success', 'warning', 'danger'],
+  imageAnchor: ['center', 'top'],
   imageFit: ['contain', 'cover'],
   remoteMode: ['interact', 'view'],
   toastKind: ['info', 'success', 'error'],
@@ -395,6 +396,7 @@ export type ButtonKind = (typeof ENUMS)['buttonKind'][number]
 export type KeyboardType = (typeof ENUMS)['keyboardType'][number]
 export type ImeAction = (typeof ENUMS)['imeAction'][number]
 export type ChipTone = (typeof ENUMS)['chipTone'][number]
+export type ImageAnchor = (typeof ENUMS)['imageAnchor'][number]
 export type ImageFit = (typeof ENUMS)['imageFit'][number]
 export type RemoteMode = (typeof ENUMS)['remoteMode'][number]
 export type ToastKind = (typeof ENUMS)['toastKind'][number]
@@ -623,6 +625,7 @@ export const TYPES = {
       align: [20, 'enum', 'textAlign', 0],
       selectable: [21, 'bool', null, false],
       overflow: [22, 'enum', 'overflow', 0],
+      size: [23, 'dp'],
     },
     events: 6, // press, longPress
     slots: {},
@@ -699,6 +702,7 @@ export const TYPES = {
       region: [21, 'json'],
       point: [22, 'json'],
       zoom: [23, 'bool', null, false],
+      anchor: [24, 'enum', 'imageAnchor', 0],
     },
     events: 33556482, // press, region, error
     slots: {},
@@ -735,6 +739,7 @@ export const TYPES = {
       small: [20, 'bool', null, false],
       enabled: [21, 'bool', null, true],
       loading: [22, 'bool', null, false],
+      keys: [23, 'string'],
     },
     events: 8388614, // press, longPress, hold
     slots: {},
@@ -770,6 +775,7 @@ export const TYPES = {
       selectAllOnFocus: [28, 'bool', null, false],
       enabled: [29, 'bool', null, true],
       autocorrect: [30, 'bool', null, true],
+      role: [31, 'enum', 'textRole'],
     },
     events: 88, // change, submit, focus
     slots: {},
@@ -901,6 +907,7 @@ export const TYPES = {
       zone: [29, 'string'],
       timeTone: [30, 'enum', 'tone', 0],
       subtitleTone: [31, 'enum', 'tone', 0],
+      titleLines: [32, 'int', null, 1],
     },
     events: 6, // press, longPress
     slots: { leading: [1, true], trailing: [2, true] },
@@ -1015,6 +1022,7 @@ export const TYPES = {
       stack: [29, 'enum', 'barStack', 0],
       live: [30, 'json'],
       ahead: [31, 'json'],
+      zeros: [32, 'bool', null, false],
     },
     events: 32, // select
     slots: {},
@@ -1043,6 +1051,7 @@ export const TYPES = {
       legend: [20, 'bool', null, false],
       thickness: [21, 'dp', null, 8],
       selected: [22, 'int'],
+      tones: [23, 'strings'],
     },
     events: 32, // select
     slots: {},
@@ -1095,6 +1104,7 @@ export const TYPES = {
       selected: [22, 'string'],
       dense: [23, 'bool', null, false],
       labelWidth: [24, 'dp'],
+      nowLabel: [25, 'string'],
     },
     events: 32, // select
     slots: {},
@@ -1269,7 +1279,7 @@ const ADDED: Readonly<Record<number, string>> = {
   3: 'Checkbox Avatar Timestamp CodeView Stat Chart Gauge Meter Steps Waveform Card.tone List.anchor List.onStartReached',
   4: 'Widget List.fit Stat.chart Chart.curve',
   5: 'Slider TimePicker Sentence DataGrid Countdown Timeline Dial HeatGrid ValueView Diff Treemap Flow Divider.now Divider.zone ListRow.time ListRow.hue ListRow.depth ListRow.expandable ListRow.expanded ListRow.zone ListRow.timeTone Stat.control Stat.footer Chart.tones Chart.selected Chart.stack Chart.live Meter.selected Meter.onSelect',
-  6: 'Video HtmlView Image.file Image.aspect Image.region Image.point Image.zoom Image.onPress Image.onRegion Image.onError RemoteScreen.zoom RemoteScreen.region RemoteScreen.point RemoteScreen.onRegion Scroll.snap Scroll.at Scroll.onSelect Markdown.images Markdown.onOpen ListRow.subtitleTone CodeView.numbers Timestamp.size DataGrid.checked DataGrid.onCheck Diff.role Chart.ahead Waveform.source Button.onHold IconButton.onHold Page.shortcuts Page.onShortcut',
+  6: 'Video HtmlView Image.file Image.aspect Image.region Image.point Image.zoom Image.anchor Image.onPress Image.onRegion Image.onError RemoteScreen.zoom RemoteScreen.region RemoteScreen.point RemoteScreen.onRegion Scroll.snap Scroll.at Scroll.onSelect Markdown.images Markdown.onOpen Text.size TextField.role ListRow.subtitleTone ListRow.titleLines CodeView.numbers Timestamp.size DataGrid.checked DataGrid.onCheck Diff.role Chart.ahead Chart.zeros Meter.tones Timeline.nowLabel Waveform.source Button.onHold Button.keys IconButton.onHold Page.shortcuts Page.onShortcut',
 }
 
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */

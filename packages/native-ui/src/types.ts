@@ -32,6 +32,8 @@ export interface StepItem {
   state?: StepState
   /** 0..1: a thin bar under an active step. */
   progress?: number
+  /** Catalogue 6: a few words at the end of the title's line (`14:22`), in the vertical form that isn't compact. */
+  end?: string
 }
 
 /**
@@ -75,6 +77,8 @@ export interface TimelineTrack {
   id: string
   label: string
   detail?: string
+  /** Catalogue 6: the detail's colour, for the lane that asks for attention. */
+  detailTone?: Tone
   /** Its dot and marks; missing = the text's color. */
   hue?: Hue
   marks: readonly TimelineMark[]
@@ -149,6 +153,11 @@ export interface ValueHint {
   decimals?: number
   /** Instead of the kind in words at the row's end (`one of 4`). */
   note?: string
+  /**
+   * Catalogue 6: the value's colour while it is read, not while it is edited. Never the colour alone: `note`, or the
+   * words around it, say what is wrong.
+   */
+  tone?: Tone
 }
 
 /** The order the rows of a DataGrid are in. */

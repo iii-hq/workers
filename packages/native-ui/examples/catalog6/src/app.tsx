@@ -13,6 +13,7 @@ import { ArtifactBoard, ComputerBoard } from './boards'
 import {
   BarsPage,
   ChatPage,
+  DetailsPage,
   FeedPage,
   HoldPage,
   KeysPage,
@@ -42,6 +43,7 @@ const PAGES = [
   ['rows', 'DataGrid, marked rows', RowsPage],
   ['bars', 'Chart, what is ahead', BarsPage],
   ['time', 'A clock, and a muted track', TimePage],
+  ['details', 'A figure, a name, tones', DetailsPage],
   ['hold', 'Hold', HoldPage],
   ['keys', 'Page shortcuts', KeysPage],
   ['chat', 'The Chat', ChatPage],
