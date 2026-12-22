@@ -35,20 +35,30 @@ fn access_status(headers: &str, body: &str) -> Option<u16> {
     }
     // GitHub also uses 403 for primary and secondary rate limits. Keep
     // unrecognized responses retryable, even if they have no rate headers.
-    if code != 403
-        || lines.any(|line| {
-            line.split_once(':').is_some_and(|(name, value)| {
-                name.eq_ignore_ascii_case("retry-after")
-                    || (name.eq_ignore_ascii_case("x-ratelimit-remaining") && value.trim() == "0")
-            })
-        })
-    {
+    if code != 403 {
         return None;
     }
-    let error: serde_json::Value = serde_json::from_str(body).ok()?;
-    let message = error.get("message")?.as_str()?.to_ascii_lowercase();
+    let mut sso = false;
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        if name.eq_ignore_ascii_case("retry-after")
+            || (name.eq_ignore_ascii_case("x-ratelimit-remaining") && value.trim() == "0")
+        {
+            return None;
+        }
+        sso |= name.eq_ignore_ascii_case("x-github-sso");
+    }
+    let error = serde_json::from_str::<serde_json::Value>(body).ok();
+    let message = error
+        .as_ref()
+        .and_then(|e| e.get("message")?.as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if message.contains("rate limit") || message.contains("abuse") {
         return None;
+    }
+    // SAML enforcement is signaled by the header even without a JSON message.
+    if sso {
+        return Some(code);
     }
     [
         "resource not accessible by",
@@ -92,6 +102,27 @@ mod tests {
             if code == 404 {
                 assert!(err.to_string().contains("missing or inaccessible"));
             }
+        }
+    }
+
+    #[test]
+    fn identifies_sso_denials_but_prioritizes_rate_limits() {
+        let sso = "X-GitHub-SSO: required; url=https://example.org/secret\r\n";
+        let denied = "Resource protected by organization SAML enforcement";
+        let err = output(failed(403, sso, denied), false).unwrap_err();
+        assert!(matches!(err, Failure::GithubAccess(403)));
+        assert!(!err.to_string().contains("secret"));
+        assert_eq!(
+            access_status("2.0 403 Forbidden\nx-github-sso: required", ""),
+            Some(403)
+        );
+        for out in [
+            failed(403, &format!("{sso}Retry-After: 60\r\n"), denied),
+            failed(403, &format!("X-RateLimit-Remaining: 0\r\n{sso}"), denied),
+            failed(403, sso, "You have exceeded a secondary rate limit"),
+            failed(429, sso, denied),
+        ] {
+            assert!(matches!(output(out, true), Err(Failure::Github(_))));
         }
     }
 
