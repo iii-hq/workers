@@ -29,7 +29,9 @@ pub struct Thread {
     pub account: Option<String>,
     pub thread_ref: String,
     pub project_id: Option<String>,
-    /// `{by, ref?}`, once the project was decided (even to none).
+    /// `{by, ref?, before?}`, once the project was decided (even to none). `before` is
+    /// `{project_id, since}`: the project the wait that began at message `since` was about, when a
+    /// later message of it took the conversation to another.
     pub linked_by: Option<Value>,
     pub why: Option<String>,
     pub place: Option<Value>,
@@ -377,13 +379,10 @@ pub async fn receive(
             thread_id: None,
         });
     }
-    let linked = existing.as_ref().and_then(|t| t.linked_by.clone());
-    // The rules of 4.2.4, until the project is decided; a thread that has a
-    // project, or one the person said has none, keeps it.
-    let decided = if linked.is_some() {
-        None
-    } else {
-        super::link::find(ctx, &message).await
+    // The rules of 4.2.4 until the project is decided; then it goes to the one a message names.
+    let decided = match existing.as_ref().filter(|t| t.linked_by.is_some()) {
+        Some(thread) => super::link::follow(ctx, thread.project_id.as_deref(), &message.text).await,
+        None => super::link::find(ctx, &message).await,
     };
     let id = existing
         .as_ref()
@@ -469,9 +468,18 @@ pub async fn receive(
                 ],
             )?;
             if let Some(linked) = &decided {
+                let mut how = linked.how.clone();
+                // What was asked before still waits, about the project of before.
+                let since = first_unanswered(conn, &id)?.filter(|since| Some(*since) != seq);
+                if let (Some(thread), Some(since)) = (&existing, since) {
+                    how["before"] = match thread.linked_by.as_ref().map(|l| &l["before"]) {
+                        Some(before) if before["since"] == json!(since) => before.clone(),
+                        _ => json!({ "project_id": thread.project_id, "since": since }),
+                    };
+                }
                 conn.execute(
                     "UPDATE message_threads SET project_id = ?2, linked_by = ?3 WHERE id = ?1",
-                    params![id, linked.project_id, linked.how.to_string()],
+                    params![id, linked.project_id, how.to_string()],
                 )?;
             }
             Ok(seq)

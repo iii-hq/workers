@@ -362,34 +362,38 @@ fn is_moving(newest: &Newest) -> bool {
 }
 
 /// The answer to a message that asks whether a change is live, from the commit it is about (`asked`:
-/// `{about, commit: {sha, title} | null}`) against what production runs now. Without a commit, or
-/// when git can't tell, it is `unknown`: nobody gets a yes or a no about something nobody checked.
-pub(crate) fn answer(status: Option<&Status>, asked: &Value) -> Value {
+/// `{about, commit: {sha, title} | null}`) against what production runs now, in each of the
+/// projects the message is about. Without a commit, or when git can't tell, it is `unknown`: nobody
+/// gets a yes or a no about something nobody checked.
+pub(crate) fn answer(statuses: &[Status], asked: &Value) -> Value {
     let sha = asked["commit"]["sha"].as_str();
-    let projects = status.map(projects).unwrap_or_default();
     let mut verdicts: Vec<Value> = vec![];
-    for (project, environment) in productions(&projects) {
-        let Some(sha) = sha else { break };
-        let up = runs(environment, &[(sha.to_owned(), 0)]);
-        let mut verdict = json!({
-            "answer": "not_live", "project": project.name, "environment": environment.name,
-            "deployment": null, "at": null, "url": null, "health": null, "stage": null,
-        });
-        if let (Some(true), Some(live)) = (up, &environment.current) {
-            verdict["answer"] = json!("live");
-            verdict["deployment"] = json!(live.number);
-            verdict["at"] = json!(live.finished_at);
-            verdict["url"] = json!(environment.url);
-            verdict["health"] = json!(environment.health);
-        } else if let Some(moving) = carried(environment, sha) {
-            verdict["answer"] = json!("moving");
-            verdict["deployment"] = json!(moving.number);
-            verdict["stage"] = json!(moving.stage);
-        } else if up.is_none() {
-            // Another repository's, or nobody knows.
-            continue;
+    for status in statuses {
+        let projects = projects(status);
+        for (project, environment) in productions(&projects) {
+            let Some(sha) = sha else { break };
+            let up = runs(environment, &[(sha.to_owned(), 0)]);
+            let mut verdict = json!({
+                "answer": "not_live", "project": project.name, "environment": environment.name,
+                "deployment": null, "at": null, "url": null, "health": null, "stage": null,
+                "read_at": status.read_at,
+            });
+            if let (Some(true), Some(live)) = (up, &environment.current) {
+                verdict["answer"] = json!("live");
+                verdict["deployment"] = json!(live.number);
+                verdict["at"] = json!(live.finished_at);
+                verdict["url"] = json!(environment.url);
+                verdict["health"] = json!(environment.health);
+            } else if let Some(moving) = carried(environment, sha) {
+                verdict["answer"] = json!("moving");
+                verdict["deployment"] = json!(moving.number);
+                verdict["stage"] = json!(moving.stage);
+            } else if up.is_none() {
+                // Another repository's, or nobody knows.
+                continue;
+            }
+            verdicts.push(verdict);
         }
-        verdicts.push(verdict);
     }
     let mut said = verdicts
         .first()
@@ -399,11 +403,11 @@ pub(crate) fn answer(status: Option<&Status>, asked: &Value) -> Value {
             json!({
                 "answer": "unknown", "project": null, "environment": null,
                 "deployment": null, "at": null, "url": null, "health": null, "stage": null,
+                "read_at": statuses.iter().find_map(|s| s.read_at.as_ref()),
             })
         });
     said["about"] = asked["about"].clone();
     said["commit"] = asked["commit"].clone();
-    said["read_at"] = json!(status.and_then(|s| s.read_at.as_ref()));
     said
 }
 
@@ -649,7 +653,10 @@ mod tests {
     fn the_answer_is_about_one_commit_and_never_a_guess() {
         let answer = |status: &Status, sha: Option<&str>| {
             let commit = sha.map(|sha| json!({ "sha": sha, "title": "T" }));
-            let said = super::answer(Some(status), &json!({ "about": "a", "commit": commit }));
+            let said = super::answer(
+                std::slice::from_ref(status),
+                &json!({ "about": "a", "commit": commit }),
+            );
             assert_eq!(said["about"], "a");
             assert_eq!(said["commit"], json!(commit));
             (
@@ -665,7 +672,7 @@ mod tests {
         assert_eq!(answer(&shop, Some("elsewhere")), unknown);
         assert_eq!(answer(&shop, Some("older")), live);
         assert_eq!(answer(&shop, Some("new")), no, "the newest one failed");
-        assert_eq!(super::answer(None, &json!({}))["answer"], "unknown");
+        assert_eq!(super::answer(&[], &json!({}))["answer"], "unknown");
 
         // On its way: the commit of the deployment, and the ones before it when all go.
         let moving = |shop: &mut Status, sha: &str| {
@@ -707,6 +714,21 @@ mod tests {
                 ..crate::federation::cloud::NotLive::default()
             });
         assert_eq!(answer(&shop, Some("older")), unknown);
+
+        // A message about two projects of the machine: the one that has the commit answers.
+        let mut site = self::shop();
+        site.read_at = Some("2026-12-22T11:00:00Z".into());
+        let site_live = &mut site.folders[0].projects[0].environments[1];
+        site_live.not_live = None;
+        let current = site_live.current.as_mut().unwrap();
+        (current.number, current.sha) = (7, Some("banner".into()));
+        (current.pull_head, current.commits) = (None, vec![]);
+        let asked = json!({ "about": "a", "commit": { "sha": "banner", "title": "T" } });
+        let said = super::answer(&[self::shop(), site], &asked);
+        assert_eq!(
+            (&said["answer"], &said["deployment"], &said["read_at"]),
+            (&json!("live"), &json!(7), &json!("2026-12-22T11:00:00Z"))
+        );
     }
 
     #[test]

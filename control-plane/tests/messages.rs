@@ -396,7 +396,8 @@ async fn the_project_is_found_by_the_route_then_a_ticket_then_a_repo_then_a_name
         (project(&thread).as_deref(), how(&thread).as_deref()),
         (Some("p1"), Some("ticket"))
     );
-    // A conversation the person moved beats all: the next one in that channel is placed by the route.
+    // A conversation the person moved beats a ticket and a repository: the next one in that channel
+    // is placed by the route.
     let item = w.items("open").await;
     let moved = item
         .iter()
@@ -409,11 +410,18 @@ async fn the_project_is_found_by_the_route_then_a_ticket_then_a_repo_then_a_name
         .respond(&moved, "move", json!({ "project_id": "p2" }))
         .await;
     assert_eq!(done["status"], "completed", "{done}");
-    let again = w.receive(inbound("T:C4:2", "b2", "KAN-1 is my-app")).await;
+    let again = w.receive(inbound("T:C4:2", "b2", "KAN-1 is late")).await;
     let thread = w.thread(&again).await;
     assert_eq!(
         (project(&thread).as_deref(), how(&thread).as_deref()),
         (Some("p2"), Some("route"))
+    );
+    // Not the project a message names.
+    let named = w.receive(inbound("T:C4:3", "b3", "is my-app up?")).await;
+    let thread = w.thread(&named).await;
+    assert_eq!(
+        (project(&thread).as_deref(), how(&thread).as_deref()),
+        (Some("p1"), Some("name"))
     );
     // A project that does not exist is refused.
     let error = call(
@@ -567,6 +575,80 @@ async fn a_reply_is_asked_for_in_the_language_of_who_wrote() {
     );
 }
 
+/// D-76: the conversation goes to the project a message names, and the brief reads every project
+/// the messages that wait are about.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_goes_to_the_project_a_message_names_and_the_brief_reads_both() {
+    let Some(w) = world().await else { return };
+    let mut sent = 0;
+    // The brief asked for once the message is there, and the projects it reads.
+    let mut say = async |message: &str, text: &str| {
+        sent += 1;
+        let id = w.receive(inbound("T:D7:1", message, text)).await;
+        let request = w.sends(sent).await[sent - 1]["message"].clone();
+        let thread = w.thread(&id).await;
+        let read = thread["context"]["projects"].as_array().cloned();
+        let read: Vec<String> = read
+            .into_iter()
+            .flatten()
+            .map(|p| p["name"].as_str().unwrap().to_owned())
+            .collect();
+        w.briefing(&id).await;
+        let session = thread["brief_session"].clone();
+        let session = session.as_str().map(str::to_owned).unwrap_or_else(|| {
+            let sends = w.harness_seen.lock().unwrap().sends.clone();
+            sends[sent - 1]["session_id"].as_str().unwrap().to_owned()
+        });
+        let result = json!({ "project_id": "p1", "wants": "Bob asks." });
+        w.turn_done(&session, &format!("turn-{sent}"), result).await;
+        w.brief_state(&id, "ready").await;
+        (id, thread, read, request.as_str().unwrap().to_owned())
+    };
+    let project = |thread: &Value| thread["project"]["id"].as_str().map(str::to_owned);
+
+    let (id, first, read, request) = say("m1", "Can you call me at 4 about my-app?").await;
+    assert_eq!(
+        (project(&first).as_deref(), &read[..]),
+        (Some("p1"), &["My-App".to_owned()][..])
+    );
+    assert!(!request.contains("more than one project"), "{request}");
+    assert!(
+        request.contains("may ask more than one thing"),
+        "two questions are two answers: {request}"
+    );
+    // It goes there, and what was asked before still waits about the project of before.
+    let (_, moved, read, request) = say("m2", "And is the notice at the top of other up?").await;
+    assert_eq!(project(&moved).as_deref(), Some("p2"), "{moved}");
+    assert_eq!(moved["project"]["how"]["by"], "name");
+    assert_eq!(read, ["Other", "My-App"]);
+    assert!(request.contains("more than one project"), "{request}");
+    // One that names nothing leaves it there.
+    let (_, still, read, _) = say("m3", "Hello?").await;
+    assert_eq!(project(&still).as_deref(), Some("p2"));
+    assert_eq!(read, ["Other", "My-App"]);
+
+    // Answered: only what comes next waits.
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item, "reply", json!({ "text": "Yes to both" }))
+        .await;
+    let (_, _, read, _) = say("m4", "Thanks. When was it?").await;
+    assert_eq!(read, ["Other"]);
+    // One that names two leaves it there too, and both are read.
+    let (_, both, read, request) = say("m5", "Do my-app and other share the login?").await;
+    assert_eq!(project(&both).as_deref(), Some("p2"));
+    assert_eq!(read, ["Other", "My-App"]);
+    assert!(request.contains("more than one project"), "{request}");
+
+    // The person said it is about no project: a name in passing does not undo it.
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item, "move", json!({ "project_id": null }))
+        .await;
+    w.sends(6).await;
+    w.receive(inbound("T:D7:1", "m6", "one more thing on my-app"))
+        .await;
+    assert_eq!(w.thread(&id).await["project"], Value::Null);
+}
+
 /// Now, as iii cloud writes an hour.
 fn utc_now() -> String {
     rusqlite::Connection::open_in_memory()
@@ -580,8 +662,10 @@ fn utc_now() -> String {
 /// A stand-in for the `iii-cloud` worker, whose shop runs what the test says.
 struct Link {
     cloud: Arc<IIIClient>,
-    /// The state of the account, and the production of the shop.
+    /// The state of the account, and the production of the shop, which My-App is linked to.
     said: Arc<Mutex<(&'static str, Value)>>,
+    /// The production of the site, which Other is linked to; `null` while it is linked to nothing.
+    site: Arc<Mutex<Value>>,
 }
 
 impl Link {
@@ -613,12 +697,19 @@ impl Link {
         });
         let said = Arc::new(Mutex::new(("connected", production)));
         let now = said.clone();
+        let site = Arc::new(Mutex::new(Value::Null));
+        let site_now = site.clone();
         cloud.register_function(
             "iii-cloud::project::status",
             RegisterFunction::new(move |request: Value| {
                 let (account, production) = now.lock().unwrap().clone();
                 let shop = json!({ "id": "a0000000-0000-4000-8000-000000000001", "name": "shop",
                     "team_slug": "acme", "slug": "shop", "how": "repository",
+                    "environments": [production] });
+                let production = site_now.lock().unwrap().clone();
+                let linked = !production.is_null();
+                let site = json!({ "id": "a0000000-0000-4000-8000-000000000002", "name": "site",
+                    "team_slug": "acme", "slug": "site", "how": "repository",
                     "environments": [production] });
                 let folders: Vec<Value> = request["folders"]
                     .as_array()
@@ -628,6 +719,9 @@ impl Link {
                         (true, "connected") => {
                             json!({ "folder": folder, "root": folder, "projects": [shop] })
                         }
+                        (false, "connected") if folder == "/work/other" && linked => {
+                            json!({ "folder": folder, "root": folder, "projects": [site] })
+                        }
                         _ => json!({ "folder": folder, "root": folder, "why": "no_github" }),
                     })
                     .collect();
@@ -636,7 +730,7 @@ impl Link {
                     "folders": folders, "fixes": [] }))
             }),
         );
-        Self { cloud, said }
+        Self { cloud, said, site }
     }
 
     /// Something changed in iii cloud, until `known` says the machine read it.
@@ -709,7 +803,10 @@ async fn a_message_knows_what_is_live_and_never_guesses_it() {
     let request = w.sends(1).await[0]["message"].as_str().unwrap().to_owned();
     assert!(!request.contains("iii cloud"), "{request}");
     let context = w.thread(&id).await["context"].clone();
-    assert_eq!(keys(&context), ["changes", "running", "tickets", "unread"]);
+    assert_eq!(
+        keys(&context),
+        ["changes", "projects", "running", "tickets", "unread"]
+    );
     assert!(
         !context["unread"]
             .as_array()
@@ -938,6 +1035,89 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     let live = link.change(&w, now_says("live")).await;
     assert_eq!(live["deployment"], 43);
     assert_eq!(w.sends(6).await.len(), 6, "nobody asked the agent again");
+}
+
+/// D-76: the change is looked for in the project the message names, not in the conversation's first.
+#[tokio::test(flavor = "multi_thread")]
+async fn is_it_live_is_answered_from_the_project_the_message_names() {
+    let Some(w) = world().await else { return };
+    let link = Link::of(&w).await;
+    link.told(&w, true).await;
+    let id = w
+        .receive(inbound("T:Q:1", "m1", "Can you call me at 4 about my-app?"))
+        .await;
+    w.sends(1).await;
+    // The site is linked to nothing: what it runs is not known, and the shop's is not its own.
+    let question = "And the notice of other, is it up?";
+    w.receive(inbound("T:Q:1", "m2", question)).await;
+    let request = w.sends(2).await[1]["message"].as_str().unwrap().to_owned();
+    assert!(
+        request.contains(r#""cloud_unknown":["Other"]"#),
+        "{request}"
+    );
+    assert!(
+        request.contains(r#"{"commit":"aaa","of":"My-App","title":"Fix login"}"#),
+        "{request}"
+    );
+
+    *link.site.lock().unwrap() = json!({
+        "id": "e9", "name": "production", "production": true, "status": "active",
+        "health": "healthy", "url": "https://site.example",
+        "current": { "id": "d9", "number": 7, "sha": "eee", "finished_at": "2026-12-22T09:30:00Z",
+            "commits": [{ "sha": "eee", "message": "Add the free shipping notice" }] },
+    });
+    link.change(&w, async |w: &World| {
+        let briefing = call(&w.person, "control-plane::summary::get", json!({}))
+            .await
+            .unwrap();
+        let projects = briefing["projects"].as_array().cloned().unwrap_or_default();
+        projects
+            .iter()
+            .any(|p| p["project_id"] == "p2" && p["cloud"].is_object())
+            .then_some(())
+    })
+    .await;
+    w.receive(inbound("T:Q:1", "m3", "Hello?")).await;
+    let send = w.sends(3).await[2].clone();
+    let request = send["message"].as_str().unwrap();
+    assert!(
+        request.contains(r#"{"commit":"eee","of":"Other","title":"Add the free shipping notice"}"#),
+        "{request}"
+    );
+    w.briefing(&id).await;
+    let live = json!({ "about": "the notice", "commit": "eee" });
+    let result = json!({ "project_id": "p2", "wants": "Bob asks two things.", "live": live });
+    let session = send["session_id"].as_str().unwrap();
+    w.turn_done(session, "turn-3", result).await;
+    let brief = w.brief_state(&id, "ready").await["brief"].clone();
+    let live = &brief["live"];
+    assert_eq!(
+        (
+            &live["answer"],
+            &live["project"],
+            &live["deployment"],
+            &live["url"]
+        ),
+        (
+            &json!("live"),
+            &json!("site"),
+            &json!(7),
+            &json!("https://site.example")
+        ),
+        "{brief}"
+    );
+    // The draft reads the same two projects.
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item, "draft", Value::Null).await;
+    let draft = w.sends(4).await[3]["message"].as_str().unwrap().to_owned();
+    for part in [
+        r#""of":"Other""#,
+        r#""of":"My-App""#,
+        r#""answer":"live""#,
+        "may ask more than one thing",
+    ] {
+        assert!(draft.contains(part), "{part}: {draft}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

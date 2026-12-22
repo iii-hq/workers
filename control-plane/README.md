@@ -409,9 +409,16 @@ is deleted 30 days after the thread ends (no message for 24 hours and no open it
 (`message_routes`), a ticket key in the text (`kanban::ticket::lookup`), a repository the text names, exactly
 one project name as a whole word, and last the agent's guess in the brief. A message nothing placed raises
 its item all the same, but Needs you and the bell do not count it (`waits: false`).
+A conversation follows its messages: one that names exactly one project takes it there, also when the person
+had moved it, because a name is more recent than a move. One that names two, or none, leaves it where it is, and so
+does any message of a conversation the person said is about no project. A name that is only part of a longer one
+("docs" in "docs-site") is not named.
 
 **The brief.** The context (what runs, the tickets, the recent changes) is built at once with no agent and
-stored. The brief is a session of the harness (`automation`, a child of the thread) that may call reads only:
+stored. It is of every project the messages that wait are about: the conversation's, the ones they name, and the one the
+wait began with. With more than one, `context.projects` names them, each thing says `of` which it is, and
+`cloud_unknown` names those iii cloud could not be read for. The reply answers each question of the wait, or says which
+one comes later. The brief is a session of the harness (`automation`, a child of the thread) that may call reads only:
 `control-plane::summary::get`, `activities::list`/`get`, `messages::thread`, `kanban::ticket::list`/`get`/
 `lookup`, `kanban::project::list`, `github::pr::list`/`view`, `github::repo::view`, `worktree::list`/`status`.
 The result comes by `harness::on-turn-completed`; after a restart `harness::status` says how it ended. A new
@@ -439,8 +446,8 @@ facts of kind `deploy` (`state`: `live`, `moving` or `not_live`; `ref` is the pa
 code from that context, and one the model writes is dropped. Without that worker the requests are the ones of before.
 
 When the message asks whether a change is live, the brief has `live`, and only then: `{about, answer, commit, project,
-environment, deployment, at, url, health, stage, read_at}`. The model says which change it is in a few words (`about`) and
-points at one `commit` (`{sha, title}`) of those it was given: the last ones production runs, the ones that wait, and the
+environment, deployment, at, url, health, stage, read_at}`. With more than one project, the change is looked for in all of them. The model says which change it is in a few
+words (`about`) and points at one `commit` (`{sha, title}`) of those it was given: the last ones production runs, the ones that wait, and the
 recent work. It never says whether that is live. The code does, each time the brief is read, against what production runs
 then, so the same brief goes from `not_live` to `moving` to `live`; `deployment` is the one that runs the commit, or
 carries it. Without a commit, with one that was not in the list, or when git can't tell, `answer` is `unknown`. A draft is

@@ -1,7 +1,8 @@
-//! Which project a message is about (4.2.4, D82). The first rule that answers
-//! wins: the thread (kept by the caller), a conversation the person moved, a
-//! ticket named in the text, a repository named in it, exactly one project's
-//! name as a whole word. The last rule, the agent's, runs with the brief.
+//! Which project a message is about (4.2.4, D82, D-76). A conversation goes to
+//! the project a message names, wherever it was. Before it has one, the first
+//! rule that answers wins: a conversation the person moved, a ticket named in
+//! the text, a repository named in it, exactly one project's name as a whole
+//! word. The last rule, the agent's, runs with the brief.
 
 use iii_activity::channel::InboundMessage;
 use iii_sdk::CallRequest;
@@ -94,33 +95,72 @@ pub fn repo_refs(text: &str) -> Vec<String> {
     refs
 }
 
-/// Whether `name` is in `text` as a whole word (what is next to it is not a letter or a digit), ignoring case.
-pub fn contains_word(text: &str, name: &str) -> bool {
-    let (text, name) = (text.to_lowercase(), name.trim().to_lowercase());
+/// Where `name` is in `text` as a whole word (what is next to it is not a letter or a digit). Both
+/// in lower case.
+fn words(text: &str, name: &str) -> Vec<(usize, usize)> {
+    let name = name.trim();
+    let mut all = vec![];
     if name.chars().count() < 2 {
-        return false;
+        return all;
     }
     let mut from = 0;
-    while let Some(at) = text[from..].find(&name) {
+    while let Some(at) = text[from..].find(name) {
         let start = from + at;
         let end = start + name.len();
         let before = text[..start].chars().next_back();
         let after = text[end..].chars().next();
         if !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric) {
-            return true;
+            all.push((start, end));
         }
         from = start + text[start..].chars().next().map_or(1, char::len_utf8);
     }
-    false
+    all
+}
+
+/// The projects whose names are in the text, ignoring case, in the order they come. A name that is
+/// only there as a part of a longer one ("docs" of "docs-site") is not in it.
+pub fn named(projects: &[(String, String)], text: &str) -> Vec<(String, String)> {
+    let text = text.to_lowercase();
+    let mut found = vec![];
+    for project in projects {
+        for at in words(&text, &project.1.to_lowercase()) {
+            found.push((at, project));
+        }
+    }
+    let places: Vec<(usize, usize)> = found.iter().map(|(at, _)| *at).collect();
+    found.retain(|((start, end), _)| {
+        let inside = |(s, e): &(usize, usize)| s <= start && end <= e && e - s > end - start;
+        !places.iter().any(inside)
+    });
+    found.sort_by_key(|((start, _), _)| *start);
+    let mut all: Vec<(String, String)> = vec![];
+    for (_, project) in found {
+        if !all.contains(project) {
+            all.push(project.clone());
+        }
+    }
+    all
 }
 
 /// The one project whose name is in the text; two or none is no answer.
 pub fn by_name(projects: &[(String, String)], text: &str) -> Option<String> {
-    let mut named = projects
-        .iter()
-        .filter(|(_, name)| contains_word(text, name));
-    let first = named.next()?;
-    named.next().is_none().then(|| first.0.clone())
+    match &named(projects, text)[..] {
+        [(id, _)] => Some(id.clone()),
+        _ => None,
+    }
+}
+
+/// Where a conversation of `project` goes with a message that names another: there. One that names
+/// two, or none, leaves it where it is, and so does a name in a conversation the person said is
+/// about no project.
+pub async fn follow(ctx: &Ctx, project: Option<&str>, text: &str) -> Option<Linked> {
+    let project = project?;
+    by_name(&crate::federation::known_projects(ctx).await, text)
+        .filter(|named| named != project)
+        .map(|id| Linked {
+            project_id: Some(id),
+            how: json!({ "by": "name" }),
+        })
 }
 
 fn harness_project_named(projects: &[(String, String)], name: &str) -> Option<String> {
@@ -149,9 +189,9 @@ pub(crate) async fn kanban_projects(ctx: &Ctx) -> Option<Vec<Value>> {
         .and_then(|a| a["projects"].as_array().cloned())
 }
 
-/// The rules of 4.2.4 after the thread's own project, for `message`.
+/// The project of a conversation that has none yet, for `message`.
 pub async fn find(ctx: &Ctx, message: &InboundMessage) -> Option<Linked> {
-    // 2. A conversation the person moved before.
+    // 2. A conversation the person moved before, unless this message names another project.
     let key = route_key(&message.channel, &message.thread_ref, &message.from.id);
     let route: Option<Option<String>> = ctx
         .store
@@ -166,10 +206,11 @@ pub async fn find(ctx: &Ctx, message: &InboundMessage) -> Option<Linked> {
         .ok()
         .flatten();
     if let Some(project_id) = route {
-        return Some(Linked {
+        let named = follow(ctx, project_id.as_deref(), &message.text).await;
+        return Some(named.unwrap_or(Linked {
             project_id,
             how: json!({ "by": "route" }),
-        });
+        }));
     }
     let projects = crate::federation::known_projects(ctx).await;
     if projects.is_empty() {
@@ -276,15 +317,24 @@ mod tests {
 
     #[test]
     fn a_name_counts_as_a_whole_word_and_only_when_one_project_has_it() {
-        assert!(contains_word("did the my-app deploy break?", "My-App"));
-        assert!(!contains_word("my-apple", "My-App"));
-        assert!(!contains_word("xdocs", "docs"));
-        assert!(contains_word("(docs)", "docs"));
+        let ids = |text: &str| -> Vec<String> {
+            named(&projects(), text)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        assert_eq!(ids("did the MY-APP deploy break?"), ["p1"]);
+        assert!(ids("my-apple").is_empty());
+        assert!(ids("xdocs").is_empty());
+        assert_eq!(ids("(docs)"), ["p2"]);
+        assert_eq!(ids("docs, then my-app, then docs"), ["p2", "p1"]);
+        // A part of a longer name is not a name.
+        assert_eq!(ids("is the docs-site up?"), ["p3"]);
         assert_eq!(
             by_name(&projects(), "is the my-app deploy ok"),
             Some("p1".into())
         );
-        // "docs" is a whole word of "docs-site" too, but both names are in play: not one.
+        // Both are there: not one.
         assert_eq!(by_name(&projects(), "the docs-site and docs"), None);
         assert_eq!(by_name(&projects(), "nothing"), None);
     }
