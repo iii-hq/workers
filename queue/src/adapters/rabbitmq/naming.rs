@@ -33,6 +33,15 @@ impl RabbitNames {
         )
     }
 
+    /// Holds a failed job until its backoff passes, then dead-letters it back
+    /// onto the subscriber's queue.
+    pub fn subscriber_retry(&self, subscription_id: &str) -> String {
+        format!(
+            "{}.{}.{}.retry",
+            EXCHANGE_PREFIX, self.topic, subscription_id
+        )
+    }
+
     pub fn subscriber_dlq(&self, subscription_id: &str) -> String {
         format!("{}.{}.{}.dlq", EXCHANGE_PREFIX, self.topic, subscription_id)
     }

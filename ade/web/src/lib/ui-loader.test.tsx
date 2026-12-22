@@ -772,7 +772,12 @@ describe('injectable page configuration metadata', () => {
     const RegisteredPage = page.render
     const markup = renderToStaticMarkup(
       <TooltipProvider>
-        <RegisteredPage panelSide="left" tabId="tab-1" paneId="tab-1:pane:0" />
+        <RegisteredPage
+          panelSide="left"
+          tabId="tab-1"
+          paneId="tab-1:pane:0"
+          visible
+        />
       </TooltipProvider>,
     )
     expect(markup).toContain('aria-label="Settings"')

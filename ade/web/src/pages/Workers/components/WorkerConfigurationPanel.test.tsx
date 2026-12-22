@@ -26,11 +26,12 @@ vi.mock('@/pages/Configuration/tabs/WorkersTab/hooks', () => ({
 }))
 
 /** The worker's own form, as its UI script registers it. */
-function ModelForm({ value, onChange }: ConfigFormProps) {
+function ModelForm({ value, onChange, requestCloseSettings }: ConfigFormProps) {
   const model = (value as { model?: string } | null)?.model ?? ''
   return (
     <input
       aria-label="model"
+      data-can-close-settings={!!requestCloseSettings}
       value={model}
       onChange={(event) => onChange({ model: event.target.value })}
     />
@@ -105,6 +106,7 @@ describe('WorkerConfigurationPanel', () => {
       'input[aria-label="model"]',
     )
     expect(input?.value).toBe('jev-latest')
+    expect(input?.dataset.canCloseSettings).toBe('false')
     await act(async () => setInput(input as HTMLInputElement, 'jev-2'))
     expect(onDirtyChange).toHaveBeenLastCalledWith(true)
     const save = [...container.querySelectorAll('button')].find(
