@@ -284,6 +284,16 @@ impl<D: Db> Store<D> {
             self.db.transaction(&batch).await?;
             applied = version;
         }
+        // The first start writes it, before ingest opens; the later ones leave it.
+        self.db
+            .execute(
+                "INSERT INTO sentinel_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                vec![
+                    json!(schema::WHOLE_VALUES_SINCE_KEY),
+                    json!(crate::ids::now_ms().to_string()),
+                ],
+            )
+            .await?;
         Ok(applied)
     }
 

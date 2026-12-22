@@ -85,6 +85,42 @@ async fn migrating_is_idempotent_and_records_its_version() {
     assert_eq!(store.schema_version().await.unwrap(), SCHEMA_VERSION);
 }
 
+/// What an older version stored is told from what this one takes in by this
+/// time, so a later start may not move it.
+#[tokio::test]
+async fn the_first_start_that_takes_secrets_out_whole_is_written_down_once() {
+    async fn since(store: &Store<TestDb>) -> Option<i64> {
+        let rows = store
+            .db()
+            .query(
+                "SELECT value FROM sentinel_meta WHERE key = ?",
+                vec![json!(sentinel::store::schema::WHOLE_VALUES_SINCE_KEY)],
+            )
+            .await
+            .expect("read the first start");
+        rows.first()?.get("value")?.as_str()?.parse().ok()
+    }
+    let store = store().await;
+    let first = since(&store).await.expect("the first start is there");
+    assert!((sentinel::ids::now_ms() - first).abs() < 60_000);
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    store.migrate().await.expect("a second start");
+    assert_eq!(since(&store).await, Some(first));
+
+    // A store of the version before: its schema is this one's, without the note.
+    store
+        .db()
+        .execute(
+            "DELETE FROM sentinel_meta WHERE key = ?",
+            vec![json!(sentinel::store::schema::WHOLE_VALUES_SINCE_KEY)],
+        )
+        .await
+        .expect("take the note out");
+    store.migrate().await.expect("the upgrade");
+    assert!(since(&store).await.is_some_and(|since| since > first));
+}
+
 #[tokio::test]
 async fn the_first_occurrence_creates_its_group_with_a_session_and_a_bucket() {
     let store = store().await;
