@@ -52,6 +52,7 @@ pub fn declaration() -> ProviderDeclaration {
         // unless marked write-only).
         config_schema: None,
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
         // by variant in this order (GPT Terra, Sol, Astra, Luna, then Claude
         // Sonnet, Opus, Fable, Haiku), then the newest version within the

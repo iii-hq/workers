@@ -372,12 +372,23 @@ fn inside(dir: &Path, name: &str) -> PathBuf {
     dir.join(name.trim_start_matches('/'))
 }
 
-fn skill_meta(config_dir: &Path, name: &str) -> FrontMatter {
-    front_matter(&inside(&config_dir.join("skills"), name).join("SKILL.md"))
+/// `dir` is the config dir, or a plugin's folder: both are laid out alike.
+fn skill_meta(dir: &Path, name: &str) -> FrontMatter {
+    front_matter(&inside(&dir.join("skills"), name).join("SKILL.md"))
 }
 
-fn command_meta(config_dir: &Path, name: &str) -> FrontMatter {
-    front_matter(&inside(&config_dir.join("commands"), &format!("{name}.md")))
+/// Claude Code names a command in a subfolder `git:push`, as it does one whose
+/// file is called that.
+fn command_meta(dir: &Path, name: &str) -> FrontMatter {
+    let commands = dir.join("commands");
+    let file = inside(&commands, &format!("{name}.md"));
+    if file.is_file() {
+        return front_matter(&file);
+    }
+    front_matter(&inside(
+        &commands,
+        &format!("{}.md", name.replace(':', "/")),
+    ))
 }
 
 /// Claude Code's command and skill names, from the `init` of a print-mode run.
@@ -385,6 +396,18 @@ fn command_meta(config_dir: &Path, name: &str) -> FrontMatter {
 struct Names {
     commands: Vec<String>,
     skills: Vec<String>,
+    /// The person's plugins that are on: each one's name and folder.
+    plugins: Vec<(String, PathBuf)>,
+}
+
+impl Names {
+    /// The plugin that has the command or skill `name` (`demo:greet`), its
+    /// folder, and the name inside it.
+    fn plugin_of<'a>(&self, name: &'a str) -> Option<(&'a str, &Path, &'a str)> {
+        let (plugin, own) = name.split_once(':')?;
+        let (_, dir) = self.plugins.iter().find(|(name, _)| name == plugin)?;
+        Some((plugin, dir, own))
+    }
 }
 
 const NAMES_TIMEOUT: Duration = Duration::from_secs(20);
@@ -486,6 +509,13 @@ async fn claude_names(
     Some(Names {
         commands: strings("slash_commands"),
         skills: strings("skills"),
+        // The ones that come with Claude Code have no folder ("builtin").
+        plugins: js::array(init.get("plugins"))
+            .iter()
+            .filter_map(|p| Some((p["name"].as_str()?, Path::new(p["path"].as_str()?))))
+            .filter(|(_, dir)| dir.is_absolute())
+            .map(|(name, dir)| (name.to_string(), dir.to_path_buf()))
+            .collect(),
     })
 }
 
@@ -613,8 +643,9 @@ impl List {
 }
 
 /// `<ns>::harness::commands`: the built-in ones above, then Claude Code's
-/// skills and the person's commands (`~/.claude/commands`), as Claude Code
-/// itself lists them. `env` is the whole environment of the `claude` run.
+/// skills, the commands of the person's plugins and the person's own
+/// (`~/.claude/commands`), as Claude Code itself lists them. `env` is the
+/// whole environment of the `claude` run.
 pub async fn command_list(config_dir: &Path, claude_bin: &Path, env: &[(String, String)]) -> Value {
     command_list_within(config_dir, claude_bin, env, NAMES_TIMEOUT).await
 }
@@ -640,12 +671,24 @@ async fn command_list_within(
     let key = (config_dir.to_path_buf(), claude_bin.to_path_buf());
     if let Some(names) = names_for(claude_bin, key, env, limit).await {
         for name in &names.skills {
-            let meta = skill_meta(config_dir, name);
+            let (dir, own) = match names.plugin_of(name) {
+                Some((_, dir, own)) => (dir, own),
+                None => (config_dir, name.as_str()),
+            };
+            let meta = skill_meta(dir, own);
             let description = skill_description(name).or(meta.description.as_deref());
             list.add(name, description, meta.argument_hint.as_deref());
         }
-        // The person's own commands (the built-in ones not above stay out).
+        // The commands of the person's plugins, and the person's own (the
+        // built-in ones not above stay out).
         for name in &names.commands {
+            if let Some((plugin, dir, own)) = names.plugin_of(name) {
+                let meta = command_meta(dir, own);
+                let from = format!("From the {plugin} plugin");
+                let description = meta.description.filter(|d| !d.is_empty()).unwrap_or(from);
+                list.add(name, Some(&description), meta.argument_hint.as_deref());
+                continue;
+            }
             let meta = command_meta(config_dir, name);
             let known = skill_description(name);
             if known.is_some() || meta.description.as_deref().is_some_and(|d| !d.is_empty()) {
@@ -1194,6 +1237,54 @@ mod tests {
         let fx = Fixture::new("init");
         let bin = fx.claude(&print_init(""));
         assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_claude());
+    }
+
+    // Prevents: a plugin's command, or one of the person's own in a
+    // subfolder, missing from the Chat's list: its short name is no command
+    // when typed, and nothing there says the whole one.
+    #[tokio::test]
+    async fn a_plugins_commands_are_listed_by_their_whole_name() {
+        let f = Fixture::new("plugins");
+        let plugin = f.dir.0.join("plugin");
+        write(
+            &plugin.join("commands/greet.md"),
+            "---\ndescription: Greets\nargument-hint: [who]\n---\nHi\n",
+        );
+        write(&plugin.join("commands/bare.md"), "Hi\n");
+        write(
+            &plugin.join("commands/sub/deep.md"),
+            "---\ndescription: Goes deep\n---\n",
+        );
+        write(
+            &plugin.join("skills/wave/SKILL.md"),
+            "---\ndescription: Waves\n---\n",
+        );
+        write(
+            &f.cfg().join("commands/git/push.md"),
+            "---\ndescription: Pushes\n---\n",
+        );
+        write(
+            &f.cfg().join("commands/git:pull.md"),
+            "---\ndescription: Pulls\n---\n",
+        );
+        let init = json!({ "type": "system", "subtype": "init",
+            "slash_commands": ["demo:greet", "demo:bare", "demo:sub:deep", "demo:wave", "git:push",
+                "git:pull", "verbs:own", "model"],
+            "skills": ["demo:wave"],
+            "plugins": [{ "name": "demo", "path": plugin }, { "name": "verbs", "path": "builtin" }] });
+        let bin = f.claude(&format!("printf '%s\\n' '{init}'"));
+
+        assert_eq!(
+            f.list(&bin, NAMES_TIMEOUT).await,
+            [
+                json!({ "name": "demo:wave", "description": "Waves" }),
+                json!({ "name": "demo:greet", "description": "Greets", "input_hint": "[who]" }),
+                json!({ "name": "demo:bare", "description": "From the demo plugin" }),
+                json!({ "name": "demo:sub:deep", "description": "Goes deep" }),
+                json!({ "name": "git:push", "description": "Pushes" }),
+                json!({ "name": "git:pull", "description": "Pulls" }),
+            ]
+        );
     }
 
     #[tokio::test]

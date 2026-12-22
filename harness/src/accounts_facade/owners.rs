@@ -584,9 +584,11 @@ pub(super) async fn read(
     }
     let list: ListResponse = parse(&function_id, value)?;
     let mut families = list.harnesses.into_iter();
-    families
+    let family = families
         .find(|family| family.id == *id)
-        .ok_or_else(|| unreadable(&function_id))
+        .ok_or_else(|| unreadable(&function_id))?;
+    deps.accounts_facade.remember(&family);
+    Ok(family)
 }
 
 /// What is left of `timeout_ms` for a worker asked at `since`.

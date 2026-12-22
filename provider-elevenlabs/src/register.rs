@@ -35,6 +35,7 @@ pub fn declaration() -> ProviderDeclaration {
         // Listing gates the router's refresh-on-config-change call, which
         // must fire so the live voices' models appear as soon as a key lands.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Speech only: no chat model to start with.
         default_models: None,
         default_thinking_level: None,

@@ -16,6 +16,7 @@
 
 pub mod background;
 pub mod codex;
+pub mod codex_home;
 pub mod credentials;
 pub mod daemon;
 pub mod launch;

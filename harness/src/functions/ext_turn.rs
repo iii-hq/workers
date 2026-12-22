@@ -132,6 +132,11 @@ pub struct ExtTurnRecord {
     /// message that starts after it gets an account too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accounts: bool,
+    /// The account family the harness declared when the turn started, when
+    /// it isn't Claude Code's (harness-hub W8: `codex`, D461): a queued message
+    /// that starts after it gets one of its accounts too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_family: Option<String>,
     /// The harness declared `retry` when the turn started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retry: bool,
@@ -139,8 +144,8 @@ pub struct ExtTurnRecord {
     /// runs is offered to `<namespace>::harness::steer` (chat-harnesses H24).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steer: bool,
-    /// The Claude Code account the turn runs on, or the pinned one that is
-    /// gone (chat-harnesses H22).
+    /// The account the turn runs on, or the pinned one that is gone
+    /// (chat-harnesses H22): Claude Code's, or its family's (`family`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::accounts::TurnAccount>,
     /// Whether the turn's Claude Code skips permission prompts, and which
@@ -195,6 +200,10 @@ impl ExtTurnRecord {
             name: self.name.clone(),
             worker: self.worker.clone(),
             accounts: self.accounts,
+            account_family: self
+                .account_family
+                .clone()
+                .or_else(|| self.accounts.then(|| crate::accounts::PROVIDER.to_string())),
             retry: self.retry,
             // A running turn's target only reaches its worker again (the
             // queued messages after it); whether a send may carry
@@ -256,6 +265,14 @@ impl TurnEnd {
     }
 }
 
+/// The family a foreign turn resolves its account in: the one its harness
+/// declares, Claude Code's for one that declares `accounts` (records of
+/// before harness-hub W8 have only that), else none.
+fn family_of(target: &ForeignTarget) -> Option<&str> {
+    let declared = target.account_family.as_deref();
+    declared.or(target.accounts.then_some(crate::accounts::PROVIDER))
+}
+
 /// The account a foreign turn runs on, and the end of one that cannot run.
 async fn turn_account(
     deps: &Deps,
@@ -263,10 +280,10 @@ async fn turn_account(
     session_id: &str,
 ) -> (Option<crate::accounts::TurnAccount>, Option<TurnEnd>) {
     use crate::accounts::Resolved;
-    if !target.accounts {
+    let Some(family) = family_of(target) else {
         return (None, None);
-    }
-    match crate::accounts::resolve_foreign(deps, session_id).await {
+    };
+    match crate::accounts::resolve_foreign(deps, session_id, family).await {
         Resolved::None => (None, None),
         Resolved::Account(account) => (Some(account), None),
         Resolved::Unknown(account) => {
@@ -278,23 +295,23 @@ async fn turn_account(
                     ..Default::default()
                 }),
             };
-            let message = crate::accounts::unknown_account_message(&account.id);
+            let message = crate::accounts::unknown_account_message_in(family, &account.id);
             (
                 Some(account),
                 Some(TurnEnd::refused(message, failure, None)),
             )
         }
-        Resolved::Unavailable(detail) => (None, Some(accounts_unavailable(detail))),
+        Resolved::Unavailable(detail) => (None, Some(accounts_unavailable(detail, family))),
     }
 }
 
-fn accounts_unavailable(detail: String) -> TurnEnd {
+fn accounts_unavailable(detail: String, family: &str) -> TurnEnd {
     let failure = TurnFailure {
         code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE.into(),
         retryable: true,
         details: None,
     };
-    let message = crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE.to_string();
+    let message = crate::accounts::accounts_unavailable_message_in(family);
     TurnEnd::refused(message, failure, Some(detail))
 }
 
@@ -1045,6 +1062,10 @@ async fn launch(
         reason: None,
         result_error: None,
         accounts: target.accounts,
+        // Claude Code's stays `accounts`, as every record before.
+        account_family: family_of(target)
+            .filter(|family| *family != crate::accounts::PROVIDER)
+            .map(str::to_string),
         retry: target.retry,
         steer: target.steer,
         account: account.clone(),
@@ -1061,12 +1082,15 @@ async fn launch(
             "the turn record of session {session_id} changed while a turn started"
         )));
     }
+    // Only Claude Code's folders are removed through the harness: another
+    // family's owner refuses a removal while its CLI runs there.
     if refused.is_none()
         && let Some(account) = &account
+        && account.family() == crate::accounts::PROVIDER
         && let Some(removal) = given.removal(&account.id)
     {
         let why = crate::accounts::being_removed(removal);
-        refused = Some(accounts_unavailable(why.into()));
+        refused = Some(accounts_unavailable(why.into(), account.family()));
     }
     let waiting = format!("waiting for {}", target.name);
     if let Err(error) = deps
@@ -1228,6 +1252,47 @@ pub struct TurnReportRequest {
     /// again instead of `retry: true` (chat-harnesses H23).
     #[serde(default)]
     pub undelivered: bool,
+    /// The account the turn runs on, when the worker put it on another than
+    /// the turn's `account`: the family's built-in one, as the owner named
+    /// no folder for it (harness-hub W8, D479). The record and
+    /// `harness::status` then name it, as `source: "fallback"`.
+    #[serde(default)]
+    pub account: Option<RanOn>,
+}
+
+/// The account a worker ran a turn on instead of the turn's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+pub struct RanOn {
+    /// The account id in the turn's family.
+    pub id: String,
+    /// Why, in words.
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+/// `record` with the account its worker says the turn ran on, when that is
+/// another one of its family; `None` when nothing changes.
+fn ran_on(deps: &Deps, record: &ExtTurnRecord, ran: Option<&RanOn>) -> Option<ExtTurnRecord> {
+    let ran = ran?;
+    let account = record.account.as_ref()?;
+    if account.id == ran.id {
+        return None;
+    }
+    let family = account.family.clone()?;
+    let listed = deps.accounts_facade.last_listed(&family);
+    let builtin = listed.and_then(|listed| listed.builtin);
+    let name = builtin.and_then(|(id, name)| (id == ran.id).then_some(name));
+    let why = ran.why.clone().filter(|why| !why.trim().is_empty());
+    let mut next = record.clone();
+    next.account = Some(crate::accounts::TurnAccount {
+        id: ran.id.clone(),
+        source: crate::accounts::AccountSource::Fallback,
+        project_id: account.project_id.clone(),
+        family: Some(family.clone()),
+        name,
+        why: why.or_else(|| Some(crate::accounts::fallback_why(&family))),
+    });
+    Some(next)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1274,7 +1339,7 @@ pub async fn report(
     }
     match req.kind {
         ReportKind::Progress => {
-            let mut next = record.clone();
+            let mut next = ran_on(deps, &record, req.account.as_ref()).unwrap_or(record.clone());
             next.last_report_at = Some(AgentMessage::now_ms());
             if req.context.is_some() {
                 next.context = req.context;
@@ -1296,6 +1361,14 @@ pub async fn report(
             };
             if let Some(kind) = req.error_kind {
                 tracing::info!(session_id, turn_id = %req.turn_id, ?kind, "foreign turn reported a failure");
+            }
+            // The account it ran on goes into the record the end settles.
+            if let Some(next) = ran_on(deps, &record, req.account.as_ref())
+                && !swap_record(deps, Some(&record), Some(&next)).await?
+            {
+                return Err(HarnessError::State(format!(
+                    "the turn record of session {session_id} changed during its report"
+                )));
             }
             // The worker wrote its own message for the end, so no notice here.
             let end = TurnEnd {
@@ -1349,7 +1422,10 @@ pub struct AskOpenRequest {
     /// The card's id, unique in the session.
     pub question_id: String,
     /// The question, plus at most one v2 object (`permission`, `trust` or
-    /// `terminal`, each at most 16 KiB) the harness keeps as given.
+    /// `terminal`, each at most 16 KiB) the harness keeps as given. The
+    /// limits this schema gives a question's `options` are a model's: here a
+    /// question may have none (the person types the answer) or up to 12, and
+    /// `free_text: false` makes it take only its options.
     pub request: crate::ask::CardRequest,
 }
 

@@ -1819,6 +1819,44 @@ window?, resets_at_ms?, account?}}`, which `harness::status` answers as the
 turn's `failure`, and writes the same `error` notice as the iii loop, which
 the Chat's limit card reads.
 
+**Another family's accounts in another harness** (harness-hub W8). A
+harness whose description names a family another worker holds
+(`account_family: "codex"`: acp-client's built-in Codex) runs on that
+family's accounts the same way. Each of its turns, when it starts, resolves
+its account from the conversation's `accounts.<family>`, else its project's
+pin on `accounts.<family>`, else the default account the family's owner
+lists now (`"global"` in the conversation follows the default, even in a
+pinned project); its owner is asked, never tmux. `<namespace>::harness::turn`
+gets it as `account {id, source, family, name}`, the record and the verbose
+`harness::status` keep it. With no worker holding the family (it left, is
+restarting, or two workers claim it), a turn gets no account and its agent
+runs on its own sign-in, as before; when the default its owner listed last,
+while this harness runs, is another account than the built-in one, the turn
+says so: `account {id: <the built-in one's>, source: "fallback", family,
+name, why: "Codex's accounts didn't answer; this ran on the built-in
+sign-in."}`, so nobody reads the default's name over it. One pinned to an
+account fails with `harness.accounts_unavailable` then, so it never runs on
+another (D308). A
+pin to an account the owner no longer lists fails with
+`harness.unknown_account` ("The Codex account … no longer exists."), and an
+owner that can't answer, asked twice 500 ms apart, with
+`harness.accounts_unavailable` (retryable); so does one that answers that
+it can't read its accounts (`state: "unavailable"` or an `error`), whose
+listing names no default to run on. A worker that ran a turn on another
+account than the one it was given (the built-in one, as an older
+provider-openai-codex names no folders) says so in its report
+(`account {id, why}` on `harness::report`), and the record and the status
+then name that one, as `source: "fallback"`. The family's
+`harness::accounts::list` counts each account's conversations
+(`used_by.conversations`) by the account their last turn ran on; a family of
+one account counts them all. `switch_now` for such a family answers
+`not_supported`: its agents start on the account at each turn, and nothing
+waits.
+
+Known limits: pins name account ids, so an account removed and a new one
+given its id later inherits its conversations' and projects' pins, as Claude
+Code's do.
+
 **Skipping Claude Code's permission prompts.** Every turn of the harness
 `claude-code` (provider-claude-code) that reaches its worker resolves, when it
 starts, whether its Claude Code runs with `--dangerously-skip-permissions`
@@ -2410,7 +2448,12 @@ These internal functions serve the owning worker:
   `trust` or `terminal` (permission-requests §1–3), a JSON object of at most
   16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
   and the ask events, and reads only what the Needs-you index shows. A model's
-  `harness::ask` has no such fields. The same open again (same turn,
+  `harness::ask` has no such fields. A worker's card may also ask what a
+  model's may not: a question with no `options` is a free-text question (the
+  card shows only a field to type in, and the answer is its `other` text), a
+  question may have up to 12 options, and `free_text: false` on a question
+  makes it take only its options (the card shows no "Something else" row,
+  and an answer with `other` text for it is refused). The same open again (same turn,
   questions, `about` and object) answers the stored card while it is open; a
   question id that is another card already is refused with
   `harness/rejected` code `ask.question_id_taken`, and the same card no longer

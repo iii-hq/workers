@@ -783,6 +783,7 @@ rules:
   # rerun/cancel/workflow run/release create) and the escape hatches
   # (github::exec — arbitrary gh commands; github::api — any REST endpoint
   # including writes) stay at the needs_approval default.
+  - github::info
   - github::pr::list
   - github::pr::view
   - github::pr::diff

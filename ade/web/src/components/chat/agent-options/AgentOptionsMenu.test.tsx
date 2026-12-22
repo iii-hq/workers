@@ -211,6 +211,20 @@ describe('AgentOptionsMenu', () => {
     ])
   })
 
+  it('says what the edits level allows', () => {
+    const edits = { ...codex, autoAllow: 'edits' as const }
+    expect(agentOptionsNotes(edits, false)).toEqual([
+      "acp-client allows reads and file changes in this chat's folder, and shows you the rest. Pick a mode to be asked for everything.",
+    ])
+    const options = codex.options.filter((option) => !option.permission)
+    expect(agentOptionsNotes({ ...edits, options }, false)).toEqual([
+      "acp-client allows reads and file changes in this chat's folder, and shows you the rest.",
+    ])
+    expect(agentOptionsNotes({ ...edits, asks: true }, false)).toEqual([
+      'This chat shows you each request.',
+    ])
+  })
+
   it('a chat with a pick shows each request, and can go back to the default', async () => {
     const options = handle({ ...codex, chosen: true, asks: true })
     const menu = await open(options, { running: true })

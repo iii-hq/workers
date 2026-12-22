@@ -144,6 +144,7 @@ async fn world(name: &str, others: &[&str]) -> World {
             monitor,
             transcripts: Default::default(),
             projects: Default::default(),
+            codex_homes: Default::default(),
         },
         paths,
         env: sandbox_env.clone(),

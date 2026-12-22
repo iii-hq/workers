@@ -92,6 +92,7 @@ fn world() -> World {
             monitor,
             transcripts: Default::default(),
             projects: Default::default(),
+            codex_homes: Default::default(),
         },
         collector,
     }
@@ -136,6 +137,7 @@ async fn sessions_and_windows_lifecycle() {
             window_name: Some("main".into()),
             remain_on_exit: false,
             claude: None,
+            codex: None,
         },
     )
     .await
@@ -152,6 +154,7 @@ async fn sessions_and_windows_lifecycle() {
             select: Some(false),
             remain_on_exit: false,
             claude: None,
+            codex: None,
         },
     )
     .await
@@ -311,6 +314,7 @@ async fn a_server_the_worker_starts_gets_only_its_telemetry_iii_variables() {
             window_name: None,
             remain_on_exit: false,
             claude: None,
+            codex: None,
         },
     )
     .await
@@ -588,6 +592,7 @@ async fn start_directories_are_taken_literally() {
             select: Some(false),
             remain_on_exit: false,
             claude: None,
+            codex: None,
         },
     )
     .await
@@ -928,6 +933,7 @@ async fn agents_and_ports_are_found_in_their_panes() {
             window_name: None,
             remain_on_exit: false,
             claude: None,
+            codex: None,
         },
     )
     .await
@@ -944,6 +950,7 @@ async fn agents_and_ports_are_found_in_their_panes() {
             window_name: None,
             remain_on_exit: false,
             claude: None,
+            codex: None,
         },
     )
     .await
@@ -1256,6 +1263,7 @@ async fn panes_zoom_and_capture() {
             window_name: None,
             remain_on_exit: false,
             claude: None,
+            codex: None,
         },
     )
     .await
@@ -1596,6 +1604,7 @@ async fn panes_split_kill_and_respawn() {
             select: Some(false),
             remain_on_exit: false,
             claude: None,
+            codex: None,
         },
     )
     .await

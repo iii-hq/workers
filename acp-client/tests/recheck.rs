@@ -31,6 +31,7 @@ const TABLE: &[Builtin] = &[Builtin {
     iii_cli_env: &[],
     protocol: 1,
     moves_sessions: false,
+    account_family: None,
 }];
 
 const DESCRIBE: &str = "acp-found::harness::describe";
@@ -280,6 +281,7 @@ const WITH_FALLBACK: &[Builtin] = &[Builtin {
         earlier: &[],
         env: "FAKE_AGENT_EXECUTABLE",
         missing: "Install fake-cli.",
+        runs_needs: false,
     }),
     ..TABLE[0]
 }];

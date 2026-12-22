@@ -78,13 +78,22 @@ async fn get_shows_the_settings_default() {
     let view = s.host.invoke(GET, json!({})).await.unwrap();
     assert_eq!(
         view,
-        json!({"rev": 0, "options": [mode("auto")], "chosen": false, "asks": false, "auto_allow": true})
+        json!({"rev": 0, "options": [mode("auto")], "chosen": false, "asks": false,
+            "auto_allow": true, "auto_allow_level": true})
     );
 
     let s = boot(json!({}), json!({}), fast_run()).await;
     let view = get(&s, "s1").await;
     assert_eq!(view["options"], json!([mode("default")]));
     assert_eq!(view["auto_allow"], false);
+    assert_eq!(view["auto_allow_level"], false);
+
+    let top = json!({"auto_allow": "edits"});
+    let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
+    let view = get(&s, "s1").await;
+    // A boolean still, which an older ADE reads: it never reads this level as "asks".
+    assert_eq!(view["auto_allow"], true);
+    assert_eq!(view["auto_allow_level"], "edits");
 }
 
 #[tokio::test]
@@ -108,7 +117,8 @@ async fn a_picked_mode_asks() {
     let view = set(&s, "s1", "mode", json!("default")).await.unwrap();
     assert_eq!(
         view,
-        json!({"rev": 1, "options": [mode("default")], "chosen": true, "asks": true, "auto_allow": false})
+        json!({"rev": 1, "options": [mode("default")], "chosen": true, "asks": true,
+            "auto_allow": false, "auto_allow_level": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(
@@ -192,7 +202,8 @@ async fn reset_goes_back_to_the_settings() {
         .unwrap();
     assert_eq!(
         view,
-        json!({"rev": 2, "options": [mode("default")], "chosen": false, "asks": false, "auto_allow": false})
+        json!({"rev": 2, "options": [mode("default")], "chosen": false, "asks": false,
+            "auto_allow": false, "auto_allow_level": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!((&stored["rev"], &stored["values"]), (&json!(2), &json!({})));

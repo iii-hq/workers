@@ -57,6 +57,11 @@
 
 ### Fixed
 
+- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
+  pane the group of controls on the left shrank under its own buttons, and the harness picker
+  and the model sat on top of them. That group now keeps the width of its buttons, the harness
+  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
+  gives way.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after

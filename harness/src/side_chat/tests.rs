@@ -272,6 +272,9 @@ fn main_record() -> TurnRecord {
         id: "work".into(),
         source: crate::accounts::AccountSource::Project,
         project_id: Some("prj_1".into()),
+        family: None,
+        name: None,
+        why: None,
     });
     record.parent = Some(ParentLink {
         session_id: "s_root".into(),

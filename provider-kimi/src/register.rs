@@ -33,6 +33,7 @@ pub fn declaration() -> ProviderDeclaration {
         }),
         config_schema: None, // the router's default {api_key, api_url, max_tokens}
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model: the current
         // mid-range model first, then its predecessors (router picks the
         // first one the live catalog holds).

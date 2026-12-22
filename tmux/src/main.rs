@@ -151,6 +151,7 @@ async fn main() -> Result<()> {
             monitor: monitor.clone(),
             transcripts: Default::default(),
             projects: Projects::of((*iii).clone()),
+            codex_homes: tmux::accounts::codex_home::Homes::of((*iii).clone()),
         }),
     );
     terminal::register(&iii, terminals.clone());

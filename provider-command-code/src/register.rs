@@ -32,6 +32,7 @@ pub fn declaration() -> ProviderDeclaration {
         }),
         config_schema: None,
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Local, user-supplied models: nothing to recommend.
         default_models: None,
         default_thinking_level: None,

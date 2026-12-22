@@ -867,6 +867,30 @@ fn structured_answers_match_the_chat_formatter_and_reject_invalid_answers() {
     assert!(answer_text(&entry, &answers[..3]).is_err());
 }
 
+// Prevents: text typed for a question that takes only its options reaching
+// the worker, which has nowhere to put it; and a free-text question having no answer.
+#[test]
+fn a_text_question_is_answered_with_text_and_a_fixed_choice_refuses_it() {
+    let entry: Entry = serde_json::from_value(json!({"session_id":"s","question_id":"q","turn_id":"t",
+        "questions":[{"header":"Replicas","question":"How many?","options":[]},
+        {"header":"TLS","question":"Use TLS?","free_text":false,"options":[{"label":"Yes"},{"label":"No"}]}],
+        "about":{},"asked_at":0,"on_expiry":"block","state":"open"})).unwrap();
+    let answers = |value: Value| serde_json::from_value::<Vec<Answer>>(value).unwrap();
+    assert_eq!(
+        answer_text(
+            &entry,
+            &answers(json!([{"header":"Replicas","other":" 3 "},{"header":"TLS","choice":"Yes"}]))
+        )
+        .unwrap(),
+        "Replicas: 3\nTLS: Yes"
+    );
+    let typed =
+        answers(json!([{"header":"Replicas","other":"3"},{"header":"TLS","other":"maybe"}]));
+    assert!(answer_text(&entry, &typed).is_err());
+    let empty = answers(json!([{"header":"Replicas","other":"  "},{"header":"TLS","choice":"No"}]));
+    assert!(answer_text(&entry, &empty).is_err());
+}
+
 /// The same cases as harness/ui `lib/ask.test.ts` `dismissText`: the two
 /// must build the same text.
 #[test]
@@ -2129,6 +2153,7 @@ async fn a_failed_relay_names_the_agent_when_known() {
         name: "Acme Agent".into(),
         worker: "acp-worker".into(),
         accounts: false,
+        account_family: None,
         retry: false,
         compact: false,
         steer: false,

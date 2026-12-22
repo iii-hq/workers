@@ -78,7 +78,8 @@ same caller-supplied `request_id`.
 | `router::models::supports` | Check one capability flag for one model. |
 | `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[]}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
-| `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?}`. Same resolution over `tts` models. |
+| `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
+| `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?}` → `{voices[{provider, model?, id, name, languages, gender?, description?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). |
 
@@ -103,8 +104,10 @@ The main recovery codes are `router/provider_unavailable`,
 A provider can add `error_details` to its error terminal's assistant message:
 `{usage_limit, window?, resets_at_ms?}`, with `window` `five_hour` or `week`
 and `resets_at_ms` in milliseconds since the epoch. `usage_limit: true` means
-the account's usage limit is reached (today `provider-claude-code` sets it from
-Anthropic's `anthropic-ratelimit-unified-*` headers). The kind stays
+the account's usage limit is reached (`provider-claude-code` and
+`provider-anthropic` set it from Anthropic's `anthropic-ratelimit-unified-*`
+headers, `provider-openai` from a 429 whose error type is `usage_limit_reached`,
+`provider-antigravity` from Antigravity's quota). The kind stays
 `rate_limited` and the code `router/provider_rate_limited`, but the router does
 not retry it, the `error` object says `retryable: false`, and it carries the
 same `error_details`. The field is omitted when absent, and readers that do not
@@ -148,8 +151,9 @@ registration token (every one) or a credential (`resolve`'s output,
 The provider worker itself exposes `provider::<id>::stream` and, when
 capable, `provider::<id>::refresh_models` (model discovery),
 `provider::<id>::count_tokens` (prompt token counting),
-`provider::<id>::embed` (embeddings), and the speech pair
-`provider::<id>::transcribe` / `provider::<id>::speak`.
+`provider::<id>::embed` (embeddings), the speech pair
+`provider::<id>::transcribe` / `provider::<id>::speak`, and
+`provider::<id>::voices` (voice listing).
 
 A worker that serves only embeddings registers `provider::<id>::embed` and
 never calls `router::provider::register`, so it stays out of
@@ -523,13 +527,73 @@ refuses them with a message that names the right door.
 | Function | Request | Response |
 |---|---|---|
 | `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
-| `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?}` | `{model, audio_base64, mime, voice?, duration_secs?}` |
+| `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
+| `provider::<id>::voices` | `{model?, language?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?}]}` |
 
 `model` arrives as the id the caller named, or `null` for the provider's
 default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
 `opus`); answer with the container you produced and say so in `mime`.
 Credentials resolve through `router::provider::resolve` exactly as for
 chat providers.
+
+`duration_secs` is optional for a provider. The router uses a positive
+numeric duration when supplied. Otherwise it preserves the audio and
+tries to measure it without decoding.
+
+- For PCM or floating-point WAV, it counts sample frames in the data chunk.
+- For Ogg Opus, it subtracts pre-skip and the initial granule offset from
+  each stream's last granule. Consecutive streams add up. Parallel tracks
+  require a playback choice, so the router leaves their duration unset.
+- For MP3, it counts whole audio frames, skips Xing, Info and VBRI index
+  frames, and applies the first frame's LAME trim once. If the indexed tail
+  is missing, only the leading delay applies.
+- For raw PCM16, it needs a sample rate in `mime` (`audio/pcm;rate=24000`,
+  optionally `;channels=2`).
+
+An unsupported format such as compressed WAV or Ogg Vorbis, or audio the
+router cannot measure, comes back without `duration_secs`.
+
+A caller can pass provider-specific `settings` to `router::speak`. For
+example, `"settings": {"stability": 1.0, "similarity_boost": 1.0}` reaches
+the provider as `"voice_settings": {"stability": 1.0, "similarity_boost": 1.0}`.
+The router keeps the object intact, so a nested `speed` leaves the top-level
+`speed` unchanged. The provider decides how to use them. Missing, null or
+empty settings leave `voice_settings` off the request.
+
+`words: true` arrives only when the caller asked for word timings; a
+provider that has them answers `words`, one entry per word of the input
+`text` split on whitespace, in order, with markup the provider interprets
+(audio tags such as `[whispers]`, SSML elements) left out. `text` is the
+word as written in the input, punctuation included; `start` and `end` are
+seconds from the start of the returned audio. A provider without timings
+leaves `words` out, and the router passes `words` on only to a caller that
+asked. The router passes timings on as given: matching them to the text is
+the provider's part of the contract. `characters_billed` is what the
+provider's upstream charged for the call, when it says; absent means
+unknown, not zero. Either field in another shape (`start_secs` in place of
+`start`, a count as a string) is dropped rather than failing the call.
+
+A provider that can list its voices declares `supports_voice_listing: true`
+and serves `provider::<id>::voices`. `router::voices::list` asks every such
+provider at once (a provider declared without the flag is asked only when a
+caller names it), stamps `provider` on each voice, and sets `model` from
+the voice's own `model` or else from the caller's. Naming a provider
+allows an uncatalogued model. A known chat or transcription model returns
+`router/no_provider_for_model` before the provider is called. `model` and `language`
+are hints a provider may apply; the router applies them again: a voice tied
+to another model is dropped, and so is one whose `languages` all differ
+from the caller's (`de` matches `de-DE`; a voice that lists no languages is
+kept). `id` is what `router::speak` takes as `voice`; a voice without a
+`name` is named by its `id`. Without a named provider, providers that are
+not connected are left out, and one that fails is reported under `errors`
+while the others are still listed, as is an owner of the requested model
+that is not connected or does not list voices; a named provider's failure
+is the caller's error, with the provider's own code
+(`router/no_voice_listing` when it never declared `supports_voice_listing`
+and has no voices surface, `router/provider_unavailable` when it declared
+it but its surface is not registered now, `router/bad_provider_response`
+when the reply lacks a voices array). The router keeps provider error
+codes and drops upstream response excerpts. Each provider gets 10 seconds.
 
 The first real provider implementing this protocol is
 [`provider-anthropic/`](https://github.com/iii-hq/workers/tree/main/provider-anthropic) — useful as a reference

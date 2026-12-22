@@ -98,11 +98,27 @@ fn gh_bin_prefers_the_configured_path() {
     assert_eq!(c.gh_bin(), "/opt/homebrew/bin/gh");
 }
 
-/// 32 curated functions + exec + api + 5 webhook monitoring operations. The exact ids and order are pinned in
+/// 32 curated functions + exec + api + info + 5 webhook monitoring operations. The exact ids and order are pinned in
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 39);
+    assert_eq!(catalog().len(), 40);
+}
+
+/// `allowed_hosts` is in force from the start, not from its first change.
+#[test]
+fn the_worker_starts_with_the_hosts_of_its_configuration() {
+    let of_a_host = || {
+        let request = json!({ "repo": "ghe.example.com/o/r", "number": 1 });
+        serde_json::from_value::<pr::ViewRequest>(request)
+    };
+    assert!(of_a_host().is_err());
+    let config = Config {
+        allowed_hosts: vec!["ghe.example.com".into()],
+        ..Config::default()
+    };
+    github::configuration::config_cell(config);
+    assert!(of_a_host().is_ok());
 }
 
 /// The registry publishes `iii.worker.yaml`'s `config:` block, not config.yaml.

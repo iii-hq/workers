@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::accounts::ClaudeLaunchInput;
+use super::codex_launch::CodexLaunchInput;
 use super::{Ctx, FunctionSpec, KilledOutput, register_fn, spec};
 use crate::tmux_cli::{
     HOLD, SEP, TmuxError, WindowArg, WindowRef, find_window, format_literal, resolve_cwd,
@@ -17,7 +18,7 @@ pub const RENAME: &str = "tmux::windows::rename";
 pub const KILL: &str = "tmux::windows::kill";
 pub const MOVE: &str = "tmux::windows::move";
 
-const CREATE_DESC: &str = "Create a window in a tmux session. Optional name, working directory (default: the directory the session was created in), a shell command to run instead of the default shell, and whether to make it the current window (default true). With remain_on_exit, its pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it: on the account asked for, else on the one the project of its folder is pinned to (as the harness says when the window opens; a pin changed later moves no window), else on the global one. When the harness does not say, no window is made and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`.";
+const CREATE_DESC: &str = "Create a window in a tmux session. Optional name, working directory (default: the directory the session was created in), a shell command to run instead of the default shell, and whether to make it the current window (default true). With remain_on_exit, its pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it: on the account asked for, else on the one the project of its folder is pinned to (as the harness says when the window opens; a pin changed later moves no window), else on the global one. When the harness does not say, no window is made and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`. With `codex`, Codex starts in it: on the Codex account asked for, else on the one the project of its folder is pinned to for Codex, else on the default account as it is now, in the folder the worker that holds the Codex accounts names (`env CODEX_HOME=<folder> codex`); an account whose folder it can't name opens nothing (the same JSON error when it doesn't answer), and with no such worker the default account is plain `codex`.";
 const SELECT_DESC: &str = "Make a window the current window of its session. Like tmux itself, every client attached to that session (your terminal included) switches to it.";
 const RENAME_DESC: &str = "Rename a tmux window.";
 const KILL_DESC: &str = "Kill a tmux window and every program running in its panes.";
@@ -46,6 +47,9 @@ pub struct CreateWindowInput {
     /// Start Claude Code on an account instead of `command` (not both): the worker builds the command (returned as `runs`) and marks the pane with its account.
     #[serde(default)]
     pub claude: Option<ClaudeLaunchInput>,
+    /// Start Codex on one of its accounts instead of `command` or `claude` (one of them): the worker builds the command (returned as `runs`) and marks the pane with its account (`@iii_codex_account`).
+    #[serde(default)]
+    pub codex: Option<CodexLaunchInput>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -58,7 +62,7 @@ pub struct CreatedWindow {
     pub window_index: u32,
     /// Its first pane id.
     pub pane_id: String,
-    /// With `claude`: the exact command the pane runs.
+    /// With `claude` or `codex`: the exact command the pane runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<String>,
 }
@@ -278,19 +282,28 @@ pub async fn create(ctx: &Ctx, input: CreateWindowInput) -> Result<CreatedWindow
     // Without -c, tmux would use the cwd of the process asking (this
     // worker's); the session's own directory is what a caller expects.
     let cwd = input.cwd.as_deref().map(resolve_cwd).transpose()?;
+    let agent = input.claude.is_some() || input.codex.is_some();
     let session = match &cwd {
-        None if input.claude.is_some() => session_folder(&tmux, &session_id).await?,
+        None if agent => session_folder(&tmux, &session_id).await?,
         _ => None,
     };
     args.extend(["-c".into(), start_in(cwd.as_deref(), session.as_deref())]);
     // tmux before 3.2 can't tell the session's: the home folder's project.
     let folder = match cwd {
-        None if input.claude.is_some() => Some(session.map_or_else(|| resolve_cwd("~"), Ok)?),
+        None if agent => Some(session.map_or_else(|| resolve_cwd("~"), Ok)?),
         cwd => cwd,
     };
-    let launch =
-        super::accounts::plan(ctx, input.claude.as_ref(), input.command.as_deref(), folder).await?;
-    if launch.is_some() {
+    let others = input.command.is_some() || input.claude.is_some();
+    let codex =
+        super::codex_launch::plan(ctx, input.codex.as_ref(), others, folder.clone()).await?;
+    let launch = match codex {
+        Some(_) => None,
+        None => {
+            let command = input.command.as_deref();
+            super::accounts::plan(ctx, input.claude.as_ref(), command, folder).await?
+        }
+    };
+    if launch.is_some() || codex.is_some() {
         args.extend(["--".into(), HOLD.to_string()]);
     } else if let Some(command) = input.command.as_deref() {
         validate_command(command)?;
@@ -300,6 +313,20 @@ pub async fn create(ctx: &Ctx, input: CreateWindowInput) -> Result<CreatedWindow
         )?;
         let first = if input.remain_on_exit { HOLD } else { command };
         args.extend(["--".into(), first.to_string()]);
+    }
+    if let Some(codex) = codex {
+        let (output, runs) = super::codex_launch::create_with_codex(
+            &tmux,
+            args,
+            codex,
+            input.remain_on_exit,
+            |output| parse_created(output).map(|created| created.pane_id),
+        )
+        .await?;
+        ctx.monitor.poke();
+        let mut created = parse_created(&output)?;
+        created.runs = Some(runs);
+        return Ok(created);
     }
     if let Some((launch, gate)) = launch {
         let (output, runs) = super::accounts::create_with_claude(

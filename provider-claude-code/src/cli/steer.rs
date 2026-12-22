@@ -123,7 +123,7 @@ impl Worker {
     /// Types a message taken into the turn, its attachments saved first.
     /// One that cannot be typed is said in the Chat, which shows it already.
     async fn type_steer(self: &Arc<Self>, id: &str, entry_id: &str, message: &Value) {
-        let text = self.prompt_for(id, message).await;
+        let text = pane::typed_text(&self.prompt_for(id, message).await);
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
@@ -387,6 +387,7 @@ fn message_refusal(message: &Value) -> Option<&'static str> {
         .filter_map(|b| b["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
+    let words = pane::seen(&words);
     let words = words.trim();
     let attached = blocks
         .iter()
@@ -629,6 +630,14 @@ mod tests {
         );
         assert_eq!(
             message_refusal(&json!({"role":"user","content":[{"type":"text","text":"  "}]})),
+            Some("the message is empty")
+        );
+        assert_eq!(
+            message_refusal(&json!("\u{200b}/compact")),
+            Some("a slash command runs as a turn of its own")
+        );
+        assert_eq!(
+            message_refusal(&json!("\u{200b}")),
             Some("the message is empty")
         );
         assert_eq!(message_refusal(&json!("end with BANANA")), None);
@@ -881,6 +890,33 @@ esac
         let pane = crate::cli::pane::Pane::attach(&w.config, "bg1").unwrap();
         w.set_pane("s1", Some(pane));
         (w, typed)
+    }
+
+    // Prevents: a message with a character nobody sees, which is not typed,
+    // told from Claude Code's copy of it: shown twice, in a turn of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_message_is_known_by_what_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (w, typed) = typing_into_a_file(dir.path());
+        let answer = w
+            .on_steer(json!({ "session_id": "s1", "turn_id": "t1",
+                "harness": "claude-code", "user_entry_id": "e1",
+                "message": "Call \u{202a}+55 11 5555-0100\u{202c} today" }))
+            .await;
+        assert_eq!(answer["accepted"], true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let text = std::fs::read_to_string(&typed).unwrap_or_default();
+            if text.ends_with('\r') {
+                assert_eq!(text, "\u{1b}[200~Call +55 11 5555-0100 today\u{1b}[201~\r");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "typed: {text:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let copy = "Call +55 11 5555-0100 today";
+        assert_eq!(w.on_steered_prompt("s1", copy).await, None);
+        assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
     }
 
     // Prevents: two messages sent one right after the other typed into

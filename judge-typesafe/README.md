@@ -115,6 +115,14 @@ The form retains unknown values when editing other fields and shows errors
 returned by the configuration service; a `${TYPESAFE_API_KEY}` value expands in
 the configuration service's environment instead of this process.
 
+## Privacy
+
+What the worker is asked about is the caller's content. It stays out of the
+engine's traces, whatever the worker's environment says: spans have names,
+times and errors, and neither the input nor the answer. The worker's log
+doesn't repeat it either. Spans recorded by the calling workers still include
+it, unless they set `III_DISABLE_TRACE_PAYLOADS=1`.
+
 ## Consumer compatibility
 
 Callers use the shared `judge-contract` request and response types. See

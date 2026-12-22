@@ -838,6 +838,9 @@ mod tests {
             id: "work".into(),
             source: crate::accounts::AccountSource::Project,
             project_id: Some("prj_1".into()),
+            family: None,
+            name: None,
+            why: None,
         };
         let mut started = json!({ "session_id": "s_1", "turn_id": "t_1", "timestamp": 1,
             "depth": 0 });
