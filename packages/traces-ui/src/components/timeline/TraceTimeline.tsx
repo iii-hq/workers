@@ -19,17 +19,15 @@
  * signals the affordance). A press only becomes a pan after a few px of
  * movement, so bar clicks stay clicks.
  *
- * The canvas also grows HORIZONTALLY when the bars need more room than
- * the time axis offers: min-width inflation, sibling gaps and hierarchy
- * indents accumulate (hundreds of sequential ms-scale spans on one line),
- * and clamping them into the viewport used to crush the tail of dense
- * traces into an unreadable pile at the right edge. Instead the content
- * takes the width the packed bars actually need and the viewport scrolls
- * on both axes; the ruler is sticky (pinned while panning down, gliding
- * with the bars while panning right) and the time grid scrolls with the
- * content it measures. Bars past the 100% gridline are the structural
- * spill — time-wise they live at the trace tail, the hover card carries
- * the honest numbers.
+ * Every bar stays inside the axis and to scale (`placeBars` in
+ * `traceTimelineGeometry.ts`): the hierarchy indent, the sibling gap and
+ * the minimum width are nudges capped at the axis' end, and a label never
+ * widens its bar. Sizing short bars to their names used to lay a dozen
+ * 1 ms spans end to end past the axis, out of scale and out of reach. A
+ * name that doesn't fit its bar moves into the free room beside it on its
+ * line, or else truncates in the middle inside the bar; the hover card
+ * and the bar's accessible name always carry it whole. The ruler drops to
+ * halves, then the two ends, when its labels would run together.
  *
  * Hovering a bar shows the shared SpanHoverCard (with % of trace);
  * clicking selects the underlying `VisualizationSpan` (opens the span
@@ -63,6 +61,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { formatSpanCount } from '../../lib/spanCount'
 import type { SpanFilterControls } from '../../lib/spanFilters'
 import { internalFamilyOf } from '../../lib/spanLabel'
 import { waterfallToTimelineSpans } from '../../lib/timelineSpans'
@@ -91,6 +90,11 @@ import {
   ringFor,
   showsKindGlyph,
 } from './spanVisuals'
+import {
+  outsideLabelSides,
+  placeBars,
+  rulerLabelFractions,
+} from './traceTimelineGeometry'
 import { WorkerLegend } from './WorkerLegend'
 
 export interface TraceTimelineProps {
@@ -152,10 +156,22 @@ const LABEL_CHAR_PX = 7.25
 const BAR_LABEL_OVERHEAD_PX = 16
 /** a kind glyph (16px) and the gap before the label, when a bar shows one */
 const BAR_GLYPH_PX = 22
-/** cap on how wide a bar grows to hold its label; longer names truncate
- *  (Finder-style, the middle gives way) inside the bar instead of
- *  stretching the canvas */
+/** cap on the room a label claims; longer names truncate (Finder-style,
+ *  the middle gives way) */
 const MAX_LABEL_BAR_PX = 240
+/** below this a bar drops its label padding and keeps its true width */
+const BAR_PADDED_MIN_PX = 24
+/** narrower than this, a truncated name ("pub…") is noise: the bar goes
+ *  blank and the hover card and its accessible name carry the name */
+const MIN_TRUNCATED_LABEL_BAR_PX = 64
+/** room between a bar and its name when the name sits beside it */
+const OUTSIDE_LABEL_GAP = 6
+/** the side padding of the card-coloured chip a name beside its bar sits
+ *  on — it masks the connector stub running under it */
+const OUTSIDE_LABEL_PAD = 4
+/** mono 10px advance plus the tick's padding, for the ruler labels */
+const RULER_CHAR_PX = 6.2
+const RULER_LABEL_PAD = 4
 
 /** The width a bar needs to show its kind glyph and full label, capped. */
 function labelFitWidth(span: TimelineSpan): number {
@@ -163,6 +179,15 @@ function labelFitWidth(span: TimelineSpan): number {
   const label = span.label ?? span.id
   return Math.min(
     Math.ceil(label.length * LABEL_CHAR_PX) + BAR_LABEL_OVERHEAD_PX + glyph,
+    MAX_LABEL_BAR_PX,
+  )
+}
+
+/** A name's width beside its bar: the text and the chip's side padding. */
+function outsideLabelWidth(span: TimelineSpan): number {
+  const label = span.label ?? span.id
+  return Math.min(
+    Math.ceil(label.length * LABEL_CHAR_PX) + OUTSIDE_LABEL_PAD * 2,
     MAX_LABEL_BAR_PX,
   )
 }
@@ -191,11 +216,6 @@ interface SubtreeInfo {
   maxEnd: number
   /** line offset relative to the parent's line, assigned while packing */
   offset: number
-}
-
-interface BarRect {
-  left: number
-  width: number
 }
 
 /** Lines and pixels kept rendered beyond the viewport, so a pan never
@@ -230,6 +250,10 @@ interface BarProps {
   /** the hue's one-step-lighter edge, drawn as an inset hairline */
   border: string
   kind: TimelineSpanKind
+  /** false when the name sits beside the bar instead of inside it */
+  showLabel: boolean
+  /** px the label has inside the bar, for picking how it truncates */
+  labelRoom: number
   selected: boolean
   hovered: boolean
   /** still running: the right edge fades out and an amber sweep crosses it */
@@ -259,6 +283,8 @@ const TimelineBar = memo(function TimelineBar({
   ink,
   border,
   kind,
+  showLabel,
+  labelRoom,
   selected,
   hovered,
   running,
@@ -275,12 +301,16 @@ const TimelineBar = memo(function TimelineBar({
       aria-label={ariaLabel}
       data-trace-span-id={id}
       data-trace-span-name={sourceName}
-      onMouseEnter={() => onEnter(id)}
-      onMouseLeave={() => onLeave(id)}
+      // Pointer, not mouse, events: a tap fires an emulated mouseenter and
+      // no leave, which pinned a hover card on the phone's screen.
+      onPointerEnter={(e) => {
+        if (e.pointerType !== 'touch') onEnter(id)
+      }}
+      onPointerLeave={() => onLeave(id)}
       onClick={clickable ? () => onClick(id) : undefined}
       aria-pressed={selected}
       className={cn(
-        'timeline-glide absolute flex items-center gap-1.5 overflow-hidden rounded-md px-2 transition-[box-shadow] duration-[var(--motion-duration-fast)] ease-[var(--motion-ease-standard)]',
+        'timeline-glide absolute flex items-center gap-1.5 overflow-hidden rounded-md transition-[box-shadow] duration-[var(--motion-duration-fast)] ease-[var(--motion-ease-standard)]',
         'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
         enter && 'timeline-enter',
         running && 'trace-running',
@@ -291,6 +321,10 @@ const TimelineBar = memo(function TimelineBar({
         height: BAR_HEIGHT,
         left,
         width,
+        // The label's side padding only on a bar wide enough to hold it: a
+        // padded box can't be narrower than its padding, so an 8 px bar
+        // drew 16 px wide and covered its neighbour.
+        paddingInline: width >= BAR_PADDED_MIN_PX ? 8 : 0,
         backgroundColor: color,
         color: ink,
         // The hue's own edge first, then the state ring on top of it.
@@ -311,7 +345,7 @@ const TimelineBar = memo(function TimelineBar({
           strokeWidth={2.25}
         />
       ) : null}
-      <BarLabel text={label} />
+      {showLabel ? <BarLabel text={label} availablePx={labelRoom} /> : null}
     </button>
   )
 })
@@ -725,39 +759,65 @@ export function TraceTimeline({
   const pxPerMs = innerWidth > 0 ? innerWidth / total : 0
   const x = (t: number) => PADDING_X + t * pxPerMs
 
-  // Bar geometry in emission order. A child's left edge is
-  // time-positioned but never closer than DEPTH_INDENT to its parent's —
-  // the small hierarchy padding that keeps the cascade readable when
-  // starts (nearly) coincide. Bars sharing a line additionally never
-  // overlap the previous bar. A bar is never narrower than its label
-  // (capped at MAX_LABEL_BAR_PX), so the name always sits inside it —
-  // short spans in a long trace would otherwise be blank glyph stubs.
-  // Bars are NEVER clamped to the viewport: a dense line simply runs past
-  // the time axis and the canvas widens to `maxRight` (the horizontal
-  // scroll), instead of piling the tail into the right edge.
-  const { rects, maxRight } = useMemo(() => {
-    const out: BarRect[] = []
-    const lineRight = new Map<number, number>()
+  // Bar geometry in emission order: real times, every bar inside the
+  // axis (see `placeBars`). A name too long for its bar moves beside it
+  // when its line has the room (`outsideLabelSides`).
+  const { rects, maxRight, labelSides } = useMemo(() => {
+    const out = placeBars(
+      layout.placed.map((p) => ({
+        startTime: p.span.startTime,
+        endTime: p.span.endTime,
+        line: p.line,
+        parentIndex: p.parentIndex,
+      })),
+      {
+        total,
+        innerWidth,
+        paddingX: PADDING_X,
+        minWidth: MIN_BAR_WIDTH,
+        depthIndent: DEPTH_INDENT,
+        siblingGap: SIBLING_GAP,
+      },
+    )
     let maxRight = 0
-    for (const p of layout.placed) {
-      const end = p.span.endTime ?? total
-      let left = PADDING_X + p.span.startTime * pxPerMs
-      if (p.parentIndex != null) {
-        left = Math.max(left, out[p.parentIndex].left + DEPTH_INDENT)
-      }
-      const prevRight = lineRight.get(p.line)
-      if (prevRight != null) left = Math.max(left, prevRight + SIBLING_GAP)
-      const width = Math.max(
-        PADDING_X + end * pxPerMs - left,
-        MIN_BAR_WIDTH,
-        labelFitWidth(p.span),
-      )
-      out.push({ left, width })
-      lineRight.set(p.line, left + width)
-      if (left + width > maxRight) maxRight = left + width
-    }
-    return { rects: out, maxRight }
-  }, [layout, pxPerMs, total])
+    for (const r of out) maxRight = Math.max(maxRight, r.left + r.width)
+    // A name before the first child on a line must stay right of the
+    // parent's connector rail; laid over it, it hid the tree.
+    const stubbed = new Set<string>()
+    const minLeft = layout.placed.map((p) => {
+      if (p.parentIndex == null) return undefined
+      const key = `${p.parentIndex}:${p.line}`
+      if (stubbed.has(key)) return undefined
+      stubbed.add(key)
+      return out[p.parentIndex].left + RAIL_INSET + 1
+    })
+    const sides = outsideLabelSides(
+      out,
+      layout.placed.map((p) => p.line),
+      layout.placed.map((p) => outsideLabelWidth(p.span)),
+      { start: PADDING_X, end: PADDING_X + innerWidth },
+      OUTSIDE_LABEL_GAP,
+      {
+        fitWidths: layout.placed.map((p) => labelFitWidth(p.span)),
+        minLeft,
+      },
+    )
+    return { rects: out, maxRight, labelSides: sides }
+  }, [layout, innerWidth, total])
+
+  // The ruler labels that fit side by side at this width; the gridlines
+  // keep all five fractions.
+  const rulerLabels = useMemo(() => {
+    const longest = Math.max(
+      ...RULER_FRACTIONS.map(
+        (f) => formatDuration(detail.totalDurationMs * f).length,
+      ),
+    )
+    const labelPx = longest * RULER_CHAR_PX + RULER_LABEL_PAD
+    // the two labels of the last step face each other (left- and
+    // right-anchored), so a step must hold two of them
+    return rulerLabelFractions(innerWidth, labelPx * 2 + 8)
+  }, [detail.totalDurationMs, innerWidth])
 
   // Elbow connectors: one rail dropping from each parent's left edge down
   // to its lowest child line, and one horizontal stub reaching the FIRST
@@ -802,7 +862,8 @@ export function TraceTimeline({
   }, [layout, rects])
 
   const contentHeight = layout.lineCount * ROW_PITCH + CONTENT_PAD_Y * 2
-  /** the packed bars' real extent — wider than the stage on dense traces */
+  /** the bars' extent — `placeBars` keeps it inside the stage, so this
+   *  only guards a stage too narrow for even one minimum-width bar */
   const contentWidth = Math.max(stage.width, maxRight + PADDING_X)
   const scrollableY = contentHeight + RULER_H > stage.height + 1
   const scrollableX = contentWidth > stage.width + 1
@@ -839,8 +900,13 @@ export function TraceTimeline({
     return grown
   }, [settled, fitHeight])
 
+  // After a click the hover card stays down until the pointer really
+  // moves: opening the span panel re-lays the canvas out under a still
+  // pointer, and the bar that slid beneath it (often the parent) used to
+  // pop its own card over the span just clicked.
+  const hoverHoldRef = useRef<{ x: number; y: number } | null>(null)
   const hoverEnter = useCallback((id: string) => {
-    if (dragRef.current?.active) return
+    if (dragRef.current?.active || hoverHoldRef.current) return
     setHoverId(id)
   }, [])
   const hoverLeave = useCallback((id: string) => {
@@ -852,7 +918,11 @@ export function TraceTimeline({
   detailRef.current = detail
   const clickSpan = useCallback((id: string) => {
     const source = detailRef.current.byId.get(id)
-    if (source && onSpanClickRef.current) onSpanClickRef.current(source)
+    if (source && onSpanClickRef.current) {
+      hoverHoldRef.current = { ...pointerRef.current }
+      setHoverId(null)
+      onSpanClickRef.current(source)
+    }
   }, [])
 
   // Which bars exist in the DOM: those whose line and x-extent intersect
@@ -931,15 +1001,26 @@ export function TraceTimeline({
         left: rect.left,
         width: rect.width,
         color,
+        outside: labelSides[i],
+        labelWidth: outsideLabelWidth(span),
+        labelRoom:
+          rect.width -
+          BAR_LABEL_OVERHEAD_PX -
+          (showsKindGlyph(kind) ? BAR_GLYPH_PX : 0),
+        showLabel:
+          labelSides[i] === null &&
+          (rect.width >= labelFitWidth(span) ||
+            rect.width >= MIN_TRUNCATED_LABEL_BAR_PX),
       }
     })
-  }, [layout, rects, detail.byId, total])
+  }, [layout, rects, labelSides, detail.byId, total])
 
   // Drag-to-pan: a press only becomes a pan after DRAG_THRESHOLD_PX of
   // movement on either axis (so bar clicks stay clicks); from then on
   // pointer capture routes the gesture to the viewport and the trailing
   // click is swallowed in the capture phase.
   const onPointerDown = (e: React.PointerEvent) => {
+    pointerRef.current = { x: e.clientX, y: e.clientY }
     suppressClickRef.current = false
     if (e.button !== 0 || !viewportRef.current || !scrollable) return
     dragRef.current = {
@@ -953,6 +1034,19 @@ export function TraceTimeline({
   }
   const onPointerMove = (e: React.PointerEvent) => {
     pointerRef.current = { x: e.clientX, y: e.clientY }
+    const hold = hoverHoldRef.current
+    if (
+      hold &&
+      Math.max(Math.abs(e.clientX - hold.x), Math.abs(e.clientY - hold.y)) >
+        DRAG_THRESHOLD_PX
+    ) {
+      hoverHoldRef.current = null
+      if (e.pointerType !== 'touch') {
+        const bar = (e.target as Element).closest?.('[data-trace-span-id]')
+        const id = bar?.getAttribute('data-trace-span-id')
+        if (id) setHoverId(id)
+      }
+    }
     const drag = dragRef.current
     const viewport = viewportRef.current
     if (!drag || !viewport || e.pointerId !== drag.pointerId) return
@@ -1037,9 +1131,10 @@ export function TraceTimeline({
                     />
                   )}
                   <span className="whitespace-nowrap text-[11px] text-muted-foreground tabular-nums">
-                    {hiddenCount > 0
-                      ? `${visibleData.spans.length} of ${data.spans.length} spans`
-                      : `${data.spans.length} spans`}
+                    {formatSpanCount(
+                      data.spans.length,
+                      visibleData.spans.length,
+                    )}
                   </span>
                 </span>
               </>
@@ -1094,7 +1189,7 @@ export function TraceTimeline({
             style={{ height: RULER_H, width: contentWidth }}
           >
             {stage.width > 0 &&
-              RULER_FRACTIONS.map((f) => (
+              rulerLabels.map((f) => (
                 <div
                   key={f}
                   /* diagram micro: ruler tick labels */
@@ -1149,6 +1244,36 @@ export function TraceTimeline({
 
                 {/* bars: parents above what they started, sequential
                     siblings sharing a line — only the ones in view */}
+                {/* names that sit beside their bar: the bar was too
+                    short to hold them and its line had the room */}
+                {visible.map((i) => {
+                  const m = barModels[i]
+                  if (!m.outside) return null
+                  return (
+                    <div
+                      key={`label-${m.id}`}
+                      aria-hidden
+                      data-outside-label={m.outside}
+                      className={cn(
+                        'timeline-glide pointer-events-none absolute flex items-center font-mono text-xs font-medium text-muted-foreground',
+                        m.outside === 'before' && 'justify-end',
+                      )}
+                      style={{
+                        top: m.top + 4,
+                        height: BAR_HEIGHT - 8,
+                        width: m.labelWidth,
+                        left:
+                          m.outside === 'after'
+                            ? m.left + m.width + OUTSIDE_LABEL_GAP
+                            : m.left - OUTSIDE_LABEL_GAP - m.labelWidth,
+                      }}
+                    >
+                      <span className="truncate rounded-sm bg-card px-1 leading-4">
+                        {m.label}
+                      </span>
+                    </div>
+                  )
+                })}
                 {visible.map((i) => {
                   const m = barModels[i]
                   const enter = !enteredRef.current.has(m.id)
@@ -1167,6 +1292,8 @@ export function TraceTimeline({
                       ink={m.ink}
                       border={m.border}
                       kind={m.kind}
+                      showLabel={m.showLabel}
+                      labelRoom={m.labelRoom}
                       selected={selectedSpanId === m.id}
                       hovered={hoverId === m.id}
                       running={m.running}
