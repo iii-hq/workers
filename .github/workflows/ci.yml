@@ -297,11 +297,20 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer; control-plane: the Console's models. Installed by the pre-build.
+      # renderer; control-plane: the Console's models; canvas: the page, the
+      # cards and the scenes. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'control-plane'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'control-plane' || matrix.worker == 'canvas'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
+
+      # What a canvas holds asks no other server until the person taps: the
+      # built page in a real browser. Playwright is ade/web's.
+      - name: UI browser test (canvas)
+        if: matrix.worker == 'canvas'
+        run: |
+          (cd ../ade/web && pnpm exec playwright install --with-deps chromium)
+          (cd ui && pnpm test:browser)
 
       - name: UI lint (iii-cloud)
         if: matrix.worker == 'iii-cloud'
