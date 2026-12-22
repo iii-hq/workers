@@ -327,8 +327,9 @@ fn super_journal() -> Vec<u8> {
     record.extend(MAGIC);
     record
 }
+type JournalOwner = (Owner, [File; 2], [Slot; 2], [u64; 2]);
 /// A journal with content `start` in slot 0 and any other file in slot 1.
-fn journal_owner(start: &[u8]) -> io::Result<(Owner, [File; 2], [Slot; 2], [u64; 2])> {
+fn journal_owner(start: &[u8]) -> io::Result<JournalOwner> {
     let files = [tempfile::tempfile()?, tempfile::tempfile()?];
     for file in &files {
         file.write_all_at(start, 0)?;
