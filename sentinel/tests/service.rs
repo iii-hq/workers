@@ -277,6 +277,38 @@ async fn a_pruned_bundle_reads_as_pruned_rather_than_missing() {
 }
 
 #[tokio::test]
+async fn a_page_of_long_messages_comes_cut_and_one_is_read_whole() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let said = format!("não respondeu {}", "x".repeat(20_000));
+    let mut long = write("fp", "a", "queue", NOW);
+    long.message = said.clone();
+    let group = create(&store, &long).await;
+    let list = |message_max_chars| OccurrencesListRequestV1 {
+        group_id: group.clone(),
+        message_max_chars,
+        ..Default::default()
+    };
+
+    let whole = service.occurrences(list(None)).await.expect("whole");
+    assert_eq!(whole.occurrences[0].message, said);
+    assert!(!whole.occurrences[0].message_cut);
+
+    let cut = service.occurrences(list(Some(3))).await.expect("cut");
+    assert_eq!(cut.occurrences[0].message, "não", "letters, not bytes");
+    assert!(cut.occurrences[0].message_cut);
+
+    let read = |with_message| sentinel::EvidenceGetRequestV1 {
+        occurrence_id: whole.occurrences[0].id.clone(),
+        with_message,
+        ..Default::default()
+    };
+    let plain = service.evidence(read(false)).await.expect("evidence");
+    assert_eq!(plain.message, None, "asked for, or not there");
+    let both = service.evidence(read(true)).await.expect("evidence");
+    assert_eq!(both.message.as_deref(), Some(said.as_str()));
+}
+
+#[tokio::test]
 async fn resolving_records_the_version_it_was_resolved_on() {
     let (store, service) = fixture(Arc::new(AlwaysGone)).await;
     let group = create(&store, &write("fp", "a", "queue", NOW)).await;

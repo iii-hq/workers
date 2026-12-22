@@ -17,6 +17,16 @@
           "null"
         ]
       },
+      "message_max_chars": {
+        "default": null,
+        "description": "Cut each message at this many characters. Left out, each comes whole: up to 64 KiB of them, 200 times.",
+        "format": "uint32",
+        "minimum": 1.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "offset": {
         "default": null,
         "format": "uint32",
@@ -86,6 +96,10 @@
           },
           "message": {
             "type": "string"
+          },
+          "message_cut": {
+            "description": "The message is longer: it was cut at `message_max_chars`.",
+            "type": "boolean"
           },
           "namespace_ambiguous": {
             "description": "The owner could not be pinned to one namespace.",

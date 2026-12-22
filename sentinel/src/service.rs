@@ -336,7 +336,16 @@ impl<D: Db> Service<D> {
             )
             .await?;
         Ok(OccurrencesListResponseV1 {
-            occurrences: rows.iter().map(occurrence).collect(),
+            occurrences: rows
+                .iter()
+                .map(|row| {
+                    let mut one = occurrence(row);
+                    if let Some(most) = request.message_max_chars {
+                        one.message_cut = shorten(&mut one.message, most.max(1) as usize);
+                    }
+                    one
+                })
+                .collect(),
             total,
         })
     }
@@ -413,7 +422,7 @@ impl<D: Db> Service<D> {
             .store
             .db()
             .query(
-                "SELECT evidence FROM sentinel_occurrences WHERE id = ?",
+                "SELECT evidence, message FROM sentinel_occurrences WHERE id = ?",
                 vec![json!(request.occurrence_id)],
             )
             .await?;
@@ -425,6 +434,9 @@ impl<D: Db> Service<D> {
         Ok(EvidenceGetResponseV1 {
             pruned: evidence.is_none(),
             evidence,
+            message: request
+                .with_message
+                .then(|| text(row, "message").unwrap_or_default()),
         })
     }
 
@@ -998,6 +1010,17 @@ impl<D: Db> Service<D> {
     }
 }
 
+/// Cuts `text` after `most` characters; whether there was more.
+fn shorten(text: &mut String, most: usize) -> bool {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => {
+            text.truncate(at);
+            true
+        }
+        None => false,
+    }
+}
+
 fn occurrence(row: &NamedRow) -> OccurrenceSummaryV1 {
     OccurrenceSummaryV1 {
         id: text(row, "id").unwrap_or_default(),
@@ -1009,6 +1032,7 @@ fn occurrence(row: &NamedRow) -> OccurrenceSummaryV1 {
         turn_id: text(row, "turn_id"),
         worker_version: text(row, "worker_version"),
         message: text(row, "message").unwrap_or_default(),
+        message_cut: false,
         has_evidence: text(row, "evidence").is_some(),
         settled: flag(row, "settled"),
         namespace_ambiguous: flag(row, "namespace_ambiguous"),

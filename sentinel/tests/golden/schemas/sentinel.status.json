@@ -147,6 +147,14 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "reading_since_ms": {
+            "description": "Since when this run watches every source that is on, epoch ms. Absent while it watches none. What failed before it was not read: only from here on does no error mean that there was none.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "redactions": {
             "description": "Values rewritten as `[redacted:<kind>]` on capture, all sources.",
             "format": "uint64",

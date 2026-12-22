@@ -227,6 +227,8 @@ async fn claim_dependencies(
     loop {
         let snapshot = config.read().await.clone();
         observers.reconcile(&iii, &snapshot);
+        deps.counters
+            .set_watching(observers.observing(), sentinel::ids::now_ms());
         // A doorbell that never rang — the harness restarted, its observer
         // was still pending — would otherwise leave a first pass running
         // forever.

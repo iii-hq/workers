@@ -451,6 +451,9 @@ pub struct OccurrenceSummaryV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_version: Option<String>,
     pub message: String,
+    /// The message is longer: it was cut at `message_max_chars`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub message_cut: bool,
     /// Whether the frozen bundle is still kept for this one.
     pub has_evidence: bool,
     /// Whether the trace was re-read after the ancestors closed.
@@ -490,6 +493,11 @@ pub struct OccurrencesListRequestV1 {
     pub offset: Option<u32>,
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Cut each message at this many characters. Left out, each comes whole:
+    /// up to 64 KiB of them, 200 times.
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub message_max_chars: Option<u32>,
     /// Injected by the iii engine. Accepted on the wire, absent from the
     /// published schema, and never part of a request's meaning.
     #[serde(default)]
@@ -508,6 +516,9 @@ pub struct OccurrencesListResponseV1 {
 #[serde(deny_unknown_fields)]
 pub struct EvidenceGetRequestV1 {
     pub occurrence_id: String,
+    /// Answer with what the error said too, whole.
+    #[serde(default)]
+    pub with_message: bool,
     /// Injected by the iii engine. Accepted on the wire, absent from the
     /// published schema, and never part of a request's meaning.
     #[serde(default)]
@@ -522,6 +533,9 @@ pub struct EvidenceGetResponseV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<crate::evidence::EvidenceBundleV1>,
     pub pruned: bool,
+    /// What the error said, whole; only when `with_message` asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -697,6 +711,11 @@ pub struct IngestStatusV1 {
     pub dropped_not_ready: u64,
     /// Jobs that exhausted their retries.
     pub dropped_failed: u64,
+    /// Since when this run watches every source that is on, epoch ms. Absent
+    /// while it watches none. What failed before it was not read: only from
+    /// here on does no error mean that there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_since_ms: Option<i64>,
     /// Set while the ingest breaker is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<i64>,

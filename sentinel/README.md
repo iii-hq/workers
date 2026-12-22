@@ -109,13 +109,17 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-Three fields carry most of the diagnostic weight:
+Four fields carry most of the diagnostic weight:
 
 - `enabled` is false while the store or the queue has not registered yet —
   the worker is up, ingest is closed, and nothing is being dropped silently.
 - `lost_before_capture` counts traces that left the engine's ring before the
   tick's read or the job got to them. A number that climbs is the signal to
   raise the engine's `memory_max_spans`, not a bug in a group.
+- `ingest.reading_since_ms` is since when this run watches every source that
+  is on, and it is absent while it watches none. What failed before it was not
+  read: a problem with no error since is only quiet from there on. The iii app
+  says so instead of calling an hour nobody read an hour without errors.
 - `repositories[].exists` says whether a mapped checkout is really on this
   machine. False disables code access for its workers; grouping, evidence and
   regression keep working.

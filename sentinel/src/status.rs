@@ -40,6 +40,9 @@ pub struct Counters {
     dropped_not_ready: AtomicU64,
     dropped_failed: AtomicU64,
     paused_until_ms: AtomicI64,
+    /// The sources watched, and since when: 0 while there is none.
+    watched: AtomicU8,
+    reading_since_ms: AtomicI64,
 }
 
 impl Default for Counters {
@@ -65,6 +68,8 @@ impl Default for Counters {
             dropped_not_ready: AtomicU64::new(0),
             dropped_failed: AtomicU64::new(0),
             paused_until_ms: AtomicI64::new(0),
+            watched: AtomicU8::new(0),
+            reading_since_ms: AtomicI64::new(0),
         }
     }
 }
@@ -156,6 +161,24 @@ impl Counters {
         (until > now_ms).then_some(until)
     }
 
+    /// Which sources are watched now. One that is new counts from `now_ms`:
+    /// what it said before was not read.
+    pub fn set_watching(&self, (trace, log): (bool, bool), now_ms: i64) {
+        let watched = u8::from(trace) | u8::from(log) << 1;
+        let before = self.watched.swap(watched, Ordering::Relaxed);
+        if watched == 0 {
+            self.reading_since_ms.store(0, Ordering::Relaxed);
+        } else if watched & !before != 0 {
+            self.reading_since_ms.store(now_ms, Ordering::Relaxed);
+        }
+    }
+
+    /// Since when every source watched now is read.
+    pub fn reading_since(&self) -> Option<i64> {
+        let since = self.reading_since_ms.load(Ordering::Relaxed);
+        (since > 0).then_some(since)
+    }
+
     pub fn ingest_snapshot(&self, now_ms: i64) -> IngestStatusV1 {
         IngestStatusV1 {
             queued: self.queued.load(Ordering::Relaxed),
@@ -173,6 +196,7 @@ impl Counters {
             dropped_not_ready: self.dropped_not_ready.load(Ordering::Relaxed),
             dropped_failed: self.dropped_failed.load(Ordering::Relaxed),
             paused_until: self.paused_until(now_ms),
+            reading_since_ms: self.reading_since(),
         }
     }
 
@@ -290,6 +314,25 @@ mod tests {
         counters.pause_until(31_000);
         assert_eq!(counters.paused_until(1_000), Some(31_000));
         assert_eq!(counters.paused_until(31_000), None, "the window is over");
+    }
+
+    #[test]
+    fn it_says_since_when_it_reads() {
+        let counters = Counters::default();
+        let since = || counters.ingest_snapshot(0).reading_since_ms;
+        assert_eq!(since(), None, "nothing is watched yet");
+        counters.set_watching((true, false), 1_000);
+        assert_eq!(since(), Some(1_000));
+        counters.set_watching((true, false), 2_000);
+        assert_eq!(since(), Some(1_000), "each pass says the same again");
+        counters.set_watching((true, true), 3_000);
+        assert_eq!(since(), Some(3_000), "the logs before it were not read");
+        counters.set_watching((true, false), 4_000);
+        assert_eq!(since(), Some(3_000), "one less makes no new gap");
+        counters.set_watching((false, false), 5_000);
+        assert_eq!(since(), None);
+        counters.set_watching((true, false), 6_000);
+        assert_eq!(since(), Some(6_000));
     }
 
     #[test]

@@ -864,6 +864,10 @@
           "message": {
             "type": "string"
           },
+          "message_cut": {
+            "description": "The message is longer: it was cut at `message_max_chars`.",
+            "type": "boolean"
+          },
           "namespace_ambiguous": {
             "description": "The owner could not be pinned to one namespace.",
             "type": "boolean"
