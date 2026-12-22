@@ -22,6 +22,7 @@ import {
   Skeleton,
   StatusPanel,
 } from '@iii-dev/console-ui'
+import { Chart } from '@iii-dev/native-ui-web/parts'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { ArrowLeft, ArrowRight, Bot, CalendarClock, ChevronDown, ChevronRight, CircleStop, Clock, Ellipsis, LoaderCircle, MessageSquare, Pause, Pencil, Play, SearchX, Server, User, Workflow, X, Zap } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
@@ -47,7 +48,7 @@ import {
   readSchedules,
   type Run,
   runAt,
-  runBars,
+  barsOf,
   runStarted,
   scheduleName,
   type ScheduleRow,
@@ -418,7 +419,7 @@ export function ScheduleDetail({
   const full = live.data?.full ?? row
   const answer = live.data?.runs
   const runs = answer?.runs ?? []
-  const bars = useMemo(() => (answer ? runBars(answer, PAGE, clock, now) : null), [answer, clock, now])
+  const bars = useMemo(() => (answer ? barsOf(answer, PAGE, clock, now) : null), [answer, clock, now])
   const drill = layout === 'drill'
   const Icon = STARTS_ICON[startsOf(row)]
   const name = scheduleName(row)
@@ -587,13 +588,21 @@ export function ScheduleDetail({
   )
 }
 
-function RunBars({ bars, linkOf }: { bars: NonNullable<ReturnType<typeof runBars>>; linkOf: (run: Run) => (() => void) | null }) {
+/** The bars open the run they stand for, as the rows under them do. */
+function RunBars({ bars, linkOf }: { bars: ReturnType<typeof barsOf>; linkOf: (run: Run) => (() => void) | null }) {
+  const opens = bars.runs.some((run) => linkOf(run))
   return (
-    <div className="cp-bars">
-      {bars.runs.map((run, i) => {
-        const label = `Run ${i + 1} of ${bars.runs.length}, ${bars.words[i]?.toLowerCase()}${run.tookMs != null ? `, ${tookText(run.tookMs)}` : ''}`
-        return <i key={run.id} role="img" aria-label={label} title={label} onClick={linkOf(run) ?? undefined} className={`is-${toneOfRun(run.status)}`} style={{ ['--h' as string]: `${Math.max(12, Math.round(((bars.seconds[i] ?? 0) / bars.max) * 100))}%` }} />
-      })}
+    <div className="nui-root cp-bars">
+      <Chart
+        kind="bar"
+        height={64}
+        series={bars.seconds}
+        max={bars.max}
+        tones={bars.tones.map((tone) => tone ?? 'success')}
+        labels={bars.labels}
+        format={(seconds) => tookText(seconds * 1000)}
+        onSelect={opens ? (i) => bars.runs[i] && linkOf(bars.runs[i])?.() : undefined}
+      />
     </div>
   )
 }

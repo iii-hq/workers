@@ -165,6 +165,7 @@ SHARED_TEST_SUPPORT = {
 PACKAGES_DIR = "packages"
 BUNDLED_PACKAGES = (
     "native-ui",
+    "native-ui-web",
     "traces-ui",
     "console-ui",
     "editor-prefs",

@@ -20,6 +20,7 @@ import {
   StatusPanel,
   useConfirm,
 } from '@iii-dev/console-ui'
+import { Meter } from '@iii-dev/native-ui-web/parts'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Ban, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
@@ -85,14 +86,14 @@ export function usePreview(host: Host, request: PreviewRequest | null, onSettled
 }
 
 /** A coloured block per thing: red stops, amber loses something. The hatched one moves while it is still checking. */
+const EXTENT: Record<Group['effect'], string> = { stop: 'var(--color-alert)', aff: 'var(--color-warn)', keep: 'var(--color-ink-disabled)', skip: 'var(--color-ink-disabled)' }
+
+/** What is still being checked is the bar's empty end, which moves. */
 function ExtentBar({ groups, checking }: { groups: readonly Pick<Group, 'effect' | 'n'>[]; checking: boolean }) {
+  const blocks = extentOf(groups).map((b) => ({ value: b.weight, color: EXTENT[b.effect] }))
   return (
-    <div className="cp-ext" aria-hidden="true">
-      {extentOf(groups).map((b, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: a block is its place
-        <i key={i} className={`is-${b.effect}`} style={{ ['--w' as string]: b.weight }} />
-      ))}
-      {checking && <i className="is-check" />}
+    <div className={`nui-root cp-ext ${checking ? 'is-checking' : ''}`} aria-hidden="true">
+      <Meter segments={blocks} thickness={14} max={checking ? blocks.reduce((n, b) => n + b.value, 2) : null} />
     </div>
   )
 }

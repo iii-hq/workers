@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  barsOf,
   agoOf,
   type Clock,
   cadenceOf,
@@ -18,7 +19,6 @@ import {
   readOne,
   readRuns,
   readSchedules,
-  runBars,
   runStarted,
   sayForm,
   scheduleCounts,
@@ -139,10 +139,10 @@ describe('the list', () => {
 describe('the last runs', () => {
   const runs = readRuns({ runs: [{ id: 'c', status: 'ok', started_at: at(0, 6), took_ms: 1000 }, { id: 'b', status: 'failed', started_at: at(-1, 6), took_ms: 100_000, error: 'No answer' }, { id: 'a', status: 'sent' }] })
   it('draws the oldest first, as tall as it took', () => {
-    const bars = runBars(runs, 14, clock, NOW)
+    const bars = barsOf(runs, 14, clock, NOW)
     expect(bars.runs.map((r) => r.id)).toEqual(['b', 'c'])
     expect(bars.seconds).toEqual([100, 1])
-    expect(bars.words).toEqual(['Failed', 'Passed'])
+    expect(bars.tones).toEqual(['danger', null])
   })
   it('says why one failed, and nothing of one that did not', () => {
     expect(runs.runs.map((r) => whyOf(r, clock))).toEqual([null, 'No answer', null])

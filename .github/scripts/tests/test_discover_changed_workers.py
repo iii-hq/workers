@@ -281,10 +281,10 @@ def test_traces_ui_skips_other_changes(path: str) -> None:
     assert discover.traces_ui_changed([path]) is False, path
 
 
-def test_a_native_ui_web_change_runs_only_the_docs_job(
+def test_a_native_ui_web_change_runs_the_docs_job_and_the_console_that_draws_with_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The web host and the docs site are bundled into no worker: no rust build, no SDK job.
+    # Of the web host only its plain parts reach a worker, the Console page of control-plane; no SDK job.
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(
@@ -295,7 +295,8 @@ def test_a_native_ui_web_change_runs_only_the_docs_job(
     assert payload["native_ui_docs"] is True
     assert payload["native_ui"] is False
     assert payload["traces_ui"] is False
-    assert payload["changed_workers"] == []
+    assert payload["changed_workers"] == ["control-plane"]
+    assert payload["source_changed"] == []
 
 
 @pytest.mark.parametrize(

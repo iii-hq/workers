@@ -571,6 +571,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/console-ui
     devDependencies:
+      '@iii-dev/native-ui-web':
+        specifier: workspace:*
+        version: link:../../packages/native-ui-web
       '@iii-workers/cron-native-ui':
         specifier: workspace:*
         version: link:../../cron/native-ui

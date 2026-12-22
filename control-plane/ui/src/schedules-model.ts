@@ -6,7 +6,7 @@
 
 import { type AgentTarget, list, obj, type Run, type RunStatus, readFires, readListing, readRuns, readSchedule, type Runs, type Schedule, type Window } from '@iii-workers/cron-native-ui/src/model/api'
 import { nextOf as nextFire } from '@iii-workers/cron-native-ui/src/model/fires'
-import { barsOf, isSlow } from '@iii-workers/cron-native-ui/src/model/runs'
+import { barsOf } from '@iii-workers/cron-native-ui/src/model/runs'
 import { say } from '@iii-workers/cron-native-ui/src/model/say'
 import { EVERY_DAY, expressionOf, type Form, sentenceOf, whenOf as formOf, WORKDAYS } from '@iii-workers/cron-native-ui/src/model/sentence'
 import { type Clock, clockTime, midnight, parts, tookText, WEEKDAY_NAMES, WEEKDAYS, whenText } from '@iii-workers/cron-native-ui/src/model/time'
@@ -14,7 +14,7 @@ import { tracks } from '@iii-workers/cron-native-ui/src/model/tracks'
 import { cadenceOf, isBad, nameOf, noteOf, stateOf, wentText } from '@iii-workers/cron-native-ui/src/model/words'
 import type { CountWord } from './first'
 
-export { cadenceOf, type Clock, type Run, type Runs, type Schedule, tookText, whenText }
+export { barsOf, cadenceOf, type Clock, type Run, type Runs, type Schedule, tookText, whenText }
 
 /** A schedule as this screen lists it: what the cron app reads, and the two marks only the Console shows. */
 export interface ScheduleRow extends Schedule {
@@ -254,12 +254,6 @@ export function scheduleWords(c: ReturnType<typeof scheduleCounts>): CountWord[]
 }
 
 // --- the detail -------------------------------------------------------------------------------------------
-
-/** The last runs as bars, the oldest first, for the chart: how long each took, and how it went. */
-export function runBars(answer: Runs, n: number, clock: Clock, now: number) {
-  const bars = barsOf(answer, n, clock, now)
-  return { ...bars, longest: Math.max(0, ...bars.runs.map((r) => r.tookMs ?? 0)), words: bars.runs.map((r) => (isSlow(r, bars.usual) ? 'Passed, slower than usual' : wentText(r))) }
-}
 
 /** A run of a workflow has no id of the run it started: it is the one that began while the call was out. */
 export function runStarted<T extends { kind: string; started_at?: number | null }>(run: Pick<Run, 'startedAt' | 'tookMs'>, candidates: readonly T[]): T | null {
