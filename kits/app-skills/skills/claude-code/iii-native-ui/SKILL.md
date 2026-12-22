@@ -411,7 +411,7 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
   finger came down (keep that item's id with the button), never on what is current when the handler runs.
 - A Home widget can't ask the person anything: `iii.ui.confirm`, `actionMenu` and `prompt`, `iii.openUrl`, `iii.share`
   and `iii.saveFile` from one are `forbidden` (Home draws no dialog). Open a page that asks (the `Widget`'s `open`, or
-  `iii.nav.push`), or ask on the button itself, with a second press.
+  `iii.nav.push` in an app of catalogue 6), or ask on the button itself, with a second press.
 - Never build a regex from user text in the script (a slow one stops the app for good): filter with a substring,
   or let the worker do it.
 - The script decides **what** appears and the iii app decides **how** (phone, tablet, Mac): no layout per device.
