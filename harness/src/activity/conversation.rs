@@ -9,13 +9,15 @@
 //! person and the agent wrote and the ids of the functions the agent called.
 //! Never an argument, a result, a thought or a system or tool-result text.
 
+use std::collections::HashSet;
+
 use iii_activity::{
     CommandStatus, MessageRequest, MessageResponse, TranscriptMessage, TranscriptRequest,
     TranscriptResponse,
 };
 use serde_json::{Value, json};
 
-use crate::clients::session::{LoadedEntry, SessionSummary};
+use crate::clients::session::{LoadedEntry, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::SendRequest;
@@ -26,6 +28,11 @@ use crate::types::message::AgentMessage;
 const DEFAULT_LIMIT: u32 = 50;
 /// The most messages a page holds.
 const MAX_LIMIT: u32 = 200;
+/// Blocks per page while looking for the agent's last words from the end.
+const TAIL_BLOCKS: u32 = 10;
+/// Function results read at once to say which calls of a page failed: the
+/// session store's own ceiling applies.
+const RESULTS: u32 = 1_000;
 
 fn refused(reason: &str) -> MessageResponse {
     MessageResponse {
@@ -95,7 +102,8 @@ pub async fn message(
     }
 }
 
-/// `transcript`: the messages after `after`, oldest first.
+/// `transcript`: the messages after `after`, oldest first; with `last`, only
+/// the agent's last message with text.
 pub async fn transcript(
     deps: &Deps,
     request: TranscriptRequest,
@@ -112,6 +120,9 @@ pub async fn transcript(
         .is_none()
     {
         return Err(iii_sdk::Error::Handler("not_found: no such session".into()));
+    }
+    if request.last {
+        return last_words(&session, &request.external_id).await;
     }
     // The cursor is the id of the last entry read: `session::messages`
     // continues strictly after it.
@@ -132,14 +143,124 @@ pub async fn transcript(
         }
         Err(error) => return Err(unavailable(error)),
     };
-    let entries: Vec<LoadedEntry> = page
-        .get("messages")
+    let entries = entries_of(&page);
+    let calls: Vec<(String, Vec<String>)> = entries
+        .iter()
+        .map(|entry| (entry.entry_id.clone(), call_ids(entry)))
+        .filter(|(_, calls)| !calls.is_empty())
+        .collect();
+    let mut page = page_of(entries, request.after.clone());
+    if !calls.is_empty() {
+        let failed = failed_calls(&session, &request.external_id, request.after.as_deref()).await;
+        for message in &mut page.messages {
+            let Some((_, calls)) = calls.iter().find(|(id, _)| *id == message.id) else {
+                continue;
+            };
+            message.failed = (0..)
+                .zip(calls)
+                .filter(|(_, call)| failed.contains(*call))
+                .map(|(at, _)| at)
+                .collect();
+        }
+    }
+    Ok(page)
+}
+
+fn entries_of(page: &Value) -> Vec<LoadedEntry> {
+    page.get("messages")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|item| serde_json::from_value(item.clone()).ok())
-        .collect();
-    Ok(page_of(entries, request.after))
+        .collect()
+}
+
+/// The ids of the calls an agent's message made, in the order `calls` has them.
+fn call_ids(entry: &LoadedEntry) -> Vec<String> {
+    let Some(AgentMessage::Assistant(reply)) = &entry.message else {
+        return Vec::new();
+    };
+    reply
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::FunctionCall { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The calls after `after` that ended in an error, by call id. The results
+/// come without their content, so nothing of them is read here. A read that
+/// fails says of no call that it failed: the transcript itself is good.
+async fn failed_calls(
+    session: &SessionClient,
+    session_id: &str,
+    after: Option<&str>,
+) -> HashSet<String> {
+    let mut payload = json!({
+        "session_id": session_id,
+        "limit": RESULTS,
+        "roles": ["function_result"],
+        "content": "usage",
+    });
+    if let Some(after) = after {
+        payload["after_entry_id"] = json!(after);
+    }
+    let Ok(page) = session.call_raw("session::messages", payload).await else {
+        return HashSet::new();
+    };
+    entries_of(&page)
+        .into_iter()
+        .filter_map(|entry| match entry.message {
+            Some(AgentMessage::FunctionResult(result)) if result.is_error => {
+                Some(result.function_call_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The agent's last message with text, the one it is still writing included,
+/// read from the end of the conversation; no message when it never spoke.
+async fn last_words(
+    session: &SessionClient,
+    session_id: &str,
+) -> Result<TranscriptResponse, iii_sdk::Error> {
+    let mut before: Option<String> = None;
+    loop {
+        let mut payload = json!({
+            "session_id": session_id,
+            "limit": TAIL_BLOCKS,
+            "include_custom": false,
+            "include_image_data": false,
+        });
+        if let Some(before) = &before {
+            payload["before_entry_id"] = json!(before);
+        }
+        let page = session
+            .call_raw("session::messages-tail", payload)
+            .await
+            .map_err(unavailable)?;
+        let found = entries_of(&page).iter().rev().find_map(|entry| {
+            let message = entry.message.as_ref()?;
+            read(entry, message).filter(|m| m.role == "agent" && !m.text.trim().is_empty())
+        });
+        if let Some(message) = found {
+            return Ok(TranscriptResponse {
+                messages: vec![message],
+                cursor: None,
+            });
+        }
+        before = page
+            .get("oldest_entry_id")
+            .and_then(Value::as_str)
+            .filter(|_| page.get("has_more") == Some(&Value::Bool(true)))
+            .map(str::to_owned);
+        if before.is_none() {
+            return Ok(TranscriptResponse::default());
+        }
+    }
 }
 
 /// The transcript messages of a page of entries, and the cursor to read on
