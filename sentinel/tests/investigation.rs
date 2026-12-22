@@ -82,6 +82,8 @@ struct FakeHarnessState {
     append_fails: bool,
     /// A harness from before a session could ask to be held to its folder.
     cannot_hold: bool,
+    /// The github worker says that it refuses a host in a repository's name.
+    checks_repos: bool,
     /// `stop` closes the pass as the stopped turn's doorbell would.
     doorbell_during_stop: bool,
     /// Rows observed inside the `send` call, to prove the store was written
@@ -169,6 +171,9 @@ impl Harness for FakeHarness {
     }
     async fn holds_to_a_folder(&self) -> bool {
         !self.state.lock().unwrap().cannot_hold
+    }
+    async fn checks_repos(&self) -> bool {
+        self.state.lock().unwrap().checks_repos
     }
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         self.state.lock().unwrap().calls.push(Call::Grant {
@@ -593,6 +598,23 @@ async fn both_turns(fixture: &Fixture) -> Vec<Value> {
     fixture.harness.state.lock().unwrap().requests.clone()
 }
 
+/// `gh` asks whatever host stands in a repository's name.
+#[tokio::test]
+async fn a_repository_on_github_is_read_only_when_its_worker_checks_the_name() {
+    for checks_repos in [false, true] {
+        let f = fixture_with(MODEL, compose_checkout()).await;
+        f.harness.state.lock().unwrap().checks_repos = checks_repos;
+        let turns = both_turns(&f).await;
+        assert_eq!(turns.len(), 2);
+        for turn in turns {
+            let allow = turn["options"]["functions"]["allow"].as_array().unwrap();
+            assert!(allow.contains(&json!("github::search::issues")));
+            assert_eq!(allow.contains(&json!("github::repo::view")), checks_repos);
+            assert_eq!(allow.contains(&json!("github::pr::diff")), checks_repos);
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_investigation_is_held_to_the_checkout_of_the_worker_that_failed() {
     let fixture = fixture_with(MODEL, compose_checkout()).await;
@@ -835,7 +857,7 @@ async fn chat_mode_seats_the_evidence_and_leaves_the_group_where_it_is() {
     };
     assert!(entry_id.ends_with(":evidence"));
     assert!(
-        text.starts_with("## Sentinel · evidence — "),
+        text.starts_with("## Sentinel · evidence\n"),
         "the console recognises the entry by this heading: {text}"
     );
     assert_eq!(origin["sentinel_evidence"], json!(true));
@@ -2377,7 +2399,11 @@ async fn joint_profile_cannot_inject_tools_filesystem_or_delegation() {
         payload["options"]["functions"]["allow"],
         json!(["sentinel::diagnosis::record", "sentinel::source::read"])
     );
-    assert_eq!(payload["options"]["metadata"], json!({}));
+    assert_eq!(
+        payload["options"]["metadata"],
+        json!({ "fs_scope": { "boundary": "workspace" } }),
+        "held, and to no folder of the profile's"
+    );
     assert!(payload["options"].get("agent").is_none());
     assert!(payload["options"].get("output").is_none());
     assert!(

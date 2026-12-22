@@ -159,12 +159,15 @@ beside the composer. To change something, open a new chat.
 What the agent reads can still leave the machine. The provider of its model
 gets the whole conversation, GitHub gets the words of a search, under the login
 of `gh` on this machine, and the diagnosis and its notes go into this worker's
-store. The agent can't pick another server: it has no web, and none of the
-GitHub functions that take the name of a repository, because an address can
-carry a file out. A picture in a reply is an address too, and a browser that
-draws the reply asks for it. With a harness from before a session could be held, an investigation
-gets no code to read, and the first message you type in it brings back every
-function the chat would have.
+store. The agent can't pick another server: an address can carry a file out, so
+it has no web, and it reads a repository, a pull request, an issue or a run on
+GitHub only when the `github` worker says that it refuses a repository that
+names a host (`github::info` answers `repo_boundary: true`). A picture in a
+reply is an address too, and a browser that draws the reply asks for it.
+
+With a harness from before a session could be held, an investigation gets no
+code to read, and the first message you type in it brings back every function
+the chat would have.
 
 Stopping one stops its agent first. When the harness can't be reached the call
 fails, and the investigation stays open so that it can be stopped again. One
@@ -375,21 +378,22 @@ is assigned to the name of one (`DB_PASSWORD=`, `"accessToken":`, `Cookie:`,
 `x-api-key:`). After a colon and a space a sentence can follow as well as a
 value, so there most names lose only what is quoted or looks made up:
 `clientSecret: x7Rk29…` goes, `TokenExpiredError: jwt expired` stays, and so
-does a password that is one plain word. It is a list, and what is not on it
-passes: a secret after a command's flag (`--password x`), in a sentence, in a
-shape nobody knows, or under a name that says nothing. Add its pattern to
-`redaction.patterns`. `status.ingest.redactions` shows it working. An update
-that teaches it a shape does not touch what is already stored; retention
+does a password that is one plain word. The same goes for what follows a flag
+(`--password x7Rk29…`). It is a list, and what is not on it passes: a secret in
+a sentence, in a shape nobody knows, or under a name that says nothing. Add its
+pattern to `redaction.patterns`. `status.ingest.redactions` shows it working. An
+update that teaches it a shape does not touch what is already stored; retention
 removes that.
 
 What a failure says is somebody else's text, and an investigation reads it.
 The message it opens with begins with a sentence of Sentinel's and quotes the
-title, the messages, the spans and the logs line by line, with no control
-character in them; the names of the worker and the function and its version
-stand in Sentinel's own lines. What that text could talk the agent into is
-bounded by what the agent can call: it is held to its functions and to the
-checkout of the worker that failed (`projects`), whatever the harness's own
-filesystem boundary is, and gets no code at all when no checkout is mapped.
+rest line by line, names and versions too, without the characters nobody sees.
+A failure that is too long for the message leaves out its own end, and never
+where the code is or how to record what was found. What that text could talk
+the agent into is bounded by what the agent can call: it is held to its
+functions and to the checkout of the worker that failed (`projects`), whatever
+the harness's own filesystem boundary is, and gets no code at all when no
+checkout is mapped.
 
 A `harness` from before it could hold a session to one folder
 (`harness::filesystem::info` does not answer `session_boundary: true`) gets
