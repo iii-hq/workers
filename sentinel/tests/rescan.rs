@@ -18,9 +18,9 @@ use sentinel::service::{Service, TraceAvailability};
 use sentinel::store::Db;
 use sentinel::store::schema::WHOLE_VALUES_SINCE_KEY;
 use sentinel::{
-    ConfigCell, Counters, ErrorSourceV1, GroupGetRequestV1, IgnoreRuleV1, NamedRow,
-    OccurrenceWrite, RecordOutcome, Redactor, SentinelError, Statement, StepResult, Store,
-    WorkerConfig,
+    ConfigCell, Counters, ErrorSourceV1, GroupGetRequestV1, GroupsListRequestV1, IgnoreRuleV1,
+    NamedRow, OccurrenceWrite, RecordOutcome, Redactor, SentinelError, Statement, StepResult,
+    Store, WorkerConfig,
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -458,6 +458,29 @@ async fn of_two_solved_ones_the_archived_one_steps_aside() {
     go(&store).await;
     assert_eq!(stored(&store, NEW, &identity(NEW)).await, listed);
     assert_eq!(same_as(&store, &archived).await, Some(listed));
+}
+
+/// An open one that was archived counts for the two, so its next failure has to
+/// bring it back to the lists.
+#[tokio::test]
+async fn an_archived_one_that_fails_again_is_listed_again() {
+    let store = Arc::new(store().await);
+    let archived = stored(&store, OLD, &identity(OLD)).await;
+    let silent = stored(&store, NEW, &identity(NEW)).await;
+    left(&store, &silent, "ignored", Some(&IgnoreRuleV1::Forever)).await;
+    let update = "UPDATE sentinel_groups SET archived = 1 WHERE id = ?";
+    let params = vec![json!(archived)];
+    store.db().execute(update, params).await.expect("archived");
+    go(&store).await;
+    let service = Service::new(store.clone(), Arc::new(NoTraces));
+    let listed = async || {
+        let list = service.list(GroupsListRequestV1::default()).await;
+        let groups = list.expect("list").groups.into_iter();
+        groups.map(|group| group.id).collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, Vec::<String>::new());
+    assert_eq!(stored(&store, NEW, &identity(NEW)).await, archived);
+    assert_eq!(listed().await, [archived]);
 }
 
 /// One that stepped aside says who counts now, and not who did for a moment.

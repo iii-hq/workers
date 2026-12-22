@@ -3,7 +3,7 @@
 import { iii, type JsonObject, untrack } from '@iii-dev/native-ui'
 import type { Cause, Look, Problem, Rule } from './model/api'
 import { SECOND } from './model/time'
-import { codeOfError, quoted, ruleSaid, seen, why } from './model/words'
+import { codeOfError, quoted, ruleSaid, seen, upper, why } from './model/words'
 import { card, FN, forget, load, looks, once, remember, settled, toast, wrote } from './store'
 
 /** Where what a write is about stands now, as far as it was read. */
@@ -148,15 +148,24 @@ const leftOpen = (left: readonly Problem[]): string => {
   return one ? 'stays open: it came back' : 'stay open: they fail, or came back'
 }
 
+/** What became of the `kin` closed with a problem, of which the `loose` do not wait for the version it waits for. */
+function kinText(kin: number, loose: number): string {
+  if (!kin) return ''
+  const them = kin === 1 ? 'the one that came with it' : `the ${kin} that came with it`
+  if (!loose) return `, with ${them}`
+  if (loose === kin) return `. ${upper(them)} ${kin === 1 ? 'opens at its' : 'open at their'} next error`
+  return `, with ${them}. ${loose === 1 ? 'One of them opens at its' : `${loose} of them open at their`} next error`
+}
+
 /** Closes a problem and the ones that came with it, and says what became of them. */
 export const close = async (p: Problem, untilVersion: boolean, others: readonly Problem[] = []): Promise<boolean> =>
   (await once(p.id, () => shutAll(p, untilVersion, others))) ?? false
 
 async function shutAll(p: Problem, untilVersion: boolean, others: readonly Problem[]): Promise<boolean> {
+  // One of another worker may say no version: there is none to wait for.
+  const waits = (o: Problem) => untilVersion && o.version !== null
   const shut = async (o: Problem, what: string): Promise<'closed' | 'was' | null> => {
-    // One of another worker may say no version: there is none to wait for.
-    const until = untilVersion && o.version !== null
-    const answer = await act(what, FN.resolve, { group_id: o.id, until_version_change: until })
+    const answer = await act(what, FN.resolve, { group_id: o.id, until_version_change: waits(o) })
     return answer && (wasSo(answer) ? 'was' : 'closed')
   }
   const left = others.filter(stillFails)
@@ -164,19 +173,20 @@ async function shutAll(p: Problem, untilVersion: boolean, others: readonly Probl
   const first = await shut(p, 'close it')
   if (!first) return false
   const ids = first === 'closed' ? [p.id] : []
-  let kin = 0
+  const kin: Problem[] = []
   for (const o of with_) {
     if ((await shut(o, `close “${o.title}”`)) !== 'closed') continue
     ids.push(o.id)
-    kin++
+    kin.push(o)
   }
   if (left.length) toast(`${left.length} related ${leftOpen(left)}`)
   if (!ids.length) {
     toast('It was closed already')
     return true
   }
-  const until = untilVersion ? 'Closed until a new version' : 'Closed'
-  const said = kin ? `${until}, with the ${kin === 1 ? 'one' : kin} that came with it` : until
+  const said = waits(p)
+    ? `Closed until a new version${kinText(kin.length, kin.filter((o) => !waits(o)).length)}`
+    : `Closed${kinText(kin.length, 0)}`
   remember({ id: p.id, title: p.title, said, ids, status: 'resolved' })
   return true
 }

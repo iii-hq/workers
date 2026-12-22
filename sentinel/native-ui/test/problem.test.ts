@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { DAY } from '../src/model/time'
 import { look, NOW } from './data'
 import { called, changed, read, type World, world } from './fake'
-import { isOpen, on, shown, steps } from './kit'
+import { isOpen, on, shown, steps, WIDE } from './kit'
 
 const wh = { id: 'grp_wh' }
 const smtp = { id: 'grp_smtp' }
@@ -158,6 +158,29 @@ describe('a problem with its cause', () => {
       ['grp_gave', false],
     ])
     expect(w.groups.gave.row.status).toBe('resolved')
+    const said = (id: string) => read(host, `done:${id}`).join(' ')
+    await host.mount('root', {})
+    expect(said('grp_wh')).toContain(
+      'Closed until a new version, with the 2 that came with it. One of them opens at its next error',
+    )
+  })
+
+  it('says of one closed with it that it does not wait for the version', async () => {
+    for (const [version, end] of [
+      ['4.2.0', ', with the one that came with it'],
+      [undefined, '. The one that came with it opens at its next error'],
+    ] as const) {
+      const w = world()
+      w.groups.gave.row.status = 'resolved'
+      w.groups.stock.row.last_version = version
+      const host = await on('problem', wh, w)
+      await host.press('solved')
+      await host.press('solved-later')
+      await host.press('solved-act')
+      await host.mount('root', {})
+      expect(read(host, 'done:grp_wh')).toContain(`Closed until a new version${end}`)
+      host.dispose()
+    }
   })
 
   it('without a version is solved now or not at all', async () => {
@@ -169,6 +192,21 @@ describe('a problem with its cause', () => {
     expect(shown(host, 'solved-later')).toBe(false)
     await host.press('solved-act')
     expect(called(host, 'sentinel::groups::resolve')[0]).toEqual({ group_id: 'grp_wh', until_version_change: false })
+  })
+
+  it('without a version is solved now also when its fix is on its way', async () => {
+    for (const version of ['2.3.0', undefined]) {
+      const w = world()
+      w.groups.wh.row.last_version = version
+      w.groups.wh.row.link = { url: 'https://github.com/acme/shop/pull/118', title: 'Ask for 4 at a time', at_ms: NOW }
+      const host = await on('root', {}, w, WIDE)
+      await host.press('pick:grp_wh')
+      await host.press('solved')
+      expect(host.prop('solved-now', 'selected')).toBe(!version)
+      await host.press('solved-act')
+      expect(called(host, 'sentinel::groups::resolve')[0]).toMatchObject({ until_version_change: !!version })
+      host.dispose()
+    }
   })
 
   it('says that an agent closed it, and who approved that', async () => {
