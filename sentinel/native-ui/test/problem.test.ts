@@ -161,7 +161,7 @@ describe('a problem with its cause', () => {
     const said = (id: string) => read(host, `done:${id}`).join(' ')
     await host.mount('root', {})
     expect(said('grp_wh')).toContain(
-      'Closed until a new version, with the 2 that came with it. One of them opens at its next error',
+      'Closed until a new version, with the 2 that came with it. One opens at its next error',
     )
   })
 

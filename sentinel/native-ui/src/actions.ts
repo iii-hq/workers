@@ -154,7 +154,7 @@ function kinText(kin: number, loose: number): string {
   const them = kin === 1 ? 'the one that came with it' : `the ${kin} that came with it`
   if (!loose) return `, with ${them}`
   if (loose === kin) return `. ${upper(them)} ${kin === 1 ? 'opens at its' : 'open at their'} next error`
-  return `, with ${them}. ${loose === 1 ? 'One of them opens at its' : `${loose} of them open at their`} next error`
+  return `, with ${them}. ${loose === 1 ? 'One opens at its' : `${loose} open at their`} next error`
 }
 
 /** Closes a problem and the ones that came with it, and says what became of them. */
