@@ -2,6 +2,7 @@
 //! console reflects them at once.
 
 pub mod accounts;
+pub mod codex_launch;
 pub mod install;
 pub mod panes;
 pub mod sessions;
@@ -30,6 +31,8 @@ pub struct Ctx {
     pub transcripts: Arc<Mutex<Transcripts>>,
     /// The accounts projects pin, as the harness says them.
     pub projects: Projects,
+    /// The Codex accounts' folders, as their owner names them (harness-hub W8).
+    pub codex_homes: crate::accounts::codex_home::Homes,
 }
 
 impl Ctx {

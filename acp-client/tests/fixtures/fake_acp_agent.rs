@@ -414,6 +414,12 @@ impl Agent {
         }
         let v2 = self.v2.load(Ordering::SeqCst);
         if let Some(account) = self.script["account"].as_str() {
+            // `{CODEX_HOME}`: the folder the agent was started on, else the
+            // script's `own_home` (its own sign-in's).
+            let home = std::env::var("CODEX_HOME").ok();
+            let home = home.or_else(|| self.script["own_home"].as_str().map(str::to_string));
+            let account = account.replace("{CODEX_HOME}", &home.unwrap_or_default());
+            let account = account.as_str();
             match method {
                 "authenticate" | "auth/login" => {
                     std::fs::write(account, "").expect("the account file is writable");

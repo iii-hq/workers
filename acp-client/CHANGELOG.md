@@ -7,6 +7,27 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Codex runs on its accounts** (harness-hub W8). The built-in `codex`
+  describes `account_family: "codex"`; a turn's `account` (as the harness
+  resolved it: the conversation's choice, its project's pin, else the
+  default) is placed in the folder provider-openai-codex names
+  (`provider::openai-codex::accounts::home`), and `codex-acp` starts with
+  that `CODEX_HOME`. Another account is another process; a conversation that
+  moves account starts a new agent session there with the earlier messages
+  as text, as Codex finds no session of another folder. The account in use
+  goes to `metadata.account_in_use`: on Codex's own folder, the built-in
+  account (`default`), never `global`. A chosen account that can't be placed
+  fails the turn in words, never runs on `~/.codex`; one that isn't signed in
+  says so by name and leaves Codex's state alone. The default account runs
+  on Codex's own folder, with a notice, when the harness found no owner
+  (`source: "fallback"`) or provider-openai-codex names no folders; an owner
+  that doesn't answer fails the turn as retryable
+  (`failure {code: "harness.accounts_unavailable", retryable: true}`). A
+  turn that ran on another account than its own says which in its reports
+  (`account {id, why}`). A turn on an added account leaves Codex's own
+  sign-in state alone; `account_in_use` writes land in order, and your own
+  `codex` entry in the built-in's place clears it. Turns with no `account`
+  run as before.
 - **A level between allowing everything and asking for everything.**
   `"auto_allow": "edits"` allows an agent's reads, and its file changes
   inside the chat's folder, with no card, and shows a card for each command

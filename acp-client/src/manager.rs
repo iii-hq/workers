@@ -169,6 +169,8 @@ pub struct Manager {
     pub(crate) sign_ins: SignIns,
     /// The options each chat picked.
     pub(crate) records: Records,
+    /// The order of each conversation's `account_in_use` writes.
+    pub(crate) in_use: crate::account::InUseOrders,
 }
 
 impl Manager {
@@ -195,6 +197,7 @@ impl Manager {
             closing: AtomicBool::new(false),
             sign_ins: SignIns::default(),
             records: Records::default(),
+            in_use: crate::account::InUseOrders::default(),
         })
     }
 
