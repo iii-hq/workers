@@ -266,7 +266,7 @@ export interface PageShortcut {
   label: string
 }
 
-/** CodeView lines to mark, numbered as shown: `[12, [20, 24]]` marks 12 and 20 to 24. */
+/** CodeView lines to mark, counted from `startLine`: `[12, [20, 24]]` marks 12 and 20 to 24. */
 export type LineMarks = readonly (number | readonly [number, number])[]
 
 /** All sides, `[vertical, horizontal]` or `[top, end, bottom, start]`, in dp. */

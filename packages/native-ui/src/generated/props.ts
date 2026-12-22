@@ -545,11 +545,13 @@ export interface CodeViewProps extends CommonProps {
   lineNumbers?: Prop<boolean>
   /** The number of the first line (an excerpt of a file). */
   startLine?: Prop<number>
-  /** Lines to mark, numbered as shown (from startLine): [12, [20, 24]] marks 12 and 20 to 24. */
+  /** Lines to mark, counted from startLine: [12, [20, 24]] marks 12 and 20 to 24. */
   highlight?: Prop<LineMarks>
   /** false: long lines scroll sideways, the whole block together. */
   wrap?: Prop<boolean>
   selectable?: Prop<boolean>
+  /** Catalogue 6: the number to draw at each line of text, in order, in place of the one counted from startLine, or null for none (a hunk's title), so that a patch shows the file's own lines. lineNumbers stays the switch: without it no gutter is drawn. A shorter list leaves the rest blank; so is an entry that isn't a whole number up to 2^53, once a fraction has lost its fraction (12.7 is 12). Missing, or a value that isn't a list = counted, as before. The gutter is as wide as the widest. highlight and select count from startLine whatever is drawn, as a patch may draw a number twice. Copying never takes the numbers. */
+  numbers?: Prop<readonly (number | null)[]>
   onSelect?: (line: number) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
   children?: JSX.Element | Binding

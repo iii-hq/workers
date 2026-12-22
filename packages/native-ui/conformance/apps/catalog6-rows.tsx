@@ -1,6 +1,7 @@
-/** Catalogue 6, data: a Diff word by word, a DataGrid with marked rows, a Chart with what is ahead, a row's reason. */
+/** Catalogue 6, data: a Diff word by word, a DataGrid with marked rows, a Chart with what is ahead, a row's reason, a patch. */
 import {
   Chart,
+  CodeView,
   Column,
   createList,
   createSignal,
@@ -81,6 +82,15 @@ function Root() {
           subtitleTone={bar() === undefined ? 'danger' : 'default'}
         />
         <ListRow testTag="path" title="coupon.ts" subtitle="packages/checkout/src/coupon.ts" subtitleMono />
+        <CodeView
+          testTag="patch"
+          language="diff"
+          lineNumbers
+          numbers={[null, 12, 13, 13, null, 1039]}
+          onSelect={setBar}
+        >
+          {'@@ -12,2 +12,2 @@\n let sum = 0\n-sum -= coupon\n+sum -= once(coupon)\n@@ -1038 +1039 @@\n return sum'}
+        </CodeView>
       </Column>
     </Page>
   )

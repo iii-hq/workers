@@ -598,9 +598,10 @@
         { "tag": 17, "name": "language", "type": "string", "default": null, "doc": "A language name (ts, tsx, js, json, rust, python, go, swift, kotlin, sh, yaml, toml, sql, md, diff…): the host colors what it knows with the app's code theme; diff colors the added, removed and hunk lines. null or unknown = plain." },
         { "tag": 18, "name": "lineNumbers", "type": "bool", "default": false },
         { "tag": 19, "name": "startLine", "type": "int", "default": 1, "doc": "The number of the first line (an excerpt of a file)." },
-        { "tag": 20, "name": "highlight", "type": "json", "default": null, "doc": "Lines to mark, numbered as shown (from startLine): [12, [20, 24]] marks 12 and 20 to 24." },
+        { "tag": 20, "name": "highlight", "type": "json", "default": null, "doc": "Lines to mark, counted from startLine: [12, [20, 24]] marks 12 and 20 to 24." },
         { "tag": 21, "name": "wrap", "type": "bool", "default": false, "doc": "false: long lines scroll sideways, the whole block together." },
-        { "tag": 22, "name": "selectable", "type": "bool", "default": false }
+        { "tag": 22, "name": "selectable", "type": "bool", "default": false },
+        { "tag": 23, "name": "numbers", "type": "json", "default": null, "doc": "Catalogue 6: the number to draw at each line of text, in order, in place of the one counted from startLine, or null for none (a hunk's title), so that a patch shows the file's own lines. lineNumbers stays the switch: without it no gutter is drawn. A shorter list leaves the rest blank; so is an entry that isn't a whole number up to 2^53, once a fraction has lost its fraction (12.7 is 12). Missing, or a value that isn't a list = counted, as before. The gutter is as wide as the widest. highlight and select count from startLine whatever is drawn, as a patch may draw a number twice. Copying never takes the numbers." }
       ],
       "events": ["select"],
       "slots": []
