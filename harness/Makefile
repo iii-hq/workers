@@ -353,6 +353,8 @@ INTEGRATION_BIN_DIR    := $(INTEGRATION_TARGET_DIR)/$(INTEGRATION_PROFILE)
 # default without producing diagnostic artifacts on every build.
 CARGO_BUILD_FLAGS ?= --locked
 INTEGRATION_SCENARIO ?= all
+# Scenarios run at once; each boots its own stack on a free port.
+INTEGRATION_JOBS ?= 1
 INTEGRATION_ARTIFACTS ?= $(REPO_ROOT)/target/integration
 INTEGRATION_PLAYGROUND_SCENARIO ?= console-streamed-text
 INTEGRATION_PLAYGROUND_ARTIFACTS ?= $(REPO_ROOT)/target/console-e2e
@@ -390,6 +392,7 @@ integration-run:
 	  --worker-bin "state=$(INTEGRATION_BIN_DIR)/state" \
 	  --worker-bin "database=$(INTEGRATION_BIN_DIR)/database" \
 	  --scenario "$(INTEGRATION_SCENARIO)" \
+	  --jobs "$(INTEGRATION_JOBS)" \
 	  --artifacts-dir "$(INTEGRATION_ARTIFACTS)"
 
 integration-test: integration-build

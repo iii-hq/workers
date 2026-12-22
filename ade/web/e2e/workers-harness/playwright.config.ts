@@ -1,11 +1,14 @@
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from '@playwright/test'
+import { parallelWorkers } from '../parallel-workers'
 
 export default defineConfig({
   testDir: '..',
   testMatch: 'workers-settings.spec.ts',
-  fullyParallel: false,
-  workers: 1,
+  // One file holds the suite: each test owns its page and its in-memory
+  // backend, so they run side by side and split across shards.
+  fullyParallel: true,
+  workers: parallelWorkers(1),
   timeout: 30_000,
   expect: { timeout: 8_000 },
   reporter: [['list']],
