@@ -2052,6 +2052,7 @@ async fn generate_step(
     {
         record.stopped_at = record.stopped_at.max(durable.stopped_at);
         record.written_at = record.written_at.max(durable.written_at);
+        record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
     }
