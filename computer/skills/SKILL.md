@@ -59,10 +59,12 @@ after every action.
 - A person can take the wheel of a computer. Until they give it back,
   `computer::act` and `computer::run` fail with `busy: a person has the wheel
   of this computer`: don't retry in a loop, and never start another session to
-  get around it. Say that you wait, check `hold` in `computer::sessions::list`,
+  get around it (the wheel is of the desktop: every session on it is refused).
+  Say that you wait, check `hold` in `computer::sessions::list`,
   and take a new screenshot before you go on: they may have changed the screen.
 - Coordinates are integer pixels, top-left origin, in the space of the most
-  recent screenshot. Re-screenshot after the screen changes before acting.
+  recent screenshot. Re-screenshot after the screen changes before acting; when
+  its size changed, `computer::act` refuses the old ones with `screen_changed`.
 - Acting by element (refs) is native only; remote and sandbox sessions act by
   coordinate. A native Linux session on Wayland is the reverse: refs only
   (`coordinates.supported` is false), so observe with `include_image: false`.
@@ -167,8 +169,11 @@ step is one cheap classification, not a model turn.
 - It only invokes, sets, toggles and selects by ref: no mouse, keyboard,
   scrolling or menus. Approving one run approves every action it takes, so do
   not use it for destructive actions.
-- Input on the desktop (a click in the console viewport) or
-  `computer::sessions::stop` ends a run as `interrupted`.
+- Input on the desktop (a click in the console viewport), a person who takes the
+  wheel, `computer::run::stop` or `computer::sessions::stop` ends a run as
+  `interrupted`. You can end only the runs you started.
+- `busy: another task of this computer waits for a person's answer`: leave it to
+  them, and say so. Don't answer it, and don't stop that session.
 - A dialog already open when the run starts (a print being sent, a save in
   progress) ends it at once as `blocked`: finish or close it first. The run
   acts only in dialogs its own actions opened, and never on a control that
@@ -195,7 +200,7 @@ Observe a `computer::*` event function when another function should react to
 session activity instead of polling. The functions:
 `computer::on-session-started` (the event carries `endpoint`, `os`, `screen`),
 `computer::on-session-stopped` (the event carries `reason`),
-`computer::on-session-changed` (`what`: `hold`, `run` or `name`),
+`computer::on-session-changed` (`what`: `hold`, `run`, `name` or `screen`),
 `computer::on-activity` (a `computer::act` call reached the session, or a
 `computer::run` started on it; the event carries `function`) and
 `computer::on-acted` (one action: which, where, and once the screen settled,

@@ -19,7 +19,7 @@ refs in which the optional judge worker classifies each step.
         └────── computer::frame ──────▶ reads the stored frame
   the iii app ◀── frame-event (the frame inside) / acted / session-changed
         ├────── journal::list / picture ▶ journal: what was done, before and after
-        └────── sessions::hold ────────▶ the wheel: conversations wait
+        └────── sessions::hold ────────▶ the wheel: only its holder acts
   sibling workers  ◀── session-started / session-stopped / activity / acted
   console overlay  ◀── activity (act / run) ─▶ live corner preview
   computer::run ─▶ semantic/ ◀─▶ judge::evaluate (optional)
@@ -48,6 +48,8 @@ refs in which the optional judge worker classifies each step.
 | `frames.rs` | `computer::on-frame-changed`: observers matched by session, at most 64, and per-observer coalescing delivery; `computer::on-frame-event`: the frame inside the event |
 | `typed.rs` | What is typed: read from the wire without naming a character in an error, printed as a count |
 | `journal.rs` | What was done on each computer, with the pictures from before and after: in memory, and on disk as far as it is told to keep |
+| `desktop.rs` | What every session on the same screen shares: the act lock, and the wheel |
+| `motion.rs` | Whether an act changed the screen, on one that also changes by itself |
 | `presence.rs` | Who is at a computer: the viewers' leases, the person at the wheel, the run |
 | `native_ui.rs` + `native-ui/` | The native app the iii app shows (`computer::native-ui`), embedded by `build.rs` |
 | `functions/` | The `computer::*` wire surface, one module per function plus the golden-tested catalog |
@@ -60,7 +62,7 @@ refs in which the optional judge worker classifies each step.
 | driver | One implementation of `Driver` — how this session reaches its desktop |
 | session | A live desktop plus its id, screen size, and screencast state |
 | computer | One started session, for good: a `session_id` can come back for another desktop, this id never does |
-| the wheel | A person's hold on a session: conversations' actions are refused while it lasts |
+| the wheel | A person's hold on a desktop: everybody else's actions are refused while it lasts, on every session of it |
 | screen | Desktop pixel dimensions; the coordinate space `act` and screenshots share |
 | frame | One screencast capture; each session keeps only its newest one, read with `computer::frame` |
 

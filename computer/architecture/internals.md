@@ -221,7 +221,8 @@ viewer. The engine applies each observer's target namespace and metadata. A
 screencast whose session has had no observer for 10 seconds stops itself.
 
 `epoch` (ms when this process created or restored the session object) orders
-frames across worker restarts, where `frame_seq` restarts at 1. A capture
+frames across worker restarts; `frame_seq` counts up from it, so no number comes
+back, for whoever orders by it alone. A capture
 failure stops the pump rather than looping on a broken driver;
 `stop_screencast` (also run by session stop, idle stop and worker shutdown)
 and a capture failure clear the slot and call it with `change: "cleared"`, so a
@@ -233,19 +234,37 @@ stopped session never leaves a multi-megabyte image resident.
 wrong type says what was expected, never what came. `ActInput` and `RunInput`
 print counts. `computer::act`, `computer::run` and the functions that carry a
 goal are registered `observable(false)`, which also keeps their payload out of
-the engine's traces. `tests/typed_text.rs` types a marked text by every way in
+the engine's traces (not out of the judge's: a run sends it the goal and the
+app's tree). `tests/typed_text.rs` types a marked text by every way in
 and looks for it in everything an observer, a trace exporter, the log and the
 journal's folder get.
 
 `journal.rs` files an act when it starts and completes it once the screen
-settled: a picture from before (the newest frame when one is fresh, else a
-capture), and one from after, compared byte by byte for `changed` (the same
-pixels encode to the same bytes). It is absent, never false, when there was
-nothing to compare with. Repeated moves
+settled: a picture from right before (the newest when it is at most 1 s old,
+else a capture, else none where a capture takes over 250 ms), and looks at 0.3,
+0.9 and 2 s after it. The same pixels encode to the same bytes, so an equal
+picture costs no more than its digest. Only when one differs does `motion.rs`
+open them: the session keeps up to four pictures of the screen at rest (1.8 s
+after an act, 1.3 s apart), what differs between those moves by itself, and what
+differs after the act anywhere else is its doing. A place that was moving counts
+once it comes to rest on something new. `changed` is absent, never false, when
+there was nothing to compare with, and with `unsure` when that can't be said.
+Repeated moves
 and scrolls of one gesture are one act. Acts go to `data_dir` by day (0600, the
 folder 0700), and pictures stay in a 64 MB ring in memory unless
 `journal_picture_days` says otherwise. An act is told twice by
 `computer::on-acted`, with one `id`.
+
+## The desktop several sessions share
+
+`desktop.rs` keeps one `Desktop` per screen: the act lock, the hold and the
+sessions on it. `desktop::at(place)` finds it by what a session drives: this
+machine, a sandbox by its id, a remote address by host, port and path (as
+`url` writes them, `/ws` added to the path, without credentials and query), or
+by who answered there when one of the two was asked for by a bare IP address. It
+stays known while a session or a hold does, so stopping a session and starting
+another is no way around the wheel. `Desktop::hold` and `give_back` tell every
+session on it. `refuse_if_held` runs under the act lock, right before the input.
 
 ## A person's tap
 
@@ -253,12 +272,22 @@ folder 0700), and pictures stay in a 64 MB ring in memory unless
 against the screen as it is. While somebody has the wheel, the session keeps
 the pictures it sent in the last 10 s, at most 32 MB, and otherwise only the
 newest. With the act lock held, `Session::aimed` takes the one that was in
-front of the person 0.3 s before the tap, and the newest capture when it is
-under 0.1 s old, else a new one. Both are decoded, and the click goes when at
-most 4 % of the pixels around it differ by more than JPEG's own noise. What
-changes between that capture and the click, a few milliseconds, can't be seen
-by anybody. A refused tap is not an act: the journal and
-`computer::on-acted` don't have it.
+front of the person 0.3 s before the tap, and looks at the screen: a capture of
+the tap's own while the last one took at most 50 ms, else the newest under 0.1 s
+old. Their sizes, read from the pictures' headers, must be the same; then both
+are decoded, and the click goes when at most 4 % of the pixels around it differ
+by more than JPEG's own noise.
+
+No clock tells a double tap from two the network held up, as the app has no time
+to send with a tap. So the second within 0.6 s goes on when the place shows the
+same in other colours (each shade of the old one is mapped to what it became,
+within 10 pixels of the finger, and a blank place says nothing); and one that
+arrives less than 60 ms after the last waits until that one had 0.3 s to show.
+
+A place that changed three times in the pictures of the last 5 s, one a second,
+or refuses twice within 10 s, "keeps moving": the person is told, and their next
+tap there, on a newer picture, passes once. A refused tap is not an act: the
+journal and `computer::on-acted` don't have it.
 
 ## macOS permission gates
 

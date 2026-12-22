@@ -12,17 +12,17 @@ returned; `sessions::list` and `displays` are the two that do not.
 | `computer::sessions::start` | `image?`, `endpoint?`, `os?`, `monitor?`, `native?` (this machine despite configured defaults) | `session_id`, `endpoint`, `os`, `screen`, `semantic` |
 | `computer::sessions::list` | — | `sessions[]` with endpoint, os, screen, timestamps, screencast state, `semantic`, `computer` (its id in the journal), `name?`, `hold?` (a person has the wheel), `run?` (the last `computer::run`); `now_ms` |
 | `computer::sessions::rename` | `session_id`, `name` (empty takes it away) | `ok`, `name?` |
-| `computer::sessions::hold` | `session_id`, `seconds` (0-60; 0 gives it back), `holder?` | `hold?` (`since_ms`, `until_ms`, `holder?`) |
+| `computer::sessions::hold` | `session_id`, `seconds` (0-60; 0 gives it back), `holder` (a word only the holder knows; never told), `renew?` (only go on with a hold that is still theirs) | `hold?` (`since_ms`, `until_ms`, `yours`) |
 | `computer::sessions::stop` | `session_id` | `ok`, `was_running` (idempotent) |
 | `computer::displays` | — | local `displays[]`; empty off a desktop host |
 | `computer::screenshot` | `session_id` | image + text content blocks, `details.width/height/mime` |
 | `computer::observe` | `session_id`, `include_image?` (true), `include_a11y?` (false), `app_pid?`/`app_name?`/`root_ref?`, `max_nodes?` (≤256), `max_depth?` (≤12) | image (optional) + text content; with `include_a11y`, the tree as `[ref=…]` lines |
 | `computer::find` | `session_id`, `selector`, `app_pid?`/`app_name?`/`root_ref?`, `max_nodes?`, `max_depth?`, `timeout_ms?` (≤30000) | `tree`, `matches`, `truncated`, `waited_ms` |
-| `computer::act` | `session_id`, `action`, coordinates / `text` / `keys` / `scroll_px`, or `ref`; `seen_frame?` with a click or drag a person made on a live picture | `ok`, `detail` |
-| `computer::run` | `session_id`, `goal`, `app_name?`/`app_pid?` (one required), `inputs?`, `max_steps?` (≤60), `timeout_ms?` (≤240000), `background?`, `answers?` (the run that asked: its goal, app and inputs stay unless given) | `status`, `reason?`, `steps[]`, `needs_text?`, `tree`, `judge_requests`, `elapsed_ms` |
+| `computer::act` | `session_id`, `action`, coordinates / `text` / `keys` / `scroll_px`, or `ref`; `seen_frame?` with what a person did on a live picture, `holder?` from whoever has the wheel | `ok`, `detail` |
+| `computer::run` | `session_id`, `goal`, `app_name?`/`app_pid?` (one required), `inputs?`, `max_steps?` (≤60), `timeout_ms?` (≤240000), `background?`, `answers?` (the run that asked: its goal, its app and what it had stay; only `inputs` go with it) | `status`, `reason?`, `steps[]`, `needs_text?`, `tree`, `judge_requests`, `elapsed_ms` |
 | `computer::run::status` | `session_id` | `run?`: goal, app, stage (`running` \| `asking` \| `ended`), what it asks for, how it ended; long texts cut |
 | `computer::run::stop` | `session_id`, `run?` (that run only) | `ok`, `was_running` |
-| `computer::journal::list` | `computer?`, `session_id?`, `since?`, `until?`, `before?`, `limit?` (≤500) | `acts[]` (newest first), `computers[]`, `more`, `keeps`, `now_ms` |
+| `computer::journal::list` | `computer?`, `session_id?`, `since?`, `until?`, `before?` or `after?` (the page before, or after, that act), `limit?` (≤500) | `acts[]` (newest first), `computers[]`, `more`, `keeps`, `now_ms` |
 | `computer::journal::picture` | `id`, `offset?`, `length?` | `data` (base64), `size`, `mime`; `not_found` once no longer kept |
 | `computer::journal::keep` | `enabled?`, `picture_days?` | what is kept: `enabled`, `days`, `picture_days`, `picture_mb` |
 | `computer::look` | `session_id`, `max_age_ms?` | `picture?` (its bytes come from `journal::picture`) |
@@ -40,8 +40,8 @@ a click somewhere else.
 `toggle`, `select`, on a ref from `observe` (with `include_a11y`) or `find`.
 Refusals come back as errors with a stable code — `invalid_input`,
 `invalid_selector`, `stale_ref`, `not_supported`, `busy`,
-`permission_denied`, `unsupported_session`, `backend_error`, and for a person's
-click with `seen_frame`, `screen_changed` — none of which
+`permission_denied`, `unsupported_session`, `backend_error`, `screen_changed` —
+none of which
 had any effect; `effect_unknown` means the action may or may not have
 happened. With `include_image=true`, `observe` still returns the image when the
 tree cannot be read right now (`unsupported_session`, `permission_denied`,
@@ -72,13 +72,21 @@ re-check with it. Remote and sandbox sessions no longer return a tree:
 `computer::screencast::start` / `stop`, `computer::frame` and `computer::look`
 are plumbing of the console and the iii app (flagged internal, denied in
 `iii-permissions.yaml`). Agents use `screenshot`. `sessions::hold`,
-`run::stop`, `journal::picture` and `journal::keep` are for people and denied
-to agents too.
+`journal::picture` and `journal::keep` are for people and denied to agents too.
 
-**While a person has the wheel** (`hold` in `sessions::list`), `act` and `run`
-from a conversation fail with `busy: a person has the wheel of this computer`.
-Wait until `hold` is gone, then read the screen again: they may have changed
-it. A call without a conversation counts as a person's.
+**While a person has the wheel** (`hold` in `sessions::list`), everybody else's
+`act`, `run` and, from a conversation, `sessions::stop` fail with `busy: a person
+has the wheel of this computer`, on every session of that desktop. Wait until
+`hold` is gone, then read the screen again: they may have changed it. Only an
+`act` with their `holder`, outside a conversation, passes.
+
+**A run that asks a person** (`run.stage: "asking"`) waits for them: another
+`run` on that session fails with `busy`, and `answers` takes `inputs` only, from a
+person or the conversation the run works for. `run::stop` from a conversation
+ends its own runs only.
+
+**After the screen changed its size**, an agent's coordinates from an older
+screenshot fail with `screen_changed`: take a new one.
 
 ## Observable functions
 
@@ -92,7 +100,7 @@ called.
 | `computer::on-session-stopped` | A session ended | `session_id`, `reason` (`stopped` \| `idle`), `timestamp` |
 | `computer::on-activity` | A `computer::act` call reached a session, or a `computer::run` started on it | `session_id`, `function`, `timestamp` |
 | `computer::on-acted` | An action was made, by `act` or by a step of a run: once as it lands, once the screen settled (same `id`) | an act of `journal::list`; typed text only as `characters` |
-| `computer::on-session-changed` | What `sessions::list` tells of a session changed | `session_id`, `what` (`hold` \| `run` \| `name`), `timestamp` |
+| `computer::on-session-changed` | What `sessions::list` tells of a session changed | `session_id`, `what` (`hold` \| `run` \| `name` \| `screen`), `timestamp` |
 
 `computer::act` and `computer::run` cannot be observed (`NOT_OBSERVABLE`): what
 they are called with can be a password. Observe `computer::on-acted`.

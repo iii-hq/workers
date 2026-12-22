@@ -184,10 +184,16 @@ where the screen is, with the inputs it had.
 
 ## What is typed stays private
 
-What `computer::act` types (`text`, and the characters among `keys`) and what
-`computer::run` carries (`goal`, `inputs`) reach the desktop and nothing else
-of this worker: no observer, trace, log or journal. They tell how many
-characters were typed, never which.
+What `computer::act` types (`text`, and the characters among `keys`) and the
+`inputs` of `computer::run` go to the desktop. This worker puts them in no
+observer, trace, log, error or journal: those tell how many characters were
+typed, never which.
+
+**The `goal` of `computer::run` and the text of the app's window go to a model**,
+through the [judge](https://github.com/iii-hq/workers/tree/main/judge), once per
+step. Whoever runs that model gets them, and the judge's calls are in the
+engine's traces. A field that is a password shows only that it is filled; any
+other field shows its value there, one filled from `inputs` too.
 
 **`computer::act` can no longer be observed.** Who observes it is refused with
 `NOT_OBSERVABLE`, as with `computer::run`: an observer received every text
@@ -195,11 +201,23 @@ typed, passwords included. Observe
 [`computer::on-acted`](#observable-functions) instead, which tells the action,
 where, for which conversation, and whether the screen changed.
 
-What this does not cover: traces recorded by an older version of this worker
-keep what they hold, a chat keeps the arguments its agent called with, a
-picture of the screen shows what the screen shows, and `computer::run` sends
-the app's tree to the judge, where a filled field that is not a password shows
-its value.
+What else this does not cover:
+
+- **On an iPhone or iPad**, the app's screens run in the `ui-runtime` worker,
+  and what a person writes in them passes through it. A `ui-runtime` that keeps
+  the payloads of its calls in the engine's traces keeps that text too, for as
+  long as the engine keeps traces.
+- A remote desktop at a `ws://` address, or at a bare `host:port`, gets
+  everything without encryption: whoever is on that network can read it. The app
+  says so where one types.
+- Traces recorded by an older version of this worker keep what they hold, a chat
+  keeps the arguments its agent called with, and a picture of the screen shows
+  what the screen shows.
+
+An address with credentials (`wss://user:password@host`, `?token=…`) is told
+without them everywhere: `computer::sessions::list`, the journal, errors. They
+stay in this process, so such a session is not opened again when the worker
+restarts.
 
 ## Console
 
@@ -247,39 +265,67 @@ picture (Wayland).
 ## Who has the wheel
 
 A person who opens a computer in the iii app can take the wheel
-(`computer::sessions::hold`): until it is given back, what a conversation asks
-of that computer is refused with `busy: a person has the wheel of this
-computer`. Nothing a person does is refused, on the console or elsewhere, and
-a call without a conversation counts as a person's. The hold ends by itself: at
-most 60 seconds, renewed while the screen that took it is open.
-`computer::sessions::list` says who has it, and
+(`computer::sessions::hold`). Until it is given back, **only they act there**:
+`computer::act` and `computer::run` from anybody else are refused with `busy: a
+person has the wheel of this computer`, be it an agent, a script, the console or
+another person. Whoever has it says so with the `holder` of each act, a word
+their app made up; from a conversation not even that word passes. It tells one
+device from another and is no password: whoever may observe
+`computer::sessions::hold` can read it. `computer::run` is refused for the holder
+too: nothing acts by itself while a person drives.
+
+**The wheel is of the desktop, not of the session.** Every session on the same
+screen shares it: all the native ones, those of one sandbox, and those of one
+remote address, however it is written. Two names that lead to one remote machine
+count as two desktops, since one door can have several behind it; its bare IP
+address counts as each of them.
+
+The hold ends by itself: at most 60 seconds, renewed while the screen that took
+it is open. A device that was away does not take it back: it renews only what is
+still its own (`renew`), and otherwise asks the person. `computer::sessions::list`
+says who has it (`yours`, for the `holder` who asks), and
 `computer::on-session-changed` when that changes.
+
+What it can't do: the wheel is this worker's. Whoever reaches the desktop another
+way, by its own mouse, a shell on that machine or another `computer` worker, is
+not stopped by it.
 
 ### What a tap lands on
 
 A phone's picture is a little late, and a dialog can open while the finger is
 on its way. So the app sends each tap with the picture it was made on
 (`seen_frame` of `computer::act`), and the worker looks at the place under the
-finger, about a twentieth of the screen's height, just before it clicks:
+finger, about a twentieth of the screen's height, right before it clicks:
 
 - **It looks the same**: the click goes, however old the picture is and
-  whatever moved elsewhere. A clock, a film beside the button or a blinking
-  caret stop nothing.
-- **It looks different** (a dialog, a page that moved): nothing is clicked, and
-  the call fails with `screen_changed`. The app says "The screen changed,
-  nothing was clicked; tap again" and shows the new picture.
+  whatever moved elsewhere: a clock, a film beside the button, a caret that is a
+  thin line.
+- **It looks different** (a dialog, a page that moved, a block cursor that
+  blinks under the finger): nothing is clicked, and the call fails with
+  `screen_changed`. The app says "The screen changed, nothing was clicked" and
+  shows the new picture.
+- **It keeps looking different**: "This keeps moving. Tap again to click it
+  anyway". The next tap there passes, once.
+- **The screen has another size** than the picture, because it was turned or its
+  resolution changed: nothing is clicked or scrolled.
 - **It appeared less than 0.3 s before the tap**: nobody goes for what they
   have just been shown, so the picture before it counts.
 - **The picture is gone** (older than 10 s and replaced since, or from before
   the worker restarted): nothing is clicked either.
 
-Two exceptions. A tap within 0.6 s of the last one at the same place goes on
-with it, so a double tap opens a file its first tap selected. And a place that
-never rests, like a film itself, takes the second tap.
+The second tap of a double tap is held to the same: it goes on when the first
+one only gave the place other colours, as a selected file has. Two taps that
+arrive together were held up by the network: the first one gets the time to show
+what it did, and the second is judged by that.
+
+What is left: the look takes some milliseconds (a picture up to 0.1 s old counts
+where a look takes longer than 50 ms), and what appears between it and the click
+is seen by nobody.
 
 Keys and typed text have no place: they go to whatever has the focus, as those
-of a keyboard do. A call without `seen_frame`, an agent's or the console's,
-clicks as before.
+of a keyboard do. An agent sends no `seen_frame`; it aims in the pixels of its
+last screenshot, and is refused with `screen_changed` when the screen has another
+size since.
 
 ## The journal
 
@@ -301,6 +347,13 @@ Clearing or turning off the journal does not reach those copies: they last
 until their days pass.
 
 `journal: false` remembers nothing, and deletes what there is.
+
+**Whether the screen changed** is told by comparing the picture from right
+before the act with those up to 2 s after it. Any difference counts, however far
+from the finger, but for what was moving by itself before the act and moves on: a
+clock, a spinner, a film. Where that leaves nothing to go by, because the act was
+made on what moves, most of the screen does, or the next act came too soon,
+`changed` is absent and `unsure` says why.
 
 ## Configuration
 
@@ -371,7 +424,7 @@ bundle built from [`native-ui/`](native-ui) by `build.rs`, embedded in the
 binary. It needs catalogue 6 of the app's components; an older iii app says it
 needs a newer one.
 
-- **Every screen**: the computer in use, large, with what was last done on it
+- **Every screen**: the computer in use, large, a picture every 2 seconds, with what was last done on it
   and by whom, the others under it, and what was done on all of them. The ones
   that need the person come with a word about why: a task that asks for a text,
   or clicks that change nothing.
@@ -379,8 +432,9 @@ needs a newer one.
   made, and the actions as they come.
 - **At the wheel**: a tap clicks, a drag scrolls or moves the enlarged picture,
   and there are keys and a field to type with; held upright or sideways. Taking
-  it from somebody else asks first and says what it does to them. A tap lands
-  only on what the person saw: see [What a tap lands on](#what-a-tap-lands-on).
+  it from somebody else asks first and says what it does to them. A tap that
+  finds something else than the person saw clicks nothing: see [What a tap lands
+  on](#what-a-tap-lands-on).
 - **What it did**: each action with the picture from before and from after it,
   and the part of the screen it touched. On a wide window, the last 24 hours as
   a lane per computer.
@@ -413,8 +467,8 @@ nobody observes costs nothing: the event is never built.
 | `computer::on-session-started` | none; filter on `input.session_id` | iii's default | `{ session_id, endpoint, os, screen, timestamp }` when a session connected and is ready |
 | `computer::on-session-stopped` | none; filter on `input.session_id` | iii's default | `{ session_id, reason: "stopped" \| "idle", timestamp }` when a session ended |
 | `computer::on-activity` | none; filter on `input.session_id` | iii's default | `{ session_id, function, timestamp }` when a `computer::act` call reached a session, or a `computer::run` started on it |
-| `computer::on-acted` | none; filter on `input.session_id` | iii's default | one action: `{ id, session_id, computer, function, action, x?, y?, characters?, keys?, conversation?, run?, before?, after?, ok, settled, changed?, timestamp, … }`. Told twice with the same `id`: as it lands, and once the screen settled (`settled: true`, with `changed`). What to observe instead of `computer::act` |
-| `computer::on-session-changed` | none; filter on `input.session_id` | iii's default | `{ session_id, what: "hold" \| "run" \| "name", timestamp }` when what `computer::sessions::list` tells of it changed |
+| `computer::on-acted` | none; filter on `input.session_id` | iii's default | one action: `{ id, session_id, computer, function, action, x?, y?, characters?, keys?, conversation?, run?, before?, after?, ok, settled, changed?, unsure?, timestamp, … }`. Told twice with the same `id`: as it lands, and once the screen settled (`settled: true`, with `changed`). What to observe instead of `computer::act` |
+| `computer::on-session-changed` | none; filter on `input.session_id` | iii's default | `{ session_id, what: "hold" \| "run" \| "name" \| "screen", timestamp }` when what `computer::sessions::list` tells of it changed |
 | `computer::on-frame-changed` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp }` |
 | `computer::on-frame-event` | `{ session_id }` (required) | iii's default | `{ session_id, epoch, frame_seq, frame, mime, width, height, timestamp }`: each new frame with the picture inside (base64), for a viewer that wants no second call. Observe with `max_in_flight: 1`, so a slow viewer skips frames |
 
@@ -483,7 +537,8 @@ iii.observe(
 ```
 
 Order frames by `(epoch, frame_seq)`; `epoch` changes when the worker restarts
-or restores the session. Observe first, then read `computer::frame` once for
+or restores the session, and `frame_seq` goes on from it, so a number is never
+used twice. Observe first, then read `computer::frame` once for
 the current frame; read it again after each notification (pass `since_frame`
 to skip an unchanged image) and after a reconnect. These are internal console
 plumbing rather than agent surface, and stay out of agent function lists.
