@@ -203,9 +203,9 @@ environment requires a restart.
 The worker never logs keys, inputs or answers. A retried attempt logs one
 warning with its error code, HTTP status and timings. The worker also sets
 `III_DISABLE_TRACE_PAYLOADS=1` at startup so its own OpenTelemetry spans carry
-no request or response payloads. Spans recorded by the `judge` hub and by the
-calling workers still include the payload; set the variable on those workers
-too if that matters.
+no request or response payloads. The `judge` hub does the same (its versions up
+to 0.3.11 don't). Spans recorded by the calling workers still include the
+payload; set the variable on those workers too if that matters.
 
 With `auth: codex`, the Codex access token crosses the bus from
 provider-openai-codex to this worker on every call. Only judge-openai may call
