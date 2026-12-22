@@ -1,0 +1,123 @@
+/**
+ * State rules for the Voices section that outlive one render: which settings
+ * read wins when reads overlap, when a read's error shows, which preview
+ * result still counts, and how the speed draft follows the record. Pure, so
+ * the section stays thin and every transition is tested here.
+ */
+
+import type { SpeakResponse } from './types'
+import type { SpeechSettings } from './speech-settings'
+
+/**
+ * Orders overlapping `voice::settings::get` reads. A read is accepted only
+ * when its version is not older than the one shown, and the record and the
+ * speed draft take the same accepted read. An error shows only when no read
+ * started after it has succeeded, and a success clears only errors of reads
+ * started before it.
+ */
+export class SettingsReads {
+  private started = 0
+  private accepted: number | null = null
+  private lastSuccess = 0
+  private lastError = 0
+
+  /** A new read; pass its token to `succeeded` or `failed`. */
+  begin(): number {
+    this.started += 1
+    return this.started
+  }
+
+  /** `accept`: show this record (and sync the speed draft); `clearError`: drop the shown error. */
+  succeeded(read: number, version: number): { accept: boolean; clearError: boolean } {
+    const accept = this.accepted === null || version >= this.accepted
+    if (accept) this.accepted = version
+    this.lastSuccess = Math.max(this.lastSuccess, read)
+    return { accept, clearError: read > this.lastError }
+  }
+
+  /** Whether this read's error should show. */
+  failed(read: number): boolean {
+    if (read < this.lastSuccess) return false
+    this.lastError = Math.max(this.lastError, read)
+    return true
+  }
+}
+
+/**
+ * The latest preview run. Starting one or stopping playback makes every
+ * earlier run stale, so a reply that arrives late is dropped instead of
+ * overwriting what the newer run shows.
+ */
+export class PreviewRuns {
+  private current = 0
+
+  start(): number {
+    this.current += 1
+    return this.current
+  }
+
+  cancel(): void {
+    this.current += 1
+  }
+
+  isCurrent(run: number): boolean {
+    return run === this.current
+  }
+}
+
+/** What Preview last heard per preset, `id`'s entry dropped. */
+export function withoutHeard(all: Record<string, SpeakResponse>, id: string): Record<string, SpeakResponse> {
+  if (!(id in all)) return all
+  const next = { ...all }
+  delete next[id]
+  return next
+}
+
+/** The speed field: its text, and whether it holds an edit the record does not have yet. */
+export interface SpeedDraft {
+  text: string
+  dirty: boolean
+}
+
+export const EMPTY_SPEED: SpeedDraft = { text: '', dirty: false }
+
+/** An accepted read: a clean field follows the record, an edit stays. */
+export function speedOnRead(draft: SpeedDraft, speed: number): SpeedDraft {
+  return draft.dirty ? draft : { text: String(speed), dirty: false }
+}
+
+export function speedOnEdit(text: string): SpeedDraft {
+  return { text, dirty: true }
+}
+
+/** A saved speed: the field turns clean only if it still holds the text that was saved. */
+export function speedOnSaved(draft: SpeedDraft, saved: string): SpeedDraft {
+  return draft.text === saved ? { ...draft, dirty: false } : draft
+}
+
+/** The record with a new default speed, everything else as it was. */
+export function withSpeed(settings: SpeechSettings, speed: number): SpeechSettings {
+  return { ...settings, speed }
+}
+
+/**
+ * The dictation modes (by index) that name `tag` as their language. The
+ * worker matches a mode's language to a `languages` key exactly, so this
+ * does too.
+ */
+export function modesNaming(settings: SpeechSettings, tag: string): number[] {
+  const found: number[] = []
+  settings.modes.forEach((mode, index) => {
+    if (mode && typeof mode === 'object' && !Array.isArray(mode) && mode.language === tag) found.push(index)
+  })
+  return found
+}
+
+/** Why `tag` cannot be removed from this page, or `null`. */
+export function languageRemovalBlock(settings: SpeechSettings, tag: string): string | null {
+  const count = modesNaming(settings, tag).length
+  if (count === 0) return null
+  return count === 1
+    ? 'A dictation mode uses this language; change that mode first to remove it.'
+    : `${count} dictation modes use this language; change them first to remove it.`
+}

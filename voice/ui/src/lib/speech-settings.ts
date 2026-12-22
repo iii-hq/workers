@@ -159,9 +159,24 @@ export function languagesUsing(settings: SpeechSettings, presetId: string): stri
     .map(([tag]) => tag)
 }
 
-/** A BCP-47-shaped tag such as `en` or `de-CH`. */
+/**
+ * A BCP-47-shaped tag such as `en`, `de-CH` or `x-local`, with the worker's
+ * bounds (`check_language` in speech_settings.rs): at most 35 characters,
+ * subtags of 1 to 8 letters and digits, the first letters only.
+ */
 export function isLanguageTag(tag: string): boolean {
-  return tag.length <= 35 && /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag)
+  if (tag.length > 35 || !/^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(tag)) return false
+  const [primary, ...parts] = tag.toLowerCase().split('-')
+  if (primary === 'x') return parts.length > 0
+  if (primary.length === 1 && (primary !== 'i' || parts.length === 0)) return false
+  const seen = new Set<string>()
+  for (const [index, part] of parts.entries()) {
+    if (part.length !== 1) continue
+    if (part === 'x') return index + 1 < parts.length
+    if (seen.has(part) || (parts[index + 1]?.length ?? 0) < 2) return false
+    seen.add(part)
+  }
+  return true
 }
 
 export function languageName(tag: string): string {

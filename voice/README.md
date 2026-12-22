@@ -514,7 +514,8 @@ speech:
   when the router offers one for the model, typed otherwise), its fallback
   and tag, adds and removes languages and assigns each its preset, picks the
   language for unclear text, and sets the default speed. It follows
-  `voice::on-settings-changed`, so a change made elsewhere shows at once.
+  `voice::on-settings-changed` and refreshes after reconnect and periodically
+  while visible in case a notification was missed.
 - **Changes are live and announced.** `voice::settings::set` replaces the
   record and `voice::presets::set` / `remove` edit one preset; a write that
   changes something raises `version`, takes effect on the next call with no

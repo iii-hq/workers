@@ -86,6 +86,12 @@ describe('speech settings edits', () => {
     expect(isLanguageTag('english!')).toBe(false)
     expect(isLanguageTag('')).toBe(false)
     expect(isLanguageTag(`en-${'abcdefgh-'.repeat(4)}x`)).toBe(false)
+    // One-letter primary subtags, such as private use, are what the worker accepts too.
+    expect(isLanguageTag('x-local')).toBe(true)
+    expect(isLanguageTag('i-klingon')).toBe(true)
+    expect(isLanguageTag('1x')).toBe(false)
+    expect(isLanguageTag('en--US')).toBe(false)
+    expect(isLanguageTag('abcdefghi')).toBe(false)
   })
 })
 
@@ -161,5 +167,14 @@ describe('router voices', () => {
     expect(await routerVoices({ call: wrapped } as unknown as ExtensionIii)).toHaveLength(1)
     const missing = vi.fn().mockRejectedValue(new Error('function_not_found'))
     expect(await routerVoices({ call: missing } as unknown as ExtensionIii)).toBeNull()
+  })
+})
+
+describe('language extensions', () => {
+  it.each(['en-x', 'en-a', 'de-U', 'en-a-b-abc', 'x', 'en-a-abc-A-def'])('rejects %s', (tag) => {
+    expect(isLanguageTag(tag)).toBe(false)
+  })
+  it.each(['en-x-custom', 'en-u-ca-gregory', 'x-a', 'i-klingon', 'en-x-a-x'])('accepts %s', (tag) => {
+    expect(isLanguageTag(tag)).toBe(true)
   })
 })

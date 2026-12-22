@@ -6,12 +6,15 @@
  * router resolves but does not list, or one only a device has, still fits.
  * A voice is picked from `router::voices::list` when it lists voices for the
  * model, and typed otherwise. Provider settings an entry already carries are
- * kept when it is saved with the same provider.
+ * kept while the router would send it to the same provider, dropped when it
+ * would go to another, and held until the person decides when the router's
+ * models cannot tell (see `provider-settings`).
  */
 
 import { IconButton, ShadcnButton, ShadcnInput } from '@iii-dev/console-ui'
 import { ArrowDown, ArrowUp, Plus, X } from '@iii-workers/icons'
 import { useId, useRef, useState } from 'react'
+import { type SettingsChoice, type SettingsFate, settingsFate } from '../lib/provider-settings'
 import { routerModelOptions } from '../lib/router'
 import {
   type ChainEntry,
@@ -20,13 +23,13 @@ import {
   type Preset,
   presetIdFrom,
   presetProblem,
-  providerOf,
   type RouterVoice,
   voiceMatches,
   voiceOptions,
 } from '../lib/speech-settings'
 import type { RouterSpeechModel } from '../lib/types'
 import { OptionSelect } from '../ui/option-select'
+import { ChainSettingsNote } from './ChainSettingsNote'
 import { Fact, Facts, SectionCard } from './shared'
 
 const PLACES = [
@@ -46,18 +49,21 @@ const PLACEMENTS = [
   { value: 'clause', label: 'Before each clause' },
 ]
 
-/** A chain entry with a key that follows it when it moves, and the entry as it was opened. */
+/**
+ * A chain entry with a key that follows it when it moves, the entry as it was
+ * opened, and what the person chose for its settings when the router could
+ * not tell the provider.
+ */
 interface Row {
   key: number
   entry: ChainEntry
   original?: ChainEntry
+  choice?: SettingsChoice
 }
 
 /** The entry as it is saved: provider settings stay only while the provider does. */
-function settled({ entry, original }: Row): ChainEntry {
-  const from = original ? providerOf(original.model) : ''
-  if (!entry.settings || from === '' || providerOf(entry.model) === from) return entry
-  return { ...entry, settings: undefined }
+function settled(entry: ChainEntry, fate: SettingsFate): ChainEntry {
+  return fate === 'drop' ? { ...entry, settings: undefined } : entry
 }
 
 export function PresetEditor({
@@ -93,13 +99,20 @@ export function PresetEditor({
     tags: initial.tags,
   }))
   const [newId, setNewId] = useState<string | null>(null)
-  const draft: Preset = { ...rest, chain: rows.map(settled) }
+  const fates = rows.map((row) => settingsFate(row.entry, row.original, models, row.choice))
+  const draft: Preset = { ...rest, chain: rows.map((row, index) => settled(row.entry, fates[index])) }
   const id = initialId ?? newId ?? presetIdFrom(draft.label ?? '', takenIds)
-  const problem = presetProblem(id, draft) ?? (initialId === null && takenIds.includes(id) ? 'That id is taken.' : null)
+  const unresolved = fates.indexOf('unresolved')
+  const problem =
+    presetProblem(id, draft) ??
+    (initialId === null && takenIds.includes(id) ? 'That id is taken.' : null) ??
+    (unresolved >= 0 ? `Say what happens to the provider settings of voice ${unresolved + 1}.` : null)
   const modelSuggestions = routerModelOptions(models, '').filter((option) => option.value !== '')
 
   const setEntry = (key: number, change: (entry: ChainEntry) => ChainEntry) =>
     setRows((all) => all.map((row) => (row.key === key ? { ...row, entry: change(row.entry) } : row)))
+  const choose = (key: number, keep: boolean) =>
+    setRows((all) => all.map((row) => (row.key === key ? { ...row, choice: { model: row.entry.model, keep } } : row)))
 
   return (
     <SectionCard
@@ -160,8 +173,6 @@ export function PresetEditor({
             <ol className="voice-chain" aria-label="Voices, in order">
               {rows.map((row, index) => {
                 const { key, entry } = row
-                const kept = Object.keys(settled(row).settings ?? {})
-                const dropped = Object.keys(entry.settings ?? {}).length - kept.length
                 const label = `voice ${index + 1}`
                 const known = Array.isArray(voices) && voices.some((v) => voiceMatches(v, entry.model))
                 const pickable = known && entry.where !== 'device'
@@ -238,18 +249,11 @@ export function PresetEditor({
                         <X />
                       </IconButton>
                     </span>
-                    {kept.length > 0 ? (
-                      <span className="voice-row-hint voice-chain-note">
-                        Keeps {kept.length} provider setting{kept.length === 1 ? '' : 's'}:{' '}
-                        <span className="voice-mono">{kept.join(', ')}</span>
-                      </span>
-                    ) : null}
-                    {dropped > 0 ? (
-                      <span className="voice-row-hint voice-chain-note">
-                        Another provider: its {dropped} provider setting{dropped === 1 ? '' : 's'} will be dropped on
-                        save.
-                      </span>
-                    ) : null}
+                    <ChainSettingsNote
+                      fate={fates[index]}
+                      names={Object.keys(entry.settings ?? {})}
+                      onChoose={(keep) => choose(key, keep)}
+                    />
                   </li>
                 )
               })}

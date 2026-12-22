@@ -39,6 +39,18 @@ import {
   withoutLanguage,
 } from '../lib/speech-settings'
 import type { SpeakResponse } from '../lib/types'
+import {
+  EMPTY_SPEED,
+  languageRemovalBlock,
+  PreviewRuns,
+  SettingsReads,
+  type SpeedDraft,
+  speedOnEdit,
+  speedOnRead,
+  speedOnSaved,
+  withoutHeard,
+  withSpeed,
+} from '../lib/voice-section'
 import { StatusBadge } from '../ui/status'
 import { OptionSelect } from '../ui/option-select'
 import type { Notice } from './Overview'
@@ -65,30 +77,37 @@ export function VoicesSection({
   // `undefined` while loading, `null` when the router lists no voices.
   const [voices, setVoices] = useState<RouterVoice[] | null | undefined>(undefined)
   const [editing, setEditing] = useState<Editing>(null)
-  const [removing, setRemoving] = useState<string | null>(null)
-  const [removingLanguage, setRemovingLanguage] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<{ id: string; version: number } | null>(null)
+  const [removingLanguage, setRemovingLanguage] = useState<{ tag: string; version: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [sample, setSample] = useState(SAMPLE)
   const [previewing, setPreviewing] = useState<string | null>(null)
   const [heard, setHeard] = useState<Record<string, SpeakResponse>>({})
   const [newLanguage, setNewLanguage] = useState('')
-  const [speed, setSpeed] = useState('')
-  const speedDirty = useRef(false)
+  const [speedDraft, setSpeedDraft] = useState<SpeedDraft>(EMPTY_SPEED)
   const lastFailure = useRef<string | null>(null)
+  const reads = useRef(new SettingsReads())
+  const previews = useRef(new PreviewRuns())
   const { models } = useRouterSpeechModels(host.iii, 'tts', true)
   const playback = useBrowserPlayback()
 
   /** Read the record again; `false` (with the reason in `loadError`) when that failed. */
-  const load = useCallback(async () => {
+  const load = useCallback(async (minimum = 0) => {
+    const read = reads.current.begin()
     try {
       const next = await speechSettings(host.iii)
-      // Reads can finish out of order; an older record never replaces a newer one.
-      setSettings((current) => (current && next.version < current.version ? current : next))
-      if (!speedDirty.current) setSpeed(String(next.speed))
-      setLoadError(null)
+      if (next.version < minimum) throw new Error('The saved revision is not available yet. Refresh to try again.')
+      // Reads can finish out of order; an older record never replaces a newer
+      // one, and the speed field follows the same read the record does.
+      const { accept, clearError } = reads.current.succeeded(read, next.version)
+      if (accept) {
+        setSettings(next)
+        setSpeedDraft((draft) => speedOnRead(draft, next.speed))
+      }
+      if (clearError) setLoadError(null)
       return true
     } catch (err) {
-      setLoadError(errorMessage(err))
+      if (reads.current.failed(read)) setLoadError(errorMessage(err))
       return false
     }
   }, [host])
@@ -118,19 +137,20 @@ export function VoicesSection({
 
   // Every write reads the record again, also after a refused write, so the
   // page never edits a stale copy; the controls wait for that read.
-  const write = async (work: Promise<unknown>, done: string, onSuccess?: () => void) => {
+  const write = async (work: Promise<{ version: number }>, done: string, onSuccess?: () => void) => {
     setBusy(true)
     onNotice(null)
     let failure: string | null = null
     lastFailure.current = null
+    let minimum = 0
     try {
-      await work
+      minimum = (await work).version
       onSuccess?.()
     } catch (err) {
       failure = errorMessage(err)
       lastFailure.current = failure
     }
-    const reloaded = await load()
+    const reloaded = await load(minimum)
     if (failure === null && reloaded) onNotice({ kind: 'success', text: done })
     else if (failure === null)
       onNotice({ kind: 'error', text: 'Saved, but reading the speech settings again failed; refresh the page.' })
@@ -157,23 +177,33 @@ export function VoicesSection({
     ...presetIds.map((id) => ({ value: id, label: presetName(id, settings.presets[id]), description: id })),
   ]
   const languages = Object.keys(settings.languages)
-  const speedValue = parseSpeed(speed)
+  const speedValue = parseSpeed(speedDraft.text)
+  // A failed read after the first still shows; the page keeps the record it has.
+  const reloadFailed = loadError ? (
+    <StatusPanel variant="alert" headline="voice::settings::get failed" detail={loadError} />
+  ) : null
+
+  /** Stop playback; a preview reply still on its way is dropped. */
+  const stopPreview = () => {
+    previews.current.cancel()
+    playback.stop()
+  }
 
   const preview = (id: string) => {
     if (previewing === id && playback.state.phase !== 'idle' && playback.state.phase !== 'error') {
-      playback.stop()
+      stopPreview()
       setPreviewing(null)
       return
     }
+    const run = previews.current.start()
     setPreviewing(id)
     void playback.play(async () => {
-      setHeard((all) => {
-        const next = { ...all }
-        delete next[id]
-        return next
-      })
-      const reply = await speak(host.iii, { text: sample, text_format: 'plain', preset: id })
-      setHeard((all) => ({ ...all, [id]: reply }))
+      setHeard((all) => withoutHeard(all, id))
+      const preset = settings.presets[id]
+      const attempts = preset.fallback === 'fail' ? 1 : preset.chain.filter((entry) => entry.where !== 'device').length
+      const reply = await speak(host.iii, { text: sample, text_format: 'plain', preset: id }, attempts)
+      // Stopped or restarted meanwhile: this reply no longer describes what plays.
+      if (previews.current.isCurrent(run)) setHeard((all) => ({ ...all, [id]: reply }))
       return reply
     })
   }
@@ -182,35 +212,39 @@ export function VoicesSection({
 
   if (editing) {
     return (
-      <PresetEditor
-        id={editing.id}
-        preset={editing.preset}
-        takenIds={busy ? editing.taken : presetIds}
-        models={models}
-        voices={voices}
-        busy={busy}
-        notice={
-          editingStale && !busy ? 'This preset changed elsewhere since it was opened; Cancel and edit it again.' : null
-        }
-        onCancel={() => setEditing(null)}
-        onSave={(id, preset) =>
-          void write(savePreset(host.iii, id, preset, editing.version), `${presetName(id, preset)} is saved.`, () =>
-            setEditing(null),
-          )
-        }
-      />
+      <>
+        {reloadFailed}
+        <PresetEditor
+          id={editing.id}
+          preset={editing.preset}
+          takenIds={busy ? editing.taken : presetIds}
+          models={models}
+          voices={voices}
+          busy={busy}
+          notice={
+            editingStale && !busy ? 'This preset changed elsewhere since it was opened; Cancel and edit it again.' : null
+          }
+          onCancel={() => setEditing(null)}
+          onSave={(id, preset) =>
+            void write(savePreset(host.iii, id, preset, editing.version), `${presetName(id, preset)} is saved.`, () =>
+              setEditing(null),
+            )
+          }
+        />
+      </>
     )
   }
 
   return (
     <>
+      {reloadFailed}
       <SectionCard
         title="Presets"
         description="Named voices. Each tries its voices in order through the router."
         actions={
           <ShadcnButton
             onClick={() => {
-              playback.stop()
+              stopPreview()
               setEditing({
                 id: null,
                 preset: { chain: [{ model: '' }], fallback: 'chain' },
@@ -295,7 +329,7 @@ export function VoicesSection({
                         aria-label={`Edit ${presetName(id, preset)}`}
                         disabled={busy}
                         onClick={() => {
-                          playback.stop()
+                          stopPreview()
                           setEditing({ id, preset, version: settings.version, taken: presetIds })
                         }}
                       >
@@ -308,7 +342,7 @@ export function VoicesSection({
                         aria-label={`Remove ${presetName(id, preset)}`}
                         disabled={busy || reads.length > 0}
                         aria-describedby={reads.length > 0 ? `voice-preset-${id}-in-use` : undefined}
-                        onClick={() => setRemoving(id)}
+                        onClick={() => setRemoving({ id, version: settings.version })}
                       >
                         <Trash2 /> Remove
                       </ShadcnButton>
@@ -329,6 +363,8 @@ export function VoicesSection({
             {languages.map((tag) => {
               const language = settings.languages[tag]
               const transcribe = language.transcribe
+              const blocked = languageRemovalBlock(settings, tag)
+              const blockedId = `voice-language-${tag}-in-use`
               return (
                 <Fact
                   key={tag}
@@ -338,6 +374,12 @@ export function VoicesSection({
                       <span className="voice-mono">{tag}</span>
                       {' · '}
                       {transcribe ? `transcribed by ${transcribe.final}` : 'transcription model not set'}
+                      {blocked ? (
+                        <>
+                          {' · '}
+                          <span id={blockedId}>{blocked}</span>
+                        </>
+                      ) : null}
                     </>
                   }
                 >
@@ -361,8 +403,9 @@ export function VoicesSection({
                       variant="ghost"
                       className="voice-model-remove"
                       label={`Remove ${languageName(tag)}`}
-                      disabled={busy}
-                      onClick={() => setRemovingLanguage(tag)}
+                      disabled={busy || blocked !== null}
+                      aria-describedby={blocked ? blockedId : undefined}
+                      onClick={() => setRemovingLanguage({ tag, version: settings.version })}
                     >
                       <Trash2 />
                     </IconButton>
@@ -439,8 +482,10 @@ export function VoicesSection({
               onSubmit={(event) => {
                 event.preventDefault()
                 if (speedValue !== null && speedValue !== settings.speed) {
-                  void saveRecord({ ...settings, speed: speedValue }, `Voices read at ${speedValue}×.`).then((ok) => {
-                    if (ok) speedDirty.current = false
+                  const saved = speedDraft.text
+                  void saveRecord(withSpeed(settings, speedValue), `Voices read at ${speedValue}×.`).then((ok) => {
+                    // An edit typed while the save ran stays a draft.
+                    if (ok) setSpeedDraft((draft) => speedOnSaved(draft, saved))
                   })
                 }
               }}
@@ -453,12 +498,9 @@ export function VoicesSection({
                 min={SPEED_MIN}
                 max={SPEED_MAX}
                 step="any"
-                value={speed}
+                value={speedDraft.text}
                 aria-invalid={speedValue === null || undefined}
-                onChange={(event) => {
-                  speedDirty.current = true
-                  setSpeed(event.target.value)
-                }}
+                onChange={(event) => setSpeedDraft(speedOnEdit(event.target.value))}
               />
               <ShadcnButton
                 type="submit"
@@ -486,32 +528,32 @@ export function VoicesSection({
       </SectionCard>
 
       <ConfirmDialog
-        open={removing !== null}
+        open={removing?.version === settings.version}
         onOpenChange={(open) => {
           if (!open) setRemoving(null)
         }}
         title={
-          removing ? `Remove ${presetName(removing, settings.presets[removing] ?? { chain: [] })}?` : 'Remove preset?'
+          removing ? `Remove ${presetName(removing.id, settings.presets[removing.id] ?? { chain: [] })}?` : 'Remove preset?'
         }
         description="Callers that name this preset will get an error. This cannot be undone."
         confirmLabel="Remove"
         busyLabel="Removing…"
         tone="danger"
         onConfirm={async () => {
-          if (!removing) return
-          const ok = await write(removePreset(host.iii, removing, settings.version), 'The preset is removed.')
+          if (!removing || removing.version !== settings.version) return
+          const ok = await write(removePreset(host.iii, removing.id, removing.version), 'The preset is removed.')
           if (!ok) throw new Error(lastFailure.current ?? 'The preset was not removed.')
           setRemoving(null)
         }}
       />
       <ConfirmDialog
-        open={removingLanguage !== null}
+        open={removingLanguage?.version === settings.version}
         onOpenChange={(open) => {
           if (!open) setRemovingLanguage(null)
         }}
-        title={removingLanguage ? `Remove ${languageName(removingLanguage)}?` : 'Remove language?'}
+        title={removingLanguage ? `Remove ${languageName(removingLanguage.tag)}?` : 'Remove language?'}
         description={
-          removingLanguage && settings.languages[removingLanguage]?.transcribe
+          removingLanguage && settings.languages[removingLanguage.tag]?.transcribe
             ? 'Its preset assignment and its transcription models go with it; this page cannot set those models again.'
             : 'Its preset assignment goes with it.'
         }
@@ -519,8 +561,10 @@ export function VoicesSection({
         busyLabel="Removing…"
         tone="danger"
         onConfirm={async () => {
-          if (!removingLanguage) return
-          const tag = removingLanguage
+          if (!removingLanguage || removingLanguage.version !== settings.version) return
+          const { tag } = removingLanguage
+          const blocked = languageRemovalBlock(settings, tag)
+          if (blocked) throw new Error(blocked)
           const ok = await saveRecord(withoutLanguage(settings, tag), `${languageName(tag)} is removed.`)
           if (!ok) throw new Error(lastFailure.current ?? 'The language was not removed.')
           setRemovingLanguage(null)
