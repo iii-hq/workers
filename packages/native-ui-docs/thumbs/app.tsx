@@ -727,20 +727,20 @@ const ClockThumb = () => (
   </Column>
 )
 
-// ── Catalogue 5 ─────────────────────────────────────────────────────────────
+// ── Catalogues 5 and 6 ──────────────────────────────────────────────────────
 
 /**
- * Catalogue 5's pieces: the web port draws catalogue 4, so each has a static card (its icon, what it does,
+ * The pieces newer than what the web port draws (catalogue 4): each has a static card (its icon, what it does,
  * and who draws it) in place of a scene, made of pieces the web port draws.
  */
-function NativeOnly(props: { name: string; icon: KnownIcon; hue: Hue; caption: string }) {
+function NativeOnly(props: { name: string; icon: KnownIcon; hue: Hue; caption: string; catalog: number }) {
   return (
     <Thumb name={props.name} align="center" gap={10}>
       <Icon name={props.icon} size={28} hue={props.hue} />
       <Text role="small" tone="secondary" align="center" maxLines={2}>
         {props.caption}
       </Text>
-      <Badge variant="accent">Catalogue 5 · drawn by the iii app</Badge>
+      <Badge variant="accent">{`Catalogue ${props.catalog} · drawn by the iii app`}</Badge>
     </Thumb>
   )
 }
@@ -758,6 +758,11 @@ const CATALOG5: [string, KnownIcon, Hue, string][] = [
   ['Diff', 'file-diff', 'rose', 'What changed between two values'],
   ['Treemap', 'layout-dashboard', 'teal', 'Tiles as large as their share'],
   ['Flow', 'waypoints', 'purple', 'Who writes, where, and who listens'],
+]
+
+const CATALOG6: [string, KnownIcon, Hue, string][] = [
+  ['Video', 'circle-play', 'rose', 'A recording the worker has, played in the page'],
+  ['HtmlView', 'app-window', 'teal', 'A published page, in a sealed box'],
 ]
 
 const INLINE = {
@@ -800,10 +805,12 @@ const INLINE = {
   RemoteScreen: RemoteScreenThumb,
   Widget: WidgetThumb,
   ...Object.fromEntries(
-    CATALOG5.map(([name, icon, hue, caption]) => [
-      name,
-      () => <NativeOnly name={name} icon={icon} hue={hue} caption={caption} />,
-    ]),
+    [...CATALOG5.map((piece) => [5, ...piece] as const), ...CATALOG6.map((piece) => [6, ...piece] as const)].map(
+      ([catalog, name, icon, hue, caption]) => [
+        name,
+        () => <NativeOnly name={name} icon={icon} hue={hue} caption={caption} catalog={catalog} />,
+      ],
+    ),
   ),
   clock: ClockThumb,
 }
