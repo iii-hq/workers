@@ -296,6 +296,10 @@ impl Hub {
 
     /// Keeps what `family`'s owner listed now.
     fn remember(&self, family: &wire::Family) {
+        // A listing its owner couldn't read says nothing of its default.
+        if unreadable_family(family).is_some() {
+            return;
+        }
         let builtin = family.accounts.iter().find(|account| account.builtin);
         let listed = Listed {
             default: family.default.clone(),
@@ -516,8 +520,10 @@ async fn served(deps: &Deps, harness: &str, what: &str) -> Result<Served, Harnes
 
 /// A family's accounts as the worker that holds it lists them now, for a
 /// turn of a harness that runs on them (harness-hub W8): `Ok(None)` when no
-/// worker holds it, `Err` (why, in words) when the one that does can't say.
-/// `claude-code` is tmux's, and never asked here.
+/// worker holds it, `Err` (why, in words) when the one that does can't say,
+/// also when it answers that its accounts can't be read (`unavailable`):
+/// that listing names no default, and the turn would run on another
+/// account. `claude-code` is tmux's, and never asked here.
 pub(crate) async fn owner_family(
     deps: &Deps,
     family: &str,
@@ -526,9 +532,26 @@ pub(crate) async fn owner_family(
         return Ok(None);
     };
     match owners::read(deps, &owned, Instant::now()).await {
-        Ok(listed) => Ok(Some(listed)),
+        Ok(listed) => match unreadable_family(&listed) {
+            Some(why) => Err(why),
+            None => Ok(Some(listed)),
+        },
         Err(error) => Err(handlers::told(&error).1),
     }
+}
+
+/// Why a listing whose owner couldn't read its accounts can't decide a
+/// turn: the owner's words, else ours.
+fn unreadable_family(family: &wire::Family) -> Option<String> {
+    let failed = family.state == wire::FamilyState::Unavailable || family.error.is_some();
+    if !failed {
+        return None;
+    }
+    let said = family.error.as_ref().map(|error| error.message.clone());
+    let said = said
+        .or_else(|| family.detail.clone())
+        .filter(|said| !said.trim().is_empty());
+    Some(said.unwrap_or_else(|| format!("{} can't read its accounts now", family.owner)))
 }
 
 /// Whether `id` can name an account family.

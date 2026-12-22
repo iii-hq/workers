@@ -3234,6 +3234,70 @@ async fn a_codex_turn_whose_owner_left_runs_on_the_built_in_account_and_says_so(
     assert!(turns[0].get("account").is_none(), "{}", turns[0]);
 }
 
+// Prevents: a turn its worker ran on Codex's own sign-in (an owner too old
+// to name Studio's folder) kept as Studio's in the record and the status
+// (CodeRabbit on #2495, D479).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_its_worker_ran_on_the_built_in_account_is_recorded_so() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("studio"))).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[0]["account"]["id"], "studio");
+    let turn_id = stack.record("s1").await.turn_id;
+    let why = "The worker that holds the Codex accounts doesn't name their folders (update provider-openai-codex); this ran on the built-in sign-in.";
+    let ran = json!({"id": "default", "why": why});
+    let progress =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "progress", "account": ran });
+    report(&stack.deps, report_req(progress)).await.unwrap();
+    let expected =
+        json!({"id":"default","source":"fallback","family":"codex","name":"Personal","why":why});
+    assert_eq!(verbose_status(&stack).await["account"], expected);
+    let done =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed", "account": ran });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let record = stack.record("s1").await;
+    assert_eq!(
+        serde_json::to_value(record.account.unwrap().public()).unwrap(),
+        expected
+    );
+
+    // A worker that ran it on the turn's own account changes nothing.
+    stack.data.lock().unwrap().calls.clear();
+    codex_turn(&stack).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let same = json!({"id": "studio"});
+    let done =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed", "account": same });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let account = stack.record("s1").await.account.unwrap();
+    assert_eq!(
+        (account.id.as_str(), account.source),
+        ("studio", crate::accounts::AccountSource::Global)
+    );
+}
+
+// Prevents: a Codex turn decided from a listing its owner couldn't read
+// (`unavailable`, no default, no accounts): an unpinned one ran on Codex's
+// own sign-in, a pinned one failed for good as unknown (CodeRabbit on #2495).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_owner_that_can_t_read_its_accounts_fails_the_turn_for_now() {
+    let mut unreadable = codex_accounts(Value::Null);
+    let family = &mut unreadable["harnesses"][0];
+    family["state"] = json!("unavailable");
+    family["detail"] = json!("The accounts file can't be read.");
+    family["error"] = json!({"code":"failed","message":"The accounts file can't be read."});
+    family["accounts"] = json!([]);
+    for metadata in [json!({}), json!({"accounts":{"codex":"studio"}})] {
+        let (stack, _dir) = codex_harness(metadata.clone(), unreadable.clone()).await;
+        assert!(codex_turn(&stack).await.is_empty(), "{metadata}");
+        let record = stack.record("s1").await;
+        let failure = record.failure.unwrap();
+        assert_eq!(failure.code, "harness.accounts_unavailable", "{metadata}");
+        assert!(failure.retryable, "{metadata}");
+        // Nothing remembered from it: no fallback reads its missing default.
+        assert!(stack.deps.accounts_facade.last_listed("codex").is_none());
+    }
+}
+
 // Prevents: a harness that declares neither `accounts` nor a family handed
 // one, or the Codex owner asked for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

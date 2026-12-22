@@ -1840,10 +1840,18 @@ another (D308). A
 pin to an account the owner no longer lists fails with
 `harness.unknown_account` ("The Codex account … no longer exists."), and an
 owner that can't answer, asked twice 500 ms apart, with
-`harness.accounts_unavailable`. The family's `harness::accounts::list` counts
-each account's conversations (`used_by.conversations`) by the account their
-last turn ran on. `switch_now` for such a family answers `not_supported`: its
-agents start on the account at each turn, and nothing waits.
+`harness.accounts_unavailable` (retryable); so does one that answers that
+it can't read its accounts (`state: "unavailable"` or an `error`), whose
+listing names no default to run on. A worker that ran a turn on another
+account than the one it was given (the built-in one, as an older
+provider-openai-codex names no folders) says so in its report
+(`account {id, why}` on `harness::report`), and the record and the status
+then name that one, as `source: "fallback"`. The family's
+`harness::accounts::list` counts each account's conversations
+(`used_by.conversations`) by the account their last turn ran on; a family of
+one account counts them all. `switch_now` for such a family answers
+`not_supported`: its agents start on the account at each turn, and nothing
+waits.
 
 Known limits: pins name account ids, so an account removed and a new one
 given its id later inherits its conversations' and projects' pins, as Claude

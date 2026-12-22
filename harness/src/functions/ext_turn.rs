@@ -1252,6 +1252,47 @@ pub struct TurnReportRequest {
     /// again instead of `retry: true` (chat-harnesses H23).
     #[serde(default)]
     pub undelivered: bool,
+    /// The account the turn runs on, when the worker put it on another than
+    /// the turn's `account`: the family's built-in one, as the owner named
+    /// no folder for it (harness-hub W8, D479). The record and
+    /// `harness::status` then name it, as `source: "fallback"`.
+    #[serde(default)]
+    pub account: Option<RanOn>,
+}
+
+/// The account a worker ran a turn on instead of the turn's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+pub struct RanOn {
+    /// The account id in the turn's family.
+    pub id: String,
+    /// Why, in words.
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+/// `record` with the account its worker says the turn ran on, when that is
+/// another one of its family; `None` when nothing changes.
+fn ran_on(deps: &Deps, record: &ExtTurnRecord, ran: Option<&RanOn>) -> Option<ExtTurnRecord> {
+    let ran = ran?;
+    let account = record.account.as_ref()?;
+    if account.id == ran.id {
+        return None;
+    }
+    let family = account.family.clone()?;
+    let listed = deps.accounts_facade.last_listed(&family);
+    let builtin = listed.and_then(|listed| listed.builtin);
+    let name = builtin.and_then(|(id, name)| (id == ran.id).then_some(name));
+    let why = ran.why.clone().filter(|why| !why.trim().is_empty());
+    let mut next = record.clone();
+    next.account = Some(crate::accounts::TurnAccount {
+        id: ran.id.clone(),
+        source: crate::accounts::AccountSource::Fallback,
+        project_id: account.project_id.clone(),
+        family: Some(family.clone()),
+        name,
+        why: why.or_else(|| Some(crate::accounts::fallback_why(&family))),
+    });
+    Some(next)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1298,7 +1339,7 @@ pub async fn report(
     }
     match req.kind {
         ReportKind::Progress => {
-            let mut next = record.clone();
+            let mut next = ran_on(deps, &record, req.account.as_ref()).unwrap_or(record.clone());
             next.last_report_at = Some(AgentMessage::now_ms());
             if req.context.is_some() {
                 next.context = req.context;
@@ -1320,6 +1361,14 @@ pub async fn report(
             };
             if let Some(kind) = req.error_kind {
                 tracing::info!(session_id, turn_id = %req.turn_id, ?kind, "foreign turn reported a failure");
+            }
+            // The account it ran on goes into the record the end settles.
+            if let Some(next) = ran_on(deps, &record, req.account.as_ref())
+                && !swap_record(deps, Some(&record), Some(&next)).await?
+            {
+                return Err(HarnessError::State(format!(
+                    "the turn record of session {session_id} changed during its report"
+                )));
             }
             // The worker wrote its own message for the end, so no notice here.
             let end = TurnEnd {

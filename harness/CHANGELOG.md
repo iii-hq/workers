@@ -16,8 +16,13 @@
   (`harness.accounts_unavailable`, `harness.unknown_account`) in the
   family's words; no pin and no owner runs as before, on the agent's own
   sign-in, and says so when the default the owner listed last was another
-  account (`source: "fallback"`, `why`). A multi-account family's
-  `used_by.conversations` counts each account's conversations.
+  account (`source: "fallback"`, `why`). An owner that answers it can't
+  read its accounts fails the turn as retryable
+  (`harness.accounts_unavailable`). `harness::report` takes `account {id,
+  why}`: the account a worker ran the turn on instead, which the record
+  then names. A multi-account family's `used_by.conversations` counts each
+  account's conversations; a single-account family's counts those its
+  turns named too.
 
 ### Changed
 

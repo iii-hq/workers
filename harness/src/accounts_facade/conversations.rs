@@ -135,6 +135,21 @@ impl Counts {
         let runs: BTreeSet<&String> = runs.iter().collect();
         runs.iter().filter_map(|id| self.others.get(*id)).sum()
     }
+
+    /// The `used_by.conversations` of `family`'s accounts. One account:
+    /// every conversation of its harnesses, those whose turns named it too.
+    /// Of several, those whose last turn ran on each (harness-hub W8, D478);
+    /// a turn that named none (an older harness worker) isn't anybody's.
+    pub fn count_into(&self, family: &mut super::wire::Family) {
+        if let ([account], false) = (&mut family.accounts[..], family.multi) {
+            let named = self.of(&family.id, &account.id);
+            account.used_by.conversations = self.by(&family.runs) + named;
+        } else if family.multi {
+            for account in &mut family.accounts {
+                account.used_by.conversations = self.of(&family.id, &account.id);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -609,6 +624,36 @@ mod tests {
         let unparsed = json!({ "account": { "id": "studio", "family": "codex" }, "shape": 2 });
         book.note(Turn::unparsed(Kind::Foreign, "s5", &unparsed));
         assert!(!book.unknown_on("studio"));
+    }
+
+    // Prevents: a single-account family's conversations whose turns named
+    // its account left out of its count (CodeRabbit on #2495): its owner
+    // lists a default, so the harness tags them with the family.
+    #[test]
+    fn a_single_account_family_counts_its_named_conversations_too() {
+        let fixture =
+            include_str!("../../../crates/harness-accounts/fixtures/list_antigravity.json");
+        let list: Value = serde_json::from_str(fixture).unwrap();
+        let mut family: super::super::wire::Family =
+            serde_json::from_value(list["harnesses"][0].clone()).unwrap();
+        assert!(!family.multi);
+        let turn = |session: &str, account: Option<&str>| {
+            let mut turn = foreign(session, "completed", None, 2);
+            turn.harness = "antigravity".into();
+            if let Some(account) = account {
+                turn.account = serde_json::from_value(
+                    json!({ "id": account, "source": "global", "family": "antigravity" }),
+                )
+                .unwrap();
+            }
+            turn
+        };
+        let mut book = Book::default();
+        for turn in [turn("s1", Some("default")), turn("s2", None)] {
+            book.note((&turn).into());
+        }
+        book.counts().count_into(&mut family);
+        assert_eq!(family.accounts[0].used_by.conversations, 2);
     }
 
     // Prevents: an account's folder deleted under a turn, a sub-agent's
