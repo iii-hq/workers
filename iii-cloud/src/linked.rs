@@ -254,10 +254,7 @@ async fn read_teams(ctx: &Arc<Ctx>) -> Res<Vec<Seen>> {
     for team in crate::project::teams_of(&me) {
         // The bars of requests are not read here: the shortest period is the lightest.
         let board = ctx
-            .call(&Req::get(format!(
-                "/teams/{}/projects/summary?period=1h",
-                team.id
-            )))
+            .call(&Req::get(format!("/teams/{}/projects/summary", team.id)).query("period", "1h"))
             .await?;
         projects.extend(
             list(&board, "projects")

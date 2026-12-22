@@ -520,12 +520,17 @@ pub fn routes_of(listed: &Value) -> Vec<Route> {
 }
 
 /// The route of `method path` (under `/api/v1`) and its path parameters,
-/// decoded. A literal segment beats a parameter, as the API's router does.
+/// decoded. A literal segment beats a parameter, as the API's router does. None
+/// for a path that carries its query: read as a segment, `summary?period=1h`
+/// would be the id of a project.
 pub fn route_of<'a>(
     routes: &'a [Route],
     method: &str,
     path: &str,
 ) -> Option<(&'a Route, Vec<(String, String)>)> {
+    if path.contains('?') {
+        return None;
+    }
     let given: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
     routes
         .iter()
@@ -975,6 +980,8 @@ mod tests {
             "a bad escape"
         );
         assert!(route_of(&routes, "GET", "teams/t/projects").is_none());
+        // A query left in the path is no part of a name: HTTP takes the path whole.
+        assert!(route_of(&routes, "GET", "/teams/t/projects/archived?page=2").is_none());
     }
 
     #[test]

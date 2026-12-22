@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iii_cloud::cloud::{FunctionsAt, Req};
 use iii_cloud::ctx::Ctx;
 use iii_cloud::linked::status;
 use iii_cloud::types::*;
+use iii_sdk::{Error, RegisterFunction};
 use serde_json::{Value, json};
+use support::real_engine::RealEngine;
 use support::repo::{Repo, git, lock_mark, out_of_date, repo};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
@@ -706,4 +709,71 @@ async fn a_commit_says_the_worktree_it_was_made_in() {
     assert_ne!(key(&here, 0), key(&there, 0));
     assert_eq!(key(&there, 0), key(&there, 1), "from any worktree of it");
     assert_eq!(got.folders[0].commits.len(), 2);
+}
+
+/// Through a real engine (`III_ENGINE_BIN`; skipped when unset): the first read goes over HTTP and the
+/// next ones, a minute later, through the functions of iii cloud.
+#[tokio::test(flavor = "multi_thread")]
+async fn iii_cloud_is_still_read_once_its_functions_answer() {
+    let Some(engine) = RealEngine::start().await else {
+        return;
+    };
+    let cloud_side = engine.client("iii-cloud-control-plane").await;
+    let function = |id: &'static str, path: &str, fields: &[&str], answer: Result<Value, Value>| {
+        let api = json!({ "api": { "method": "GET", "path": format!("/api/v1{path}"), "fields": fields } });
+        let said = RegisterFunction::new_async(move |_: Value| {
+            let answer = answer.clone();
+            async move {
+                answer.map_err(|body| Error::Remote {
+                    code: "NOT_FOUND".into(),
+                    message: "No such project.".into(),
+                    stacktrace: Some(json!({ "status": 404, "body": body }).to_string()),
+                })
+            }
+        });
+        cloud_side.register_function(id, said.metadata(api));
+    };
+    let r = repo();
+    let projects = two_on_one_repository(&head(&r.checkout));
+    let me = json!({ "over": "function", "id": "u1", "teams": [{ "id": ACME, "name": "Acme", "slug": "acme" }] });
+    function("cloud::identity::me", "/me", &[], Ok(me));
+    function(
+        "cloud::projects::summary",
+        "/teams/{team_id}/projects/summary",
+        &["team_id", "period"],
+        Ok(json!({ "projects": projects })),
+    );
+    function(
+        "cloud::projects::get",
+        "/teams/{team_id}/projects/{project_id}",
+        &["team_id", "project_id"],
+        Err(json!({ "code": "PROJECT_NOT_FOUND", "message": "No such project." })),
+    );
+    engine.function(&cloud_side, "cloud::projects::get").await;
+
+    let server = cloud(projects.clone()).await;
+    let h = signed_in(&server);
+    *h.ctx.functions_at.lock().unwrap() = FunctionsAt::Engine(engine.url.clone());
+    let first = ask(&h.ctx, &[&r.checkout], &[]).await;
+    assert_eq!(first.account, AccountState::Connected);
+    let mut over = Value::Null;
+    for _ in 0..150 {
+        over = h.ctx.call(&Req::get("/me")).await.unwrap()["over"].clone();
+        if over == "function" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(over, "function");
+
+    let boards = server.received_requests().await.unwrap().len();
+    h.ctx.linked.forget();
+    let next = ask(&h.ctx, &[&r.checkout], &[]).await;
+    assert_eq!(next.account, AccountState::Connected);
+    assert_eq!(ids(&next.folders[0]), ids(&first.folders[0]));
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        boards,
+        "the functions answered"
+    );
 }
