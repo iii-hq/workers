@@ -16,8 +16,9 @@ pub struct NetworkConfig {
     /// flow of the guest, once a policy is set (see [`crate::observe`]).
     /// Without it and `policy_file`, the stack records nothing.
     pub events_file: Option<std::path::PathBuf>,
-    /// File that holds the network policy, which the daemon writes. A file
-    /// that is not there lets everything through.
+    /// File that holds the network policy. The stack makes it at boot with no
+    /// policy, which lets everything through, and the daemon replaces it. A
+    /// file that is gone later refuses everything.
     pub policy_file: Option<std::path::PathBuf>,
 }
 

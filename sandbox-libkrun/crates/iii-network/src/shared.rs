@@ -180,6 +180,13 @@ impl SharedState {
         }
     }
 
+    /// The guest did something that cannot be recorded: count it.
+    pub(crate) fn lose_event(&self) {
+        if let Some(observer) = self.observer() {
+            observer.lose_event();
+        }
+    }
+
     pub(crate) fn seal(&self) -> Option<&SealedNetwork> {
         match &self.access {
             NetworkAccess::Sealed(seal) => Some(seal),

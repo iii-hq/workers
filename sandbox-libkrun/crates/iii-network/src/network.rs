@@ -12,6 +12,7 @@ use msb_krun::backends::net::NetBackend;
 
 use crate::backend::SmoltcpBackend;
 use crate::config::NetworkConfig;
+use crate::observe::Observer;
 use crate::seal::SealedNetwork;
 use crate::shared::{DEFAULT_QUEUE_CAPACITY, NetworkAccess, SharedState};
 use crate::stack::{self, PollLoopConfig};
@@ -102,19 +103,13 @@ impl SmoltcpNetwork {
         });
         let access = match seal {
             Some(seal) => NetworkAccess::Sealed(seal),
-            None => {
-                // Observer creation is best-effort only for legacy networking.
-                let observer = match (config.events_file.as_deref(), config.policy_file.as_deref()) {
-                    (Some(events), Some(policy)) => crate::observe::Observer::create(events, policy)
-                        .map_err(|e| {
-                            tracing::warn!(path = %events.display(), error = %e,
-                                "cannot create the network events file; the sandbox takes no network policy");
-                        })
-                        .ok(),
-                    _ => None,
-                };
-                NetworkAccess::Legacy(observer.map(Box::new))
-            }
+            None => NetworkAccess::Legacy(
+                config
+                    .events_file
+                    .as_deref()
+                    .zip(config.policy_file.as_deref())
+                    .map(|(events, policy)| Box::new(Observer::new(events, policy))),
+            ),
         };
         let shared = Arc::new(SharedState::with_access(
             DEFAULT_QUEUE_CAPACITY,
@@ -302,6 +297,36 @@ mod tests {
             let result = SmoltcpNetwork::new_sealed(config, 0, seal.clone());
             assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
         }
+    }
+
+    /// A log that cannot be made must not open the network: the policy the
+    /// daemon writes still binds.
+    #[test]
+    fn a_policy_binds_when_the_event_log_cannot_be_made() {
+        let dir = crate::observe::tempdir::Dir::new();
+        let events = dir.path.join("net-events.jsonl");
+        let policy = dir.path.join("net-policy.json");
+        std::fs::create_dir(crate::observe::dropped_path(&events)).unwrap();
+        let network = SmoltcpNetwork::new(
+            NetworkConfig {
+                events_file: Some(events.clone()),
+                policy_file: Some(policy.clone()),
+                ..Default::default()
+            },
+            0,
+        );
+        assert!(events.exists());
+        std::fs::write(&policy, r#"{"mode":"observe"}"#).unwrap();
+
+        // As `poll_iteration` decides a SYN and `UdpRelay` a datagram.
+        let outside = "93.184.216.34:443".parse().unwrap();
+        let observer = network.shared.observer();
+        let route = observer.and_then(|o| o.tcp_route(outside, network.gateway_ipv4));
+        assert_eq!(
+            route.map(|(route, _)| route),
+            Some(crate::observe::TcpRoute::Refuse)
+        );
+        assert!(observer.is_some_and(|o| !o.admit_udp(outside, network.gateway_ipv4)));
     }
 
     #[test]

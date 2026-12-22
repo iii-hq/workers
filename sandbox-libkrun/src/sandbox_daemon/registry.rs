@@ -48,6 +48,8 @@ pub struct SandboxState {
     pub stopped: bool,
     /// What the sandbox runs in: `wire::BOUNDARY_VM` or `wire::BOUNDARY_JAIL`.
     pub boundary: &'static str,
+    /// Created with `network: true`.
+    pub network: bool,
 }
 
 impl SandboxState {
@@ -310,6 +312,7 @@ pub fn sandbox_state_for_test(id: Uuid) -> SandboxState {
         idle_timeout_secs: 300,
         stopped: false,
         boundary: crate::wire::BOUNDARY_VM,
+        network: false,
     }
 }
 
@@ -334,6 +337,7 @@ mod tests {
             idle_timeout_secs: 300,
             stopped: false,
             boundary: crate::wire::BOUNDARY_VM,
+            network: false,
         }
     }
 

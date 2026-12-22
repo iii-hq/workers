@@ -36,6 +36,7 @@ pub struct DnsInterceptor {
     socket_handle: smoltcp::iface::SocketHandle,
     query_tx: mpsc::Sender<DnsQuery>,
     response_rx: mpsc::Receiver<DnsResponse>,
+    shared: Arc<SharedState>,
 }
 
 struct DnsQuery {
@@ -81,12 +82,13 @@ impl DnsInterceptor {
         let (query_tx, query_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (response_tx, response_rx) = mpsc::channel(CHANNEL_CAPACITY);
 
-        tokio_handle.spawn(dns_resolver_task(query_rx, response_tx, shared));
+        tokio_handle.spawn(dns_resolver_task(query_rx, response_tx, shared.clone()));
 
         Self {
             socket_handle,
             query_tx,
             response_rx,
+            shared,
         }
     }
 
@@ -96,8 +98,22 @@ impl DnsInterceptor {
     /// 1. Reads queries from the smoltcp socket and sends to resolver task.
     /// 2. Reads responses from the resolver and writes to smoltcp socket.
     pub fn process(&mut self, sockets: &mut SocketSet<'_>) {
-        let socket = sockets.get_mut::<udp::Socket>(self.socket_handle);
+        self.take_queries(sockets);
 
+        let socket = sockets.get_mut::<udp::Socket>(self.socket_handle);
+        while socket.can_send() {
+            match self.response_rx.try_recv() {
+                Ok(response) => {
+                    let _ = socket.send_slice(&response.data, response.dest);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Step 1 of [`Self::process`], also run after each DNS frame.
+    pub(crate) fn take_queries(&mut self, sockets: &mut SocketSet<'_>) {
+        let socket = sockets.get_mut::<udp::Socket>(self.socket_handle);
         let mut buf = [0u8; DNS_MAX_SIZE];
         while socket.can_recv() {
             match socket.recv_slice(&mut buf) {
@@ -108,16 +124,8 @@ impl DnsInterceptor {
                     };
                     if self.query_tx.try_send(query).is_err() {
                         tracing::debug!("DNS query channel full, dropping query");
+                        self.shared.lose_event();
                     }
-                }
-                Err(_) => break,
-            }
-        }
-
-        while socket.can_send() {
-            match self.response_rx.try_recv() {
-                Ok(response) => {
-                    let _ = socket.send_slice(&response.data, response.dest);
                 }
                 Err(_) => break,
             }
@@ -147,14 +155,8 @@ async fn dns_resolver_task(
         }
         return;
     }
-    let resolver = match hickory_resolver::Resolver::builder_tokio().and_then(|b| b.build()) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::error!(error = %e, "failed to create DNS resolver");
-            return;
-        }
-    };
-    serve_queries(query_rx, response_tx, shared, resolver).await;
+    let from_host = hickory_resolver::Resolver::builder_tokio().and_then(|b| b.build());
+    serve_host_queries(query_rx, response_tx, shared, from_host).await;
 }
 
 /// A sealed DNS reply is entirely local and is not itself permission to connect.
@@ -192,6 +194,35 @@ fn sealed_answer(raw_query: &[u8], seal: &SealedNetwork) -> Option<Bytes> {
     reply.to_bytes().ok().map(Bytes::from)
 }
 
+async fn serve_host_queries(
+    query_rx: mpsc::Receiver<DnsQuery>,
+    response_tx: mpsc::Sender<DnsResponse>,
+    shared: Arc<SharedState>,
+    from_host: Result<hickory_resolver::TokioResolver, hickory_resolver::net::NetError>,
+) {
+    use hickory_resolver::Resolver;
+    use hickory_resolver::config::ResolverConfig;
+    use hickory_resolver::net::runtime::TokioRuntimeProvider;
+
+    let resolver = from_host.or_else(|e| {
+        tracing::error!(error = %e, "no DNS resolver from the host's configuration; lookups fail");
+        // Queries still get an answer and a record: `observe` looks nothing up.
+        Resolver::builder_with_config(
+            ResolverConfig::from_name_servers(Vec::new()),
+            TokioRuntimeProvider::default(),
+        )
+        .build()
+    });
+    let resolver = match resolver {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %e, "failed to create DNS resolver");
+            return;
+        }
+    };
+    serve_queries(query_rx, response_tx, shared, resolver).await;
+}
+
 async fn serve_queries(
     mut query_rx: mpsc::Receiver<DnsQuery>,
     response_tx: mpsc::Sender<DnsResponse>,
@@ -205,6 +236,7 @@ async fn serve_queries(
         shared.note_activity();
         let Ok(permit) = inflight.clone().try_acquire_owned() else {
             tracing::debug!("too many DNS lookups in flight, dropping query");
+            shared.lose_event();
             continue;
         };
         let response_tx = response_tx.clone();
@@ -238,10 +270,15 @@ async fn resolve_query(
     use hickory_proto::serialize::binary::{BinDecodable, BinEncodable};
     use hickory_resolver::net::{DnsError, NetError};
 
-    let query_msg = Message::from_bytes(raw_query).ok()?;
+    let query = Message::from_bytes(raw_query).ok();
+    let Some((query_msg, question)) = query
+        .as_ref()
+        .and_then(|query| Some((query, query.queries.first()?)))
+    else {
+        shared.lose_event();
+        return None;
+    };
     let query_id = query_msg.id;
-
-    let question = query_msg.queries.first()?;
     let record_type = question.query_type();
 
     let mut response_msg = Message::response(query_id, query_msg.op_code);
@@ -489,6 +526,50 @@ mod tests {
 
         let msg = answer_for("example.com.", hickory_proto::rr::RecordType::A, &resolver).await;
         assert_eq!(msg.response_code, hickory_proto::op::ResponseCode::ServFail);
+    }
+
+    /// A host with no `/etc/resolv.conf`: `observe` needs no resolver, and in
+    /// `allow` the lookup fails. Both are recorded.
+    #[tokio::test]
+    async fn queries_are_recorded_with_no_resolver_on_the_host() {
+        use crate::observe::{Observer, tempdir::Dir};
+        use hickory_proto::op::{Message, ResponseCode};
+        use hickory_proto::rr::RecordType;
+        use hickory_proto::serialize::binary::BinDecodable;
+
+        let dir = Dir::new();
+        let events = dir.path.join("net-events.jsonl");
+        let policy = dir.path.join("net-policy.json");
+        let observer = Observer::new(&events, &policy);
+        let shared = Arc::new(SharedState::with_observer(4, None, Some(observer)));
+        let (query_tx, query_rx) = mpsc::channel(4);
+        let (response_tx, mut response_rx) = mpsc::channel(4);
+        tokio::spawn(serve_host_queries(
+            query_rx,
+            response_tx,
+            shared,
+            Err("no resolv.conf".into()),
+        ));
+
+        for (mode, code, answers) in [
+            ("observe", ResponseCode::NoError, 1),
+            ("allow", ResponseCode::ServFail, 0),
+        ] {
+            std::fs::write(&policy, format!(r#"{{"mode":"{mode}"}}"#)).unwrap();
+            let query = DnsQuery {
+                data: query_bytes("api.example.", RecordType::A).into(),
+                source: IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 2), 5353).into(),
+            };
+            query_tx
+                .send(query)
+                .await
+                .unwrap_or_else(|_| panic!("the resolver ended"));
+            let reply = response_rx.recv().await.expect("the resolver ended");
+            let reply = Message::from_bytes(&reply.data).unwrap();
+            assert_eq!(reply.response_code, code, "{mode}");
+            assert_eq!(reply.answers.len(), answers, "{mode}");
+        }
+        assert_eq!(std::fs::read_to_string(&events).unwrap().lines().count(), 2);
     }
 
     #[test]

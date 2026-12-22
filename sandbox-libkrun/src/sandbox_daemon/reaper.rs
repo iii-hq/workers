@@ -140,6 +140,7 @@ mod tests {
             idle_timeout_secs: timeout,
             stopped: false,
             boundary: crate::wire::BOUNDARY_VM,
+            network: false,
         }
     }
 
