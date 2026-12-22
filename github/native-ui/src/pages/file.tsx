@@ -131,7 +131,7 @@ function Narrow(props: { of: Reading }) {
           <Row gap={12} align="center" padding={[12, 16]}>
             <IconButton
               testTag="file-before"
-              icon="chevron-left"
+              icon="chevron-up"
               size={44}
               label="The file before"
               enabled={of.index() > 0}

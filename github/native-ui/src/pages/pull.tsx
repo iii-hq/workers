@@ -251,7 +251,7 @@ export function Strip(props: { at: Ref; of: Artifacts | null; all?: boolean }) {
             {(a) => (
               <Card
                 testTag={`made-${a.number}`}
-                width={148}
+                width={176}
                 height={THUMB}
                 padding={14}
                 onPress={() => openArtifact(props.at, a.number)}
@@ -259,10 +259,10 @@ export function Strip(props: { at: Ref; of: Artifacts | null; all?: boolean }) {
                 <Column height={THUMB - 30} gap={6}>
                   <Icon name={a.kind === 'html' ? 'sliders-horizontal' : 'file'} tone="muted" />
                   <Column weight={1} />
-                  <Text role="strong" maxLines={3}>
+                  <Text role="strong" maxLines={2}>
                     {a.name}
                   </Text>
-                  <Text role="small" tone="muted" maxLines={2}>
+                  <Text role="small" tone="muted" maxLines={1}>
                     {freshness(a.behind).late ? freshness(a.behind).text : a.kind === 'html' ? 'A report' : what(a)}
                   </Text>
                 </Column>
