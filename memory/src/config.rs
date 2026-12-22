@@ -31,6 +31,16 @@ pub struct WorkerConfig {
     #[serde(default = "default_bank")]
     pub default_bank: String,
 
+    /// Keep every model call memory makes on this machine: extraction,
+    /// recall queries, vector backfill and the doctor probe only reach a
+    /// provider llm-router reports as `local`, never one that is remote or
+    /// does not say. Without a local chat model nothing is captured (finished
+    /// turns are stepped past, as with extraction off); without a local
+    /// embedding provider recall is lexical-only. A new install starts with
+    /// this on; an entry stored without it reads as off.
+    #[serde(default)]
+    pub local_only: bool,
+
     /// Inject the bank's markdown rules into the system prompt
     /// (`harness::hook::on-pre-generate`). The section is rendered on a
     /// session's first step and sent verbatim after that; a later change
@@ -176,6 +186,13 @@ pub struct WorkerConfig {
     #[serde(default = "default_true")]
     pub embeddings_enabled: bool,
 
+    /// Provider `router::embed` is asked for, by id (`openai`, `minilm`).
+    /// Empty lets the router pick: `openai` first, then the other registered
+    /// providers by id, then embed-only workers. A provider that cannot embed
+    /// leaves recall lexical-only; `memory::providers` says why.
+    #[serde(default)]
+    pub embedding_provider: String,
+
     /// Embedding model id passed to `router::embed`. Empty uses the
     /// provider's default. Vectors are tagged with the model the provider
     /// reports, so changing this (or the provider's default changing)
@@ -233,7 +250,33 @@ impl Default for WorkerConfig {
     }
 }
 
+/// What memory asks `router::embed` for. Vectors are compared only within one
+/// target's reported model (`embed_client::current_model`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct EmbedTarget {
+    pub provider: String,
+    pub model: String,
+    pub local_only: bool,
+}
+
 impl WorkerConfig {
+    /// What a new install starts with: nothing leaves the machine until the
+    /// operator has seen where it would go (Settings, Memory).
+    pub fn first_run() -> Self {
+        Self {
+            local_only: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn embed_target(&self) -> EmbedTarget {
+        EmbedTarget {
+            provider: self.embedding_provider.trim().to_string(),
+            model: self.embedding_model.trim().to_string(),
+            local_only: self.local_only,
+        }
+    }
+
     /// The data directory resolved against the Compose project directory.
     pub fn resolved_data_dir(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.data_dir)
@@ -332,6 +375,37 @@ mod tests {
         assert_eq!(cfg.default_bank, "main");
         assert!(cfg.extraction_enabled);
         assert!(!cfg.agent_notes_in_captured);
+    }
+
+    #[test]
+    fn an_entry_stored_before_local_only_keeps_its_choices() {
+        let stored = serde_json::json!({
+            "extraction_model": "anthropic::claude-fixture",
+            "embedding_model": "text-embedding-3-large",
+        });
+        let cfg = WorkerConfig::from_json(&stored).unwrap();
+        assert!(!cfg.local_only, "an upgrade changes nothing by itself");
+        assert_eq!(cfg.extraction_model, "anthropic::claude-fixture");
+        assert_eq!(
+            cfg.embed_target(),
+            EmbedTarget {
+                model: "text-embedding-3-large".into(),
+                ..EmbedTarget::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_new_install_starts_local_only_and_changes_nothing_else() {
+        let first = WorkerConfig::first_run();
+        assert!(first.local_only);
+        assert_eq!(
+            WorkerConfig {
+                local_only: false,
+                ..first
+            },
+            WorkerConfig::default()
+        );
     }
 
     #[test]

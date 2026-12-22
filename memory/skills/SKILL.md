@@ -205,6 +205,10 @@ rule; point-in-time information belongs in memories.
 - `memory::doctor` — end-to-end self-test plus sibling, embeddings, vector
   coverage (with the embed error stalling a bank's backfill) and extraction
   health; `extraction` reports calls, tokens and cost since boot.
+- `memory::providers` — where extraction and embeddings send data: provider,
+  model, why that one, `local` / `remote` / `unknown`, what blocks it and its
+  latest failure. Calls no provider. Blocked by `local_only`, capture is off and
+  recall is lexical-only: tell the user, never turn the mode off for them.
 - `memory::reload` — re-read every bank from disk after hand-editing files;
   refused from inside a turn.
 

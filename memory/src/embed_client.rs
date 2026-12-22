@@ -12,7 +12,9 @@ use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
 use serde_json::{Value, json};
 
+use crate::config::EmbedTarget;
 use crate::deps::Deps;
+use crate::providers::embed_providers;
 use crate::store::Bank;
 use crate::types::Memory;
 
@@ -31,15 +33,30 @@ const BACKFILL_ROUNDS: usize = 10;
 /// input, in input order.
 pub type Embedded = (String, Vec<Vec<f32>>);
 
+/// The only path to `router::embed`. For a `local_only` target the router is
+/// first asked for its embedding providers, on every call: an older router,
+/// which would ignore `local_only`, is never sent a text.
 pub async fn embed_texts(
     iii: &IIIClient,
-    model: &str,
+    target: &EmbedTarget,
     texts: &[String],
     timeout_ms: u64,
 ) -> Result<Embedded, String> {
     let mut payload = json!({ "input": texts });
-    if !model.trim().is_empty() {
-        payload["model"] = json!(model);
+    if !target.model.is_empty() {
+        payload["model"] = json!(target.model);
+    }
+    if !target.provider.is_empty() {
+        payload["provider"] = json!(target.provider);
+    }
+    if target.local_only {
+        let listed = embed_providers(iii, true, timeout_ms)
+            .await
+            .map_err(|e| format!("local-only mode: {e}"))?;
+        if target.provider.is_empty() && listed.automatic.is_none() {
+            return Err("local-only mode: no embedding provider runs on this machine".into());
+        }
+        payload["local_only"] = json!(true);
     }
     let reply = iii
         .call(CallRequest {
@@ -71,23 +88,23 @@ pub async fn embed_texts(
     Ok((reported, embeddings))
 }
 
-/// Per configured `embedding_model` ("" = provider default), the model the
-/// provider last reported for it: the space every stored vector must be in.
+/// Per configured target (an empty model = the provider's default), the model
+/// the provider last reported for it: the space every stored vector must be in.
 /// Learned from every embed reply (queries, backfill, canaries), so a
 /// provider whose default changes is noticed on its next reply.
-fn current_models() -> &'static Mutex<HashMap<String, String>> {
-    static CURRENT: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+fn current_models() -> &'static Mutex<HashMap<EmbedTarget, String>> {
+    static CURRENT: OnceLock<Mutex<HashMap<EmbedTarget, String>>> = OnceLock::new();
     CURRENT.get_or_init(Default::default)
 }
 
-fn learn_model(configured: &str, reported: &str) {
+fn learn_model(configured: &EmbedTarget, reported: &str) {
     let mut map = current_models().lock().unwrap_or_else(|e| e.into_inner());
     if map.get(configured).map(String::as_str) != Some(reported) {
-        map.insert(configured.to_string(), reported.to_string());
+        map.insert(configured.clone(), reported.to_string());
     }
 }
 
-pub(crate) fn current_model(configured: &str) -> Option<String> {
+pub(crate) fn current_model(configured: &EmbedTarget) -> Option<String> {
     current_models()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -113,6 +130,21 @@ impl QueryVector {
 /// Set while query embeds fail: semantic recall is unavailable.
 static SEMANTIC_DOWN: AtomicBool = AtomicBool::new(false);
 
+/// Why the latest query embed failed and for which target; `None` once one
+/// answers.
+static QUERY_ERROR: Mutex<Option<(EmbedTarget, String)>> = Mutex::new(None);
+
+/// Why recall runs lexical-only under `target`, if its latest query embed
+/// failed.
+pub(crate) fn query_error(target: &EmbedTarget) -> Option<String> {
+    QUERY_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(failed, _)| failed == target)
+        .map(|(_, why)| why.clone())
+}
+
 /// Records whether a query embed `answered`; true only when that flips
 /// semantic recall: the first failure since boot or since the last answer,
 /// or the first answer after a failure.
@@ -128,13 +160,18 @@ pub async fn query_vector(deps: &Deps, query: &str) -> Result<QueryVector, Strin
     if !cfg.embeddings_enabled {
         return Err("embeddings disabled by config".into());
     }
+    let target = cfg.embed_target();
     let embedded = embed_texts(
         &deps.iii,
-        &cfg.embedding_model,
+        &target,
         &[query.to_string()],
         QUERY_EMBED_TIMEOUT_MS,
     )
     .await;
+    *QUERY_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = embedded
+        .as_ref()
+        .err()
+        .map(|why| (target.clone(), why.clone()));
     let flips = availability_flips(&SEMANTIC_DOWN, embedded.is_ok());
     match &embedded {
         Err(e) if flips => {
@@ -145,7 +182,7 @@ pub async fn query_vector(deps: &Deps, query: &str) -> Result<QueryVector, Strin
         Ok(_) => {}
     }
     let (model, mut vectors) = embedded?;
-    learn_model(&cfg.embedding_model, &model);
+    learn_model(&target, &model);
     Ok(QueryVector {
         model,
         v: vectors.pop().ok_or("the reply holds no vector")?,
@@ -170,12 +207,18 @@ pub async fn backfill_bank(deps: Arc<Deps>, bank_name: String) {
     let Ok(bank) = store.bank(&bank_name).await else {
         return;
     };
-    let configured = cfg.embedding_model.clone();
+    let configured = cfg.embed_target();
     let known = current_model(&configured);
     let total = backfill_pass(&bank, known, |texts| {
-        let (iii, configured, name) = (deps.iii.clone(), configured.clone(), bank_name.clone());
+        let (deps, configured, name) = (deps.clone(), configured.clone(), bank_name.clone());
         async move {
-            let reply = embed_texts(&iii, &configured, &texts, BACKFILL_TIMEOUT_MS)
+            // Read before every batch: a pass can outlive the configuration it
+            // started with, and local-only mode must stop the next call.
+            let now = deps.config().await;
+            if !now.embeddings_enabled || now.embed_target() != configured {
+                return None;
+            }
+            let reply = embed_texts(&deps.iii, &configured, &texts, BACKFILL_TIMEOUT_MS)
                 .await
                 .inspect_err(|e| {
                     tracing::debug!(error = %e, "router::embed failed");
@@ -851,16 +894,33 @@ mod tests {
 
     #[test]
     fn the_current_space_is_learned_per_configured_model() {
-        learn_model("pinned-x", "pinned-x-reported");
-        learn_model("", "default-reported");
+        let target = |provider: &str, model: &str| EmbedTarget {
+            provider: provider.into(),
+            model: model.into(),
+            local_only: false,
+        };
+        learn_model(&target("", "pinned-x"), "pinned-x-reported");
+        learn_model(&target("", ""), "default-reported");
+        learn_model(&target("minilm", ""), "minilm-reported");
         assert_eq!(
-            current_model("pinned-x").as_deref(),
+            current_model(&target("", "pinned-x")).as_deref(),
             Some("pinned-x-reported")
         );
-        assert_eq!(current_model("").as_deref(), Some("default-reported"));
-        learn_model("", "default-changed");
-        assert_eq!(current_model("").as_deref(), Some("default-changed"));
-        assert_eq!(current_model("never-seen"), None);
+        assert_eq!(
+            current_model(&target("", "")).as_deref(),
+            Some("default-reported")
+        );
+        learn_model(&target("", ""), "default-changed");
+        assert_eq!(
+            current_model(&target("", "")).as_deref(),
+            Some("default-changed")
+        );
+        assert_eq!(
+            current_model(&target("minilm", "")).as_deref(),
+            Some("minilm-reported"),
+            "another provider's default is another space"
+        );
+        assert_eq!(current_model(&target("", "never-seen")), None);
     }
 
     #[test]

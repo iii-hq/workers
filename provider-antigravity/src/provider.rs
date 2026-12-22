@@ -19,7 +19,7 @@ use llm_router::provider_scaffold::router_client::{call, observe_router_ready, r
 use llm_router::types::events::{ErrorKind, StopReason};
 use llm_router::types::model::{AgentFunction, Model, ReasoningEffort, ThinkingLevel};
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderReadyAck, ProviderStreamInput,
+    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, ProviderStreamInput,
     ProviderStreamOutput, RefreshModelsRequest, RouterReadyEvent,
 };
 use schemars::JsonSchema;
@@ -858,6 +858,8 @@ pub fn declaration(models: &[AgentModel]) -> ProviderDeclaration {
         context_overflow_hint: None,
         // agy owns its login; there is no key for the router to hold.
         credential_optional: Some(true),
+        // Signed in to an account service, whatever `api_url` says.
+        locality: Some(ProviderLocality::Remote),
     }
 }
 

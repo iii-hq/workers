@@ -247,6 +247,32 @@
         },
         "type": "object"
       },
+      "ProviderLocality": {
+        "description": "Where a provider runs the requests it gets, as far as the router can tell.",
+        "oneOf": [
+          {
+            "description": "On this machine: a loopback endpoint or an in-process model.",
+            "enum": [
+              "local"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Somewhere else, a server on the local network included.",
+            "enum": [
+              "remote"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider says nothing. Treat it as remote.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ReasoningEffort": {
         "description": "One provider-native reasoning effort advertised for a specific model.\n\nValues intentionally remain strings: provider catalogs can add efforts without requiring a router-wide enum release first.",
         "properties": {
@@ -421,6 +447,17 @@
       },
       "id": {
         "type": "string"
+      },
+      "locality": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ProviderLocality"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where requests run when `api_url` cannot tell. `local`: on this machine while no `api_url` is set. `remote`: always off this machine, whatever `api_url` says (a CLI or an account service). Absent, a loopback `api_url` is local, any other is remote, and none is unknown."
       },
       "models": {
         "items": {

@@ -2,6 +2,7 @@ import type { ConfigFormProps, Host } from '@iii-dev/console-ui'
 import { DeclarativeWorkerConfigurationForm } from './form'
 import { IdeEditorSection } from './ide-editor-section'
 import { validateWorkerConfigurationManifest, workerConfigurationManifest, workerConfigurationSpecs } from './manifest'
+import { MemoryDataFlow } from './memory-data-flow'
 import { ConfigurationHostContext } from './model-catalog'
 import { normalizeWorkerConfiguration } from './normalization'
 
@@ -29,8 +30,11 @@ export function WorkerConfigurationForm({ configurationId, ...props }: ConfigFor
   return (
     <DeclarativeWorkerConfigurationForm
       spec={spec}
-      // The IDE's page also carries its browser-kept editor preferences.
-      leading={spec.id === 'shell' ? <IdeEditorSection /> : undefined}
+      // The IDE's page also carries its browser-kept editor preferences,
+      // Memory's says where the draft would send data.
+      leading={
+        spec.id === 'shell' ? <IdeEditorSection /> : spec.id === 'memory' ? <MemoryDataFlow value={value} /> : undefined
+      }
       {...props}
       value={value}
       onChange={(next) => props.onChange(normalizeWorkerConfiguration(configurationId, next))}

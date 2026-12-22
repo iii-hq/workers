@@ -59,6 +59,10 @@ pub const EMBED_DESC: &str = "Batch text embeddings through a provider's provide
      or discovers the first embed-capable one from the live registry, then from embed-only \
      workers; one vector per input, order preserved.";
 
+pub const EMBED_PROVIDERS_ID: &str = "router::embed::providers";
+pub const EMBED_PROVIDERS_DESC: &str = "List the providers with a live embed surface, where each one runs (local, remote or \
+     unknown), and the one a router::embed call that names none reaches now. Calls no provider.";
+
 pub const TRANSCRIBE_ID: &str = "router::transcribe";
 pub const TRANSCRIBE_DESC: &str = "Speech to text through provider::<id>::transcribe: {model?, provider?, audio_base64, \
      mime?, language?} to {provider, model, text, segments?}. Resolves the provider from the \
@@ -182,6 +186,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<AbortRequest, AbortResponse>(ABORT_ID, ABORT_DESC),
         spec::<crate::embed::RouterEmbedRequest, crate::embed::RouterEmbedResponse>(
             EMBED_ID, EMBED_DESC,
+        ),
+        spec::<crate::embed::EmbedProvidersRequest, crate::embed::EmbedProvidersResponse>(
+            EMBED_PROVIDERS_ID,
+            EMBED_PROVIDERS_DESC,
         ),
         spec::<crate::speech::RouterTranscribeRequest, crate::speech::RouterTranscribeResponse>(
             TRANSCRIBE_ID,

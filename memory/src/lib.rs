@@ -23,6 +23,7 @@ pub mod index;
 pub mod learned;
 pub mod manifest;
 pub mod observed;
+pub mod providers;
 mod query_projection;
 pub mod redact;
 pub mod resolved;

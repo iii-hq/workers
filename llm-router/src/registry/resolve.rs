@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::types::credential::Credential;
 use crate::types::errors::{RouterCode, RouterError};
 use crate::types::router::{
-    CredentialOrigin, CredentialSource, CredentialStatus, ProviderDeclaration,
+    CredentialOrigin, CredentialSource, CredentialStatus, ProviderDeclaration, ProviderLocality,
     ProviderResolveOutput, ProviderResolveRequest, ProviderResolveResponse,
     UpdateCredentialRequest, UpdateCredentialResponse,
 };
@@ -148,6 +148,62 @@ pub async fn unconfigured_for_good(
     }
 }
 
+/// The endpoint `declaration`'s provider is given: its configured `api_url`,
+/// else its declared default.
+pub fn effective_api_url(
+    config: &ConfigSnapshot,
+    declaration: &ProviderDeclaration,
+) -> Option<String> {
+    config
+        .provider_slice(&declaration.id)
+        .and_then(|slice| slice.get("api_url"))
+        .and_then(Value::as_str)
+        .map(String::from)
+        .or_else(|| declaration.defaults.as_ref()?.api_url.clone())
+}
+
+/// Where `declaration`'s provider runs requests under `config`.
+pub fn provider_locality(
+    config: &ConfigSnapshot,
+    declaration: &ProviderDeclaration,
+) -> ProviderLocality {
+    locality_of(
+        effective_api_url(config, declaration).as_deref(),
+        declaration.locality,
+    )
+}
+
+/// Only a loopback host is local: a request to any other one, a machine on
+/// the same network included, leaves this machine. An unreadable or blank
+/// url is `unknown`, since the provider may fall back to its own default.
+// shortcut: a loopback proxy that forwards to a cloud API reads as local; the
+// router cannot see past the socket.
+fn locality_of(api_url: Option<&str>, declared: Option<ProviderLocality>) -> ProviderLocality {
+    if declared == Some(ProviderLocality::Remote) {
+        return ProviderLocality::Remote;
+    }
+    let Some(api_url) = api_url.map(str::trim).filter(|url| !url.is_empty()) else {
+        return declared.unwrap_or(ProviderLocality::Unknown);
+    };
+    let Ok(url) = reqwest::Url::parse(api_url) else {
+        return ProviderLocality::Unknown;
+    };
+    let Some(host) = url.host_str() else {
+        return ProviderLocality::Unknown;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = match host.parse::<std::net::IpAddr>() {
+        // Connecting to the unspecified address reaches this machine.
+        Ok(ip) => ip.to_canonical().is_loopback() || ip.is_unspecified(),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    };
+    if loopback {
+        ProviderLocality::Local
+    } else {
+        ProviderLocality::Remote
+    }
+}
+
 /// Core resolution — shared by the resolve handler, provider::list, and chat.
 /// Sync over the snapshot and the secret cache; references the cache has not
 /// resolved yet report so (async callers `ensure` them first).
@@ -161,16 +217,7 @@ pub fn resolve_provider_config(
         .cloned()
         .unwrap_or(Value::Null);
 
-    let api_url = slice
-        .get("api_url")
-        .and_then(Value::as_str)
-        .map(String::from)
-        .or_else(|| {
-            declaration
-                .defaults
-                .as_ref()
-                .and_then(|d| d.api_url.clone())
-        });
+    let api_url = effective_api_url(config, declaration);
     let max_tokens = slice
         .get("max_tokens")
         .and_then(Value::as_u64)
@@ -373,7 +420,62 @@ mod tests {
             default_thinking_level: None,
             context_overflow_hint: None,
             credential_optional: None,
+            locality: None,
         }
+    }
+
+    #[test]
+    fn only_a_loopback_endpoint_or_a_local_default_is_local() {
+        use ProviderLocality::{Local, Remote, Unknown};
+        for (api_url, declared, want) in [
+            (Some("http://127.0.0.1:8080/v1"), None, Local),
+            (Some("http://127.1:8080/v1"), None, Local),
+            (Some("http://localhost:11434/v1"), None, Local),
+            (Some("http://LOCALHOST:11434"), None, Local),
+            (Some("http://[::1]:8080"), None, Local),
+            (Some("http://[::ffff:127.0.0.1]:8080"), None, Local),
+            (Some("http://0.0.0.0:8080"), None, Local),
+            (Some("https://api.openai.com/v1"), None, Remote),
+            (Some("http://192.168.1.22:8080/v1"), None, Remote),
+            (Some("http://localhost.example.com"), None, Remote),
+            (Some("http://localhost@example.com/v1"), None, Remote),
+            // A configured endpoint outranks a local default.
+            (Some("http://gpu-box:8080/v1"), Some(Local), Remote),
+            (None, Some(Local), Local),
+            (Some("  "), Some(Local), Local),
+            // An account service stays remote whatever the endpoint says.
+            (Some("http://127.0.0.1:9"), Some(Remote), Remote),
+            (None, Some(Remote), Remote),
+            (None, None, Unknown),
+            (Some(""), None, Unknown),
+            (Some("not a url"), Some(Local), Unknown),
+        ] {
+            assert_eq!(
+                locality_of(api_url, declared),
+                want,
+                "{api_url:?} declared {declared:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_configured_endpoint_decides_the_locality() {
+        let mut provider = declaration(None);
+        provider.defaults = Some(crate::types::router::ProviderDefaults {
+            api_url: Some("https://api.anthropic.com/v1/messages".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            provider_locality(&config(json!({})), &provider),
+            ProviderLocality::Remote
+        );
+        assert_eq!(
+            provider_locality(
+                &config(json!({ "api_url": "http://localhost:4000" })),
+                &provider
+            ),
+            ProviderLocality::Local
+        );
     }
 
     fn config(slice: Value) -> ConfigSnapshot {

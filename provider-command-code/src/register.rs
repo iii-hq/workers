@@ -38,6 +38,7 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         models: None,
         worker_id: Some("provider-command-code".into()),
         // The mark the console paints beside this provider's models; the

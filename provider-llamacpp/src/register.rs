@@ -13,7 +13,7 @@ use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
+    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -66,6 +66,8 @@ fn declaration_with(default_models: Option<Vec<String>>) -> ProviderDeclaration 
         // llama-server asks for a key only when started with --api-key, so
         // the router reports llama.cpp configured without one.
         credential_optional: Some(true),
+        // Without an api_url it only looks for a server on this machine.
+        locality: Some(ProviderLocality::Local),
         // No static slice: refresh_models discovers the catalog live from
         // the resolved server's `/v1/models` + `/props` right after
         // registration (see declare_and_refresh) — no credential required.

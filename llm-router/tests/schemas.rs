@@ -48,6 +48,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "router::complete",
             "router::abort",
             "router::embed",
+            "router::embed::providers",
             "router::transcribe",
             "router::speak",
             "router::voices::list",

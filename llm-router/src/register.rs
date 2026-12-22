@@ -155,6 +155,17 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         .metadata(internal_meta()),
     );
     iii.register_function(
+        surface::EMBED_PROVIDERS_ID,
+        RegisterFunction::new_async(crate::embed::make_embed_providers(
+            iii.clone(),
+            registry.clone(),
+            config.clone(),
+            secrets.clone(),
+        ))
+        .description(surface::EMBED_PROVIDERS_DESC)
+        .metadata(internal_meta()),
+    );
+    iii.register_function(
         surface::TRANSCRIBE_ID,
         RegisterFunction::new_async(crate::speech::make_transcribe(
             iii.clone(),
