@@ -165,6 +165,17 @@ async fn row_of_pid(
     None
 }
 
+/// D-44: the row of `pid` stays running for `seconds` (a sample a second):
+/// none of its samples ends it.
+async fn stays_running(caller: &iii_sdk::IIIClient, provider: &str, pid: &str, seconds: u64) {
+    let ended = until(seconds, || async {
+        let row = row_of_pid(caller, provider, pid).await?;
+        (row["observed_state"] != "running").then_some(row)
+    })
+    .await;
+    assert!(ended.is_none(), "the row flickered: {ended:?}");
+}
+
 async fn stop(caller: &iii_sdk::IIIClient, id: &serde_json::Value, key: &str) -> serde_json::Value {
     let preview = call(
         caller,
@@ -202,9 +213,17 @@ async fn an_unowned_port_shows_by_default_and_stops_without_adopting() {
     let caller = connect(&engine.url, "test-caller").await;
     wait_ready(&caller).await;
     let port = outside.port;
-    let shown = until(60, || row_of_pid(&caller, "ports", &outside.pid))
+    until(60, || row_of_pid(&caller, "ports", &outside.pid))
         .await
         .expect("the port shows without turning anything on");
+    // A sample a second: its row stays (it never owns its own port).
+    let mut policy = iii_control_plane::config::PolicyConfig::default().to_json();
+    policy["resources"]["sample_interval_s"] = json!(1);
+    policy["resources"]["sample_interval_observed_s"] = json!(1);
+    call_with_namespace(&caller, policy).await;
+    stays_running(&caller, "ports", &outside.pid, 6).await;
+    let shown = row_of_pid(&caller, "ports", &outside.pid).await.unwrap();
+    assert_eq!(shown["ports"], json!([port]), "it lists its port");
     assert_eq!(shown["kind"], "process.listener");
     assert_eq!(shown["management"], "observed");
     assert_eq!(shown["name"], format!("python3 \u{b7} :{port}").as_str());
@@ -315,6 +334,8 @@ async fn a_busy_program_outside_iii_shows_and_one_inside_never_does() {
             .is_none(),
         "a program in an activity's tree is never heavy"
     );
+    // It stays while it is busy: it is not a target, so `top` keeps seeing it.
+    stays_running(&caller, "processes", &outside.pid, 8).await;
 
     // It stops by the one rule, and its row leaves once it is gone.
     let pid: u32 = outside.pid.parse().unwrap();
