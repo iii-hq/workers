@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { updateReasons } from './update-reasons'
+import { updateProvider, updateReasons } from './update-reasons'
 
 const checkedAt = '2026-06-05T08:00:00+02:00'
 const item = {
@@ -21,6 +21,17 @@ describe('Registry package update notes', () => {
         item.latest,
       ),
     ).toEqual(note)
+  })
+  it('accepts Z and colon-separated offsets but rejects a missing zone or compact offset', () => {
+    const find = (zone: string) =>
+      updateReasons({
+        checkedAt: `2026-06-05T08:00:00${zone}`,
+        packages: [item],
+      })(row, item.latest)
+    expect(find('Z')).not.toBeNull()
+    expect(find('-03:30')).not.toBeNull()
+    expect(find('')).toBeNull()
+    expect(find('+0000')).toBeNull()
   })
   it('ignores other packages, versions, and rows without an update', () => {
     expect(lookup({ ...row, name: 'other' }, item.latest)).toBeNull()
@@ -52,5 +63,43 @@ describe('Registry package update notes', () => {
     ]) {
       expect(updateReasons(bad)(row, item.latest)).toBeNull()
     }
+  })
+})
+
+describe('Registry update provider', () => {
+  const file = 'compose.yaml'
+  const status = { file, namespace: 'project' }
+  const list = { projects: [status] }
+  const worker = {
+    id: 'one',
+    name: 'package-updates',
+    namespace: 'project',
+    status: 'connected',
+  }
+  const other = { ...worker, id: 'two', namespace: 'other' }
+
+  it('selects the single live provider in the running project namespace', () => {
+    expect(updateProvider([other, worker], status, list, file)).toEqual({
+      id: 'one',
+      namespace: 'project',
+    })
+    for (const workers of [
+      [],
+      [other],
+      [{ ...worker, status: 'disconnected' }],
+      [{ ...worker, namespace: undefined }],
+      [worker, { ...worker, id: 'two' }],
+    ]) {
+      expect(updateProvider(workers, status, list, file)).toBeNull()
+    }
+  })
+
+  it('skips missing, inconsistent and shared project identities', () => {
+    const another = { ...status, file: 'another.yaml' }
+    for (const projects of [[], [another], [status, another]]) {
+      expect(updateProvider([worker], status, { projects }, file)).toBeNull()
+    }
+    expect(updateProvider([worker], status, null, file)).toBeNull()
+    expect(updateProvider([worker], another, list, file)).toBeNull()
   })
 })

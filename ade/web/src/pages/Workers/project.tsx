@@ -139,26 +139,24 @@ export function ProjectView({
   const known = packages.filter((c) => latest.of(c.name)).length
   const current = packages.filter((c) => latest.current(c.name)).length
   const { busy, confirm } = actions
-  const provider = snapshot.workers.find(
-    (worker) =>
-      worker.name === 'package-updates' && worker.status === 'connected',
-  )
+  const provider = snapshot.updateProvider
+  const namespace = provider?.namespace
   const source =
     provider && outdated.length
-      ? JSON.stringify([provider.id, project?.file])
+      ? JSON.stringify([provider.id, namespace, project?.file])
       : null
   const [report, setReport] = useState<{
     source: string
     value: unknown
   } | null>(null)
   useEffect(() => {
-    if (!source) {
+    if (!source || !namespace) {
       setReport(null)
       return
     }
     let cancelled = false
     const refresh = async () => {
-      const value = await api.updateReport().catch(() => null)
+      const value = await api.updateReport(namespace).catch(() => null)
       if (!cancelled) setReport({ source, value })
     }
     void refresh()
@@ -167,7 +165,7 @@ export function ProjectView({
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [api, source])
+  }, [api, namespace, source])
   const reasonFor = updateReasons(
     report?.source === source ? report.value : null,
   )

@@ -322,6 +322,24 @@ async function paintedTextLines(locator: Locator) {
   })
 }
 
+function reportCalls(page: Page) {
+  return page.evaluate(() =>
+    window.__WORKERS_HARNESS__.calls.filter(
+      (call) => call.functionId === 'package-updates::status',
+    ),
+  )
+}
+
+test('a compose-only update provider does not trigger polling', async ({
+  page,
+}) => {
+  await page.goto(`${fixture}?package=ade&updateReason=Waiting&composeOnly=1`)
+  const table = page.getByRole('table')
+  await table.getByRole('button', { name: 'Update', exact: true }).click()
+  await expect(page.getByText('Update ade to 1.3.0?')).toBeVisible()
+  expect(await reportCalls(page)).toEqual([])
+})
+
 for (const width of [1280, 390]) {
   test(`registry notes keep Update inside the card at ${width}px`, async ({
     page,
@@ -337,6 +355,13 @@ for (const width of [1280, 390]) {
       .click()
     const table = page.getByRole('table')
     await expect(table).toContainText(reason)
+    expect(await reportCalls(page)).toEqual([
+      {
+        functionId: 'package-updates::status',
+        payload: {},
+        options: { namespace: 'iii-local', timeoutMs: 3000 },
+      },
+    ])
     await page.evaluate(() => document.fonts.ready)
     await table.scrollIntoViewIfNeeded()
     const update = table.getByRole('button', { name: 'Update', exact: true })

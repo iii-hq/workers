@@ -496,8 +496,15 @@ open for the user to dismiss.
 
 ## Optional registry update notes
 
-To show a reason beside Update on the Workers page, connect a third-party worker
-named `package-updates`. Its read-only function `package-updates::status` takes
+To show a reason beside Update on the Workers page, connect one trusted
+`package-updates` worker in the running Compose project's namespace. ADE
+calls that namespace only when the engine lists one live provider there and
+`compose::list` identifies the current file as the only project there.
+
+Use a separate namespace and report for each deployment. The report has no
+project or package identifier beyond the container name and versions. A
+shared report could show another project's note if these match. Keep notes
+safe for all readers. The read-only function `package-updates::status` takes
 an empty object and returns a report like this one.
 
 ```json
@@ -509,10 +516,11 @@ an empty object and returns a report like this one.
 }
 ```
 
-Use an ISO timestamp with a time zone and at most 1,000 entries. Each entry
-needs a nonempty container name and current version. Use a string for the
-target version or `null` if it is unknown. Keep each reason between 1 and 500
-characters after trimming. An invalid entry hides the entire report.
+End the ISO timestamp with `Z` or a colon-separated offset such as `+00:00`.
+Include at most 1,000 entries. Each entry needs a nonempty container name
+and current version. Use a string for the target version or `null` if it is
+unknown. Keep each reason between 1 and 500 characters after trimming.
+An invalid entry hides the entire report.
 
 The page checks once a minute while there are updates. It shows a dated note
 only for a unique match on container name, running version and update target.

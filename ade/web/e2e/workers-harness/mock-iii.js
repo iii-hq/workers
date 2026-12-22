@@ -207,30 +207,32 @@ async function call(functionId, payload = {}, options) {
           run: entries[name].run,
         })),
       }
-    case 'engine::workers::list':
+    case 'engine::workers::list': {
       if (harness.snapshotMode === 'error')
         throw new Error('Mock runtime state is unavailable')
+      const connected =
+        harness.configurationReferenceMode === 'none' ? [] : ['ade', 'agent']
+      if (updateReason && !parameters.has('composeOnly'))
+        connected.push('package-updates')
       return {
-        workers:
-          harness.configurationReferenceMode === 'none'
-            ? []
-            : ['ade', 'agent'].map((name) => ({
-                id: `fixture-${name}`,
-                name,
-                namespace: 'workers-test',
-                status: 'connected',
-                function_count: 1,
-                connected_at_ms: 1000,
-                active_invocations: 0,
-              })),
+        workers: connected.map((name) => ({
+          id: `fixture-${name}`,
+          name,
+          namespace: name === 'package-updates' ? 'iii-local' : 'workers-test',
+          status: 'connected',
+          function_count: 1,
+          connected_at_ms: 1000,
+          active_invocations: 0,
+        })),
       }
+    }
     case 'engine::workers::info': {
       const name = String(payload.name)
       return {
         worker: {
           id: `fixture-${name}`,
           name,
-          namespace: 'workers-test',
+          namespace: name === 'package-updates' ? 'iii-local' : 'workers-test',
           status: 'connected',
           function_count: 1,
           connected_at_ms: 1000,
