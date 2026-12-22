@@ -152,6 +152,10 @@ pub struct ProjectStatusRequest {
     /// in every folder's `projects`, with `how: chosen`.
     #[serde(default)]
     pub chosen: Vec<String>,
+    /// iii cloud projects the person unlinked from these folders: they are not among the projects
+    /// of this machine (`iii-cloud::status` `linked_projects`).
+    #[serde(default)]
+    pub removed: Vec<String>,
 }
 
 /// `iii-cloud::project::status` output: what iii cloud runs of each folder. It only reads: the
@@ -1864,6 +1868,25 @@ pub struct RecentProject {
     pub missing: bool,
 }
 
+/// An iii cloud project that a folder of this machine is linked to: by the person in the Console, or
+/// by its repository. It is one of this machine's though the page was never on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkedHere {
+    /// The repository's root on this machine; null when the person linked it to work without a folder.
+    pub path: Option<String>,
+    /// `owner/name` of that folder; null without one on GitHub.
+    pub repository: Option<String>,
+    pub cloud_project_id: String,
+    pub cloud_project_name: String,
+    pub cloud_project_slug: String,
+    pub team_id: String,
+    pub team_name: String,
+    /// It is built from another repository than the folder's: `iii-cloud::project::use` refuses the
+    /// folder for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_repository: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
@@ -2471,6 +2494,10 @@ pub struct Status {
     /// Projects used before, newest first, not the current one. A folder that is gone stays, with `missing`.
     #[serde(default)]
     pub recent_projects: Vec<RecentProject>,
+    /// The iii cloud projects the folders of this machine are linked to, as the control plane last
+    /// asked (`iii-cloud::project::status`); the ones above are among them when they are linked.
+    #[serde(default)]
+    pub linked_projects: Vec<LinkedHere>,
     /// A folder `project::resolve` read while another project is selected:
     /// Setup's add-project steps show it. `project::use` selects it and clears this.
     #[serde(default)]

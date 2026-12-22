@@ -110,7 +110,13 @@ export type Place = {
   recent?: boolean
   /** The folder is gone (moved or deleted): nothing is read, the row says so and Remove stays. */
   missing?: boolean
+  /** Linked to a folder of another repository: it can be read, and not worked on from here. */
+  lookOnly?: boolean
 }
+
+/** Where a project that can only be read opens; null for one that `project::use` takes up. */
+export const lookAt = (p: Place, envId: string | null): Route | null =>
+  p.lookOnly && p.cp ? { at: 'env', env: envId ?? '', of: { project: p.cp } } : null
 
 /** An older recent entry has only the team's name: it counts when exactly one of the person's teams has it. */
 function teamByName(s: Status, name: string | null | undefined): string | null {
@@ -120,7 +126,8 @@ function teamByName(s: Status, name: string | null | undefined): string | null {
 
 /**
  * The rows, in order: the project in use, the recent ones (newest first), then the other cloud projects of
- * this folder's repository; one per folder and cloud project, however many. An API key reaches one row.
+ * this folder's repository; one per folder and cloud project, however many. Last, the ones a folder is only linked
+ * to (in the Console, or by its repository). An API key reaches one row.
  */
 export function placesOf(s: Status): Place[] {
   const p = s.project
@@ -177,6 +184,21 @@ export function placesOf(s: Status): Place[] {
       mode,
       // Its folder is the one in use: gone for the project in use, gone for its siblings.
       missing: s.project_missing || undefined,
+    })
+  }
+  for (const l of s.linked_projects ?? []) {
+    if (!l.path || out.some((o) => o.cp === l.cloud_project_id)) continue
+    add({
+      current: false,
+      path: l.path,
+      repository: l.repository ?? '',
+      cp: l.cloud_project_id,
+      name: l.cloud_project_name,
+      teamId: l.team_id,
+      teamName: l.team_name,
+      env: null,
+      mode: 'worktree',
+      lookOnly: l.other_repository || undefined,
     })
   }
   return out
@@ -661,6 +683,10 @@ function PlaceRow({
         asked ? (
           <>
             {forgetText(asked, place.path, !!place.missing)}
+            {/* The person would see it stay, and think Remove did nothing. */}
+            {status.linked_projects?.some((l) => l.path && l.cloud_project_id === place.cp)
+              ? " It stays in this list while it's linked to a folder of this machine: unlink it in the Console."
+              : ''}
             {consoleHome ? (
               <>
                 {' '}
@@ -688,10 +714,12 @@ function PlaceRow({
   const cannotAdd = !!role && !/^(owner|admin)$/i.test(role)
   const listedEnv = listed?.some((e) => e.id === place.env) ? place.env : null
   // The project in use opens where it is; another is taken up with project::use, on the environment asked for.
-  const openAt = (envId: string | null, envName?: string | null, then?: Route) =>
-    place.current
-      ? go(p?.workspace ? (then ?? { at: 'env', env: envId ?? '' }) : { at: 'setup' })
-      : open(place.key, name, openPayload(place, envId), envName ?? place.envName, then)
+  const openAt = (envId: string | null, envName?: string | null, then?: Route) => {
+    const look = lookAt(place, envId)
+    if (look) return go(look)
+    if (place.current) return go(p?.workspace ? (then ?? { at: 'env', env: envId ?? '' }) : { at: 'setup' })
+    open(place.key, name, openPayload(place, envId), envName ?? place.envName, then)
+  }
   const cloud = deletionsUrl(status, status.connection.teams.find((t) => t.id === team)?.slug)
   // Until iii cloud lists the project's environments, Open can't tell which one to ask for.
   const reading = !place.current && envs.loading && !envs.data && !envs.error
@@ -1781,6 +1809,8 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
     switchTo(k, name, payload, envName, then, opened)
   }
   const to = (pl: Place, envId: string, route: Route, opened?: () => void) => {
+    const look = lookAt(pl, envId)
+    if (look) return go(look)
     if (!pl.current) return open(pl.key, nameOf(status, pl), openPayload(pl, envId), null, route, opened)
     opened?.()
     go(route)

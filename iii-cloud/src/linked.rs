@@ -3,7 +3,7 @@
 //! project of the machine, often, and for folders nobody selected on the page. So it only reads:
 //! no record, no event, no selection. A folder that git is slow in does not hold the others.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,6 +28,8 @@ const AT_ONCE: usize = 10;
 const FOLDER_WAIT: Duration = Duration::from_secs(5);
 /// How long what iii cloud said is kept. An event of an environment drops it before.
 const CLOUD_TTL: Duration = Duration::from_secs(60);
+/// How long a link is this machine's after the control plane last told it, which it does every minute.
+const HERE_TTL: Duration = Duration::from_secs(600);
 const VERSION_TTL: Duration = Duration::from_secs(300);
 /// How long until a fetch or a question to GitHub that failed is tried again.
 const RETRY: Duration = Duration::from_secs(600);
@@ -73,6 +75,8 @@ pub struct Cache {
     /// The manifests of a project's environments, by project, for a folder inside a repository.
     manifests: Mutex<HashMap<String, (Instant, Vec<String>)>>,
     version: Mutex<Option<(Instant, Option<String>)>>,
+    /// The links of this machine, by the folder that was asked for and the project.
+    here: Mutex<BTreeMap<(String, String), (Instant, LinkedHere)>>,
     /// Commits asked of `origin` and pull requests asked of GitHub, by what was asked.
     asked: Mutex<HashMap<String, (Instant, Once)>>,
 }
@@ -82,6 +86,46 @@ impl Cache {
     pub fn forget(&self) {
         *lock(&self.fresh) = None;
         lock(&self.manifests).clear();
+    }
+
+    /// The projects linked to the folders of this machine, once for each folder.
+    pub fn here(&self) -> Vec<LinkedHere> {
+        let mut out: Vec<LinkedHere> = vec![];
+        for (at, link) in lock(&self.here).values() {
+            if at.elapsed() < HERE_TTL && !out.contains(link) {
+                out.push(link.clone());
+            }
+        }
+        out
+    }
+
+    /// What a folder is linked to now.
+    fn keep(&self, folder: &FolderStatus, cloud: &[Seen], removed: &[String]) {
+        let mut here = lock(&self.here);
+        if folder.root.is_some() {
+            here.retain(|(asked, _), _| *asked != folder.folder);
+        }
+        let repository = folder.repository.as_ref().map(|r| r.to_lowercase());
+        for p in folder.projects.iter().filter(|p| !removed.contains(&p.id)) {
+            let Some(seen) = cloud.iter().find(|s| s.id == p.id) else {
+                continue;
+            };
+            let link = LinkedHere {
+                path: folder.root.clone(),
+                repository: folder.repository.clone(),
+                cloud_project_id: p.id.clone(),
+                cloud_project_name: p.name.clone(),
+                cloud_project_slug: p.slug.clone(),
+                team_id: p.team_id.clone(),
+                team_name: seen.team.name.clone(),
+                other_repository: seen.repository != repository,
+            };
+            // Without a root (git was slow, or there is no folder) what was known of it stays.
+            let kept = here
+                .entry((folder.folder.clone(), p.id.clone()))
+                .or_insert((Instant::now(), link));
+            kept.0 = Instant::now();
+        }
     }
 }
 
@@ -104,11 +148,14 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
     }
     let ((account, cloud), iii_version) = tokio::join!(read_cloud(ctx), iii_version(ctx));
     let known = account == AccountState::Connected || cloud.read_at.is_some();
-    let folders = futures_util::stream::iter(request.folders)
+    let folders: Vec<FolderStatus> = futures_util::stream::iter(request.folders)
         .map(|folder| read_folder(ctx, folder, &cloud.projects, &request.chosen, known))
         .buffered(AT_ONCE)
         .collect()
         .await;
+    for folder in &folders {
+        ctx.linked.keep(folder, &cloud.projects, &request.removed);
+    }
     Ok(ProjectStatus {
         account,
         read_at: cloud.read_at,

@@ -74,6 +74,17 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     let secrets = crate::handoff::env_values(ctx);
     let compose_files = compose_choices(ctx);
     let candidate_compose_files = candidate_choices(ctx);
+    let linked_projects = match connection.api_key {
+        // An API key reads one environment.
+        Some(_) => vec![],
+        // Another account may have signed in, or a team been left, since the links were read.
+        None => ctx
+            .linked
+            .here()
+            .into_iter()
+            .filter(|p| connection.teams.iter().any(|t| t.id == p.team_id))
+            .collect(),
+    };
     Ok(ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
         let handoff = env
@@ -142,6 +153,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                     r
                 })
                 .collect(),
+            linked_projects,
             secrets: open,
             variables: s.variables.clone(),
             reset: s.reset.clone(),

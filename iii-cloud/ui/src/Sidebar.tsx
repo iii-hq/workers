@@ -37,7 +37,7 @@ import {
 import { NewEnvDialog, newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Fresh, InShell, moving, NewTabHint, Notice, useSwitch, waitingElsewhere } from './parts'
 import { HOME_TABS, type HomeTab, PLACE_LABEL, type Route } from './route'
-import { chipOf, markOf, nameOf, openPayload, type Place, placesOf, usePlaceRead } from './Start'
+import { chipOf, lookAt, markOf, nameOf, openPayload, type Place, placesOf, usePlaceRead } from './Start'
 import type { DeploymentList, Status } from './types'
 import { useRestarting } from './watched'
 
@@ -263,6 +263,8 @@ export function ProjectShell({
     return e.id === project?.environment?.id ? to() : leave(e.name, to)
   }
   const openPlace = (pl: Place, envId: string | null) => {
+    const look = lookAt(pl, envId)
+    if (look) return go(look)
     const label = nameOf(status, pl)
     setTried(label)
     switchTo(pl.key, label, openPayload(pl, envId), pl.envName)

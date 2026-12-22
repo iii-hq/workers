@@ -9,11 +9,13 @@ import { ConnectView } from './ConnectView'
 import { CloudHeader, onSlash } from './cloud'
 import { DeployArea } from './DeployFlow'
 import { useActions, useStatus } from './hub'
+import { LookArea } from './Look'
 import { ManageArea } from './Manage'
 import { WithMiniChat } from './MiniChat'
 import { drafts, hasAgentContext, needsConnect, needsProject, whoLine } from './model'
+import { openDeploy } from './openDeploy'
 import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
-import { type AreaProps, defaultRoute, envState, type Route, routeFromContext } from './route'
+import { type AreaProps, defaultRoute, envState, type Route, type RouteAt, routeFromContext } from './route'
 import { SetupArea, setupCancel, setupSignedOut } from './Setup'
 import { ProjectShell } from './Sidebar'
 import { StartArea } from './Start'
@@ -25,6 +27,14 @@ const NARROW_BELOW = 640
 const keptSignedOut = (r: Route, s: Status) =>
   drafts.size > 0 && needsConnect(s) && !needsProject(s) && r.at !== 'start' && r.at !== 'setup' && !!r.env
 
+/** Details of the environment in use is the environment's own page, or the record of the deployment it named. */
+function landed(r: RouteAt<'env'>, number: number | undefined, s: Status): Route {
+  if (needsProject(s) || s.project?.environment?.id !== r.env) return r
+  if (!number) return { at: 'env', env: r.env }
+  const d = s.deploys.find((x) => x.environment_id === r.env && x.number === number)
+  return d ? openDeploy(d) : r
+}
+
 /**
  * The route the page shows: the stored one (else the default) with its '' env filled in. Start and setup
  * open always; any other place needs a sign-in and a project in use, else the default.
@@ -34,6 +44,7 @@ function shown(stored: Route | null, s: Status): Route {
   if (r.at === 'start' || r.at === 'setup') return r
   // Signed out while a dialog holds what the person typed: stay, and say so in place (N1).
   if (keptSignedOut(r, s)) return r
+  if (r.at === 'env' && r.of) return needsConnect(s) ? defaultRoute(s) : landed(r, r.of.number, s)
   if (needsConnect(s) || needsProject(s)) return defaultRoute(s)
   if (!r.env) {
     const id = s.project?.environment?.id
@@ -86,14 +97,16 @@ export function CloudPage({
   }, [ctxId])
 
   const route = status ? shown(stored, status) : null
+  const of = route?.at === 'env' ? route.of : undefined
   const agentHere =
-    !!status && !!route && route.at !== 'start' && route.at !== 'setup' && hasAgentContext(status, route.env)
+    !!status && !!route && !of && route.at !== 'start' && route.at !== 'setup' && hasAgentContext(status, route.env)
   // A refused hand-off belongs to the screen it was pressed on: it does not follow the person to another one.
   const routeKey = JSON.stringify(route)
   useEffect(() => clearRefusal, [routeKey])
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
-  const env = route && route.at !== 'start' && route.at !== 'setup' ? route.env : null
+  // One that is only looked at (`of`) selects nothing.
+  const env = route && !of && route.at !== 'start' && route.at !== 'setup' ? route.env : null
   const state = status && env ? envState(status, env) : null
   const want = state === 'switching' ? env : null
   const asked = useRef<string | null>(null)
@@ -190,6 +203,27 @@ export function CloudPage({
         >
           <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
             <StartArea {...props} route={route} />
+          </Guard>
+        </ProjectShell>
+      </PageShell>
+    )
+  }
+  if (status && route?.at === 'env' && of) {
+    // Home's frame: the header's switchers keep saying the project in use, which this is not.
+    return (
+      <PageShell ref={ref} className="iii-cloud-shell" data-narrow={narrow ? '' : undefined} onKeyDown={onSlash}>
+        <ProjectShell
+          host={host}
+          status={status}
+          route={{ at: 'start' }}
+          go={go}
+          narrow={narrow}
+          side={panelSide}
+          onClose={onRequestClose}
+          notes={notes}
+        >
+          <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
+            <LookArea host={host} status={status} route={{ ...route, of }} go={go} refresh={() => refresh(true)} />
           </Guard>
         </ProjectShell>
       </PageShell>

@@ -26,6 +26,7 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   compose_files: true,
   candidate_compose_files: true,
   recent_projects: true,
+  linked_projects: true,
   candidate: true,
   skipped_values: true,
   work_file: true,

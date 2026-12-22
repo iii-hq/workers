@@ -20,6 +20,14 @@
           "type": "string"
         },
         "type": "array"
+      },
+      "removed": {
+        "default": [],
+        "description": "iii cloud projects the person unlinked from these folders: they are not among the projects of this machine (`iii-cloud::status` `linked_projects`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [

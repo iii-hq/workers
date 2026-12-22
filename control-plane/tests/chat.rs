@@ -2473,6 +2473,21 @@ async fn a_project_says_its_iii_cloud_projects_by_id_and_the_rest_only_sealed() 
     assert_eq!(answer["status"], "completed", "{answer}");
     let without = w.names(json!([])).await;
     assert_eq!(cloud(&without), json!([BLOG]));
+    // The worker is told too: what they took out is not among the projects of this machine.
+    let mut told = until(10, || async {
+        let asked = linked.asked.lock().unwrap().clone();
+        let app = json!(["/work/app"]);
+        asked
+            .into_iter()
+            .rfind(|a| a["folders"] == app && a["removed"] == json!([SHOP]))
+    })
+    .await
+    .expect("the worker is told");
+    // What the engine adds is not the control plane's.
+    told.as_object_mut()
+        .unwrap()
+        .retain(|name, _| !name.starts_with('_'));
+    fits("iii-cloud.project.status", "/request_schema", &told);
     let places = w.open_set(&a, &without).unwrap()["places"].clone();
     assert_eq!(places["p1"][0]["cloud"], json!([BLOG]));
     answers.push(without);

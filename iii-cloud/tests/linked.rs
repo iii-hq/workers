@@ -117,6 +117,7 @@ async fn ask(ctx: &Arc<Ctx>, folders: &[&Path], chosen: &[&str]) -> ProjectStatu
                 .map(|f| f.to_string_lossy().into_owned())
                 .collect(),
             chosen: chosen.iter().map(|c| c.to_string()).collect(),
+            removed: vec![],
         },
     )
     .await
@@ -701,6 +702,59 @@ async fn iii_cloud_is_read_once_a_minute_and_again_after_an_event() {
     assert_eq!(after.account, AccountState::Unreachable);
     assert_eq!(after.read_at, before.read_at);
     assert_eq!(ids(&after.folders[0]), ids(&before.folders[0]));
+}
+
+/// A project linked to a folder is one of this machine's, though the page was never on it: `status`
+/// says it, and selects nothing. One the person unlinked is not, nor one of a team they left.
+#[tokio::test]
+async fn a_linked_project_is_one_of_this_machine_s() {
+    let r = repo();
+    let server = cloud(two_on_one_repository(&head(&r.checkout))).await;
+    let h = signed_in(&server);
+    let here = || async {
+        let got = iii_cloud::status::status(&h.ctx, StatusRequest::default()).await;
+        let got = got.unwrap();
+        assert!(got.project.is_none() && got.recent_projects.is_empty());
+        got.linked_projects
+    };
+    assert_eq!(here().await, []);
+    let root = r.checkout.to_string_lossy().into_owned();
+    let of = |folder: &str, chosen: &[&str], removed: &[&str]| {
+        let owned = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+        status(
+            &h.ctx,
+            ProjectStatusRequest {
+                folders: vec![folder.to_owned()],
+                chosen: owned(chosen),
+                removed: owned(removed),
+            },
+        )
+    };
+    of(&root, &[ELSE], &[BLOG]).await.unwrap();
+    let link = |id: &str, name: &str, slug: &str, path: Option<&str>| LinkedHere {
+        path: path.map(str::to_owned),
+        repository: path.map(|_| "ada/hello-iii".to_owned()),
+        cloud_project_id: id.into(),
+        cloud_project_name: name.into(),
+        cloud_project_slug: slug.into(),
+        team_id: ACME.into(),
+        team_name: "Acme".into(),
+        other_repository: id == ELSE,
+    };
+    let mut all = vec![
+        link(SHOP, "Shop", "shop", Some(&root)),
+        link(ELSE, "Else", "else", Some(&root)),
+    ];
+    all.sort_by(|a, b| a.cloud_project_id.cmp(&b.cloud_project_id));
+    assert_eq!(here().await, all);
+    // Work of the machine without a folder: the project is known, with no folder to open.
+    of(&root, &[], &[BLOG, SHOP]).await.unwrap();
+    of("/", &[ELSE], &[]).await.unwrap();
+    assert_eq!(here().await, [link(ELSE, "Else", "else", None)]);
+    let mut left = h.ctx.store.read(|s| s.connection.clone()).unwrap();
+    left.teams.clear();
+    h.ctx.set_connection(left);
+    assert_eq!(here().await, []);
 }
 
 /// "iii cloud didn't answer" is for silence: an answer that is an error, and nobody signed in, are

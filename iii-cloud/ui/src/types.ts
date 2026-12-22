@@ -54,6 +54,8 @@ export type Status = {
   candidate_compose_files?: ComposeFile[]
   /** Folders and cloud projects used before, newest first: never the current one, nor a folder that is gone. */
   recent_projects?: RecentProject[]
+  /** The iii cloud projects the folders of this machine are linked to, in the Console or by their repository; absent on an older worker. */
+  linked_projects?: LinkedHere[]
   /** A folder `project::resolve` read while another project is selected: Setup's add-project steps show it. `project::use` selects it and clears this. */
   candidate?: Project | null
   /** The names the person skipped for now (`values::skip`) in the selected environment, sorted. */
@@ -104,6 +106,20 @@ export type RecentProject = {
   used_at?: string
 }
 
+/** One `linked_projects` entry: a project of this machine though this page may never have been on it. */
+export type LinkedHere = {
+  /** The folder; null when the person linked it to work without one. */
+  path: string | null
+  repository: string | null
+  cloud_project_id: string
+  cloud_project_name: string
+  cloud_project_slug: string
+  team_id: string
+  team_name: string
+  /** It is built from another repository than the folder's: the folder can't be opened for it. */
+  other_repository?: boolean
+}
+
 export type ComposeFile = {
   path: string
   choosable: boolean
@@ -142,6 +158,8 @@ export type CloudDeployment = {
     started_at: string | null
     finished_at: string | null
   }[]
+  /** Where it failed and what to do; null for one that did not. */
+  error?: Deploy['error']
 }
 /** `/logs`, newest first. */
 export type CloudLogPage = { lines: LogLine[]; next_cursor?: string | null }

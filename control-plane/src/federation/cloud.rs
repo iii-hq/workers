@@ -255,7 +255,7 @@ pub(super) fn folder_of(ctx: &Ctx, project: &str, cloud: &str) -> Option<String>
 
 /// The fixes the worker has in hand now, or the code of why it did not say.
 pub(super) async fn fixes_now(ctx: &Ctx) -> Result<Vec<fixes::Told>, &'static str> {
-    match ask(ctx, &[], &[], LINK_TIMEOUT_MS).await {
+    match ask(ctx, &[], &Links::default(), LINK_TIMEOUT_MS).await {
         Ok(status) => status.fixes.ok_or("worker_missing"),
         Err(Fail::Missing) => Err("worker_missing"),
         Err(Fail::Quiet) => Err("worker_silent"),
@@ -377,14 +377,16 @@ enum Fail {
 async fn ask(
     ctx: &Ctx,
     folders: &[String],
-    chosen: &[String],
+    links: &Links,
     timeout_ms: u64,
 ) -> Result<Status, Fail> {
     let answer = ctx
         .iii
         .call(CallRequest {
             function_id: STATUS_FN.into(),
-            payload: json!({ "folders": folders, "chosen": chosen }),
+            payload: json!({
+                "folders": folders, "chosen": links.add, "removed": links.remove,
+            }),
             action: None,
             timeout_ms: Some(timeout_ms),
         })
@@ -410,16 +412,16 @@ async fn ask_project(
     ctx: Arc<Ctx>,
     id: String,
     folders: Vec<String>,
-    chosen: Vec<String>,
+    links: Links,
 ) -> (String, Result<Status, Fail>) {
     let folders = match folders.is_empty() {
-        true if chosen.is_empty() => vec![],
+        true if links.add.is_empty() => vec![],
         true => vec![NOWHERE.to_owned()],
         false => folders,
     };
     let mut all: Option<Status> = None;
     for few in folders.chunks(FOLDERS) {
-        match ask(&ctx, few, &chosen, TIMEOUT_MS).await {
+        match ask(&ctx, few, &links, TIMEOUT_MS).await {
             Ok(status) => match &mut all {
                 Some(all) => all.folders.extend(status.folders),
                 None => all = Some(status),
@@ -452,7 +454,7 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
         return false;
     }
     let links = links(&ctx.store);
-    let asked: Vec<(String, Vec<String>, Vec<String>)> = projects
+    let asked: Vec<(String, Vec<String>, Links)> = projects
         .iter()
         .filter_map(|p| {
             let id = p["id"].as_str()?.to_owned();
@@ -462,8 +464,8 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
                 .flatten()
                 .filter_map(|f| f.as_str().map(str::to_owned))
                 .collect();
-            let chosen = links.get(&id).map(|l| l.add.clone()).unwrap_or_default();
-            Some((id, folders, chosen))
+            let of_it = links.get(&id).cloned().unwrap_or_default();
+            Some((id, folders, of_it))
         })
         .collect();
     let known = lock(&ctx.federation.cloud.seen).clone();
@@ -475,9 +477,7 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
         let asking: Vec<_> = few
             .iter()
             .cloned()
-            .map(|(id, folders, chosen)| {
-                tokio::spawn(ask_project(ctx.clone(), id, folders, chosen))
-            })
+            .map(|(id, folders, links)| tokio::spawn(ask_project(ctx.clone(), id, folders, links)))
             .collect();
         for one in asking {
             let Ok((id, answer)) = one.await else {
@@ -833,7 +833,11 @@ pub(super) async fn set_links(ctx: &Ctx, changes: Changes) -> Result<(), Error> 
 /// Whether the person's account in iii cloud has every one of these projects.
 async fn readable(ctx: &Ctx, ids: Vec<String>) -> Result<(), Error> {
     for few in ids.chunks(PROJECTS_MAX) {
-        let status = ask(ctx, &[NOWHERE.to_owned()], few, LINK_TIMEOUT_MS)
+        let links = Links {
+            add: few.to_vec(),
+            remove: vec![],
+        };
+        let status = ask(ctx, &[NOWHERE.to_owned()], &links, LINK_TIMEOUT_MS)
             .await
             .map_err(|fail| match fail {
                 Fail::Missing => remote(

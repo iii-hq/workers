@@ -1802,6 +1802,52 @@
           }
         ]
       },
+      "LinkedHere": {
+        "description": "An iii cloud project that a folder of this machine is linked to: by the person in the Console, or by its repository. It is one of this machine's though the page was never on it.",
+        "properties": {
+          "cloud_project_id": {
+            "type": "string"
+          },
+          "cloud_project_name": {
+            "type": "string"
+          },
+          "cloud_project_slug": {
+            "type": "string"
+          },
+          "other_repository": {
+            "description": "It is built from another repository than the folder's: `iii-cloud::project::use` refuses the folder for it.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The repository's root on this machine; null when the person linked it to work without a folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repository": {
+            "description": "`owner/name` of that folder; null without one on GitHub.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cloud_project_id",
+          "cloud_project_name",
+          "cloud_project_slug",
+          "team_id",
+          "team_name"
+        ],
+        "type": "object"
+      },
       "LocalOutcome": {
         "enum": [
           "set",
@@ -3342,6 +3388,14 @@
           }
         ],
         "description": "What the agent needs for the open hand-off, in one place."
+      },
+      "linked_projects": {
+        "default": [],
+        "description": "The iii cloud projects the folders of this machine are linked to, as the control plane last asked (`iii-cloud::project::status`); the ones above are among them when they are linked.",
+        "items": {
+          "$ref": "#/definitions/LinkedHere"
+        },
+        "type": "array"
       },
       "override_choices": {
         "additionalProperties": {
