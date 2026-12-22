@@ -406,6 +406,12 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
 - Long lists are `List` with `createList` (keys unique: pass repeated data through `lastPerKey`), never a `For` of
   a thousand rows.
 - Every call can fail or hang: pass `timeoutMs`, catch, and leave the screen usable (a toast, the button back).
+- A button that takes another's place under the finger ("Delete" turned into "Sure?", the next item's "Approve") must
+  not take the tap meant for the one before: ignore presses in its first 400 ms, and act on what was shown when the
+  finger came down (keep that item's id with the button), never on what is current when the handler runs.
+- A Home widget can't ask the person anything: `iii.ui.confirm`, `actionMenu` and `prompt`, `iii.openUrl`, `iii.share`
+  and `iii.saveFile` from one are `forbidden` (Home draws no dialog). Open a page that asks (the `Widget`'s `open`, or
+  `iii.nav.push`), or ask on the button itself, with a second press.
 - Never build a regex from user text in the script (a slow one stops the app for good): filter with a substring,
   or let the worker do it.
 - The script decides **what** appears and the iii app decides **how** (phone, tablet, Mac): no layout per device.

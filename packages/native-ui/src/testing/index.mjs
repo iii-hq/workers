@@ -100,6 +100,9 @@ const TOUCH_MS = 5_000
 /** The requests that put something over the page until the person answers. */
 const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 
+/** The requests that ask the person something, which no widget may: some host asks before each. */
+const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
+
 /** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
 const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
 
@@ -712,6 +715,10 @@ class TestHost {
     const ui = this.uiAnswers
     if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
+    }
+    // Home draws no question: one that waited would come up out of its place, when the app opens.
+    if (QUESTIONS.has(name) && this._fromWidget()) {
+      return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
     }
     switch (name) {
       case 'call': {

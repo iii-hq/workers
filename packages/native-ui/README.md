@@ -695,7 +695,8 @@ What catalogue 6 adds to older pieces:
 - **`Chart`** (bars): `ahead`, the points still to come, drawn hollow after a
   line at now. `onSelect` counts them after the ones of `series`; with
   `live`, one turns solid when its time comes. `zeros` draws a point of 0 as
-  a small tick, so that "none" and "not read" (null) don't look the same.
+  a small tick, so that "none" and "not read" (null) don't look the same, and
+  no bar that isn't 0 smaller than 3 dp, so that one among sixty still shows.
 - **`Waveform`**: `source="mic"` draws the recording that runs, with nothing
   from the script.
 - **`Button`** and **`IconButton`**: `onHold(phase)`, for a button that works
@@ -833,6 +834,13 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
 
   `params()` always has every key, filled in from the defaults; values the
   declaration doesn't allow are dropped.
+- **A widget asks nothing.** Home draws no dialog, so `iii.ui.confirm`,
+  `actionMenu` and `prompt`, `iii.openUrl`, `iii.share` and `iii.saveFile`
+  from a widget are `forbidden` at once, in every catalogue: a question that
+  waited would come up later, over the app's page. Open a page that asks
+  (the Widget's `open`, or `iii.nav.push`), or ask on the button itself: the
+  first press turns its text into the question, the second says yes, and it
+  goes back by itself after a few seconds.
 - **Several of one.** Home can hold the same widget more than once with
   other parameters: each is its own mount, with its own instance.
 - **The declarations** go in `ready.widgets` (absent when there are none),
@@ -930,8 +938,8 @@ the host checks:
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
 | `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
-| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. |
-| `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. |
+| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. From a widget the three questions are `forbidden` (Home widgets, above). |
+| `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. From a widget the three are `forbidden` (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, words only (nothing in it attaches or runs); `open(session)`: one that exists. Resolve true when the Chat opened. From a widget: as `iii.nav.push`. |
 | `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). The app asks the person the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
@@ -1228,12 +1236,14 @@ the same things, a phase a call.
 
 `iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
 From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
-touch of the last 5 s. `iii.mic.start` asks `ui.mic(args)` until it says yes,
-which the host remembers (false: `denied`; throw
-`new HostError('unsupported', …)` for no microphone). As on a device, the
-question ends a hold with `cancel`: the first hold only asks, the second
-records. A test about something else starts with the yes given,
-`createTestHost({ micAllowed: true })`. The recording runs on the fake clock:
+touch of the last 5 s; what asks the person something (`confirm`,
+`actionMenu`, `prompt`, `openUrl`, `share`, `saveFile`) always is, as on
+Home. `iii.mic.start` asks `ui.mic(args)` until it says yes, which the host
+remembers (false: `denied`; throw `new HostError('unsupported', …)` for no
+microphone). As on a device, the question ends a hold with `cancel`: the
+first hold only asks, the second records. A test about something else starts
+with the yes given, `createTestHost({ micAllowed: true })`. The recording
+runs on the fake clock:
 
 ```ts
 await host.hold('talk', 'start')                   // the question: the handler gets start, then cancel
