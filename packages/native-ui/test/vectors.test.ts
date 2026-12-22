@@ -142,9 +142,11 @@ describe('chat.json', () => {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: they are what is looked for
     'a key (a terminal)': (text) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text),
   }
-  const found = (text: string) => Object.keys(readers).filter((who) => readers[who](text))
+  /** A composer keeps U+FFFC for the place of a pill and takes it out of a text: everyone reads what is left. */
+  const composed = (text: string) => text.replace(/\uFFFC/g, '')
+  const found = (text: string) => Object.keys(readers).filter((who) => readers[who](composed(text)))
   /** A text without what makes one literal. */
-  const bare = (text: string) => text.replace(/[^\P{Cc}\t\n\r]|\u2060|\\(?=[/!&@])/gu, '')
+  const bare = (text: string) => text.replace(/[^\P{Cc}\t\n\r]|\uFFFC|\u2060|\\(?=[/!&@])/gu, '')
 
   it('leaves nothing for any reader, and the words as they were', () => {
     expect(chats.length).toBeGreaterThanOrEqual(75)
@@ -182,7 +184,17 @@ describe('chat.json', () => {
       '\u3164',
       '\ufe0f',
     ]
-    for (const x of [...hidden, '\ufeff', '\uffa0', '\u{1d173}', '\u{e0041}', '\u{e0100}', '\u0007', '\u001b']) {
+    for (const x of [
+      ...hidden,
+      '\ufeff',
+      '\uffa0',
+      '\u{1d173}',
+      '\u{e0041}',
+      '\u{e0100}',
+      '\ufffc',
+      '\u0007',
+      '\u001b',
+    ]) {
       for (const text of [
         `${x}/a`,
         ` ${x}!a`,

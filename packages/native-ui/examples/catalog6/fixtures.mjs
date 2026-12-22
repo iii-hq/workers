@@ -47,7 +47,9 @@ files['torn.png'] = { mime: 'image/png', bytes: files['cart-after.png'].bytes.su
 /**
  * The page that tries to get out, what a test writes over in it (the address
  * it serves, the end of the host names: outside.mjs, README.md), and the
- * headers a host sends with every page (catalog.json › media.sealed).
+ * headers of the box (catalog.json › media.sealed): the policy, which every
+ * host sends with every page, and `connection-allowlist`, one more lock that a
+ * host may send, once it measured that the page stays when a link is pressed.
  */
 export const sealed = {
   path: 'sealed.html',

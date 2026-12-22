@@ -92,6 +92,8 @@ export interface TestHostOptions {
   /**
    * Answers of the dialogs, of the app's Chat and of the microphone; without one: actionMenu -1, confirm false, prompt
    * null, openUrl true, toast (with an action) false, chat true, mic true.
+   * A yes of `confirm`, an item of `actionMenu` and a tap on a `toast`'s button are the person's touch, as a press: a
+   * recording can start from them.
    */
   ui?: {
     /** A toast with an action: true when the person taps it. */
@@ -320,7 +322,10 @@ export interface TestHost {
    * second. It takes that long on the fake clock; `tick` records silence.
    */
   speak(sound: number | Int16Array): Promise<void>
-  /** The recording that runs ends from outside the script: by the app's own Stop (`stopped`, the default), a call… */
+  /**
+   * The recording that runs ends from outside the script: by the app's own Stop (`stopped`, the default: no touch before
+   * it starts another), a call…
+   */
   endRecording(reason?: NonNullable<TestRecording['ended']>['reason'], message?: string): Promise<void>
   /**
    * Reads a file as the app does, in parts through `calls`, and checks every answer: base64, sizes, types, any place in
