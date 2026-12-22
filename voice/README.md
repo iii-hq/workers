@@ -615,7 +615,7 @@ The session's own `output_function_id` receives every event with a plain
 call, whether or not anything observes `voice::on-transcript`.
 
 While a call runs, the worker observes its side chat: `session::on-message-added`,
-`session::on-message-updated`, `harness::on-turn-started`,
+`session::on-message-updated`, `session::on-deleted`, `harness::on-turn-started`,
 `harness::on-turn-completed` (filters on `input.session_id`) and
 `harness::on-needs-you` (`input.root_session_id`).
 

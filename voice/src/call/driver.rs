@@ -90,6 +90,8 @@ enum Note {
     },
     Messages(Vec<Message>),
     ToolDone(String),
+    /// The side chat was deleted.
+    Gone,
     TurnStarted(String),
     TurnEnded {
         turn_id: String,
@@ -454,6 +456,10 @@ async fn run(
                         }
                     }
                     Note::ToolDone(id) => machine.tool_done(&id),
+                    Note::Gone => {
+                        chat_gone = true;
+                        machine.end(EndReason::ChatGone);
+                    }
                     Note::TurnStarted(turn_id) => machine.turn_started(turn_id),
                     Note::TurnEnded { turn_id, error } => machine.turn_ended(&turn_id, error),
                     Note::Look => look.notify_one(),
@@ -805,9 +811,10 @@ fn text_of(value: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-const FOLLOWED: [(&str, &str); 5] = [
+const FOLLOWED: [(&str, &str); 6] = [
     ("session::on-message-added", "input.session_id"),
     ("session::on-message-updated", "input.session_id"),
+    ("session::on-deleted", "input.session_id"),
     ("harness::on-turn-started", "input.session_id"),
     ("harness::on-turn-completed", "input.session_id"),
     ("harness::on-needs-you", "input.root_session_id"),
@@ -861,6 +868,7 @@ fn read_event(function_id: &str, event: &Value) -> Option<Note> {
             }),
         }),
         "harness::on-needs-you" => Some(Note::Look),
+        "session::on-deleted" => Some(Note::Gone),
         _ => None,
     }
 }
@@ -1159,6 +1167,16 @@ mod tests {
         let (world, summary) = call.end(EndReason::Stopped).await;
         assert_eq!(summary.reason, EndReason::ChatGone);
         assert_eq!(world.all(), ["send c_1-1 Hello? None"]);
+
+        // Before anything is said, its event tells.
+        let call = Running::new(Fake::default());
+        let event = json!({ "session_id": "s_side" });
+        let gone = read_event("session::on-deleted", &event).unwrap();
+        let _ = call.notes.send(gone);
+        call.settle().await;
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert_eq!(summary.reason, EndReason::ChatGone);
+        assert!(world.all().is_empty());
     }
 
     #[test]
