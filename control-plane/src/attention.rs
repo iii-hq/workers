@@ -20,6 +20,9 @@ use crate::store::StoreError;
 use crate::store::rows;
 use crate::types::{AttentionEvent, AttentionRespondRequest, PreviewRequest};
 
+mod fix_ready;
+pub use fix_ready::fixes;
+
 fn remote(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {
         code: code.into(),
@@ -791,6 +794,7 @@ pub async fn respond_as(
             Ok(json!({ "status": "inspect", "explain": explain }))
         }
         ("message", _) => crate::messages::actions::respond(ctx, &request, &by).await,
+        ("action_required", "deploy") => Ok(fix_ready::deploy(ctx, &request.item_id).await),
         (_, "dismiss") => {
             close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
             Ok(json!({ "status": "completed" }))

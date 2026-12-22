@@ -402,6 +402,7 @@ pub async fn scan_orphans(ctx: &Arc<Ctx>) {
         .await;
     }
     crate::attention::close_ended_orphans(ctx).await;
+    crate::attention::fixes(ctx).await;
 }
 
 /// One tick of the housekeeping that needs no provider: approvals that

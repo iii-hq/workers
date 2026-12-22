@@ -2223,6 +2223,8 @@ struct Linked {
     asked: Arc<Mutex<Vec<Value>>>,
     /// Its fixes in hand; what it was asked to fix and to deploy, with its next answers.
     fixes: Arc<Mutex<Value>>,
+    /// What production runs.
+    live: Arc<Mutex<Value>>,
     handoff: Arc<Mutex<Scripted>>,
     deploy: Arc<Mutex<Scripted>>,
     function: iii_sdk::runtime::FunctionRef,
@@ -2276,6 +2278,10 @@ impl Rig {
         let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
         let fixes = Arc::new(Mutex::new(json!([])));
         let in_hand = fixes.clone();
+        let live = Arc::new(Mutex::new(
+            json!({ "id": "d", "number": 41, "sha": served, "commits": [] }),
+        ));
+        let serving = live.clone();
         let handoff = Scripted::register(&self.cloud, "iii-cloud::handoff", subject.to_owned());
         let deploy = Scripted::register(&self.cloud, "iii-cloud::deploy", subject.to_owned());
         let (who, made, sink) = (account.clone(), commits.clone(), asked.clone());
@@ -2309,7 +2315,7 @@ impl Rig {
                         if app && account == "connected" {
                             projects.push(json!({ "id": SHOP, "name": subject, "how": "repository", "environments": [{
                                 "id": PRODUCTION, "name": "production", "production": true, "branch": branch,
-                                "current": { "id": "d", "number": 41, "sha": served, "commits": [] },
+                                "current": *serving.lock().unwrap(),
                                 "not_live": { "served": served, "count": 1, "on_github": 0,
                                     "commits": [{ "sha": served, "message": subject }] },
                             }] }));
@@ -2338,6 +2344,7 @@ impl Rig {
             commits,
             asked,
             fixes,
+            live,
             handoff,
             deploy,
             function,
@@ -2893,6 +2900,170 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
             assert!(!answer.to_string().contains(secret), "{secret}: {answer}");
         }
         assert!(!log.contains(secret), "the log has {secret}");
+    }
+}
+
+/// §6.2.5: a fix that is ready waits for the person in Needs you, once, whatever happens to this
+/// machine meanwhile, and ends with what ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
+    let Some(mut w) = rig().await else { return };
+    w.chat_on().await;
+    let words = sentinel("words");
+    let linked = w.linked("ada/shop", "main", &words, "3f9d2c71");
+    w.view_where("the machine can fix", |v| v["machine"]["fixes"] == true)
+        .await;
+    linked.handoff.lock().unwrap().answer =
+        Ok(json!({ "id": "h1", "session_id": "s1", "asks": false }));
+    let about = json!({ "deployment_id": FAILED });
+    let order = json!({ "message": "Fix it", "fix": fix_of(about) });
+    let answer = w.offer("w1", &order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    w.put(session("s1", Some("p1"))).await;
+
+    // Ready while this machine was off: it is there after the start, and once.
+    w.plane.kill();
+    let fix = |state: &str, commit: &str| {
+        json!([{
+            "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+            "incident_id": null, "about": FAILED, "state": state, "why": null, "files": 3,
+            "checked_at": "2026-12-22T09:41:07Z", "pull_url": null, "risk": null,
+            "check_id": (state == "ready").then_some("c1"), "pull_request": null, "commit": commit,
+        }])
+    };
+    *linked.fixes.lock().unwrap() = fix("ready", "0c7a95e3");
+    w.start_again().await;
+    let item = w.fix_waits("ready").await;
+    assert_eq!(
+        (&item["title"], &item["activity_id"], &item["kind"]),
+        (
+            &json!("Fix ready · 3 files"),
+            &json!(session_id("s1")),
+            &json!("action_required")
+        )
+    );
+    let said = item["description"].as_str().unwrap();
+    assert!(said.contains("live in production"), "{said}");
+    w.plane.kill();
+    w.start_again().await;
+    let reads = linked.asked.lock().unwrap().len();
+    w.moved().await;
+    until(15, || async {
+        (linked.asked.lock().unwrap().len() > reads).then_some(())
+    })
+    .await
+    .expect("the link was read");
+    assert_eq!(w.fix_waits("the same one").await["id"], item["id"]);
+    // Which deployment it is about stays here: the view has the item, not its subject.
+    let view = w
+        .view_where("the item", |v| {
+            v["attention"]
+                .to_string()
+                .contains(item["id"].as_str().unwrap())
+        })
+        .await;
+    assert!(!view.to_string().contains(FAILED), "{view}");
+
+    // The person says yes and the worker says no: the same item says what to do.
+    let respond = || {
+        call(
+            &w.person,
+            "control-plane::attention::respond",
+            json!({ "item_id": item["id"], "action_id": "deploy" }),
+        )
+    };
+    linked.deploy.lock().unwrap().answer = Err("VALUES_CHANGED");
+    let answer = respond().await.unwrap();
+    assert_eq!(answer["status"], "refused", "{answer}");
+    let refused = w.fix_waits("after the refusal").await;
+    assert_eq!(
+        (&refused["id"], &refused["description"]),
+        (&item["id"], &answer["message"])
+    );
+    assert!(!answer.to_string().contains(&words), "{answer}");
+
+    // Now it goes: nothing waits any more, then or after another start.
+    linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d43", "number": 43 }));
+    let answer = respond().await.unwrap();
+    assert_eq!(answer["status"], "completed", "{answer}");
+    w.no_fix_waits("it went up").await;
+    assert_eq!(linked.deploy.lock().unwrap().asked.len(), 2);
+
+    // Another one, that the person stops.
+    let answer = w.offer("w2", &order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    *linked.fixes.lock().unwrap() = fix("ready", "77aa01bc");
+    w.moved().await;
+    let next = w.fix_waits("another commit").await;
+    assert_ne!(next["id"], item["id"]);
+    *linked.fixes.lock().unwrap() = fix("stopped", "77aa01bc");
+    w.moved().await;
+    w.no_fix_waits("the person stopped it").await;
+
+    // One more, and somebody's change puts it right first. A rollback does not.
+    let answer = w.offer("w3", &order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    *linked.fixes.lock().unwrap() = fix("ready", "5be0d1f2");
+    w.moved().await;
+    let last = w.fix_waits("a third").await;
+    let serve = |number: u32, rollback: bool| json!({ "id": format!("d{number}"), "number": number, "sha": "9c1", "commits": [], "rollback": rollback });
+    *linked.live.lock().unwrap() = serve(44, true);
+    let reads = linked.asked.lock().unwrap().len();
+    w.moved().await;
+    until(15, || async {
+        (linked.asked.lock().unwrap().len() > reads + 1).then_some(())
+    })
+    .await;
+    assert_eq!(w.fix_waits("after a rollback").await["id"], last["id"]);
+    *linked.live.lock().unwrap() = serve(45, false);
+    w.moved().await;
+    w.no_fix_waits("live again").await;
+    let ended = call(
+        &w.person,
+        "control-plane::attention::get",
+        json!({ "item_id": last["id"] }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        ended.to_string().contains("Live again since #45"),
+        "{ended}"
+    );
+}
+
+impl Rig {
+    async fn start_again(&mut self) {
+        self.plane = Plane::start(&self._engine.url, self.root.path(), &self.log);
+        wait_ready(&self.person).await;
+    }
+
+    /// The fixes that wait for the person, in Needs you.
+    async fn fixes_waiting(&self) -> Vec<Value> {
+        let list = call(&self.person, "control-plane::attention::list", json!({}))
+            .await
+            .unwrap();
+        let mut items = list["items"].as_array().unwrap().clone();
+        items.retain(|i| i["id"].as_str().unwrap().starts_with("control-plane:fix:"));
+        items
+    }
+
+    async fn fix_waits(&self, what: &str) -> Value {
+        let mut found = until(15, || async {
+            let items = self.fixes_waiting().await;
+            (!items.is_empty()).then_some(items)
+        })
+        .await
+        .unwrap_or_else(|| panic!("no fix waits: {what}"));
+        assert_eq!(found.len(), 1, "{what}: {found:?}");
+        found.remove(0)
+    }
+
+    async fn no_fix_waits(&self, what: &str) {
+        until(15, || async {
+            self.fixes_waiting().await.is_empty().then_some(())
+        })
+        .await
+        .unwrap_or_else(|| panic!("a fix still waits: {what}"));
     }
 }
 
