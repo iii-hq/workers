@@ -1,0 +1,137 @@
+/** What the screens say of a memory. Every date is on the person's clock. */
+
+import type { Line, Memory, Source } from './api'
+import { WEEK_TAG } from './api'
+import { type Clock, clockTime, DAY, dateText, daysAway, parts, WEEKDAYS } from './time'
+
+/** A clock and the present on it. */
+export interface Moment {
+  clock: Clock
+  now: number
+}
+
+export const times = (n: number): string => (n === 1 ? 'Said once' : n === 2 ? 'Said twice' : `Said ${n} times`)
+
+const JUST = 60_000
+
+/** `today`, `yesterday`, `Wed`, `9 Dec`, `9 Dec 2025`. */
+export function day({ clock, now }: Moment, at: number): string {
+  const away = daysAway(clock, at, now)
+  if (away >= 0) return 'today'
+  if (away === -1) return 'yesterday'
+  if (away > -7) return WEEKDAYS[parts(clock, at).weekday]
+  return dateText(clock, at, now)
+}
+
+/** `just now`, `today 11:52`, else the day. */
+export function dayTime(m: Moment, at: number): string {
+  if (m.now - at < JUST) return 'just now'
+  return daysAway(m.clock, at, m.now) >= 0 ? `today ${clockTime(m.clock, at)}` : day(m, at)
+}
+
+export const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
+
+/** Who it comes from and when: `Said 3 times, last today`, `An agent’s note, yesterday`. */
+export function heard(m: Memory, at: Moment): string {
+  const when = at.now - m.last < JUST ? 'just now' : day(at, m.last)
+  if (m.note && m.said < 2) return `An agent’s note, ${when}`
+  return `${times(m.said)}, ${m.said > 1 ? 'last ' : ''}${when}`
+}
+
+/** How long chats are still told it: `until Fri`, `until 25 Dec`, `not told any more`; null: until a person says otherwise. */
+export function ends(until: number | null, at: Moment): string | null {
+  if (until === null) return null
+  if (until <= at.now) return 'not told any more'
+  return `until ${endDay(until, at)}`
+}
+
+export function endDay(until: number, at: Moment): string {
+  const away = daysAway(at.clock, until, at.now)
+  if (away === 0) return 'today'
+  if (away === 1) return 'tomorrow'
+  return away < 7 ? WEEKDAYS[parts(at.clock, until).weekday] : dateText(at.clock, until, at.now)
+}
+
+/** How far the end is: `today`, `tomorrow`, `in 3 days`. */
+export function left(until: number, at: Moment): string {
+  if (until <= at.now) return 'not told'
+  const away = daysAway(at.clock, until, at.now)
+  return away === 0 ? 'today' : away === 1 ? 'tomorrow' : `in ${away} days`
+}
+
+/** What the page is called: what the memory is about. */
+export const subject = (m: Memory): string | null => m.about[0] ?? null
+
+// ── What ends with its work item (the worker's types.rs › names_work_item) ──
+
+const STANDARDS = new Set(
+  `ADR AES BR COVID CRC CVE CWE ECMA EIP ERC ES FIPS GHSA GLM GMT GPT HTTP IE IEEE IPV ISO MD PEP PG RFC RSA
+  RUSTSEC SHA SQL SSL TLS UTC UTF WCAG`.split(/\s+/),
+)
+const PULL_REQUEST = /\b(?:pr|pull request)\s*#?\d+\b|#\d{2,5}\b/i
+
+/** Whether a text names a ticket, a pull request or a commit: chats are told it for a week after it was last said. */
+export function namesWork(text: string): boolean {
+  if (PULL_REQUEST.test(text)) return true
+  for (const [, key] of text.matchAll(/\b([A-Z]{2,10})-\d+\b/g)) if (!STANDARDS.has(key)) return true
+  for (const found of text.matchAll(/\b[0-9a-f]{7,40}\b/g)) {
+    const [hash] = found
+    const [before, after] = [text[found.index - 1], text[found.index + hash.length]]
+    if (before !== '#' && before !== '-' && after !== '-' && /\d/.test(hash) && /[a-f]/.test(hash)) return true
+  }
+  return false
+}
+
+export const WEEK = 7 * DAY
+
+/** When chats stop being told it, as the worker works it out; a closed ticket only the worker knows of. */
+export const untilOf = (m: Memory): number | null =>
+  !m.pinned && (m.tags.includes(WEEK_TAG) || namesWork(m.text)) ? m.last + WEEK : null
+
+// ── The words that bring a memory up (the worker's store.rs › STOPWORDS) ──
+
+const STOPWORDS = new Set(
+  `a about again all also am an and any are as at be been being but by can could d did do does doing for from had has
+  have having he her here hers him his how i if in into is it its just ll m me mine more most my myself no not now of
+  off on only or other our out over own re s same she should so some still such t than that the their them then there
+  these they this those to too under up ve very was we were what when where which who whom whose why will with would
+  you your yours`.split(/\s+/),
+)
+
+/** The words of a text that count, in order, each once. Numbers count too, and say nothing alone. */
+export const keywords = (text: string): string[] => [
+  ...new Set((text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => !STOPWORDS.has(w))),
+]
+
+export const spoken = (words: readonly string[]): string[] => words.filter((w) => /\p{L}/u.test(w))
+
+const shared = (a: ReadonlySet<string>, b: readonly string[]): number => b.filter((w) => a.has(w)).length
+
+/** Of what is known, the memory closest to `text`: two words of it at least. */
+export function closest(text: string, known: readonly Memory[]): Memory | null {
+  const words = new Set(spoken(keywords(text)))
+  let best: { m: Memory; n: number } | null = null
+  for (const m of known) {
+    const n = shared(words, keywords(m.text))
+    if (n < 2) continue
+    if (!best || n > best.n || (n === best.n && m.said > best.m.said)) best = { m, n }
+  }
+  return best?.m ?? null
+}
+
+/** The sentence of the person a memory came from: the line that shares most with it, the last of them. */
+export function quote(source: Source, text: string): string | null {
+  const words = new Set(keywords(text))
+  const said = source.lines.filter((line) => line.role === 'user')
+  let best: { line: Line; n: number } | null = null
+  for (const line of said) {
+    const n = shared(words, keywords(line.text))
+    if (n >= (best?.n ?? 1)) best = { line, n }
+  }
+  // With no word in common, only the one thing they said can be where it came from.
+  return (best?.line ?? (said.length === 1 ? said[0] : null))?.text ?? null
+}
+
+/** What the person said to it, short enough to read in a row. */
+export const clipped = (text: string, most = 280): string =>
+  text.length <= most ? text : `${text.slice(0, most).replace(/\s+\S*$/, '')}…`
