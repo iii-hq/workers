@@ -820,9 +820,10 @@ class TestHost {
         this.saved.push(args)
         return this._respond(reqId, true, { path: `Downloads/iii/${args.filename}` })
       case 'chatStart': {
-        const { length } = typeof args.text === 'string' ? args.text : ''
+        const text = typeof args.text === 'string' ? args.text : ''
         const most = catalog.limits.maxChatTextChars
-        if (length < 1 || length > most) {
+        // Control characters go: a text of nothing else is an empty one.
+        if (!/[\P{Cc}\t\n\r]/u.test(text) || text.length > most) {
           return this._error(reqId, 'invalid', `text is a string of 1 to ${most} characters`)
         }
         return this._openChat(reqId, args)

@@ -726,14 +726,19 @@ What catalogue 6 adds to older pieces:
 **The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a
 new conversation's field (the person sends it), `iii.chat.open(session)` one
 that exists. Both resolve false when there is none to open. A stranger's
-text can go in it, for the app keeps as words each form that its composers,
-the engine and Claude Code read as more: a `#file(…)`, an `@fn(…)`, an
+text can go in it, for the app keeps these forms, which its composers, the
+engine or Claude Code read as more, as words: a `#file(…)`, an `@fn(…)`, an
 `@database(id="…")` and a `/skill:…` get a character nobody sees after their
 sign; a `/`, `!` or `&` that starts the text, and an `@` before a path that
-leaves the folder or is hidden (`@../notes`, `@src/.env`), a backslash before
-it, which the person sees and the agent reads. Control characters go. What it
-leaves as it is: `@src/a.ts`, a file of the folder, which an agent may attach
-(it works there already).
+leaves the folder or is hidden (`@../notes`, `@src/.env`), an MCP server's
+resource (`@demo:doc://notes`) or an agent (`@agent-okapi`), a backslash
+before it, which the person sees and the agent reads. Control characters go;
+a text of nothing else is `invalid`, as an empty one. What stays as it is:
+`@src/a.ts`, a file of the folder, which an agent may attach (it works there
+already), and the words that Claude Code obeys without a sign: `ultracode`
+anywhere sets more agents to work, and `exit`, `quit` or `:q` as the whole
+text closes it. Put words of your own around a stranger's, so that a text is
+never only such a word.
 
 **The microphone.** The app records and sends the sound to a function of
 the worker; the script never has it:
@@ -953,7 +958,7 @@ the host checks:
 | `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. From a widget the three questions are `forbidden` (Home widgets, above). |
 | `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. From a widget the three are `forbidden` (Home widgets, above). |
-| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, whose `#file(…)`, mentions, commands and paths out of the folder stay words (above); `open(session)`: one that exists. Resolve true when the Chat opened. From a widget: as `iii.nav.push`. |
+| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened. From a widget: as `iii.nav.push`. |
 | `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). The app asks the person the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
@@ -1251,7 +1256,10 @@ the same things, a phase a call.
 From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
 touch of the last 5 s; what asks the person something (`confirm`,
 `actionMenu`, `prompt`, `openUrl`, `share`, `saveFile`) always is while no
-page is open, as on Home. `iii.mic.start` asks `ui.mic(args)` until it says yes, which the host
+page is open, as on Home. The harness knows which pages are open, not which
+are on screen: with a page open, `iii.nav.push`, `iii.chat` and
+`iii.mic.start` pass there without a touch, and a device whose page was left
+behind Home refuses them. Test a widget with no page open. `iii.mic.start` asks `ui.mic(args)` until it says yes, which the host
 remembers (false: `denied`; throw `new HostError('unsupported', …)` for no
 microphone). As on a device, the question ends a hold with `cancel`: the
 first hold only asks, the second records. A test about something else starts

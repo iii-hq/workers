@@ -673,8 +673,9 @@ describe('iii.chat', () => {
     await h.press('chat')
     await h.press('chat-open')
     await h.press('chat-empty')
+    await h.press('chat-keys')
     expect(h.chats).toEqual([{ text: 'Look at #482' }, { session: 's7' }])
-    expect(log(h)).toBe('chat true, open false, chat invalid')
+    expect(log(h)).toBe('chat true, open false, chat invalid, keys invalid')
   })
 })
 

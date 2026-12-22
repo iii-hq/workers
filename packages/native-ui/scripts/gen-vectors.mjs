@@ -191,10 +191,18 @@ const tidy = (v) => (Array.isArray(v) ? v.map(tidy) : Math.round(v * 1e9) / 1e9)
 
 // ── chatStart ───────────────────────────────────────────────────────────────
 
+/** The Hangul fillers: letters for Unicode, and nobody sees them. */
+const FILLER = '[\\u115F\\u1160\\u3164\\uFFA0]'
 /** Step 2: what counts as there. Claude Code drops the characters nobody sees before it reads a message. */
-const THERE = /[\p{White_Space}!-~\p{N}]|(?![\u115F\u1160\u3164\uFFA0])\p{L}/gu
+const THERE = new RegExp(`[\\p{White_Space}!-~\\p{N}]|(?!${FILLER})\\p{L}`, 'gu')
 /** The signs that a harness reads by itself, in a text of which only what is there is left. */
-const HARNESS_SIGNS = /(?<=^\p{White_Space}*)[/!&]|(?<=^|[\p{White_Space}([{])@(?=[/~."]|\P{White_Space}*\/\.)/gu
+const HARNESS_SIGNS = new RegExp(
+  [
+    '(?<=^\\p{White_Space}*)[/!&]',
+    '(?<=^|[\\p{White_Space}([{])@(?=[/~."]|agent-\\P{White_Space}|\\P{White_Space}*(?:/\\.|:\\P{White_Space}))',
+  ].join('|'),
+  'gu',
+)
 
 /** White space for the engine and the other clients: JavaScript has U+FEFF as such, Swift U+200B. */
 const BLANK = '[\\p{White_Space}\\u200B\\uFEFF]'
@@ -203,7 +211,7 @@ const SIGNS = new RegExp(
   [
     '#(?=file\\()',
     '@(?=fn\\()',
-    '(?<![\\p{L}\\p{N}_])@(?=[a-z][a-z0-9-]*\\(id=")',
+    `(?<!(?!${FILLER})[\\p{L}\\p{N}_])@(?=[a-z][a-z0-9-]*\\(id=")`,
     `(?<=^|${BLANK}|\\()/(?=skill:[a-zA-Z0-9_-])`,
   ].join('|'),
   'gu',
@@ -393,6 +401,7 @@ const CHATS = [
     'a mention after a letter, a digit or _: nobody reads it',
     'me@kanban(id="1") 2@kanban(id="2") x_@kanban(id="3") \u00e9@kanban(id="4")',
   ],
+  ['a mention after a Hangul filler, a letter that nobody sees', '\u3164@database(id="main/.x")'],
   ['a mention without its quote: nobody reads it', '@kanban(id=KAN-1) @click(id=3)'],
   ['an annotation: a name starts small', '@Entity(id="x") @Kanban(id="1")'],
   ['a token with a control character in it: it goes first', '#fi\u0000le(a.ts) @\u001bkanban(id="1")'],
@@ -412,6 +421,12 @@ const CHATS = [
   ['a file after a letter and what nobody sees: nobody reads it', 'a\u00ad@../b'],
   ['a file behind an emoji: held, though nobody reads it', '@🎉/a 🎉@../b'],
   ['an @ before a path, after something else', 'a@/b, "@.env", x=@~/a, `@/etc/hosts`'],
+  ['a resource of an MCP server', 'Look at @demo:doc://notes'],
+  ['an agent by its name', '@agent-okapi, look at the orders'],
+  [
+    'a : with nothing after it, a name that only starts like it: nobody reads them',
+    '@mira: hello, @agent- and @agents',
+  ],
   ['a file of the folder: the agent works there', 'Look at @src/a.ts, @README.md and @docs/a.b/c.d'],
   ['a dot past the white space', 'Look at @src/a and ./b/.c'],
   ['a skill', '/skill:review-pr'],
@@ -439,6 +454,7 @@ const CHATS = [
   ['a comment at the start', '// TODO: later'],
   ['a slash alone', '/ is the root'],
   ['a command behind an emoji: held, though nobody reads it', '🎉 /compact'],
+  ['a word that closes Claude Code when it is all of the text: left as it is', 'exit'],
   ['a control character is no key for a terminal', 'ls\u001b[201~\r\nrm\u0003 -r\tx\u007f\u009b'],
   ['only control characters', '\u0000\u001b\u007f'],
   ['paths', 'src/ui/app.ts, ./a.ts, ~/notes and https://acme.test/a/b?c=1#file'],
