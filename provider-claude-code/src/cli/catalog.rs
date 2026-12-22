@@ -377,10 +377,18 @@ fn skill_meta(dir: &Path, name: &str) -> FrontMatter {
     front_matter(&inside(&dir.join("skills"), name).join("SKILL.md"))
 }
 
-/// Claude Code names a command in a subfolder `git:push`.
+/// Claude Code names a command in a subfolder `git:push`, as it does one whose
+/// file is called that.
 fn command_meta(dir: &Path, name: &str) -> FrontMatter {
-    let file = format!("{}.md", name.replace(':', "/"));
-    front_matter(&inside(&dir.join("commands"), &file))
+    let commands = dir.join("commands");
+    let file = inside(&commands, &format!("{name}.md"));
+    if file.is_file() {
+        return front_matter(&file);
+    }
+    front_matter(&inside(
+        &commands,
+        &format!("{}.md", name.replace(':', "/")),
+    ))
 }
 
 /// Claude Code's command and skill names, from the `init` of a print-mode run.
@@ -636,7 +644,8 @@ impl List {
 
 /// `<ns>::harness::commands`: the built-in ones above, then Claude Code's
 /// skills, the commands of the person's plugins and the person's own
-/// (`~/.claude/commands`), as Claude Code itself lists them. `env` is the whole environment of the `claude` run.
+/// (`~/.claude/commands`), as Claude Code itself lists them. `env` is the
+/// whole environment of the `claude` run.
 pub async fn command_list(config_dir: &Path, claude_bin: &Path, env: &[(String, String)]) -> Value {
     command_list_within(config_dir, claude_bin, env, NAMES_TIMEOUT).await
 }
@@ -1254,9 +1263,13 @@ mod tests {
             &f.cfg().join("commands/git/push.md"),
             "---\ndescription: Pushes\n---\n",
         );
+        write(
+            &f.cfg().join("commands/git:pull.md"),
+            "---\ndescription: Pulls\n---\n",
+        );
         let init = json!({ "type": "system", "subtype": "init",
             "slash_commands": ["demo:greet", "demo:bare", "demo:sub:deep", "demo:wave", "git:push",
-                "verbs:own", "model"],
+                "git:pull", "verbs:own", "model"],
             "skills": ["demo:wave"],
             "plugins": [{ "name": "demo", "path": plugin }, { "name": "verbs", "path": "builtin" }] });
         let bin = f.claude(&format!("printf '%s\\n' '{init}'"));
@@ -1269,6 +1282,7 @@ mod tests {
                 json!({ "name": "demo:bare", "description": "From the demo plugin" }),
                 json!({ "name": "demo:sub:deep", "description": "Goes deep" }),
                 json!({ "name": "git:push", "description": "Pushes" }),
+                json!({ "name": "git:pull", "description": "Pulls" }),
             ]
         );
     }
