@@ -117,7 +117,7 @@ function ending(t: Task): { title: string; detail?: string; state: StepItem['sta
         state: 'done',
       }
     case 'needs_text':
-      return { title: 'Ended before you answered', state: 'skipped' }
+      return { title: 'Ended before you answered', state: 'pending' }
     case 'max_steps':
       return { title: 'It used all its steps', detail: 'It may be half done.', state: 'failed' }
     case 'deadline':
@@ -131,7 +131,7 @@ function ending(t: Task): { title: string; detail?: string; state: StepItem['sta
     case 'interrupted':
       return { title: 'Interrupted', detail: t.reason ?? undefined, state: 'failed' }
     default:
-      return { title: 'It ended', detail: 'It didn’t say how.', state: 'skipped' }
+      return { title: 'It ended', detail: 'It didn’t say how.', state: 'pending' }
   }
 }
 
@@ -175,8 +175,13 @@ function Told(props: { of: Session; task: Task; onAnother: () => void }) {
               { id: 'goal', text: props.task.goal, label: 'the goal' },
             ]}
           />
-          <Card padding={0} testTag="screen" onPress={() => go.live(props.of)}>
-            <Thumb of={props.of} picture={picture()} width={width()} height={Math.min(260, tall(props.of, width()))} />
+          <Card padding={1} testTag="screen" onPress={() => go.live(props.of)}>
+            <Thumb
+              of={props.of}
+              picture={picture()}
+              width={width() - 2}
+              height={Math.min(260, tall(props.of, width()))}
+            />
           </Card>
           <Show when={props.task.stage === 'asking'}>
             <Question of={props.of} task={props.task} />

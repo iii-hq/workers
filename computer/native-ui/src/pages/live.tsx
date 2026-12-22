@@ -31,6 +31,7 @@ import {
   Since,
   stateOf,
   Touched,
+  tall,
   useBusy,
   useView,
   Waiting,
@@ -65,6 +66,11 @@ function Live(props: { of: Session }) {
   const view = useView(() => props.of, true, { follow: true })
   const [busy, once] = useBusy()
   const mine = () => actsOf(props.of.computer)
+  /** The whole screen takes the room it needs; a part of it, all there is for it. */
+  const height = () => {
+    const room = Math.round(Math.min(420, Math.max(200, iii.env.height * 0.38)))
+    return view.near() || !props.of.sees ? room : Math.min(room, tall(props.of, iii.env.width))
+  }
   return (
     <Page
       title={nameOf(props.of)}
@@ -106,11 +112,7 @@ function Live(props: { of: Session }) {
       }
     >
       <Column weight={1}>
-        <LiveScreen
-          of={props.of}
-          view={view}
-          height={Math.round(Math.min(420, Math.max(200, iii.env.height * 0.38)))}
-        />
+        <LiveScreen of={props.of} view={view} height={height()} />
         <Row gap={8} padding={[4, 16]} align="center" visible={props.of.sees}>
           <Text role="small" tone="muted" weight={1} testTag="watching">
             Only watching, nothing is sent

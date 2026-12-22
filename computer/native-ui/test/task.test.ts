@@ -100,7 +100,7 @@ describe('how it ended', () => {
     ['done', 'It says the task is done', 'done'],
     ['max_steps', 'It used all its steps', 'failed'],
     ['judge_unavailable', 'There is no model to choose its steps', 'failed'],
-    ['something_newer', 'It ended', 'skipped'],
+    ['something_newer', 'It ended', 'pending'],
   ])('%s', async (status, title, state) => {
     await task(ended(status, 'why'))
     expect(items().at(-1)?.slice(0, 2)).toEqual([title, state])
