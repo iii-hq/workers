@@ -113,7 +113,7 @@ impl Engine {
                 Some("registerfunction") => {
                     let id = frame["id"].as_str().unwrap().to_string();
                     let mut registered = self.registered.lock().unwrap();
-                    registered.insert(id, frame["metadata"].clone());
+                    registered.insert(id, frame);
                 }
                 Some("invocationresult") => self.answers.lock().unwrap().push(frame),
                 Some("invokefunction") if frame["invocation_id"].is_string() => {
@@ -253,9 +253,20 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         // Ten spans a second would bury the rest of a trace page.
         let registered = engine.registered.lock().unwrap();
         for push in ["voice::call::push", "voice::dictation::push"] {
-            assert_eq!(registered[push]["trace_hidden"], true, "{push}");
+            assert_eq!(registered[push]["metadata"]["trace_hidden"], true, "{push}");
         }
-        assert_ne!(registered["voice::speak"]["trace_hidden"], true);
+        assert_ne!(registered["voice::speak"]["metadata"]["trace_hidden"], true);
+        // Who observes a function gets its sound, or the token of a call.
+        let sealed = |id: &str| registered[id]["observable"] == false;
+        for id in ["dictation::push", "transcribe", "speak"] {
+            assert!(sealed(&format!("voice::{id}")), "{id}");
+        }
+        for id in ["start", "push", "cut", "stop"] {
+            assert!(sealed(&format!("voice::call::{id}")), "{id}");
+        }
+        for id in ["voice::on-transcript", "voice::on-call", "voice::doctor"] {
+            assert!(!sealed(id), "{id}");
+        }
     }
 
     let mut answers = HashMap::new();

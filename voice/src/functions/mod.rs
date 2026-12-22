@@ -126,10 +126,23 @@ macro_rules! register {
                 async move { $handler(&state, req).await.map_err(Error::Handler) }
             })
             .description($desc)
+            .observable(!SEALED.contains(&$id))
             $(.metadata($metadata))?,
         );
     }};
 }
+
+/// Functions no worker may observe: they get or answer sound, or the token
+/// that lets its holder speak in a call.
+const SEALED: [&str; 7] = [
+    dictation::PUSH_ID,
+    transcribe::ID,
+    speak::ID,
+    call::START_ID,
+    call::PUSH_ID,
+    call::CUT_ID,
+    call::STOP_ID,
+];
 
 /// Metadata of a function called for every chunk of sound: a trace page starts
 /// without its spans (`docs/sops/trace-hidden-functions.md`).
