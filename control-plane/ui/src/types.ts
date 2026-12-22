@@ -99,6 +99,8 @@ export interface AttentionItem {
   resolved_by?: { actor?: { id?: string; type?: string }; type?: string; reason?: string; origin?: string; account?: string | null } | null
   /** Where the item was also sent (§1.7). */
   deliveries?: Delivery[]
+  /** On a message: the kind of risk its brief found. */
+  risk?: string | null
 }
 
 export interface Delivery {
@@ -498,6 +500,8 @@ export interface ProjectSummary extends SummaryCounts {
 export interface OtherMachines {
   machines: number
   needing_you: number
+  /** What waits on them, added up: the number in iii cloud's bell. Absent on an older server. */
+  waiting?: number
   offline?: number
   at?: number | null
 }
@@ -648,9 +652,9 @@ export interface MessageBrief {
   matters?: string | null
   /** What to say back. */
   reply?: string | null
-  /** The summary of an older worker, one line per bullet. */
-  text?: string
   facts?: { kind: string; ref: string; label: string }[]
+  /** What the message seems to try. It warns, and blocks nothing. */
+  risk?: { kind: string; reason?: string; quotes?: string[] } | null
 }
 
 /** The answer of `control-plane::messages::thread` (A24 + A30). Every field but `messages` may be absent. */

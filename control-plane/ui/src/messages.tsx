@@ -22,7 +22,7 @@ import {
   StatusDot,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Ban, Bot, Check, ChevronDown, ChevronRight, Ellipsis, ExternalLink, Folder, Hash, LoaderCircle, Mail, Reply, Send, Smartphone, Sparkles, X } from '@iii-workers/icons'
+import { Ban, Bot, Check, ChevronDown, ChevronRight, Ellipsis, ExternalLink, Folder, Hash, LoaderCircle, Mail, Reply, Send, ShieldAlert, Smartphone, Sparkles, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { Host } from '@iii-dev/console-ui'
 import { fetchThread, respond } from './api'
@@ -308,11 +308,19 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
     </DropdownMenu>
   )
   const answered = phase === 'done' || phase === 'leaving'
+  const open = () => handlers.onOpenMessage(row, 'reply')
   const buttons = answered ? (
     <Badge variant="ok">Done</Badge>
+  ) : row.risk ? (
+    <>
+      <Button size="sm" variant="secondary" disabled={phase === 'busy'} onClick={open}>
+        Read
+      </Button>
+      {menu}
+    </>
   ) : (
     <>
-      <Button size="sm" variant="secondary" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'reply')}>
+      <Button size="sm" variant="secondary" disabled={phase === 'busy' || down} onClick={open}>
         {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Reply size={16} />}
         Reply
       </Button>
@@ -347,18 +355,25 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
       <div {...props} className={`cp-ms-row is-narrow ${phase === 'leaving' ? 'is-leaving' : ''}`}>
         <div className="cp-wk-need-ph">
           <PersonAvatar name={row.who} channel={row.channel} waiting={waitingNow} size={36} />
-          <button type="button" className="cp-wk-need-x" onClick={() => handlers.onOpenMessage(row, 'reply')}>
+          <button type="button" className="cp-wk-need-x" onClick={open}>
             <span className="cp-wk-need-x1">
               <b>{names}</b> <span>{[row.project?.name ?? row.where, age].filter(Boolean).join(' · ')}</span>
             </span>
-            <span className="cp-wk-need-x2">{row.firstLine ? `“${row.firstLine}”` : row.where}</span>
+            {row.risk ? (
+              <span className="cp-ms-risk">
+                <ShieldAlert size={16} aria-hidden="true" />
+                {row.risk.short}
+              </span>
+            ) : (
+              <span className="cp-wk-need-x2">{row.firstLine ? `“${row.firstLine}”` : row.where}</span>
+            )}
           </button>
           <span className="cp-wk-need-a">
             {answered ? (
               <Badge variant="ok">Done</Badge>
             ) : row.project ? (
-              <Button size="lg" className="cp-wk-t44" variant="secondary" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'reply')}>
-                Reply
+              <Button size="lg" className="cp-wk-t44" variant="secondary" disabled={phase === 'busy' || (down && !row.risk)} onClick={open}>
+                {row.risk ? 'Read' : 'Reply'}
               </Button>
             ) : (
               projectChip
@@ -378,8 +393,14 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
           <span className="cp-ui-faint cp-ms-where">{row.where}</span>
         </span>
         {row.firstLine && (
-          <button type="button" className="cp-ms-quote" onClick={() => handlers.onOpenMessage(row, 'reply')} title={row.firstLine}>
+          <button type="button" className="cp-ms-quote" onClick={open} title={row.firstLine}>
             <span className="cp-ui-trunc">“{row.firstLine}”</span>
+          </button>
+        )}
+        {row.risk && (
+          <button type="button" className="cp-ms-risk" onClick={open}>
+            <ShieldAlert size={16} aria-hidden="true" />
+            {row.risk.long}
           </button>
         )}
         <span className="cp-ms-r">

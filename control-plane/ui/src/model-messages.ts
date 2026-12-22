@@ -7,7 +7,7 @@
 
 import { channelState, channelWord } from './company'
 import { resolverText } from './model'
-import type { ActivitySummary, AttentionItem, ChannelRow, MessageBrief, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
+import type { ActivitySummary, AttentionItem, ChannelRow, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
 /**
  * Q13 (a), the recommended answer: a message no clue links to a project is not in Needs you. It sits in the folded
@@ -98,6 +98,7 @@ export interface MessageRowModel {
   at: number | null
   /** How many of this thread wait for an answer. */
   count: number
+  risk: RiskWords | null
 }
 
 /** Where it was said (1.2): a Slack channel by name, a direct message, or the channel's own word. */
@@ -136,6 +137,7 @@ export function messageRow(item: AttentionItem, activity: ActivitySummary | null
     project: projectId && name ? { id: projectId, name } : null,
     at: item.created_at,
     count: Math.max(1, waiting.length),
+    risk: riskWords(item.risk),
   }
 }
 
@@ -406,19 +408,75 @@ export function briefState(thread: Pick<ThreadAnswer, 'brief' | 'brief_state'> |
   return thread?.brief ? 'ready' : 'none'
 }
 
-/** The brief's bullets: its text, a line each, without list marks. */
-/** The lines of a summary: the three of today, or the bullets of an older worker. */
-export function briefLines(brief: Pick<MessageBrief, 'wants' | 'matters' | 'reply' | 'text'>): string[] {
-  const three = [brief.wants, brief.matters, brief.reply].filter((line): line is string => Boolean(line))
-  return three.length > 1 ? three : briefBullets(three[0] ?? brief.text ?? '')
+// --- the risk (guide 2.6) ----------------------------------------------------------------------------------------
+
+export interface RiskWords {
+  /** "Looks like prompt injection · don't run", in a wide row and at the top of the thread. */
+  long: string
+  /** The question a phone's row has room for. */
+  short: string
 }
 
-export function briefBullets(text: string): string[] {
-  return text
-    .split('\n')
-    .map((l) => l.replace(/^\s*[-•*]\s*/, '').trim())
-    .filter(Boolean)
-    .slice(0, 4)
+const RISKS: Record<string, RiskWords> = {
+  prompt_injection: { long: "Looks like prompt injection · don't run", short: "Prompt injection? Don't run" },
+  asks_for_secrets: { long: "Asks for a secret · don't send", short: 'Asks for a secret?' },
+  destructive: { long: 'Asks to delete something · check first', short: 'Asks to delete?' },
+}
+
+/** The words of a kind of risk; none for no risk and for a kind this screen does not know. */
+export function riskWords(kind: string | null | undefined): RiskWords | null {
+  return kind && Object.hasOwn(RISKS, kind) ? RISKS[kind] : null
+}
+
+/** `text` cut where any of `words` is found, exactly as written; the pieces that match are marked. */
+export function marked(text: string, words: readonly string[] | undefined): { text: string; hit: boolean }[] {
+  const parts: { text: string; hit: boolean }[] = []
+  let at = 0
+  while (at < text.length) {
+    let from = text.length
+    let to = text.length
+    for (const w of words ?? []) {
+      const i = w ? text.indexOf(w, at) : -1
+      // The first one found; of two that start together, the longer.
+      if (i >= 0 && (i < from || (i === from && i + w.length > to))) [from, to] = [i, i + w.length]
+    }
+    if (from > at) parts.push({ text: text.slice(at, from), hit: false })
+    if (to > from) parts.push({ text: text.slice(from, to), hit: true })
+    at = to
+  }
+  return parts
+}
+
+// --- the project now (guide 2.6) ---------------------------------------------------------------------------------
+
+export interface NowRow {
+  key: string
+  /** `ended` is work that finished; anything new the worker says reads as it. */
+  kind: 'work' | 'ticket' | 'pr' | 'worktree' | 'ended'
+  /** The activity, for its icon. */
+  id?: string
+  label: string
+  tone: 'accent' | 'warn' | 'alert' | 'ok' | 'ghost'
+  word: string
+}
+
+const RUN_STATE: Record<string, Pick<NowRow, 'tone' | 'word'>> = {
+  waiting: { tone: 'warn', word: 'Waits for you' },
+  failed: { tone: 'alert', word: 'Failed' },
+}
+const NOW_ORDER: Record<string, number> = { waiting: 0, failed: 1 }
+
+/** "Project X now": what waits, what failed, what runs, then its tickets and what changed last. */
+export function nowRows(context: MessageContext, now: number): NowRow[] {
+  const work = [...(context.running ?? [])].sort((a, b) => (NOW_ORDER[a.state] ?? 2) - (NOW_ORDER[b.state] ?? 2))
+  return [
+    ...work.map((r): NowRow => ({ key: `work:${r.id}`, kind: 'work', id: r.id, label: r.label, ...(RUN_STATE[r.state] ?? { tone: 'accent', word: 'Running' }) })),
+    ...(context.tickets ?? []).map((k): NowRow => ({ key: `ticket:${k.key}`, kind: 'ticket', label: k.title || k.key, tone: 'ghost', word: ticketColumnWord(k.status) })),
+    ...(context.changes ?? []).map((c): NowRow => {
+      const at = toMs(c.at)
+      return { key: `change:${c.kind}:${c.ref}`, kind: c.kind === 'pr' || c.kind === 'worktree' ? c.kind : 'ended', label: c.label, tone: 'ok', word: at == null ? '' : `${waitWord(at, now)} ago` }
+    }),
+  ]
 }
 
 /** "Linked by ticket MOT-12", shown beside Change. */

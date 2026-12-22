@@ -525,6 +525,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           threadId={message.threadId}
           startDraft={message.draft}
           projects={projects}
+          chips={chips}
+          activities={snapshot.active}
           now={snapshot.at}
           onBack={() => setMessage(null)}
           onChanged={work.refresh}
@@ -533,11 +535,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
             setMessage(null)
             setFilters({ ...filters, show: 'all', project: id })
           }}
-          onOpenHistory={() => {
-            setMessage(null)
-            setView('history')
-          }}
-          onOpenBoard={() => host.panels?.openScreen?.({ screen: 'ext:kanban', relativeTo: `ext:${PAGE_ID}` })}
           onOpenChannels={() => {
             setMessage(null)
             setView('sharing')

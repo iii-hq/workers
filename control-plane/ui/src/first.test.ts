@@ -91,6 +91,7 @@ describe('the projects strip', () => {
     expect(othersChip(null)).toBeNull()
     expect(othersChip({ machines: 0, needing_you: 0 })).toBeNull()
     expect(othersChip({ machines: 2, needing_you: 1 })).toEqual({ name: '2 machines', sub: 'iii cloud', waiting: 1, offline: false, label: 'Your 2 other machines: 1 waits for you. Open in iii cloud' })
+    expect(othersChip({ machines: 2, needing_you: 1, waiting: 4 })).toMatchObject({ waiting: 4, label: 'Your 2 other machines: 4 wait for you. Open in iii cloud' })
     expect(othersChip({ machines: 1, needing_you: 0, offline: 1 })).toMatchObject({ name: '1 machine', sub: '1 offline', offline: true, label: 'Your other machine: 1 offline. Open in iii cloud' })
   })
 })
@@ -121,7 +122,7 @@ describe('the briefing in one line', () => {
 })
 
 describe('the rows of Needs you', () => {
-  const message = (who: string, at: number): MessageRowModel => ({ itemId: `${who}${at}`, threadId: 't', who, channel: 'slack', where: '#general', firstLine: 'x', project: { id: 'p', name: 'P' }, at, count: 1 })
+  const message = (who: string, at: number): MessageRowModel => ({ itemId: `${who}${at}`, threadId: 't', who, channel: 'slack', where: '#general', firstLine: 'x', project: { id: 'p', name: 'P' }, at, count: 1, risk: null })
   const entry = (id: string) => ({ item: { id }, pin: 1, tone: 'warn', activity: null }) as unknown as QueueEntry
   const entries = ['a', 'b', 'c', 'd'].map(entry)
   it('shows five at most: three people, then what agents ask', () => {
