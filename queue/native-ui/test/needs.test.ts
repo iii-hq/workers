@@ -371,7 +371,9 @@ describe('the queues inside other workers', () => {
     expect(read(host).indexOf('3 queues inside')).toBeGreaterThan(read(host).indexOf('5 queues move'))
     expect(has(host, 'inside-harness-turn')).toBe(false)
     await host.press('insiders')
-    expect(read(host, 'inside-harness-session-deletion')).toBe('harness-session-deletion\nNo wait · none in the last 5 min')
+    expect(read(host, 'inside-harness-session-deletion')).toBe(
+      'harness-session-deletion\nNo wait · none in the last 5 min',
+    )
     await host.press('inside-harness-turn')
     expect(host.deck.at(-1)).toMatchObject({ name: 'queue', params: { queue: 'harness-turn' } })
   })
