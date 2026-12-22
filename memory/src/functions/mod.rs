@@ -156,7 +156,8 @@ pub const DOCTOR_DESC: &str = "Self-test memory end to end: data-dir writability
 pub const PROVIDERS_ID: &str = "memory::providers";
 pub const PROVIDERS_DESC: &str = "Where extraction and embeddings send data: for each, the provider and model used, why that \
      one, whether it runs on this machine (local, remote or unknown), what blocks it and its \
-     latest failure, plus the providers `embedding_provider` can name. Reads the live \
+     latest failure, plus the providers `embedding_provider` can name and the other workers \
+     that send memories to a model, which local-only mode does not cover. Reads the live \
      configuration, or a draft of it given as fields. Calls no provider.";
 
 pub const LOCAL_ONLY_ID: &str = "memory::local-only";

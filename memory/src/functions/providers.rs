@@ -2,8 +2,12 @@
 //! live configuration or a draft of it. The settings form calls it before the
 //! operator saves, so it only reads router listings: no provider is called.
 
+use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
+use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -61,7 +65,8 @@ impl ProvidersRequest {
 pub enum FeatureState {
     /// Turned off in the configuration.
     Off,
-    /// The provider named here gets the calls.
+    /// The provider named here gets the calls. With `detail` the router did
+    /// not say who does: take it as leaving this machine.
     Ready,
     /// Local-only mode stops every call: nothing suitable runs on this
     /// machine.
@@ -101,9 +106,14 @@ pub struct FeatureStatus {
     pub locality: Locality,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<PickReason>,
-    /// What is wrong, when `state` is `blocked` or `unavailable`.
+    /// What is wrong, when `state` is `blocked` or `unavailable`; why nobody
+    /// can tell who gets the calls, when it is `ready`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The providers that are down and get the calls, instead of the one
+    /// named here if there is one, once they are back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
     /// The latest failure of the live configuration's calls, until one
     /// succeeds (an exhausted quota, say).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,11 +144,73 @@ impl FeatureStatus {
             locality: Locality::Unknown,
             reason: None,
             detail,
+            waiting: Vec::new(),
             last_error: None,
             backfill_error: None,
             confirmed: None,
         }
     }
+
+    fn unavailable(why: String, waiting: Vec<String>) -> Self {
+        Self {
+            waiting,
+            ..Self::idle(FeatureState::Unavailable, Some(why))
+        }
+    }
+
+    /// Calls go on and nobody can tell to whom, but for a `pinned` provider.
+    fn untold(pinned: Option<&str>, model: &str, why: String) -> Self {
+        Self {
+            provider: pinned.map(str::to_string),
+            model: Some(model.to_string()).filter(|model| !model.is_empty()),
+            reason: pinned.map(|_| PickReason::Pinned),
+            ..Self::idle(FeatureState::Ready, Some(why))
+        }
+    }
+}
+
+/// Another worker that sends memories to a model, by its own settings:
+/// local-only mode does not cover it.
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+pub struct OtherSender {
+    pub worker: String,
+    pub state: SenderState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SenderState {
+    Connected,
+    /// The engine did not say whether it is connected.
+    Unknown,
+}
+
+/// Its judges read memories through `router::complete`, by its `llm_model`.
+const CONSOLIDATE: &str = "memory-consolidate";
+
+/// The other senders this engine has; none is left out when it can't tell.
+async fn other_senders(iii: &IIIClient) -> Vec<OtherSender> {
+    let mut asked = json!({ "name": CONSOLIDATE });
+    if let Some(namespace) = iii.namespace() {
+        asked["namespace"] = json!(namespace);
+    }
+    let state = match iii
+        .call(CallRequest {
+            function_id: "engine::workers::info".into(),
+            payload: asked,
+            action: None,
+            timeout_ms: Some(TIMEOUT_MS),
+        })
+        .await
+    {
+        Ok(_) => SenderState::Connected,
+        Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => return Vec::new(),
+        Err(_) => SenderState::Unknown,
+    };
+    vec![OtherSender {
+        worker: CONSOLIDATE.into(),
+        state,
+    }]
 }
 
 /// A provider `embedding_provider` can name.
@@ -157,6 +229,9 @@ pub struct ProvidersResponse {
     pub embeddings: FeatureStatus,
     /// Empty when the router does not list them.
     pub embedding_choices: Vec<EmbeddingChoice>,
+    /// Other workers that send memories to a model, which local-only mode
+    /// does not cover.
+    pub other_senders: Vec<OtherSender>,
 }
 
 pub async fn providers(
@@ -164,7 +239,7 @@ pub async fn providers(
     req: ProvidersRequest,
 ) -> Result<ProvidersResponse, MemoryError> {
     let cfg = req.over(&*deps.config().await);
-    let (pick, listed) = tokio::join!(
+    let (pick, listed, other_senders) = tokio::join!(
         async {
             if !cfg.extraction_enabled {
                 return None;
@@ -172,6 +247,7 @@ pub async fn providers(
             Some(pick_model(&deps.iii, &cfg.extraction_model, cfg.local_only, TIMEOUT_MS).await)
         },
         embed_providers(&deps.iii, cfg.local_only, TIMEOUT_MS),
+        other_senders(&deps.iii),
     );
     let embedding_choices = listed.as_ref().map_or_else(
         |_| Vec::new(),
@@ -190,9 +266,10 @@ pub async fn providers(
     );
     Ok(ProvidersResponse {
         local_only: cfg.local_only,
-        extraction: extraction_status(pick, &cfg.extraction_model, &pass_health()),
+        extraction: extraction_status(&cfg, pick, &pass_health()),
         embeddings: embedding_status(&cfg, listed),
         embedding_choices,
+        other_senders,
     })
 }
 
@@ -227,17 +304,26 @@ pub async fn set_local_only(
 
 /// `None` when extraction is off.
 fn extraction_status(
+    cfg: &WorkerConfig,
     pick: Option<Result<ModelPick, NoModel>>,
-    configured: &str,
     health: &PassHealth,
 ) -> FeatureStatus {
+    let configured = cfg.extraction_model.as_str();
     let pick = match pick {
         None => return FeatureStatus::idle(FeatureState::Off, None),
         Some(Err(NoModel::Held(why))) => {
             return FeatureStatus::idle(FeatureState::Blocked, Some(why));
         }
-        Some(Err(NoModel::Failed(why))) => {
-            return FeatureStatus::idle(FeatureState::Unavailable, Some(why));
+        Some(Err(NoModel::Failed { why, waiting })) => {
+            return FeatureStatus::unavailable(why, waiting);
+        }
+        // Local-only mode asks the router before each call.
+        Some(Err(NoModel::Unheard(why))) if cfg.local_only => {
+            return FeatureStatus::unavailable(why, Vec::new());
+        }
+        Some(Err(NoModel::Unheard(why))) => {
+            let provider = configured.split_once("::").map(|(provider, _)| provider);
+            return FeatureStatus::untold(provider, configured, why);
         }
         Some(Ok(pick)) => pick,
     };
@@ -261,6 +347,7 @@ fn extraction_status(
         locality: pick.locality,
         reason: Some(pick.reason.into()),
         detail: None,
+        waiting: pick.waiting,
         last_error,
         backfill_error: None,
         confirmed: None,
@@ -271,12 +358,23 @@ fn embedding_status(cfg: &WorkerConfig, listed: Result<EmbedProviders, String>) 
     if !cfg.embeddings_enabled {
         return FeatureStatus::idle(FeatureState::Off, None);
     }
+    let target = cfg.embed_target();
+    let named = Some(target.provider.as_str()).filter(|id| !id.is_empty());
     let listed = match listed {
         Ok(listed) => listed,
-        Err(why) => return FeatureStatus::idle(FeatureState::Unavailable, Some(why)),
+        // Local-only mode asks the router before each call; without it the
+        // calls go on.
+        Err(why) if target.local_only => return FeatureStatus::unavailable(why, Vec::new()),
+        Err(why) => {
+            return FeatureStatus {
+                last_error: query_error(&target).map(told),
+                backfill_error: backfill_error(&target).map(told),
+                ..FeatureStatus::untold(named, &target.model, why)
+            };
+        }
     };
-    let target = cfg.embed_target();
     let find = |id: &str| listed.providers.iter().find(|p| p.id == id);
+    let name = |id: &String| find(id).map_or(id, |p| &p.display_name).clone();
     let ready = |provider: &EmbedProvider, reason| {
         let reported = reported_model(&target, &provider.id);
         FeatureStatus {
@@ -290,18 +388,18 @@ fn embedding_status(cfg: &WorkerConfig, listed: Result<EmbedProviders, String>) 
             locality: provider.locality,
             reason: Some(reason),
             detail: None,
+            waiting: Vec::new(),
             last_error: query_error(&target).map(told),
             backfill_error: backfill_error(&target).map(told),
         }
     };
-    if !target.provider.is_empty() {
-        let Some(provider) = find(&target.provider) else {
-            return FeatureStatus::idle(
-                FeatureState::Unavailable,
-                Some(format!(
-                    "{} is not running or cannot embed; choose another embedding provider",
-                    target.provider
-                )),
+    if let Some(named) = named {
+        let Some(provider) = find(named) else {
+            return FeatureStatus::unavailable(
+                format!(
+                    "{named} is not running or cannot embed; choose another embedding provider"
+                ),
+                vec![named.to_string()],
             );
         };
         let mut status = ready(provider, PickReason::Pinned);
@@ -315,6 +413,7 @@ fn embedding_status(cfg: &WorkerConfig, listed: Result<EmbedProviders, String>) 
         } else if !provider.configured {
             status.state = FeatureState::Unavailable;
             status.detail = Some(format!("{} is not configured", provider.display_name));
+            status.waiting = vec![provider.display_name.clone()];
         }
         return status;
     }
@@ -324,15 +423,21 @@ fn embedding_status(cfg: &WorkerConfig, listed: Result<EmbedProviders, String>) 
         } else {
             PickReason::EmbedOnlyFallback
         };
-        return ready(provider, reason);
+        // As the router tries them: OpenAI, then by id.
+        let place = |id: &str| (id != "openai", id.to_string());
+        let before = |id: &&String| !provider.registered || place(id) < place(&provider.id);
+        return FeatureStatus {
+            waiting: listed.waiting.iter().filter(before).map(name).collect(),
+            ..ready(provider, reason)
+        };
     }
     if !listed.waiting.is_empty() {
-        return FeatureStatus::idle(
-            FeatureState::Unavailable,
-            Some(format!(
+        return FeatureStatus::unavailable(
+            format!(
                 "waiting for {}, which is down or restarting",
                 listed.waiting.join(", ")
-            )),
+            ),
+            listed.waiting.iter().map(name).collect(),
         );
     }
     let elsewhere = listed
@@ -429,12 +534,24 @@ mod tests {
         assert_eq!(status.state, FeatureState::Unavailable);
         assert_eq!(status.detail.as_deref(), Some("OPENAI is not configured"));
 
-        let waiting = EmbedProviders {
+        let mut waiting = EmbedProviders {
             waiting: vec!["openai".into()],
             ..listed(None)
         };
+        waiting.providers.remove(0);
         let status = embedding_status(&cfg("", false), Ok(waiting));
         assert!(status.detail.unwrap().starts_with("waiting for openai"));
+        assert_eq!(status.waiting, ["openai"]);
+
+        // Another one has it meanwhile, and only the first in line takes it back.
+        let mut meanwhile = EmbedProviders {
+            waiting: vec!["openai".into(), "zeta".into()],
+            ..listed(Some("custom"))
+        };
+        meanwhile.providers[0] = provider("custom", true, Locality::Unknown);
+        let status = embedding_status(&cfg("", false), Ok(meanwhile));
+        assert_eq!(status.provider.as_deref(), Some("custom"));
+        assert_eq!(status.waiting, ["openai"]);
 
         let remote_only = EmbedProviders {
             providers: vec![provider("openai", true, Locality::Remote)],
@@ -456,29 +573,34 @@ mod tests {
                 provider_name: "OpenAI".into(),
                 reason: crate::extract::ModelReason::ProviderDefault,
                 locality: Locality::Remote,
+                waiting: Vec::new(),
             }))
+        };
+        let of = |model: &str| WorkerConfig {
+            extraction_model: model.into(),
+            ..WorkerConfig::default()
         };
         let failed = |model: &str| PassHealth {
             last_error: Some(format!("provider error 429: quota (model {model})")),
             ..PassHealth::default()
         };
-        let status = extraction_status(pick(), "", &failed("openai::gpt-fixture"));
+        let status = extraction_status(&of(""), pick(), &failed("openai::gpt-fixture"));
         assert_eq!(status.state, FeatureState::Ready);
         assert!(status.last_error.unwrap().contains("429"));
-        let status = extraction_status(pick(), "", &failed("anthropic::claude-fixture"));
+        let status = extraction_status(&of(""), pick(), &failed("anthropic::claude-fixture"));
         assert_eq!(status.last_error, None);
         // A pin without its provider is named so in the pass's error.
-        let status = extraction_status(pick(), "gpt-fixture", &failed("gpt-fixture"));
+        let status = extraction_status(&of("gpt-fixture"), pick(), &failed("gpt-fixture"));
         assert!(status.last_error.is_some());
 
         let held = extraction_status(
+            &of(""),
             Some(Err(NoModel::Held("local-only mode: none".into()))),
-            "",
             &PassHealth::default(),
         );
         assert_eq!(held.state, FeatureState::Blocked);
         assert_eq!(
-            extraction_status(None, "", &PassHealth::default()).state,
+            extraction_status(&of(""), None, &PassHealth::default()).state,
             FeatureState::Off
         );
     }

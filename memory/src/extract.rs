@@ -3837,20 +3837,32 @@ pub(crate) enum NoModel {
     /// a retry changes nothing, so turns are stepped past
     /// ([`crate::deps::Deps::capture_config`]).
     Held(String),
-    /// The router did not answer, or no provider is usable right now.
-    Failed(String),
+    /// No provider is usable right now, or there is no router. `waiting`: who
+    /// gets the calls once back ([`awaited`]).
+    Failed { why: String, waiting: Vec<String> },
+    /// The router did not answer in time, or not what was asked: a pass that
+    /// waits longer, or that names its model itself, may still reach one.
+    Unheard(String),
 }
 
 impl std::fmt::Display for NoModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (Self::Held(why) | Self::Failed(why)) = self;
+        let (Self::Held(why) | Self::Failed { why, .. } | Self::Unheard(why)) = self;
         f.write_str(why)
     }
 }
 
-impl From<String> for NoModel {
-    fn from(why: String) -> Self {
-        Self::Failed(why)
+impl NoModel {
+    /// `function_id` of the router did not answer.
+    fn unheard(function_id: &str, error: iii_sdk::errors::Error) -> Self {
+        let why = format!("{function_id}: {error}");
+        match error {
+            iii_sdk::errors::Error::Remote { code, .. } if code == "function_not_found" => {
+                let waiting = Vec::new();
+                Self::Failed { why, waiting }
+            }
+            _ => Self::Unheard(why),
+        }
     }
 }
 
@@ -3869,6 +3881,8 @@ pub(crate) struct ModelPick {
     pub provider_name: String,
     pub reason: ModelReason,
     pub locality: Locality,
+    /// Who gets the calls instead once back ([`awaited`]).
+    pub waiting: Vec<String>,
 }
 
 /// The extraction model: the configured pin verbatim (outside local-only mode
@@ -3946,10 +3960,24 @@ pub(crate) async fn pick_model(
                 timeout_ms: Some(timeout_ms),
             })
             .await
-            .map_err(|e| format!("router::route: {e}"))?;
+            .map_err(|e| match &e {
+                // It refuses the model, and would refuse the call too.
+                iii_sdk::errors::Error::Remote { code, .. }
+                    if code != "function_not_found" && !code.eq_ignore_ascii_case("timeout") =>
+                {
+                    NoModel::Failed {
+                        why: format!("router::route: {e}"),
+                        waiting: named
+                            .map(|id| place(&providers, id).0)
+                            .into_iter()
+                            .collect(),
+                    }
+                }
+                _ => NoModel::Unheard(format!("router::route: {e}")),
+            })?;
         let provider = route["provider"]
             .as_str()
-            .ok_or_else(|| "router::route named no provider".to_string())?;
+            .ok_or_else(|| NoModel::Unheard("router::route named no provider".into()))?;
         if let Some(held) = refused(provider) {
             return Err(held);
         }
@@ -3966,6 +3994,7 @@ pub(crate) async fn pick_model(
             provider_name,
             reason: ModelReason::Pinned,
             locality,
+            waiting: Vec::new(),
         });
     }
     if local_only {
@@ -3991,18 +4020,41 @@ pub(crate) async fn pick_model(
         if local_only && providers.iter().all(|p| p["available"] == true) {
             NoModel::Held(format!("local-only mode: {why}"))
         } else {
-            NoModel::Failed(why)
+            let waiting = awaited(&providers, None);
+            NoModel::Failed { why, waiting }
         }
     })?;
     let provider = model.split_once("::").map_or("", |(p, _)| p).to_string();
     let (provider_name, locality) = place(&providers, &provider);
+    let before = (reason == ModelReason::ProviderDefault).then_some(provider.as_str());
+    let waiting = awaited(&providers, before);
     Ok(ModelPick {
         model,
         provider,
         provider_name,
         reason,
         locality,
+        waiting,
     })
+}
+
+/// The names of the signed-in providers that are down and that an automatic
+/// pick tries first once they are back: the ones `before` that id, or all.
+fn awaited(providers: &[Value], before: Option<&str>) -> Vec<String> {
+    let mut down: Vec<(&str, &str)> = providers
+        .iter()
+        .filter(|p| p["available"] != true && signed_in(p))
+        .filter_map(|p| Some((p["id"].as_str()?, p["display_name"].as_str())))
+        .filter(|(id, _)| before.is_none_or(|before| *id < before))
+        .map(|(id, name)| (id, name.unwrap_or(id)))
+        .collect();
+    down.sort_unstable();
+    down.into_iter().map(|(_, name)| name.into()).collect()
+}
+
+/// It has what it needs to be called, or owns its sign-in (no env var).
+fn signed_in(provider: &Value) -> bool {
+    provider["configured"] == true || provider["credential_env_var"].is_null()
 }
 
 /// Remembers `id`; true when it differs from the one remembered.
@@ -4020,7 +4072,7 @@ async fn router_list(
     function_id: &str,
     key: &str,
     timeout_ms: u64,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>, NoModel> {
     let reply = iii
         .call(CallRequest {
             function_id: function_id.into(),
@@ -4029,7 +4081,7 @@ async fn router_list(
             timeout_ms: Some(timeout_ms),
         })
         .await
-        .map_err(|e| format!("{function_id}: {e}"))?;
+        .map_err(|e| NoModel::unheard(function_id, e))?;
     Ok(reply
         .get(key)
         .and_then(Value::as_array)
@@ -4047,9 +4099,7 @@ async fn router_list(
 /// ade/ui/src/configuration-forms/model-catalog.ts; all three run the cases
 /// in memory/tests/fixtures/automatic-model-cases.json.
 fn automatic_model(providers: &[Value], models: &[Value]) -> Result<(String, ModelReason), String> {
-    let usable = |p: &Value| {
-        p["available"] == true && (p["configured"] == true || p["credential_env_var"].is_null())
-    };
+    let usable = |p: &Value| p["available"] == true && signed_in(p);
     // shortcut: a name heuristic (an id like `bge-m3` passes), the pass then fails loudly naming the model; read a modality field once the router reports one.
     let chat = |id: &str| {
         let id = id.to_ascii_lowercase();

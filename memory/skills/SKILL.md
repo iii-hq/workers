@@ -214,9 +214,11 @@ rule; point-in-time information belongs in memories.
   coverage (with the error stalling a bank's backfill) and extraction
   health; `extraction` reports calls, tokens and cost since boot.
 - `memory::providers` — where extraction and embeddings send data: provider,
-  model, why that one, `local` / `remote` / `unknown`, what blocks it and its
-  latest failure. Calls no provider. Blocked by `local_only`, capture is off and
-  recall is lexical-only: tell the user, never turn the mode off for them.
+  model, why that one, `local` / `remote` / `unknown` (take it as remote),
+  what blocks it and its latest failure; `other_senders` are workers the mode
+  does not cover. Calls no provider. Blocked by `local_only`, capture is off
+  and recall is lexical-only: tell the user, never turn the mode off for them,
+  here or through `configuration::set`.
 - `memory::local-only` — the person's switch for that mode in the iii app;
   refused from inside a turn.
 - `memory::reload` — re-read every bank from disk after hand-editing files;

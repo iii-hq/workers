@@ -40,7 +40,7 @@ Two features call a model, each with its own switch:
 | Extraction (`extraction_enabled`) | The new messages of a turn, related memories, learned lines and the hand-written rules, with known secret shapes redacted | After each finished turn, through `router::complete` |
 | Embeddings (`embeddings_enabled`) | The text of each memory, and each recall query | On save, edit and backfill, and on each turn's recall, through `router::embed` |
 
-A remote provider can charge for every one of these calls. `memory::providers` says, for the live configuration or a draft of it, which provider and model each feature uses, why that one, whether it is `local`, `remote` or `unknown`, what blocks it and its latest failure. It calls no provider. The settings form shows the same answer above the fields, before you save, and the [native app](#native-app) shows it with a switch for `local_only`.
+A remote provider can charge for every one of these calls. `memory::providers` says, for the live configuration or a draft of it, which provider and model each feature uses, why that one, whether it is `local`, `remote` or `unknown`, what blocks it, who gets the calls once back (`waiting`) and its latest failure. With `local_only` off, a router that does not say who embeds or learns stops no call: the feature is then `ready` with locality `unknown`, `detail` says why, and it is to be taken as leaving. `other_senders` names a connected `memory-consolidate`, or says that the engine can't tell. It calls no provider. The settings form shows the same answer above the fields, before you save, and the [native app](#native-app) shows it with a switch for `local_only`.
 
 Whether a provider is local is llm-router's word (`locality`, see its README): a loopback endpoint or an in-process model. A provider on the local network is remote, and one that does not say is treated as remote.
 
@@ -53,7 +53,7 @@ Whether a provider is local is llm-router's word (`locality`, see its README): a
 
 The check comes right before each call, not inside the provider, and with the mode on llm-router does not retry a failed extraction call by itself: the queue does, after a new check. What is left is the time between the check and the provider reading its endpoint: change it from a local endpoint to a remote one right then, and that one call can reach the new endpoint.
 
-A new install starts with `local_only` on, so nothing leaves the machine before someone has seen where it would go. An entry stored by an earlier version has no `local_only` and reads as off: an upgrade changes no choice. So does one that Compose stored from a `config_override` before the first start: add `local_only: true` there. A `--config` seed file is installed as written. The mode covers this worker alone: `memory-consolidate` has its own `llm_model`, and recalled memories still go to the model you chat with.
+A new install starts with `local_only` on, so nothing leaves the machine before someone has seen where it would go. An entry stored by an earlier version has no `local_only` and reads as off: an upgrade changes no choice. So does one that Compose stored from a `config_override` before the first start: add `local_only: true` there. A `--config` seed file is installed as written. The mode covers this worker alone: `memory-consolidate` has its own `llm_model`, and recalled memories still go to the model you chat with. `memory::local-only` refuses an agent's turn, but an agent with leave for `configuration::set` can still change the mode there.
 
 **`embedding_provider`** names the provider `router::embed` is asked for. Empty lets the router pick: `openai` first, then the other registered providers by id, then embed-only workers such as `minilm`. A named provider is never replaced by another: when it is gone or cannot embed, recall is lexical-only until it returns.
 
@@ -307,10 +307,14 @@ it needs a newer one.
   model that is and whether it runs on this engine.
 - **Where its text goes**: which provider learns from chats and which one
   compares by meaning, as `memory::providers` says, and a switch that keeps
-  both on the engine's computer. Turning it off names who would get what, and
-  asks, before anything leaves. The first page says in one line when chats
-  teach it nothing or memories come up by their words alone. A worker without
-  that function: nothing is said of it.
+  both on the engine's computer. Turning it off names who would get what, now
+  or once back, and asks, before anything leaves. The first page says in one
+  line when chats teach it nothing, or wait to be learnt from, or memories
+  come up by their words alone. It is read again every half a minute while a
+  page is open. When nobody can tell, it says that, and to take the text as
+  leaving. It names `memory-consolidate`, which the switch does not cover,
+  when that worker is connected. A worker without that function: nothing is
+  said of it.
 - **One memory**: how it is told, as a sentence to change (when it comes up
   or in every chat; where; until when), the messages it came from, what it
   used to say, and what else is about the same.

@@ -80,8 +80,12 @@ struct Engine {
     reply: String,
     /// The first model call points this provider at a remote endpoint.
     moves_away: Option<&'static str>,
-    /// Down: `router::route` refuses it.
+    /// Down: `router::route` refuses it, and no automatic pick is it.
     down: Option<&'static str>,
+    /// What the router does not answer in time.
+    silent: Vec<&'static str>,
+    /// The workers connected beside memory; `None`: the engine can't say.
+    connected: Option<Vec<&'static str>>,
     transcript: Vec<Value>,
     calls: Vec<(String, Value)>,
     /// The session's extraction cursor.
@@ -122,11 +126,23 @@ impl Engine {
 
     fn answer(&mut self, function: &str, data: &Value) -> Reply {
         self.calls.push((function.into(), data.clone()));
+        if self.silent.contains(&function) {
+            return Err(("timeout", format!("{function} took too long")));
+        }
         match function {
+            "engine::workers::info" if self.connected.is_some() => {
+                let name = data["name"].as_str().unwrap();
+                if self.connected.as_ref().unwrap().contains(&name) {
+                    Ok(json!({ "worker": { "name": name, "status": "connected" } }))
+                } else {
+                    Err(("NOT_FOUND", format!("Worker '{name}' is not connected.")))
+                }
+            }
             "router::provider::list" => {
                 let rows = self.providers.iter().filter(|p| p.chat.is_some()).map(|p| {
                     let mut row = json!({
-                        "id": p.id, "display_name": p.id, "available": true,
+                        "id": p.id, "display_name": p.id.to_uppercase(),
+                        "available": self.down != Some(p.id),
                         "configured": true, "credential_env_var": null,
                         "default_model": p.chat,
                     });
@@ -744,6 +760,125 @@ async fn a_failed_backfill_is_told_and_another_providers_model_is_not() {
     let waiting = embeddings["backfill_error"].as_str().unwrap();
     assert!(waiting.starts_with("bank private: "), "{waiting}");
     assert!(waiting.contains("429"), "{waiting}");
+}
+
+/// What `memory::providers` says while the calls go on: who gets them can't be
+/// told, which is not that nobody does.
+#[tokio::test]
+async fn a_router_that_does_not_say_who_gets_it_is_taken_as_leaving() {
+    let _alone = ALONE.lock().await;
+    let automatic = WorkerConfig::default();
+    let pinned = WorkerConfig {
+        extraction_model: "anthropic::claude-fixture".into(),
+        embedding_provider: "openai".into(),
+        ..WorkerConfig::default()
+    };
+    for (cfg, learner, embedder) in [
+        (&automatic, Value::Null, Value::Null),
+        (&pinned, json!("anthropic"), json!("openai")),
+    ] {
+        let mut fixture = engine(&[ANTHROPIC, OPENAI, LOCAL_EMBEDDER]);
+        fixture.silent = vec!["router::provider::list", "router::embed::providers"];
+        let stack = Stack::new(fixture, cfg.clone()).await;
+        assert_eq!(stack.recall().await["retrieval"], HYBRID);
+        assert_eq!(stack.reached(), ["openai"], "it is sent all the same");
+        let status = stack.call("memory::providers", json!({})).await;
+        for (feature, provider) in [("extraction", &learner), ("embeddings", &embedder)] {
+            let told = &status[feature];
+            assert_eq!(told["state"], "ready", "{status}");
+            assert_eq!(told["locality"], "unknown", "{status}");
+            assert_eq!(&told["provider"], provider, "{status}");
+            let why = told["detail"].as_str().unwrap();
+            assert!(why.contains("took too long"), "{why}");
+        }
+        // With the mode on nothing is sent before the router answers.
+        let draft = json!({ "local_only": true });
+        let held = stack.call("memory::providers", draft).await;
+        assert_eq!(held["embeddings"]["state"], "unavailable", "{held}");
+        assert_eq!(held["extraction"]["state"], "unavailable", "{held}");
+    }
+
+    // One from before `router::embed::providers`: the same.
+    let old = Engine {
+        old_router: true,
+        ..engine(&[OPENAI, LOCAL_EMBEDDER])
+    };
+    let stack = Stack::new(old, WorkerConfig::default()).await;
+    assert_eq!(stack.recall().await["retrieval"], HYBRID);
+    assert_eq!(stack.reached(), ["openai"]);
+    let status = stack.call("memory::providers", json!({})).await;
+    let embeddings = &status["embeddings"];
+    assert_eq!(embeddings["state"], "ready", "{status}");
+    assert_eq!(embeddings["locality"], "unknown");
+    let why = embeddings["detail"].as_str().unwrap();
+    assert!(why.contains("update it"), "{why}");
+}
+
+#[tokio::test]
+async fn who_gets_it_once_back_is_named() {
+    let _alone = ALONE.lock().await;
+    let pinned = WorkerConfig {
+        extraction_model: "openai::gpt-fixture".into(),
+        ..WorkerConfig::default()
+    };
+    for (providers, down, cfg, state, provider) in [
+        // Nobody else.
+        (
+            vec![ANTHROPIC],
+            "anthropic",
+            WorkerConfig::default(),
+            "unavailable",
+            Value::Null,
+        ),
+        // The next one has it meanwhile, on this machine or not.
+        (
+            vec![ANTHROPIC, LLAMACPP],
+            "anthropic",
+            WorkerConfig::default(),
+            "ready",
+            json!("llamacpp"),
+        ),
+        (
+            vec![ANTHROPIC, OPENAI],
+            "openai",
+            pinned,
+            "unavailable",
+            Value::Null,
+        ),
+    ] {
+        let mut fixture = engine(&providers);
+        fixture.down = Some(down);
+        let stack = Stack::new(fixture, cfg).await;
+        let status = stack.call("memory::providers", json!({})).await;
+        let told = &status["extraction"];
+        assert_eq!(told["state"], state, "{status}");
+        assert_eq!(told["provider"], provider, "{status}");
+        assert_eq!(told["waiting"], json!([down.to_uppercase()]), "{status}");
+    }
+    // One tried after the pick changes nothing when it is back.
+    let mut fixture = engine(&[ANTHROPIC, OPENAI]);
+    fixture.down = Some("openai");
+    let stack = Stack::new(fixture, WorkerConfig::default()).await;
+    let status = stack.call("memory::providers", json!({})).await;
+    assert_eq!(status["extraction"]["provider"], "anthropic", "{status}");
+    assert_eq!(status["extraction"].get("waiting"), None, "{status}");
+}
+
+#[tokio::test]
+async fn another_worker_that_sends_memories_is_named() {
+    let _alone = ALONE.lock().await;
+    let other = |state: &str| json!([{ "worker": "memory-consolidate", "state": state }]);
+    for (connected, want) in [
+        (Some(vec!["memory-consolidate"]), other("connected")),
+        (Some(vec![]), json!([])),
+        (None, other("unknown")),
+    ] {
+        let mut fixture = engine(&[LLAMACPP, LOCAL_EMBEDDER]);
+        fixture.connected = connected;
+        let stack = Stack::new(fixture, local_only()).await;
+        let status = stack.call("memory::providers", json!({})).await;
+        assert_eq!(status["other_senders"], want, "{status}");
+    }
 }
 
 async fn switch(stack: &Stack, on: bool) -> Result<Value, String> {
