@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use lapin::{
-    BasicProperties, Channel, ErrorKind,
+    BasicProperties, Channel, ErrorKind, ExchangeKind,
     message::Delivery,
     options::*,
     publisher_confirm::Confirmation,
@@ -59,6 +59,14 @@ pub enum Leaves {
     Returned,
     /// Written again: it goes behind the others.
     Written,
+}
+
+/// The way into a queue: a user who may write only to the queue worker's own
+/// names can't use the broker's default exchange.
+#[derive(Debug, Clone)]
+pub struct Way {
+    pub exchange: String,
+    pub key: String,
 }
 
 /// How many messages the broker counts in a queue.
@@ -127,7 +135,8 @@ fn maybe_quorum(refusal: &str) -> bool {
 }
 
 /// Whether this broker counts a nack as a return. It doesn't say so, nor does
-/// its client know its version, so one is tried, on a queue of its own.
+/// its client know its version, so one is tried, on a queue and an exchange of
+/// its own.
 pub async fn counts_nacks(channel: &Channel) -> lapin::Result<bool> {
     let queue_name = format!("iii.look.{}", Uuid::new_v4());
     let mut arguments = FieldTable::default();
@@ -144,13 +153,26 @@ pub async fn counts_nacks(channel: &Channel) -> lapin::Result<bool> {
     channel
         .queue_declare(&queue_name, options, arguments)
         .await?;
+    // It goes with its queue.
+    let options = ExchangeDeclareOptions {
+        auto_delete: true,
+        ..Default::default()
+    };
+    let none = FieldTable::default;
+    channel
+        .exchange_declare(&queue_name, ExchangeKind::Fanout, options, none())
+        .await?;
+    let options = QueueBindOptions::default();
+    channel
+        .queue_bind(&queue_name, &queue_name, "", options, none())
+        .await?;
     channel
         .confirm_select(ConfirmSelectOptions::default())
         .await?;
     let options = BasicPublishOptions::default();
     let properties = BasicProperties::default();
     channel
-        .basic_publish("", &queue_name, options, b"", properties)
+        .basic_publish(&queue_name, "", options, b"", properties)
         .await?
         .await?;
 
@@ -219,7 +241,7 @@ fn as_it_was(properties: &BasicProperties) -> BasicProperties {
 /// that would be sent the new ones too.
 pub async fn write_again(
     channel: &Channel,
-    queue_name: &str,
+    way: &Way,
     messages: &[Delivery],
     mut kept: Option<u64>,
 ) -> anyhow::Result<Vec<u64>> {
@@ -245,7 +267,7 @@ pub async fn write_again(
             };
             let properties = as_it_was(&message.properties);
             let confirm = channel
-                .basic_publish("", queue_name, options, &message.data, properties)
+                .basic_publish(&way.exchange, &way.key, options, &message.data, properties)
                 .await?;
             writing.push((message.delivery_tag, confirm));
         }
@@ -255,7 +277,7 @@ pub async fn write_again(
             match confirmed.map_err(|_| anyhow::anyhow!("RabbitMQ takes no messages now"))?? {
                 Confirmation::Ack(None) => there_again.push(tag),
                 answer => {
-                    tracing::warn!(queue = %queue_name, ?answer, "A dead letter was not written again");
+                    tracing::warn!(?way, ?answer, "A dead letter was not written again");
                     refused.push(tag);
                     kept = Some(kept.map_or(tag, |kept| kept.min(tag)));
                 }

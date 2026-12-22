@@ -72,7 +72,7 @@ use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 use crate::tries::now_ms;
 
-use super::look::{Leaves, counts_nacks, is_quorum, messages_in, write_again};
+use super::look::{Leaves, Way, counts_nacks, is_quorum, messages_in, write_again};
 use super::naming::{FnQueueNames, RabbitNames};
 use super::publisher::{AckOrErr, Publisher};
 use super::retry::RetryHandler;
@@ -263,13 +263,27 @@ impl RabbitMQAdapter {
     /// topic with none here.
     async fn dlq_targets(&self, topic: &str) -> Vec<Target> {
         let (dlq_name, is_fn_queue) = self.resolve_dlq_name_for_topic(topic).await;
+        // The broker's default exchange, which has them all by their names.
+        let straight = |dlq_name: &str| Way {
+            exchange: String::new(),
+            key: dlq_name.to_string(),
+        };
         let ids = match is_fn_queue {
             true => Vec::new(),
             false => self.subscribers_of(topic).await,
         };
         if ids.is_empty() {
+            let queue_name = topic.strip_prefix("__fn_queue::").unwrap_or(topic);
+            let way = match is_fn_queue {
+                true => Way {
+                    exchange: FnQueueNames::new(queue_name).dlq_exchange(),
+                    key: queue_name.to_string(),
+                },
+                false => straight(&dlq_name),
+            };
             return vec![Target {
                 dlq_name,
+                way,
                 is_fn_queue,
                 subscriber: None,
                 one_of_many: false,
@@ -279,6 +293,7 @@ impl RabbitMQAdapter {
         let one_of_many = ids.len() > 1;
         ids.into_iter()
             .map(|id| Target {
+                way: straight(&names.subscriber_dlq(&id)),
                 dlq_name: names.subscriber_dlq(&id),
                 is_fn_queue,
                 subscriber: Some(id),
@@ -415,7 +430,7 @@ impl RabbitMQAdapter {
         until: Option<Instant>,
     ) -> anyhow::Result<Option<Pass>> {
         let turn = self.dlq_turn(&target.dlq_name).write_owned();
-        let begin = self.open_pass(&target.dlq_name, operation);
+        let begin = self.open_pass(&target, operation);
         let (turn, taker) = match until {
             None => (turn.await, begin.await?),
             Some(until) => {
@@ -434,7 +449,8 @@ impl RabbitMQAdapter {
         }))
     }
 
-    async fn open_pass(&self, dlq_name: &str, operation: &str) -> anyhow::Result<Taker> {
+    async fn open_pass(&self, target: &Target, operation: &str) -> anyhow::Result<Taker> {
+        let dlq_name = target.dlq_name.as_str();
         let channel = self.operation_channel(operation).await?;
         let here = messages_in(&channel, dlq_name).await.map_err(|e| {
             let no_queue = is_not_found(&e).then_some(NoSuchQueue);
@@ -455,7 +471,8 @@ impl RabbitMQAdapter {
         channel
             .confirm_select(ConfirmSelectOptions::default())
             .await?;
-        Ok(Taker::new(channel, dlq_name.to_string(), here, leaves))
+        let way = target.way.clone();
+        Ok(Taker::new(channel, dlq_name.to_string(), way, here, leaves))
     }
 
     /// Whether the broker said that it takes no messages for now. It says so
@@ -667,7 +684,7 @@ impl RabbitMQAdapter {
         tokio::spawn(async move {
             let done = republish_dead_letter(&line, &publisher, &topic, &delivery, &target).await;
             if let Err((delivery, done)) = answer.send((delivery, done)) {
-                settle_late(&dlq, &target.dlq_name, leaves, delivery, done).await;
+                settle_late(&dlq, &target, leaves, delivery, done).await;
             }
         });
         let answer = match tokio::time::timeout(CONFIRM_DEADLINE, &mut answered).await {
@@ -903,6 +920,8 @@ impl std::error::Error for NoSuchQueue {}
 #[derive(Debug, Clone)]
 struct Target {
     dlq_name: String,
+    /// How a message gets there.
+    way: Way,
     is_fn_queue: bool,
     /// Whose it is, for a topic.
     subscriber: Option<String>,
@@ -1053,14 +1072,15 @@ async fn take_out(delivery: &Delivery) -> anyhow::Result<()> {
 /// The broker's word on a dead letter came after its pass was over.
 async fn settle_late(
     dlq: &Channel,
-    dlq_name: &str,
+    target: &Target,
     leaves: Leaves,
     delivery: Delivery,
     done: anyhow::Result<()>,
 ) {
+    let dlq_name = target.dlq_name.as_str();
     let settled = match (&done, leaves) {
         (Ok(()), _) => take_out(&delivery).await,
-        (Err(_), Leaves::Written) => write_again(dlq, dlq_name, &[delivery], Some(0))
+        (Err(_), Leaves::Written) => write_again(dlq, &target.way, &[delivery], Some(0))
             .await
             .map(|_| ()),
         (Err(_), Leaves::Returned) => {
@@ -2374,6 +2394,10 @@ mod tests {
     fn a_dead_letter_says_whose_it_is_when_a_topic_has_several() {
         let target = |subscriber: &str, one_of_many| Target {
             dlq_name: "iii.paid.dlq".into(),
+            way: Way {
+                exchange: String::new(),
+                key: "iii.paid.dlq".into(),
+            },
             is_fn_queue: false,
             subscriber: Some(subscriber.into()),
             one_of_many,

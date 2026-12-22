@@ -18,7 +18,9 @@ use futures::{FutureExt, StreamExt};
 use lapin::{Channel, Consumer, message::Delivery, options::*, types::FieldTable};
 use tokio::time::Instant;
 
-use super::look::{Held, Leaves, messages_in, until_counted, was_out, was_returned, write_again};
+use super::look::{
+    Held, Leaves, Way, messages_in, until_counted, was_out, was_returned, write_again,
+};
 
 /// How many messages one consumer may hold: from so many up to so many.
 const WINDOW: u64 = 200;
@@ -55,6 +57,7 @@ const BRIEF: Duration = Duration::from_millis(2);
 pub struct Taker {
     channel: Channel,
     queue_name: String,
+    way: Way,
     leaves: Leaves,
     /// It gives no more than so many.
     most: u64,
@@ -106,10 +109,11 @@ pub struct Rest {
 
 impl Taker {
     /// The channel confirms what is published on it.
-    pub fn new(channel: Channel, queue_name: String, here: u64, leaves: Leaves) -> Self {
+    pub fn new(channel: Channel, queue_name: String, way: Way, here: u64, leaves: Leaves) -> Self {
         Self {
             channel,
             queue_name,
+            way,
             leaves,
             most: u64::MAX,
             until: None,
@@ -327,7 +331,7 @@ impl Taker {
             return Ok(());
         }
         let kept = self.kept.into_iter().chain(self.last_given).min();
-        let refused = write_again(&self.channel, &self.queue_name, &left, kept).await?;
+        let refused = write_again(&self.channel, &self.way, &left, kept).await?;
         self.written += (left.len() - refused.len()) as u64;
         for tag in refused {
             self.held.back(tag);
