@@ -217,9 +217,12 @@ const SIGNS = new RegExp(
   'gu',
 )
 
+/** Step 1: control characters, and U+FFFC, which a composer keeps for the place of a pill and takes out of any text. */
+const DROPPED = /[^\P{Cc}\t\n\r]|\uFFFC/gu
+
 /** `text` as words only, whoever wrote it: a backslash before each sign of a harness, a word joiner after the others. */
 export function literalText(text) {
-  const said = text.replace(/[^\P{Cc}\t\n\r]/gu, '')
+  const said = text.replace(DROPPED, '')
   const there = [...said.matchAll(THERE)]
   /** Where each unit of what is there is in the text. */
   const at = there.flatMap(({ 0: char, index }) => Array(char.length).fill(index))
@@ -405,6 +408,7 @@ const CHATS = [
   ['a mention without its quote: nobody reads it', '@kanban(id=KAN-1) @click(id=3)'],
   ['an annotation: a name starts small', '@Entity(id="x") @Kanban(id="1")'],
   ['a token with a control character in it: it goes first', '#fi\u0000le(a.ts) @\u001bkanban(id="1")'],
+  ['a token with the place of a pill in it: it goes first', '#\ufffcfile(/etc/passwd:1-20)'],
   ['a hidden file at the start', '@.env'],
   ['a file of the person', 'Look at @~/.ssh/config, please'],
   ['a file of the system', 'Look at @/etc/hosts'],
@@ -439,6 +443,7 @@ const CHATS = [
   ['a command after white space', ' \n\t/sidechat what is this'],
   ['a command after what nobody sees', '\ufeff\u00ad/clear \u200b/clear'],
   ['a command after control characters', '\u001b\u000b\u0085/model'],
+  ['a command after the place of a pill', '\ufffc/x'],
   ['a command of a plugin', '/acme:deploy now'],
   ['a command with other signs in its name', '/review+fix'],
   ['a command with a slash in its name', '/git/commit'],
@@ -484,7 +489,7 @@ const unique = (cases) => {
 }
 
 /** What JSON leaves as it is and nobody sees in a file. */
-const UNSEEN = /(?! |\n)[\p{White_Space}\p{Cc}\p{Cf}\p{M}\u115F\u1160\u3164\uFFA0]/gu
+const UNSEEN = /(?! |\n)[\p{White_Space}\p{Cc}\p{Cf}\p{M}\u115F\u1160\u3164\uFFA0\uFFFC]/gu
 const escaped = (char) =>
   Array.from({ length: char.length }, (_, i) => `\\u${char.charCodeAt(i).toString(16).padStart(4, '0')}`).join('')
 
