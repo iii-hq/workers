@@ -97,7 +97,7 @@ hides! {
     a_token_after_a_mark: "[redacted:api_key]: S3cr3t" => "S3cr3t";
     a_password_in_half_a_mark: "[redacted:api_key='correct horse']" => "horse";
     a_password_in_a_mark_with_more_in_it: "[redacted:api_key: correcthorse]" => "correcthorse";
-    a_password_behind_a_mark_of_nobody: "[redacted:password]: correcthorse" => "correcthorse";
+    a_password_behind_a_mark_of_nobody: "[redacted:token]: correcthorse" => "correcthorse";
     a_password_with_a_name_in_half_a_mark: "[redacted:DB_PASS=S3cr3t]" => "S3cr3t";
     a_password_in_a_mark_that_never_closes: "[redacted:DB_PASSWORD=S3cr3t" => "S3cr3t";
     a_password_behind_a_mark_nobody_writes: "[redacted:DB_PASS]: S3cr3t" => "S3cr3t";
