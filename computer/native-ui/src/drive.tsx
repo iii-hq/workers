@@ -45,8 +45,10 @@ export interface Wheel {
   lost: Accessor<boolean>
   /** From whoever has it. */
   take: () => void
-  /** `0:42. No agent of a chat can click or look` */
+  /** `0:42. No agent of a chat can click or look`, for a header with room for it. */
   said: Accessor<string>
+  /** `0:42`: a phone's header would cut the rest, so it stands under the field there. */
+  brief: Accessor<string>
   time: Accessor<string>
   /** Gives back what this page has; of somebody else's there is nothing to give. */
   back: () => Promise<void>
@@ -140,7 +142,8 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
     },
     time,
     // Without a connection it can't be asked for again, and ends by itself.
-    said: () => `${time()}. ${iii.env.online ? 'No agent of a chat can click or look' : 'Not connected'}`,
+    said: () => `${time()}. ${iii.env.online ? NO_AGENT : 'Not connected'}`,
+    brief: () => (iii.env.online ? time() : `${time()}. Not connected`),
     back: async () => {
       const s = untrack(of)
       if (!s || !untrack(mine)) return
@@ -303,8 +306,17 @@ export const READABLE = 'The way there isn’t encrypted: what you type can be r
 /** Of any computer: the wheel keeps out chats, and nothing tells the app from a program (the README's "What it can't do"). */
 export const WATCHED = 'A program on the computer that runs iii can still watch.'
 
+/** What the wheel does keep out. */
+const NO_AGENT = 'No agent of a chat can click or look'
+
 /** What is written here is typed there. It is hidden until the person shows it, and it is kept nowhere. */
-export function TypeField(props: { of: Session; enabled: boolean; placeholder?: string }) {
+export function TypeField(props: {
+  of: Session
+  enabled: boolean
+  placeholder?: string
+  /** The page's header says already whom the wheel keeps out. */
+  told?: boolean
+}) {
   const [text, setText] = createSignal('')
   // A password is the likely thing: nobody beside the person reads it before they say so.
   const [hidden, setHidden] = createSignal(true)
@@ -362,7 +374,7 @@ export function TypeField(props: { of: Session; enabled: boolean; placeholder?: 
       </Text>
       {/* Before a password is written here, not once it was. */}
       <Text role="small" tone="muted" testTag="watched">
-        {WATCHED}
+        {props.told ? WATCHED : `${NO_AGENT}. ${WATCHED}`}
       </Text>
     </Column>
   )

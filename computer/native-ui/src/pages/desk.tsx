@@ -330,7 +330,7 @@ function Middle(props: {
                   </Column>
                 </Row>
               </Show>
-              <TypeField of={props.of} enabled={wheel.mine()} />
+              <TypeField of={props.of} enabled={wheel.mine()} told />
             </Column>
           </Show>
           <Lately of={props.of} width={width()} pictured={!props.driving} />

@@ -61,7 +61,7 @@ function AtTheWheel(props: { of: Session; over: number }) {
     <Page
       title={wheel.mine() ? 'You have the wheel' : nameOf(props.of)}
       subtitle={
-        wheel.mine() ? `${nameOf(props.of)}, ${wheel.said()}` : wheel.lost() ? 'Only watching' : 'Taking the wheel'
+        wheel.mine() ? `${nameOf(props.of)}, ${wheel.brief()}` : wheel.lost() ? 'Only watching' : 'Taking the wheel'
       }
       actions={
         <>

@@ -79,6 +79,7 @@ describe('a wide window', () => {
     await host.press('wheel')
     await host.tick(500)
     expect(host.prop('main-state', 'text')).toBe('You have the wheel, 0:00. No agent of a chat can click or look')
+    expect(host.prop('watched', 'text')).toBe('A program on the computer that runs iii can still watch.')
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     expect(visible(host, 'crops')).toBe(false)
     await host.press('key-tab')

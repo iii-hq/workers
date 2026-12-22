@@ -32,16 +32,13 @@ describe('at the wheel', () => {
     await open('wheel', { session: 'c2' })
     const mine = { session_id: 'c2', seconds: 30, holder: expect.stringMatching(/^app-.{16,}/) }
     expect(holds()).toEqual([mine])
-    expect(read(host).slice(0, 2)).toEqual([
-      'You have the wheel',
-      'Sandbox, 0:00. No agent of a chat can click or look',
-    ])
+    expect(read(host).slice(0, 2)).toEqual(['You have the wheel', 'Sandbox, 0:00'])
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     await host.tick(10_000)
     expect(holds()).toEqual([mine, { ...mine, renew: true }])
-    expect(read(host)[1]).toBe('Sandbox, 0:10. No agent of a chat can click or look')
+    expect(read(host)[1]).toBe('Sandbox, 0:10')
     await host.tick(60_000)
-    expect(read(host)[1]).toBe('Sandbox, 1:10. No agent of a chat can click or look')
+    expect(read(host)[1]).toBe('Sandbox, 1:10')
   })
 
   it('says with everything it does that the wheel is its own, and nothing else is taken', async () => {
@@ -78,11 +75,14 @@ describe('at the wheel', () => {
 
   it('says who can still watch before anything is typed', async () => {
     await open('wheel', { session: 'c2' })
-    expect(host.prop('watched', 'text')).toBe('A program on the computer that runs iii can still watch.')
+    // Whole, under the field: a phone's header has no room for half of it.
+    const both = 'No agent of a chat can click or look. A program on the computer that runs iii can still watch.'
+    expect(host.prop('watched', 'text')).toBe(both)
     host.dispose()
     await open('sideways', { session: 'c2' }, acme(), { env: { width: 844, height: 390 } })
     await host.press('keyboard')
     expect(visible(host, 'watched')).toBe(true)
+    expect(host.prop('watched', 'text')).toBe(both)
   })
 
   it('a renewal that is answered "not yours" loses it, whatever else is known', async () => {
@@ -208,9 +208,9 @@ describe('at the wheel', () => {
   it('counts by the worker’s clock, wherever the phone’s is', async () => {
     for (const ahead of [-5 * 60_000, 5 * 60_000]) {
       await open('wheel', { session: 'c2' }, acme({ ahead }))
-      expect(read(host)[1]).toBe('Sandbox, 0:00. No agent of a chat can click or look')
+      expect(read(host)[1]).toBe('Sandbox, 0:00')
       await host.tick(10_000)
-      expect(read(host)[1]).toBe('Sandbox, 0:10. No agent of a chat can click or look')
+      expect(read(host)[1]).toBe('Sandbox, 0:10')
       host.dispose()
     }
   })
