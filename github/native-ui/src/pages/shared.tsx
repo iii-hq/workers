@@ -18,12 +18,12 @@ import {
 } from '@iii-dev/native-ui'
 import { comment, reply } from '../actions'
 import { Body, type Place } from '../body'
-import { type Comment, type Entry, type Item, type Ref, item as readItem, type Thread } from '../model/api'
+import { type Comment, type Entry, type Item, keyOf, type Ref, item as readItem, type Thread } from '../model/api'
 import { numbersTo } from '../model/diff'
-import { entryWeight, fitting, LONG, threadWeight } from '../model/much'
+import { entryWeight, fitting, LONG, speech, threadParts, threadWeight } from '../model/much'
 import { count, eventText, fileName, nameOf, whoOf } from '../model/say'
-import { FN, failOf, type Reading, useSlot } from '../store'
-import { isWide, Keyed, Some, Who } from '../ui'
+import { FN, failOf, type Reading, useSlot, useWords } from '../store'
+import { Act, isWide, Keyed, Some, Who } from '../ui'
 
 /** The end of a piece of diff: what somebody spoke about is its last line. */
 export function Hunk(props: {
@@ -54,7 +54,7 @@ export function Hunk(props: {
 
 /** Somebody who speaks: who, when, and the words. */
 export function Said(props: {
-  comment: Pick<Comment, 'who' | 'at' | 'body'>
+  comment: Pick<Comment, 'who' | 'at' | 'body' | 'cut'> & { url?: string | null }
   at: Place
   item: Item
   badge?: { text: string; ok: boolean } | null
@@ -72,7 +72,14 @@ export function Said(props: {
             {(b: Accessor<{ text: string; ok: boolean }>) => <Badge text={b().text} variant={b().ok ? 'ok' : 'warn'} />}
           </Show>
         </Row>
-        <Body text={props.comment.body} at={props.at} dense={isWide()} most={LONG} />
+        <Body
+          text={props.comment.body}
+          at={props.at}
+          on={props.comment.url ?? props.item.card.url}
+          cut={props.comment.cut}
+          dense={isWide()}
+          most={LONG}
+        />
       </Column>
     </Row>
   )
@@ -84,15 +91,11 @@ const said = (c: Comment, i: number): string => String(c.id ?? `${c.at} ${i}`)
 /** What was said about a line, with the line, and an answer under it. */
 export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?: boolean }) {
   const [answering, setAnswering] = createSignal(false)
-  // Of a long thread, how it began and where it is.
   const [whole, setWhole] = createSignal(false)
-  const between = () => (whole() || props.thread.comments.length < 8 ? 0 : props.thread.comments.length - 5)
+  const parts = createMemo(() => threadParts(props.thread.comments))
   const names = createMemo(() => new Map(props.thread.comments.map((c, i) => [c, said(c, i)])))
-  const Comments = (p: { from: number; to?: number }) => (
-    <Keyed each={props.thread.comments.slice(p.from, p.to)} by={(c) => names().get(c) ?? ''}>
-      {(c) => <Said comment={c()} at={props.at} item={props.item} />}
-    </Keyed>
-  )
+  const by = (c: Comment) => names().get(c) ?? ''
+  const one = (c: Accessor<Comment>) => <Said comment={c()} at={props.at} item={props.item} />
   return (
     <Column gap={10} testTag={`thread-${props.thread.comment}`}>
       <Show when={!props.bare && props.thread.hunk}>
@@ -107,13 +110,26 @@ export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?
         <Badge text="Resolved" visible={props.thread.resolved} />
         <Badge text="The line changed since" visible={props.thread.outdated} />
       </Row>
-      <Comments from={0} to={1} />
-      <Show when={between()}>
-        <Button testTag="whole-thread" kind="ghost" small alignSelf="start" onPress={() => setWhole(true)}>
-          {`Show ${count(between(), 'answer')} in between`}
-        </Button>
+      <Keyed each={parts()[0]} by={by}>
+        {one}
+      </Keyed>
+      <Show when={parts()[1].length}>
+        <Show
+          when={whole()}
+          fallback={
+            <Button testTag="whole-thread" kind="ghost" small alignSelf="start" onPress={() => setWhole(true)}>
+              {`Show ${count(parts()[1].length, 'answer')} in between`}
+            </Button>
+          }
+        >
+          <Some each={parts()[1]} by={by} weigh={speech}>
+            {one}
+          </Some>
+        </Show>
       </Show>
-      <Comments from={1 + between()} />
+      <Keyed each={parts()[2]} by={by}>
+        {one}
+      </Keyed>
       <Text role="small" tone="muted" visible={props.thread.more > 0}>
         {`${count(props.thread.more, 'more answer')} on GitHub`}
       </Text>
@@ -135,6 +151,7 @@ export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?
         >
           <Write
             testTag="thread-answer"
+            about={`thread ${keyOf(props.item.card)} ${props.thread.comment}`}
             placeholder={`Answer ${nameOf(props.thread.comments[0].who)}`}
             autofocus
             send={async (body) => {
@@ -155,12 +172,14 @@ export function Write(props: {
   send: (body: string) => Promise<boolean>
   autofocus?: boolean
   testTag: string
+  /** What it is written about, by its name: the words are kept by it. */
+  about: string
   /** What its button says. */
   label?: string
   /** Beside the field while nothing is written. */
   idle?: import('@iii-dev/native-ui').JSX.Element
 }) {
-  const [typed, setTyped] = createSignal('')
+  const [typed, setTyped] = useWords(props.about)
   const [busy, setBusy] = createSignal(false)
   const go = async () => {
     if (busy() || !typed().trim()) return
@@ -181,7 +200,7 @@ export function Write(props: {
         onChange={setTyped}
       />
       <Show when={typed().trim() || !props.idle} fallback={props.idle}>
-        <Button
+        <Act
           testTag={`${props.testTag}-send`}
           kind="primary"
           loading={busy()}
@@ -189,7 +208,7 @@ export function Write(props: {
           onPress={() => void go()}
         >
           {props.label ?? 'Send'}
-        </Button>
+        </Act>
       </Show>
     </Row>
   )
@@ -350,6 +369,7 @@ function Happened(props: { entry: Entry; item: Item }) {
 export const Answer = (props: { item: Item; idle?: import('@iii-dev/native-ui').JSX.Element }) => (
   <Write
     testTag="comment"
+    about={`comment ${keyOf(props.item.card)}`}
     placeholder="Comment"
     send={(body) => comment(props.item.card, props.item.card.kind, body)}
     idle={props.idle}

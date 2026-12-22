@@ -34,7 +34,8 @@ import {
 } from '@iii-dev/native-ui'
 import { cardMenu, openRepo } from '../actions'
 import { type Card, type Item, keyOf, type Person, type Ref } from '../model/api'
-import { count, nameOf, shortRepo } from '../model/say'
+import { count, nameOf, notRead, shortRepo } from '../model/say'
+import { Gone, headOf, stillIn, useSeen } from '../seen'
 import { artifactsSlot, itemSlot, overviewSlot, usePending, useSlot } from '../store'
 import { KeptBack, LabelBadge, LateLine, nothingWaits, Section, Waiting, Who } from '../ui'
 import { IssueFooter, IssueSide, IssueView } from './issue'
@@ -75,9 +76,9 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
       .map((r, i) => {
         const o = every() && i < MOST ? overviewSlot(r.repo, {}).value() : null
         const cards = every() ? [...(o?.prs ?? []), ...(o?.issues ?? [])] : r.items
-        return { repo: r.repo, cards: cards.filter((c) => matches(c, query(), me())) }
+        return { repo: r.repo, problem: r.problem, cards: cards.filter((c) => matches(c, query(), me())) }
       })
-      .filter((g) => g.cards.length),
+      .filter((g) => g.cards.length || (g.problem && !query().trim())),
   )
   // Two at a time: twelve answers at once are too much for one step of the script.
   const turn = createMemo(() => {
@@ -88,8 +89,16 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
     return Math.min(MOST, at < 0 ? MOST : at + 2)
   })
   const flat = createMemo(() => groups().flatMap((g) => g.cards))
-  // The picked one stays while it is read, even when it leaves the list.
-  const now = createMemo<Ref | null>(() => picked() ?? flat()[0] ?? null)
+  // The one beside the list stays until the person moves on, also the first, which nobody picked.
+  const now = createMemo<Ref | null>((was) => (pending.value() ? (picked() ?? was ?? flat()[0] ?? null) : null))
+  createEffect(() => {
+    if (!pending.value()) setPicked(null)
+  })
+  /** What it says of the one beside the list once that left it. */
+  const left = () => {
+    const [p, r] = [pending.value(), now()]
+    return !!p && !!r && !query().trim() && !every() && !stillIn(p, r)
+  }
   const key = () => (now() ? keyOf(now() as Ref) : '')
   const rows = createList<DeskRow>({ key: 'key', kind: 'kind' })
   createEffect(() => {
@@ -99,8 +108,8 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
         key: g.repo,
         kind: 0,
         title: g.repo,
-        detail: String(g.cards.length),
-        tone: 'default',
+        detail: g.problem ? notRead(g.problem) : String(g.cards.length),
+        tone: g.problem ? 'warning' : 'muted',
         who: shortRepo(g.repo),
         icon: null,
         hue: 'none',
@@ -225,7 +234,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
                     <ListRow
                       title={row.title}
                       leading={<Avatar name={row.who} shape="rounded" size={28} />}
-                      trailing={<Text role="codeSmall" tone="muted" text={row.detail} />}
+                      trailing={<Text role="codeSmall" tone={row.tone} text={row.detail} />}
                       onPress={(r: DeskRow) => openRepo(r.key)}
                     />
                   ),
@@ -267,7 +276,12 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
         }
         detail={
           <Show when={key()} keyed>
-            <One at={now() as Ref} bind={(a) => (answers = a)} />
+            <One
+              at={now() as Ref}
+              left={left()}
+              next={flat().length ? () => step(1) : undefined}
+              bind={(a) => (answers = a)}
+            />
           </Show>
         }
         emptyDetail={
@@ -306,8 +320,14 @@ function Follow(props: { repo: string }) {
 }
 
 /** The one picked: its text and what was said, and beside them its state and the answers it takes. */
-function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
+function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answers | null) => void }) {
   const item = useSlot(() => itemSlot(props.at))
+  const seen = useSeen(() => headOf(item))
+  const Left = (p: { item: Item }) => (
+    <Show when={props.left && !p.item.card.waits}>
+      <Gone item={p.item} me={p.item.viewer} next={props.next} />
+    </Show>
+  )
   const artifacts = useSlot(() => (item.value()?.pull ? artifactsSlot(props.at) : null))
   // Beside a list: under this the state goes over the text, as on a phone.
   const tight = () => iii.env.width > 0 && iii.env.width < 1100
@@ -320,12 +340,15 @@ function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
           when={!tight()}
           fallback={
             <Column weight={1}>
+              <Column padding={[12, 16, 0, 16]} visible={props.left && !i().card.waits}>
+                <Left item={i()} />
+              </Column>
               <Show when={i().pull} fallback={<IssueView item={i()} reading={item} />}>
                 <PullView item={i()} reading={item} />
               </Show>
               <Divider />
               <Show when={i().pull} fallback={<IssueFooter item={i()} />}>
-                <PullFooter item={i()} bind={props.bind} />
+                <PullFooter item={i()} seen={seen} bind={props.bind} />
               </Show>
             </Column>
           }
@@ -334,6 +357,7 @@ function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
             <Scroll weight={1} testTag="one">
               <Column gap={20} padding={[20, 28]}>
                 <LateLine of={item} />
+                <Left item={i()} />
                 <Head
                   item={i()}
                   more={
@@ -364,12 +388,12 @@ function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
               <Column gap={20} padding={16}>
                 <Show when={i().pull} fallback={<IssueSide item={i()} />}>
                   <Stands item={i()} reading={item} />
-                  <PullFooter item={i()} stacked bind={props.bind} />
+                  <PullFooter item={i()} seen={seen} stacked bind={props.bind} />
                   <Section title="Checks">
                     <Checks item={i()} />
                   </Section>
                   <Section title="Files">
-                    <FileList at={props.at} />
+                    <FileList at={props.at} item={item} />
                   </Section>
                   <Ties item={i()} />
                 </Show>

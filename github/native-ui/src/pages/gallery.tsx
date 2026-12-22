@@ -22,15 +22,17 @@ import {
   Show,
   Steps,
   Text,
+  type Tone,
 } from '@iii-dev/native-ui'
 import { approve, approveAsking } from '../actions'
 import { Body, Film } from '../body'
 import type { Artifact, ArtifactCard, Artifacts, Entry, Item, Ref } from '../model/api'
 import { count, why } from '../model/say'
-import { blocks, type Frame, fileOf, frames } from '../model/text'
+import { type Frame, fileOf, framesOf } from '../model/text'
+import { headOf, useSeen } from '../seen'
 import { FilmTile, Tile, Whole } from '../shots'
 import { artifactsSlot, itemSlot, useSlot } from '../store'
-import { LateLine, Section, Waiting } from '../ui'
+import { Act, LateLine, Section, Waiting } from '../ui'
 import { artifactMenu, Missing, Older, Report, sayAbout, useArtifact, type Versions } from './artifact'
 import { freshness, what } from './pull'
 import { Said, Write } from './shared'
@@ -47,12 +49,18 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
     return !!r?.approved && !r.older
   }
   const may = () => !!item.value()?.can.review && item.value()?.card.state === 'OPEN' && !mine()
-  const yes = (go: typeof approve) => {
+  const seen = useSeen(() => headOf(item))
+  const [busy, setBusy] = createSignal(false)
+  const yes = async (go: typeof approve) => {
     const i = item.value()
-    if (i && may()) void go(i.card, i.card.pr?.head ?? '')
+    if (!i || !may() || busy() || seen.moved()) return
+    setBusy(true)
+    await go(i.card, seen.sha())
+    setBusy(false)
   }
-  const says = () => {
+  const says = (): { text: string; tone: Tone } | null => {
     const i = item.value()
+    if (may() && seen.moved()) return { text: 'Somebody pushed since you looked', tone: 'warning' }
     return i ? why(i.card, i.viewer) : null
   }
   let more: NodeRef | undefined
@@ -65,8 +73,26 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
           <Text role="small" tone={says()?.tone === 'default' ? 'muted' : (says()?.tone ?? 'muted')} maxLines={1}>
             {says()?.text ?? ''}
           </Text>
-          <Button testTag="approve" kind="outline" small keys="a" visible={may()} onPress={() => yes(approve)}>
+          <Act
+            testTag="approve"
+            about={seen.sha()}
+            kind="outline"
+            small
+            keys="a"
+            loading={busy()}
+            visible={may() && !seen.moved()}
+            onPress={() => void yes(approve)}
+          >
             Approve
+          </Act>
+          <Button
+            testTag="see-new"
+            kind="outline"
+            small
+            visible={may() && seen.moved()}
+            onPress={() => void iii.nav.push('item', { ...props.at, seen: seen.sha() })}
+          >
+            See what is new
           </Button>
           <IconButton
             testTag="more"
@@ -88,7 +114,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
         </Row>
       }
       shortcuts={[{ id: 'approve', keys: 'a', label: 'Approve' }]}
-      onShortcut={() => yes(approveAsking)}
+      onShortcut={() => void yes(approveAsking)}
     >
       <Row weight={1} align="stretch">
         <Scroll width={tight() ? 240 : 288}>
@@ -205,7 +231,7 @@ const LABEL = 36
 
 /** One picture at a time, large: with the one before beside it, or in the same place. */
 function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }) {
-  const shots = createMemo(() => frames(blocks(props.artifact.body)))
+  const shots = createMemo(() => framesOf(props.artifact.body))
   const [chosen, setPicked] = createSignal<number | null>(null)
   const asked = createMemo(() =>
     Math.max(
@@ -236,7 +262,13 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }
             </Row>
             <Older of={props.of} />
             <Missing of={props.of} />
-            <Body text={props.artifact.body} at={place()} empty="There is nothing in it." />
+            <Body
+              text={props.artifact.body}
+              at={place()}
+              on={props.artifact.url}
+              cut={props.artifact.cut}
+              empty="There is nothing in it."
+            />
           </Column>
         </Scroll>
       }
@@ -394,7 +426,12 @@ export function About(props: { at: Ref; item: Item | null; artifact: Artifact | 
   const field = () => (
     <Show when={props.artifact}>
       {(a: Accessor<Artifact>) => (
-        <Write testTag="about" placeholder="Say something about it" send={(words) => sayAbout(props.at, a(), words)} />
+        <Write
+          testTag="about"
+          about={`artifact ${a().url}`}
+          placeholder="Say something about it"
+          send={(words) => sayAbout(props.at, a(), words)}
+        />
       )}
     </Show>
   )

@@ -3,6 +3,7 @@
 import { type Accessor, IconButton, type JsonObject, type NodeRef, Page, Show } from '@iii-dev/native-ui'
 import { menu, whole } from '../actions'
 import { type Item, num, type Ref, text } from '../model/api'
+import { headOf, useSeen } from '../seen'
 import { itemSlot, type Reading, useSlot } from '../store'
 import { KeptBack, LateLine, Waiting } from '../ui'
 import { IssueFooter, IssueView, issueMenu } from './issue'
@@ -22,6 +23,7 @@ export const itemMenu = (anchor: NodeRef | null, i: Item, of: Reading<Item>): Pr
 export function ItemPage(props: { params: JsonObject }) {
   const at = refOf(props.params)
   const item = useSlot(() => itemSlot(at))
+  const seen = useSeen(() => headOf(item), text(props.params.seen))
   const first = TABS.includes(text(props.params.tab)) ? (props.params.tab as Tab) : undefined
   let more: NodeRef | undefined
   return (
@@ -45,7 +47,7 @@ export function ItemPage(props: { params: JsonObject }) {
         <Show when={item.value()}>
           {(i: Accessor<Item>) => (
             <Show when={i().pull} fallback={<IssueFooter item={i()} />}>
-              <PullFooter item={i()} />
+              <PullFooter item={i()} seen={seen} />
             </Show>
           )}
         </Show>

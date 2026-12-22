@@ -7,7 +7,7 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { settle } from '../src/model/diff'
 import { beginning, fitting, reuse } from '../src/model/much'
-import { app, called, type Json, NOW, read, SECOND, shown, WIDE, type World, world } from './fake'
+import { app, called, itemOf, type Json, NOW, pressed, read, SECOND, shown, WIDE, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -17,17 +17,12 @@ afterEach(() => {
 })
 const SHOP = 'acme/shop'
 const PULL = { repo: SHOP, number: 482 }
-const itemOf = (w: World, number: number, repo = SHOP): Json =>
-  w.day[`github::item {"number":${number},"repo":"${repo}"}`]
 const open = async (page: string, params: Json, w: World, options: Json = {}) => {
   host = await app(w, options)
   await host.mount(page, params)
   await host.settle()
 }
-const press = async (tag: string) => {
-  await host.press(tag)
-  await host.settle()
-}
+const press = (tag: string) => pressed(host, tag)
 const said = () => host.toasts.map((t) => t.text)
 /** A pull request that can go in, as it was when its page was read. */
 async function ready(change: (item: Json) => void = () => {}, options: Json = {}) {
@@ -67,7 +62,7 @@ describe('a yes to a pull request', () => {
     item = await ready()
     item.card.pr.head_sha = '0'.repeat(40)
     await press('merge-go')
-    expect(said()[0]).toContain('Head branch was modified')
+    expect(said()[0]).toContain('Somebody pushed since you looked. Nothing was sent')
   })
 
   it('that went in, but whose branch could not be deleted, is in', async () => {
@@ -124,7 +119,7 @@ describe('an issue', () => {
     await press('close')
     await host.type('last-words', 'It is the warehouse.')
     itemOf(w, 478).card.state = 'CLOSED'
-    await host.press('close-go')
+    await pressed(host, 'close-go')
     await host.tick(10)
     expect(said()).toHaveLength(1)
     expect(said()[0]).toMatch(/^Nothing to do: Issue acme\/shop#478 .* is already closed\. Your comment was not sent$/)
@@ -176,7 +171,7 @@ describe('a run asked for again', () => {
     const item = itemOf(w, 482)
     item.read_at = at(HOURS)
     await open('root', {}, w)
-    await host.press('run-again')
+    await pressed(host, 'run-again')
     for (const s of [30, 60, 90, 120, 150, 180]) {
       item.read_at = at(HOURS + s * SECOND)
       await host.tick(30 * SECOND)
@@ -325,9 +320,59 @@ describe('much of it', () => {
     entry.body = `${'A paragraph of some length.\n\n'.repeat(400)}The end.`
     await open('item', { ...PULL, tab: 'talk' }, w)
     expect(read(host, 'talk').join(' ')).not.toContain('The end.')
-    await press('whole-text')
+    await press('more-text')
+    expect(read(host, 'talk').join(' ')).not.toContain('The end.')
+    await press('more-text')
     expect(read(host, 'talk').join(' ')).toContain('The end.')
-    expect(shown(host, 'whole-text')).toBe(false)
+    expect(shown(host, 'more-text')).toBe(false)
+    expect(shown(host, 'rest-of-text')).toBe(false)
+  })
+
+  it('every press for more brings more, also when a lot was said on one line', async () => {
+    const w = world()
+    const files = w.day['github::pr::files {"number":482,"patches":true,"repo":"acme/shop"}']
+    const [thread] = files.threads
+    const say = (id: number) => ({ ...thread.comments[0], id, body: `${id} ${'word '.repeat(790)}` })
+    files.threads = [
+      ...Array.from({ length: 20 }, (_, i) => ({ ...thread, comment_id: i + 1, line: 41, comments: [say(i + 1)] })),
+      { ...thread, comment_id: 99, line: 43, comments: Array.from({ length: 30 }, (_, i) => say(100 + i)) },
+    ]
+    await open('file', { ...PULL, path: 'inventory/src/sync.ts' }, w)
+    const there = () => new Set(read(host, 'changes').flatMap((t) => /^(\d+) word/.exec(t)?.[1] ?? []))
+    let was = there().size
+    for (const tag of [
+      'more-lines',
+      'more-lines',
+      'more-of-it',
+      'more-of-it',
+      'more-of-it',
+      'whole-thread',
+      'more-of-it',
+    ]) {
+      const [button] = host.findAll(tag)
+      if (!button) continue
+      await host.press(button.id)
+      await host.settle()
+      expect(there().size, tag).toBeGreaterThan(was)
+      // Never a whole talk at once.
+      expect(there().size - was, tag).toBeLessThan(10)
+      was = there().size
+    }
+    expect(there().size).toBeGreaterThanOrEqual(30)
+  })
+
+  it('the last of many files opens with the ones around it, and the rest is a press away', async () => {
+    const w = world()
+    const files = w.day['github::pr::files {"number":482,"patches":true,"repo":"acme/shop"}']
+    const [file] = files.files
+    files.files = Array.from({ length: 300 }, (_, i) => ({ ...file, path: `src/f${i}.ts` }))
+    files.total = 300
+    await open('file', { ...PULL, path: 'src/f299.ts' }, w, WIDE)
+    const names = () => host.findAll({ type: 'ListRow' }).map((n) => String(n.props?.testTag))
+    expect(names().at(0)).toBe('file-src/f289.ts')
+    expect(names().at(-1)).toBe('file-src/f299.ts')
+    await press('before-it')
+    expect(names().at(0)).toBe('file-src/f239.ts')
   })
 
   it('parts, beginnings and what stays the same', () => {

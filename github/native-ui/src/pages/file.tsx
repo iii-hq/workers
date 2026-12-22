@@ -36,8 +36,9 @@ import { keyOf, text } from '../model/api'
 import { type Draft, finder, type Row as Line, partsOf, placeOf, rowsFor, rowsOf, settle } from '../model/diff'
 import { ROOM, ROW, threadWeight } from '../model/much'
 import { count, fileName, folderOf, isMe } from '../model/say'
-import { filesSlot, itemSlot, useSlot } from '../store'
-import { isWide, Keyed, LateLine, Section, Some, Waiting } from '../ui'
+import { Moved, type Seen, useSame, useSeen } from '../seen'
+import { filesSlot, itemSlot, useSlot, useWords } from '../store'
+import { Act, isWide, Keyed, LateLine, Section, Some, Waiting } from '../ui'
 import { refOf } from './item'
 import { fileLine, Size } from './pull'
 import { ThreadView, threadName, Write } from './shared'
@@ -73,6 +74,7 @@ export function FilePage(props: { params: JsonObject }) {
     )
   // A push may take out the file that is being read: it stays until the person goes on.
   const file = createMemo<ChangedFile | undefined>((was) => {
+    if (!files.value()) return undefined
     const there = all().find((f) => f.path === path())
     return there ?? (was?.path === path() ? was : all()[0])
   })
@@ -94,7 +96,9 @@ export function FilePage(props: { params: JsonObject }) {
       if (!ok) put(!viewed)
     })
   }
-  const of: Reading = { at, files, item, all, index, file, go, read, pick: setPath }
+  useSame(files, item)
+  const seen = useSeen(() => files.value()?.head ?? '')
+  const of: Reading = { at, files, item, all, index, file, go, read, pick: setPath, seen }
   return (
     <Show when={isWide()} fallback={<Narrow of={of} />}>
       <Desk of={of} />
@@ -112,6 +116,7 @@ interface Reading {
   go: (step: number) => void
   read: (f: ChangedFile, viewed: boolean) => void
   pick: (path: string) => void
+  seen: Seen
 }
 
 function Narrow(props: { of: Reading }) {
@@ -201,13 +206,10 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
   const file = createMemo(() => read().file)
   const threads = createMemo(() => read().threads.filter((t) => t.path === props.path))
   const every = createMemo(() => rowsOf(file()?.patch ?? ''))
-  const rows = createMemo(() => every().slice(0, rowsFor(every(), threads(), room())))
-  const find = createMemo(() => finder(rows()))
+  const find = createMemo(() => finder(every()))
+  const rows = createMemo(() => every().slice(0, rowsFor(every(), find(), threads(), room())))
   // One further down than what is shown comes with its lines; it is not lost.
-  const near = createMemo(() => {
-    const all = finder(every())
-    return threads().filter((t) => t.outdated || all(t.line, t.side) < rows().length)
-  })
+  const near = createMemo(() => threads().filter((t) => t.outdated || find()(t.line, t.side) < rows().length))
   const waiting = createMemo(() =>
     props.collect
       ? settle(
@@ -252,7 +254,8 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
             <Button
               small
               kind="outline"
-              onPress={() => void iii.openUrl(`https://github.com/${of.at.repo}/pull/${of.at.number}/files`)}
+              visible={!!item()}
+              onPress={() => void iii.openUrl(`${item()?.card.url}/files`)}
             >
               Open on GitHub
             </Button>
@@ -290,9 +293,9 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
                 <Show when={part().threads.length || drafted().length || on() === end()}>
                   <Column gap={16} padding={[14, 16]}>
                     <Show when={item()}>
-                      <Keyed each={part().threads} by={threadName}>
+                      <Some each={part().threads} by={threadName} weigh={threadWeight}>
                         {(t) => <ThreadView thread={t()} item={item() as Item} at={of.at} bare />}
-                      </Keyed>
+                      </Some>
                     </Show>
                     <For each={drafted()}>
                       {(d) => (
@@ -304,6 +307,7 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
                     <Show when={on() === end()}>
                       <Write
                         testTag="line"
+                        about={`line ${keyOf(of.at)} ${props.path} ${rows()[end()]?.text}`}
                         autofocus
                         placeholder={`Comment on line ${placeOf(rows()[end()])?.line}`}
                         label={props.collect ? 'Add' : 'Send'}
@@ -332,7 +336,7 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
 
 function Desk(props: { of: Reading }) {
   const of = props.of
-  const [note, setNote] = createSignal('')
+  const [note, setNote] = useWords(`review ${keyOf(of.at)}`)
   const tight = () => iii.env.width > 0 && iii.env.width < 1100
   const card = () => of.item.value()?.card
   const done = () => of.all().filter((f) => f.viewed).length
@@ -347,10 +351,10 @@ function Desk(props: { of: Reading }) {
     else if (id === 'read') flip()
     else {
       const i = of.item.value()
-      if (i && canAnswer(i)) {
+      if (i && canAnswer(i) && !of.seen.moved()) {
         const remarks = settled(of)
         if (!remarks) return
-        void approveAsking(of.at, of.files.value()?.head ?? '', note(), remarks).then((ok) => {
+        void approveAsking(of.at, of.seen.sha(), note(), remarks).then((ok) => {
           if (!ok) return
           putDraft(of.at, [])
           setNote('')
@@ -391,7 +395,7 @@ function Desk(props: { of: Reading }) {
             <LateLine of={of.files} />
             <Show when={of.files.value()} fallback={<Waiting of={of.files} />}>
               <Column testTag="files">
-                <Some each={of.all()} by={(f) => f.path} weigh={() => ROW} least={of.index() + 1}>
+                <Some each={of.all()} by={(f) => f.path} weigh={() => 2 * ROW} at={of.index()}>
                   {(f) => (
                     <ListRow
                       testTag={`file-${f().path}`}
@@ -487,7 +491,8 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
     const remarks = settled(of)
     if (!remarks) return
     setBusy(how)
-    const sha = of.files.value()?.head ?? ''
+    // A remark goes to the lines as they are now; a yes, to what was read.
+    const sha = how === 'say' ? (of.files.value()?.head ?? '') : of.seen.sha()
     const go = how === 'yes' ? approve : how === 'no' ? askForChanges : commentReview
     const ok = await go(of.at, sha, props.note, remarks)
     setBusy('')
@@ -533,7 +538,7 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
         <Show
           when={!mine()}
           fallback={
-            <Button
+            <Act
               testTag="review-say"
               width={-1}
               kind="primary"
@@ -542,29 +547,33 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
               onPress={() => void send('say')}
             >
               {all().length ? `Send ${count(all().length, 'comment')}` : 'Send'}
-            </Button>
+            </Act>
           }
         >
-          <Button
+          <Moved seen={of.seen} item={item()} />
+          <Act
             testTag="review-yes"
+            about={of.seen.sha()}
             keys="a"
             width={-1}
             kind="primary"
+            enabled={!of.seen.moved()}
             loading={busy() === 'yes'}
             onPress={() => void send('yes')}
           >
             {all().length ? `Approve, send ${all().length}` : 'Approve'}
-          </Button>
-          <Button
+          </Act>
+          <Act
             testTag="review-no"
+            about={of.seen.sha()}
             width={-1}
             kind="outline"
-            enabled={words()}
+            enabled={words() && !of.seen.moved()}
             loading={busy() === 'no'}
             onPress={() => void send('no')}
           >
             Ask for changes
-          </Button>
+          </Act>
         </Show>
       </Column>
     </Show>

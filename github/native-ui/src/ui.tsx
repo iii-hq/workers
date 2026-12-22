@@ -5,8 +5,10 @@ import {
   Avatar,
   Badge,
   Button,
+  type ButtonProps,
   Column,
   type Component,
+  createEffect,
   createMemo,
   createSignal,
   type DotTone,
@@ -16,12 +18,15 @@ import {
   iii,
   type JSX,
   type JsonObject,
+  onCleanup,
   Row,
   Show,
   Spinner,
+  splitProps,
   Text,
   Timestamp,
   type Tone,
+  untrack,
 } from '@iii-dev/native-ui'
 import type { Label, Pending, Person, Problem, Told } from './model/api'
 import { fitting, ROOM } from './model/much'
@@ -36,6 +41,31 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 )
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
+
+/** How long a button that took the place of another is deaf: a quick second tap was for that one. */
+const DEAF = 500
+
+/**
+ * A button that decides something. It takes no tap in its first moment, nor
+ * right after what it says, or whom or which commit it is `about`, changed:
+ * neither one that comes then nor one that was already on its way.
+ */
+export function Act(props: ButtonProps & { about?: string }) {
+  const [own, rest] = splitProps(props, ['about', 'enabled', 'onPress'])
+  const now = createMemo(() => [own.about, rest.children, rest.visible, rest.loading].join(' '))
+  const turn = createMemo<number>((n) => {
+    now()
+    return n + 1
+  }, 0)
+  const [heard, setHeard] = createSignal(0)
+  createEffect(() => {
+    const at = turn()
+    const soon = setTimeout(() => setHeard(at), DEAF)
+    onCleanup(() => clearTimeout(soon))
+  })
+  const hears = () => heard() === turn()
+  return <Button {...rest} enabled={own.enabled !== false && hears()} onPress={() => hears() && own.onPress?.()} />
+}
 
 /** Each thing of a list by its name: another reading changes it in place, with what is being written in it. */
 export function Keyed<T>(props: {
@@ -57,25 +87,37 @@ export function Some<T>(props: {
   each: readonly T[]
   by: (one: T) => string
   weigh: (one: T) => number
-  /** At least this many, whatever they weigh. */
-  least?: number
+  /** The index of one that has to be there: far down, the list begins a little before it. */
+  at?: number
   children: (one: Accessor<T>) => JSX.Element
 }) {
   const [room, setRoom] = createSignal(ROOM)
-  const n = createMemo(() => Math.max(props.least ?? 1, fitting(props.each, props.weigh, room())))
+  const at = () => props.at ?? 0
+  const [begin, setBegin] = createSignal(untrack(() => (at() < fitting(props.each, props.weigh) ? 0 : at() - BEFORE)))
+  const from = () => Math.max(0, Math.min(begin(), at()))
+  const to = createMemo(() => {
+    const rest = props.each.slice(from())
+    return from() + Math.max(at() - from() + 1, fitting(rest, props.weigh, room()))
+  })
   return (
     <>
-      <Keyed each={props.each.slice(0, n())} by={props.by}>
+      <Show when={from()}>
+        <Button testTag="before-it" kind="outline" small onPress={() => setBegin(from() - 5 * BEFORE)}>
+          {`Show more, ${from()} before`}
+        </Button>
+      </Show>
+      <Keyed each={props.each.slice(from(), to())} by={props.by}>
         {props.children}
       </Keyed>
-      <Show when={n() < props.each.length}>
+      <Show when={to() < props.each.length}>
         <Button testTag="more-of-it" kind="outline" small onPress={() => setRoom(room() + ROOM)}>
-          {`Show more, ${props.each.length - n()} left`}
+          {`Show more, ${props.each.length - to()} left`}
         </Button>
       </Show>
     </>
   )
 }
+const BEFORE = 10
 
 /** Agents share one color, people get theirs from the name. */
 export const hueFor = (p: Person): Hue => (p.bot ? 'amber' : 'none')
@@ -163,7 +205,7 @@ export function LateLine(props: { of: Reading<Told> }) {
 export const oldness = (of: Reading<Told>): Problem | null => of.value()?.late ?? (of.value() ? of.error() : null)
 /** The words for nothing that waits, as sure as the reading lets them be. */
 export const nothingWaits = (of: Reading<Pending>) =>
-  nothing(of.value() ?? { leftOut: 0, problems: [] }, oldness(of), !!settings().repos?.length)
+  nothing(of.value() ?? { leftOut: 0, problems: [], repos: [] }, oldness(of), !!settings().repos?.length)
 
 /** What GitHub kept back, in its words. */
 export function KeptBack(props: { problems: Problem[] | undefined }) {

@@ -1,7 +1,7 @@
 /** The widgets on Home: what each says at its sizes, and where a touch goes. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, deck, type Json, NOW, read, SECOND, shown, type World, world } from './fake'
+import { app, called, deck, type Json, NOW, pressed, read, SECOND, shown, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -20,10 +20,7 @@ async function widget(id: string, size: keyof typeof BOX, w: World = world(), pa
   await host.settle()
   return inst
 }
-const press = async (tag: string) => {
-  await host.press(tag)
-  await host.settle()
-}
+const press = (tag: string) => pressed(host, tag)
 const ALL = { type: 'Widget' }
 const root = () => host.find({ type: 'Widget' }).props as Json
 
@@ -88,16 +85,12 @@ describe('the widgets', () => {
     await widget('built', 'L')
     expect(read(host, ALL)).toEqual(expect.arrayContaining(['Before', 'After', 'Pull request']))
     expect(host.findAll({ type: 'Image' })).toHaveLength(2)
-    await press('built-approve')
+    // Home shows too little of it to say yes there: which one it is, and the way to it.
+    expect(host.findAll({ type: 'Button' })).toHaveLength(1)
+    expect(read(host, 'built-of')).toEqual(['acme/shop#482 Retry warehouse-api with backoff'])
+    await press('built-open')
+    expect(deck(host).at(-1)).toEqual(['item', { repo: 'acme/shop', number: 482 }])
     expect(called(host, 'github::pr::review')).toEqual([])
-    expect(read(host, 'built-approve')).toEqual(['Yes, approve #482'])
-    await host.tick(5_000)
-    expect(read(host, 'built-approve')).toEqual(['Approve'])
-    await press('built-approve')
-    await press('built-approve')
-    // Home draws no dialog of ours.
-    expect(host.dialogs).toEqual([])
-    expect(called(host, 'github::pr::review')[0]).toMatchObject({ number: 482, event: 'approve' })
   })
 
   it('the repositories, and why each waits', async () => {

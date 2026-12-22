@@ -32,8 +32,8 @@ import { comment, copy, type MenuItem, menu } from '../actions'
 import { Body, follow, openPicture, type Place } from '../body'
 import { type Artifact, num, type Ref, text, type Version } from '../model/api'
 import { count, failureText, nameOf } from '../model/say'
-import { blocks, frames } from '../model/text'
-import { artifactSlot, FN, type Reading, useSlot } from '../store'
+import { framesOf } from '../model/text'
+import { artifactSlot, FN, type Reading, switches, useSlot } from '../store'
 import { isWide, LateLine, Waiting } from '../ui'
 import { Gallery } from './gallery'
 import { refOf } from './item'
@@ -43,9 +43,11 @@ import { Write } from './shared'
 export function useArtifact(at: Ref, artifact: Accessor<number>, first: number | null = null) {
   const [picked, setPicked] = createSignal<number | null>(first)
   const reading = useSlot(() => artifactSlot(at, artifact(), picked()))
+  let whose = switches()
   const shown = createMemo<Artifact | null>((before) => {
-    const now = reading.value()
-    return now ?? (before?.number === artifact() ? before : null)
+    const same = whose === switches()
+    whose = switches()
+    return reading.value() ?? (same && before?.number === artifact() ? before : null)
   }, null)
   const last = (): number => Math.max(1, ...(shown()?.versions ?? []).map((v) => v.version))
   const version = (): Version | undefined => shown()?.versions.find((v) => v.version === shown()?.version)
@@ -160,7 +162,7 @@ export const artifactMenu = (
   a: Artifact,
   of: Version | undefined,
 ): Promise<void> => {
-  const first = frames(blocks(a.body)).find((f) => !f.video)
+  const first = framesOf(a.body).find((f) => !f.video)
   const items: MenuItem[] = [['Copy the link', 'link', () => copy(a.url, 'The link is')]]
   if (first) items.push(['Only the pictures', 'image', () => openPicture(at, first.url)])
   if (of?.behind !== 0) items.push(['Ask for a new one', 'refresh-cw', () => askAgain(at, a, of)])
@@ -243,9 +245,10 @@ function OneArtifact(props: { at: Ref; number: number }) {
               <Column gap={16} padding={16}>
                 <Older of={of} />
                 <Missing of={of} />
-                <Body text={a().body} at={place()} empty="There is nothing in it." />
+                <Body text={a().body} at={place()} on={a().url} cut={a().cut} empty="There is nothing in it." />
                 <Write
                   testTag="about"
+                  about={`artifact ${a().url}`}
                   placeholder="Say something about it"
                   send={(words) => sayAbout(props.at, a(), words)}
                 />

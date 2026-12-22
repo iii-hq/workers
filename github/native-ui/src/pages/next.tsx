@@ -32,10 +32,12 @@ import { Body } from '../body'
 import type { Card, Check, Entry, Files, Item, Pending, Person, Ref } from '../model/api'
 import { keyOf } from '../model/api'
 import { rowsOf } from '../model/diff'
+import { ROW } from '../model/much'
 import { count, kindIcon, nameOf, sayCard, standing, why } from '../model/say'
 import { said } from '../model/text'
-import { filesSlot, itemSlot, type Reading, rerunOf, usePending, useSlot } from '../store'
-import { isWide, LateLine, nothingWaits, Section, Waiting, Who } from '../ui'
+import { Gone, Moved, stillIn, useFront } from '../seen'
+import { filesSlot, onSwitch, type Reading, rerunOf, usePending, useSlot, useWords } from '../store'
+import { Act, isWide, LateLine, nothingWaits, Section, Some, Waiting, Who } from '../ui'
 import { AskFor, Failed, MergeIt, mergeTitle, Stands } from './pull'
 import { againState } from './repos'
 import { Hunk } from './shared'
@@ -54,6 +56,11 @@ const reasonOf = (c: Card): string => `${c.waits?.reason} ${c.waits?.at ?? ''} $
 const [log, setLog] = createSignal<readonly Did[]>([])
 const [last, setLast] = createSignal<readonly string[]>([])
 const [first, setFirst] = createSignal<string | null>(null)
+onSwitch(() => {
+  setLog([])
+  setLast([])
+  setFirst(null)
+})
 
 /** What waits in the order to go through it, without what was answered here and with what was left for later at the end. */
 export function useQueue() {
@@ -62,7 +69,7 @@ export function useQueue() {
     const p = pending.value()
     if (!p) return []
     const cards = new Map(p.repos.flatMap((r) => r.items).map((c) => [keyOf(c), c]))
-    const order = [...p.order.map(keyOf), ...cards.keys()].filter((k, i, a) => a.indexOf(k) === i)
+    const order = [...new Set([...p.order.map(keyOf), ...cards.keys()])]
     const done = new Set(log().map((d) => `${d.key} ${d.of}`))
     const place = (k: string) => (k === first() ? -1 : last().indexOf(k) + 1)
     return order
@@ -80,14 +87,29 @@ export const leave = (key: string): void => {
 export function NextPage(props: { params: JsonObject }) {
   const { pending, all, me } = useQueue()
   if (typeof props.params.key === 'string') setFirst(props.params.key)
-  const now = () => all()[0]
-  const key = () => (now() ? keyOf(now() as Card) : '')
+  // The one in front stays until the person moves on, whatever is read meanwhile.
+  const [steps, setSteps] = createSignal(0)
+  const front = createMemo<{ step: number; card: Card | null }>(
+    (was) => {
+      const step = steps()
+      const next = all()[0] ?? null
+      return was.card && was.step === step && pending.value() ? was : { step, card: next }
+    },
+    { step: 0, card: null },
+  )
+  const now = () => front().card
+  const rest = () => all().filter((c) => !now() || keyOf(c) !== keyOf(now() as Card))
   const total = () => log().length + all().length
+  const move = () => void setSteps(steps() + 1)
   const did = (c: Card, what: string, icon = 'circle-check') => {
     setFirst(null)
     setLog([...log(), { key: keyOf(c), of: reasonOf(c), title: c.title, what, icon }])
+    move()
   }
-  const later = () => leave(key())
+  const later = () => {
+    leave(keyOf(now() as Card))
+    move()
+  }
   return (
     <Page
       title="One at a time"
@@ -120,39 +142,37 @@ export function NextPage(props: { params: JsonObject }) {
                   )}
                 </For>
               </Row>
-              <Show when={key()} keyed fallback={<AllDone of={pending} />}>
-                <One
-                  card={now() as Card}
-                  current={() => all().find((c) => keyOf(c) === key())}
-                  me={me()}
-                  alone={all().length < 2}
-                  later={later}
-                  did={did}
-                />
+              <Show when={now()} keyed fallback={<AllDone of={pending} />}>
+                {(c: Card) => (
+                  <One card={c} list={pending} me={me()} alone={!rest().length} later={later} next={move} did={did} />
+                )}
               </Show>
-              <Show when={all().length > 1}>
-                <Section title="Then" aside={`${all().length - 1} more, in the order that frees the most`}>
+              <Show when={now() && rest().length}>
+                <Section title="Then" aside={`${rest().length} more, in the order that frees the most`}>
                   <Column>
-                    <For each={all().slice(1)}>
+                    <Some each={rest()} by={keyOf} weigh={() => ROW}>
                       {(c) => (
                         <ListRow
-                          testTag={`then-${c.number}`}
-                          title={c.title}
-                          subtitle={`${c.repo} · ${why(c, me()).text}`}
-                          subtitleTone={why(c, me()).tone}
+                          testTag={`then-${c().number}`}
+                          title={c().title}
+                          subtitle={`${c().repo} · ${why(c(), me()).text}`}
+                          subtitleTone={why(c(), me()).tone}
                           padding={[4, 0]}
-                          leading={<Icon name={kindIcon(c.kind)} size={16} tone="muted" />}
+                          leading={<Icon name={kindIcon(c().kind)} size={16} tone="muted" />}
                           trailing={
-                            <Timestamp at={c.waits?.at ?? c.created} style="short" role="codeSmall" tone="muted" />
+                            <Timestamp at={c().waits?.at ?? c().created} style="short" role="codeSmall" tone="muted" />
                           }
-                          onPress={() => setFirst(keyOf(c))}
+                          onPress={() => {
+                            setFirst(keyOf(c()))
+                            move()
+                          }}
                         />
                       )}
-                    </For>
+                    </Some>
                   </Column>
                 </Section>
               </Show>
-              <Show when={log().length && all().length}>
+              <Show when={log().length && now()}>
                 <JustNow />
               </Show>
             </Column>
@@ -204,23 +224,24 @@ function AllDone(props: { of: Reading<Pending> }) {
   )
 }
 
-/** The one in front: `card` as it was when it came, `current` as the list has it now. */
+/** The one in front: `card` as it was when it came. */
 function One(props: {
   card: Card
-  current: () => Card | undefined
+  list: Reading<Pending>
   me: Person
   alone: boolean
   later: () => void
+  next: () => void
   did: (c: Card, what: string, icon?: string) => void
 }) {
-  const card = () => props.current() ?? props.card
-  const reason = () => card().waits?.reason
-  const [typed, setTyped] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
-  const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
+  const reason = () => props.card.waits?.reason
   // A check or a merge needs all of it; an answer or a yes does not.
   const deep = () => reason() === 'checks' || reason() === 'ready' || !!rerunOf(props.card)
-  const item = useSlot(() => (deep() ? itemSlot(props.card) : null))
+  const now = () => stillIn(props.list.value(), props.card)
+  const { card, seen, item, gone } = useFront(props, now, props.list, deep, () => busy())
+  const [typed, setTyped] = useWords(`answer ${keyOf(props.card)}`)
+  const [busy, setBusy] = createSignal(false)
+  const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
   const again = () => {
     const a = rerunOf(props.card)
     return a ? againState(a, item) : null
@@ -248,14 +269,16 @@ function One(props: {
       .pop()
   const reruns = () => !!broken()?.run && !!item.value()?.can.write && again() !== 'running'
   const replies = () => reason() === 'reply'
-  const reviews = () => reason() === 'review'
+  const reviews = () => reason() === 'review' && !gone()
   const go = async (what: string, act: () => Promise<boolean>) => {
     if (busy()) return
     const of = card()
     setBusy(true)
     const ok = await act()
     setBusy(false)
-    if (ok) props.did(of, what)
+    if (!ok) return
+    setTyped('')
+    props.did(of, what)
   }
   return (
     <Column gap={16} testTag={`now-${card().number}`}>
@@ -319,14 +342,14 @@ function One(props: {
         when={replies() && card().waits?.text}
         fallback={
           <Show when={!deep()}>
-            <Body text={card().excerpt} at={card()} dense />
+            <Body text={card().excerpt} at={card()} on={card().url} dense />
           </Show>
         }
       >
         <Row gap={10}>
           <Show when={card().waits?.who}>{(who: Accessor<Person>) => <Who who={who()} />}</Show>
           <Column weight={1} gap={4}>
-            <Body text={card().waits?.text ?? ''} at={card()} dense />
+            <Body text={card().waits?.text ?? ''} at={card()} on={card().url} dense />
             <Timestamp at={card().waits?.at ?? null} style="relative" role="small" tone="muted" />
           </Column>
         </Row>
@@ -356,17 +379,29 @@ function One(props: {
         />
       </Show>
 
+      <Show when={gone()}>
+        <Gone item={item.value()} me={props.me} next={props.next} />
+      </Show>
+      <Show when={!replies() && !gone()}>
+        <Moved seen={seen} item={item.value()} />
+      </Show>
       <Column>
         <Row gap={10} testTag="now-buttons">
-          <Button testTag="later" kind="outline" enabled={!props.alone} onPress={props.later}>
+          <Button testTag="later" kind="outline" visible={!gone()} enabled={!props.alone} onPress={props.later}>
             Later
           </Button>
           <Show when={reviews()}>
-            <Button testTag="now-ask" kind="outline" onPress={() => setSheet('ask')}>
+            <Act
+              testTag="now-ask"
+              about={seen.sha()}
+              kind="outline"
+              enabled={!seen.moved()}
+              onPress={() => setSheet('ask')}
+            >
               Ask for changes
-            </Button>
+            </Act>
           </Show>
-          <Button
+          <Act
             testTag="now-agent"
             kind="outline"
             icon="bot"
@@ -378,7 +413,7 @@ function One(props: {
             onPress={() => void giveToAgent(card(), card().excerpt)}
           >
             Give it to an agent
-          </Button>
+          </Act>
           <Show when={!replies() && !reviews()}>
             <Button
               testTag="now-open"
@@ -390,17 +425,18 @@ function One(props: {
             </Button>
           </Show>
           <Show when={reruns()}>
-            <Button
+            <Act
               testTag="now-again"
+              about={String(broken()?.run)}
               kind="primary"
               weight={1}
               onPress={() => void runAgain(card(), broken()?.run as number, broken()?.name as string)}
             >
               Run again
-            </Button>
+            </Act>
           </Show>
           <Show when={replies()}>
-            <Button
+            <Act
               testTag="now-send"
               kind="primary"
               weight={1}
@@ -409,38 +445,49 @@ function One(props: {
               onPress={() => void go('You answered', () => answer(card(), typed()))}
             >
               Send
-            </Button>
+            </Act>
           </Show>
           <Show when={reviews()}>
-            <Button
+            <Act
               testTag="now-approve"
+              about={seen.sha()}
               kind="primary"
               weight={1}
               loading={busy()}
-              onPress={() => void go('You approved', () => approve(card(), card().pr?.head ?? ''))}
+              enabled={!seen.moved()}
+              onPress={() => void go('You approved', () => approve(card(), seen.sha()))}
             >
               Approve
-            </Button>
+            </Act>
           </Show>
           <Show
             when={
               deep() &&
+              !gone() &&
               !reruns() &&
               item.value()?.can.merge &&
               !item.value()?.pull?.autoMethod &&
               !item.value()?.pull?.inQueue
             }
           >
-            <Button testTag="now-merge" kind="primary" weight={1} onPress={() => setSheet('merge')}>
+            <Act
+              testTag="now-merge"
+              about={seen.sha()}
+              kind="primary"
+              weight={1}
+              enabled={!seen.moved()}
+              onPress={() => setSheet('merge')}
+            >
               {again() === 'running' ? 'Merge when it passes' : 'Merge'}
-            </Button>
+            </Act>
           </Show>
         </Row>
 
         <Sheet testTag="ask-sheet" open={sheet() === 'ask'} title="What should change?" onDismiss={() => setSheet('')}>
           <Show when={sheet() === 'ask'}>
             <AskFor
-              item={{ card: card() }}
+              item={item.value() ?? { card: card() }}
+              seen={seen}
               onDone={() => setSheet('')}
               onSent={() => props.did(card(), 'You asked for changes')}
             />
@@ -455,6 +502,7 @@ function One(props: {
           <Show when={sheet() === 'merge' && item.value()}>
             <MergeIt
               item={item.value() as Item}
+              seen={seen}
               onDone={() => setSheet('')}
               onSent={(went) =>
                 props.did(card(), wentText(went, item.value()?.pull?.base ?? 'the branch'), 'git-merge')

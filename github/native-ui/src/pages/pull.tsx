@@ -53,6 +53,7 @@ import { Body, openPicture } from '../body'
 import type { ArtifactCard, Artifacts, ChangedFile, Check, Files, Item, Pull, PullFacts, Ref, Tie } from '../model/api'
 import { ROW } from '../model/much'
 import {
+  brokenRuns,
   byOutcome,
   checkName,
   count,
@@ -69,10 +70,11 @@ import {
   wayName,
   waySay,
 } from '../model/say'
+import { Moved, type Seen, useSame } from '../seen'
 import { FilmTile, Tile } from '../shots'
-import { artifactsSlot, filesSlot, logSlot, type Reading, rerunOf, useSlot } from '../store'
-import { isWide, Keyed, Section, Some, Waiting, Who } from '../ui'
-import { againState } from './repos'
+import { artifactsSlot, filesSlot, logSlot, type Reading, rerunOf, rerunsOf, useSlot, useWords } from '../store'
+import { Act, isWide, Keyed, Section, Some, Waiting, Who } from '../ui'
+import { againState, runAgainText } from './repos'
 import { Answer, spoken, Talk } from './shared'
 
 export type Tab = 'about' | 'artifacts' | 'checks' | 'files' | 'talk'
@@ -121,7 +123,7 @@ export function Stands(props: { item: Item; reading: Reading<Item> }) {
     if (a && againState(a, props.reading) === 'running') {
       const said = opinionText(card(), props.item.viewer)
       const after = pullOf(props.item).autoMethod ? ' It goes in when it passes.' : ''
-      return { state: 'running' as const, text: `${said ? `${said} ` : ''}${a.name} runs again.${after}`, since: a.at }
+      return { state: 'running' as const, text: `${said ? `${said} ` : ''}${runAgainText(a)}.${after}`, since: a.at }
     }
     return { ...standing(card(), pullOf(props.item), props.item.viewer, props.item.milestone), since: null }
   })
@@ -191,7 +193,7 @@ export function PullView(props: { item: Item; reading: Reading<Item>; first?: Ta
             <Checks item={props.item} />
           </Match>
           <Match when={tab() === 'files'}>
-            <FileList at={at()} />
+            <FileList at={at()} item={props.reading} />
           </Match>
           <Match when={tab() === 'talk'}>
             <Column gap={18}>
@@ -211,7 +213,13 @@ export function About(props: { item: Item; artifacts: Reading<Artifacts>; bare?:
   const at = (): Ref => props.item.card
   return (
     <Column gap={20}>
-      <Body text={props.item.body} at={at()} empty="It has no description." />
+      <Body
+        text={props.item.body}
+        at={at()}
+        on={props.item.card.url}
+        cut={props.item.cut}
+        empty="It has no description."
+      />
       <Show when={!props.bare}>
         <Strip at={at()} of={props.artifacts.value()} />
         <Ties item={props.item} />
@@ -473,10 +481,7 @@ export function Failed(props: { item: Item; check: Check; brief?: boolean; child
     return lines().flatMap((l, i) => (errors.has(l.trim()) || l.startsWith('>') ? [i + 1] : []))
   }
   const cancelled = () => props.check.outcome === 'cancelled'
-  const again = () => {
-    const a = rerunOf(at())
-    return a?.run === props.check.run
-  }
+  const again = () => rerunsOf(at()).some((a) => a.run === props.check.run)
   return (
     <Card testTag={`failed-${props.check.name}`} tone={cancelled() ? 'warning' : 'danger'} gap={10}>
       <Row gap={10} align="center">
@@ -508,8 +513,9 @@ export function Failed(props: { item: Item; check: Check; brief?: boolean; child
       </Show>
       {props.children}
       <Row gap={8} wrap visible={!props.brief}>
-        <Button
+        <Act
           testTag="run-again"
+          about={String(props.check.run)}
           kind="outline"
           small
           icon="rotate-ccw"
@@ -518,11 +524,11 @@ export function Failed(props: { item: Item; check: Check; brief?: boolean; child
           onPress={() => void runAgain(at(), props.check.run as number, props.check.name)}
         >
           Run again
-        </Button>
+        </Act>
         <Button testTag="log" kind="outline" small visible={lines().length > 0} onPress={() => setShown(!shown())}>
           {shown() ? 'Hide the log' : 'See the log'}
         </Button>
-        <Button
+        <Act
           testTag="to-agent"
           kind="outline"
           small
@@ -530,7 +536,7 @@ export function Failed(props: { item: Item; check: Check; brief?: boolean; child
           onPress={() => void giveCheckToAgent(props.item.card, props.check, lines().slice(-60).join('\n'))}
         >
           Give it to an agent
-        </Button>
+        </Act>
         <Button
           kind="ghost"
           small
@@ -560,12 +566,11 @@ export const fileLine = (f: ChangedFile): string =>
     .filter(Boolean)
     .join(' · ')
 
-export function FileList(props: { at: Ref; selected?: string; pick?: (f: ChangedFile) => void }) {
+export function FileList(props: { at: Ref; item: Reading<Item> }) {
   const files = useSlot(() => filesSlot(props.at))
+  useSame(files, props.item)
   const go = (f: ChangedFile) =>
-    props.pick
-      ? props.pick(f)
-      : void iii.nav.push('file', { repo: props.at.repo, number: props.at.number, path: f.path })
+    void iii.nav.push('file', { repo: props.at.repo, number: props.at.number, path: f.path })
   return (
     <Show when={files.value()} fallback={<Waiting of={files} />}>
       {(v: Accessor<Files>) => (
@@ -581,7 +586,6 @@ export function FileList(props: { at: Ref; selected?: string; pick?: (f: Changed
                 testTag={`file-${f().path}`}
                 title={fileName(f().path)}
                 subtitle={fileLine(f())}
-                selected={props.selected === f().path}
                 padding={[4, 0]}
                 leading={
                   <Icon name={f().viewed ? 'check' : 'file'} size={16} tone={f().viewed ? 'success' : 'muted'} />
@@ -609,7 +613,7 @@ export interface Answers {
 }
 
 /** The three answers, and what stands in their way: in a row under a page, or in a column of a wide one. */
-export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys: Answers) => void }) {
+export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; bind?: (keys: Answers) => void }) {
   const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
   const [busy, setBusy] = createSignal(false)
   const card = () => props.item.card
@@ -620,54 +624,66 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
     setBusy(true)
     const review = mine()
     if (said() && review) await dismissMine(card(), review.id, true)
-    else await go(card(), facts(props.item).head)
+    else await go(card(), props.seen.sha())
     setBusy(false)
   }
   const isOpen = () => card().state === 'OPEN'
   const auto = () => !!pullOf(props.item).autoMethod
   const reviews = () => isOpen() && props.item.can.review
   const merges = () => isOpen() && props.item.can.merge && !auto() && !pullOf(props.item).inQueue
+  const still = () => !props.seen.moved()
   props.bind?.({
     yes: () => {
-      if (reviews() && !said()) void yes(approveAsking)
+      if (reviews() && !said() && still()) void yes(approveAsking)
     },
     merge: () => {
-      if (merges()) setSheet('merge')
+      if (merges() && still()) setSheet('merge')
     },
   })
   const Ask = () => (
-    <Button testTag="ask" kind="outline" weight={1} visible={reviews()} onPress={() => setSheet('ask')}>
+    <Button
+      testTag="ask"
+      kind="outline"
+      weight={1}
+      visible={reviews()}
+      enabled={still()}
+      onPress={() => setSheet('ask')}
+    >
       Ask for changes
     </Button>
   )
   const Yes = (p: { weight?: number }) => (
-    <Button
+    <Act
       testTag="approve"
+      about={props.seen.sha()}
       kind="outline"
       keys={props.bind && !said() ? 'a' : undefined}
       weight={p.weight ?? 0}
       visible={reviews()}
       icon={said() ? 'check' : undefined}
+      enabled={said() || still()}
       loading={busy()}
       onPress={() => void yes()}
     >
       {said() ? 'Approved' : 'Approve'}
-    </Button>
+    </Act>
   )
   const In = (p: { weight?: number; width?: number }) => (
     <>
-      <Button
+      <Act
         testTag="merge"
+        about={props.seen.sha()}
         kind="primary"
         keys={props.bind ? 'm' : undefined}
         weight={p.weight ?? 0}
         width={p.width}
         visible={merges()}
+        enabled={still()}
         onPress={() => setSheet('merge')}
       >
         {verb()}
-      </Button>
-      <Button
+      </Act>
+      <Act
         testTag="stop-auto"
         kind="outline"
         weight={p.weight ?? 0}
@@ -676,8 +692,8 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
         onPress={() => void stopAuto(card())}
       >
         Don’t merge by itself
-      </Button>
-      <Button
+      </Act>
+      <Act
         testTag="revert"
         kind="outline"
         weight={p.weight ?? 0}
@@ -686,7 +702,7 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
         onPress={() => void revert(props.item)}
       >
         Take it back out
-      </Button>
+      </Act>
     </>
   )
   // Where there is room for it; either way the sheet asks first.
@@ -695,8 +711,16 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
     if (!props.stacked) return 'Merge'
     return step === 'rerun' ? 'Run again, then merge' : step === 'auto' ? 'Merge when it passes' : 'Merge'
   }
+  const Since = () => (
+    <Show when={(reviews() || merges()) && !still()}>
+      <Column padding={props.stacked ? 0 : [12, 16, 0, 16]}>
+        <Moved seen={props.seen} item={props.item} />
+      </Column>
+    </Show>
+  )
   return (
     <Column>
+      <Since />
       <Show
         when={props.stacked}
         fallback={
@@ -704,7 +728,7 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
             <Ask />
             <Yes />
             <In weight={1} />
-            <Button
+            <Act
               testTag="whats-next"
               kind="primary"
               weight={1}
@@ -712,7 +736,7 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
               onPress={() => void iii.nav.push('next')}
             >
               What is next
-            </Button>
+            </Act>
           </Row>
         }
       >
@@ -726,7 +750,7 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
       </Show>
       <Sheet testTag="ask-sheet" open={sheet() === 'ask'} title="What should change?" onDismiss={() => setSheet('')}>
         <Show when={sheet() === 'ask'}>
-          <AskFor item={props.item} onDone={() => setSheet('')} />
+          <AskFor item={props.item} seen={props.seen} onDone={() => setSheet('')} />
         </Show>
       </Sheet>
       <Sheet
@@ -736,30 +760,32 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
         onDismiss={() => setSheet('')}
       >
         <Show when={sheet() === 'merge'}>
-          <MergeIt item={props.item} onDone={() => setSheet('')} />
+          <MergeIt item={props.item} seen={props.seen} onDone={() => setSheet('')} />
         </Show>
       </Sheet>
     </Column>
   )
 }
 
-export const mergeTitle = (i: Item): string => {
-  const { step, why } = mergeStep(i.card, pullOf(i), i.can)
-  return step === 'merge' || step === 'queue' || !why
-    ? `Merge ${whole(i.card)} into ${pullOf(i).base}`
-    : why.replace(/\.$/, '')
-}
+export const mergeTitle = (i: Item): string => `Merge ${whole(i.card)} into ${pullOf(i).base}`
 
 /** `onSent` hears that it went, `onDone` that the sheet is to go. */
-export function AskFor(props: { item: Pick<Item, 'card'>; onDone: () => void; onSent?: () => void }) {
-  const [typed, setTyped] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
+export function AskFor(props: {
+  item: Item | { card: Item['card'] }
+  seen: Seen
+  onDone: () => void
+  onSent?: () => void
+}) {
   const card = () => props.item.card
+  const [typed, setTyped] = useWords(`ask ${whole(card())}`)
+  const [busy, setBusy] = createSignal(false)
   const go = async () => {
+    if (busy()) return
     setBusy(true)
-    const ok = await askForChanges(card(), card().pr?.head ?? '', typed())
+    const ok = await askForChanges(card(), props.seen.sha(), typed())
     setBusy(false)
     if (!ok) return
+    setTyped('')
     props.onDone()
     props.onSent?.()
   }
@@ -777,26 +803,28 @@ export function AskFor(props: { item: Pick<Item, 'card'>; onDone: () => void; on
         value={typed()}
         onChange={setTyped}
       />
+      <Moved seen={props.seen} item={'talk' in props.item ? props.item : null} />
       <Row gap={10}>
         <Button weight={1} kind="outline" onPress={props.onDone}>
           Cancel
         </Button>
-        <Button
+        <Act
           testTag="ask-send"
+          about={props.seen.sha()}
           weight={1}
           kind="primary"
-          enabled={!!typed().trim()}
+          enabled={!!typed().trim() && !props.seen.moved()}
           loading={busy()}
           onPress={() => void go()}
         >
           Ask for it
-        </Button>
+        </Act>
       </Row>
     </Column>
   )
 }
 
-export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (went: Went) => void }) {
+export function MergeIt(props: { item: Item; seen: Seen; onDone: () => void; onSent?: (went: Went) => void }) {
   const card = () => props.item.card
   const pull = () => pullOf(props.item)
   const now = () => mergeStep(card(), pull(), props.item.can)
@@ -808,7 +836,6 @@ export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (went:
   const [busy, setBusy] = createSignal(false)
   // Only when all of them are here to count.
   const commits = () => (props.item.earlier ? 0 : props.item.talk.reduce((n, e) => n + e.commits.length, 0))
-  const first = () => facts(props.item).checks.broken[0]
   const closes = () => {
     const ties = facts(props.item).closes
     if (!ties.length) return ''
@@ -819,15 +846,15 @@ export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (went:
     const base = pull().base
     switch (now().step) {
       case 'rerun':
-        return `${base} asks for it to pass. Run it again, and the pull request goes in by itself when it does.`
+        return `${now().why} Run again what failed, and it goes into ${base} by itself when everything passes.`
       case 'auto':
-        return 'Say yes now, and it goes in by itself when everything passes.'
+        return `${now().why} Say yes now, and it goes in by itself when everything passes.`
       case 'queue':
         return `${now().why} ${closes()}`.trim()
       case 'merge':
         return closes()
       default:
-        return `${whole(card())} can’t go into ${base} from here yet.`
+        return now().why || `It can’t go into ${base} from here yet.`
     }
   }
   const label = () => {
@@ -842,18 +869,21 @@ export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (went:
         return method() === 'merge' ? 'Merge' : `${wayName(method())} and merge`
     }
   }
+  const waits = () => now().step === 'auto' || now().step === 'rerun'
   const go = async () => {
     if (busy()) return
     setBusy(true)
     const { step } = now()
-    const broken = first()
+    // All that failed, each run once: with one left out it would wait for ever.
+    const broken = brokenRuns(pull())
     const went = await merge(card(), {
       method: method(),
-      sha: facts(props.item).head,
+      sha: props.seen.sha(),
       deleteBranch: step === 'merge' && own() && drop(),
       auto: step === 'auto' || step === 'rerun',
     })
-    if (went === 'later' && step === 'rerun' && broken?.run) await runAgain(card(), broken.run, broken.name)
+    if (went === 'later' && step === 'rerun')
+      await Promise.all(broken.map(({ run, name }) => runAgain(card(), run, name)))
     setBusy(false)
     if (!went) return
     props.onDone()
@@ -885,9 +915,21 @@ export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (went:
           text={`Delete the branch ${pull().head}`}
           onChange={setDrop}
         />
-        <Button testTag="merge-go" width={-1} kind="primary" loading={busy()} onPress={() => void go()}>
+        <Text testTag="later-pushes" role="small" tone="muted" visible={waits()}>
+          What is pushed until then goes in too, once it passes.
+        </Text>
+        <Moved seen={props.seen} item={props.item} />
+        <Act
+          testTag="merge-go"
+          about={props.seen.sha()}
+          width={-1}
+          kind="primary"
+          loading={busy()}
+          enabled={!props.seen.moved()}
+          onPress={() => void go()}
+        >
           {label()}
-        </Button>
+        </Act>
       </Show>
     </Column>
   )

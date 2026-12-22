@@ -1,7 +1,7 @@
 /** The other pages: a repository, an artifact and its pictures, a file and the review, what waits one at a time. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, deck, type Json, read, shown, WIDE, type World, world } from './fake'
+import { app, called, deck, type Json, pressed, read, shown, WIDE, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -15,10 +15,7 @@ async function page(name: string, params: Json = {}, w: World = world(), options
   await host.settle()
   return host
 }
-const press = async (tag: string) => {
-  await host.press(tag)
-  await host.settle()
-}
+const press = (tag: string) => pressed(host, tag)
 const keys = async (k: string) => {
   await host.shortcut(k)
   await host.settle()
@@ -350,6 +347,7 @@ describe('what waits, one at a time', () => {
     expect(shown(host, 'now-212')).toBe(true)
     expect(read(host, 'just-now')).toEqual(expect.arrayContaining(['acme/mailer#96 · You answered']))
     expect(shown(host, 'all-of-it')).toBe(true)
+    await host.tick(400)
     await press('now-approve')
     expect(called(host, 'github::pr::review')[0]).toMatchObject({ repo: 'acme/billing', number: 212, event: 'approve' })
     expect(read(host, 'all-done').slice(0, 2)).toEqual([

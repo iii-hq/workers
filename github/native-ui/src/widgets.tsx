@@ -11,7 +11,6 @@ import {
   createEffect,
   createList,
   createMemo,
-  createSignal,
   Divider,
   defineWidget,
   For,
@@ -21,7 +20,6 @@ import {
   List,
   ListRow,
   Meter,
-  onCleanup,
   param,
   Row,
   Show,
@@ -32,7 +30,7 @@ import {
   useWidget,
   Widget,
 } from '@iii-dev/native-ui'
-import { approve, open, runAgain, whole } from './actions'
+import { open, runAgain, whole } from './actions'
 import type {
   Artifact,
   ArtifactCard,
@@ -46,13 +44,13 @@ import type {
   Told,
 } from './model/api'
 import { keyOf } from './model/api'
-import { count, dueText, failureText, listed, opinionText, shortRepo, unread, why } from './model/say'
-import { blocks, type Frame, fileOf, frames } from './model/text'
+import { count, dueText, failureText, listed, notRead, opinionText, shortRepo, unread, why } from './model/say'
+import { type Frame, fileOf, framesOf } from './model/text'
 import { leave, useQueue } from './pages/next'
 import { nextOut } from './pages/repo'
 import { againState } from './pages/repos'
 import { artifactSlot, artifactsSlot, itemSlot, overviewSlot, type Reading, reruns, usePending, useSlot } from './store'
-import { nothingWaits, oldness, Who } from './ui'
+import { Act, nothingWaits, oldness, Who } from './ui'
 
 /** The widget's view once there is something to draw; before that, why not. When it is not new, since when. */
 function Ready<T extends Told>(props: { of: Reading<T>; children: (v: Accessor<T>) => JSX.Element }) {
@@ -197,8 +195,9 @@ function StoppedView() {
             <Show
               when={asked()}
               fallback={
-                <Button
+                <Act
                   testTag="widget-again"
+                  about={`${broken()?.repo}#${broken()?.number} ${check()?.run}`}
                   kind="outline"
                   small
                   icon="rotate-ccw"
@@ -210,7 +209,7 @@ function StoppedView() {
                   }}
                 >
                   Run again
-                </Button>
+                </Act>
               }
             >
               <Timestamp
@@ -308,15 +307,16 @@ function NextView() {
                   >
                     {VERB[c().waits?.reason ?? 'assigned']}
                   </Button>
-                  <Button
+                  <Act
                     testTag="next-later"
+                    about={keyOf(c())}
                     kind="outline"
                     small
                     visible={all().length > 1}
                     onPress={() => leave(keyOf(c()))}
                   >
                     Later
-                  </Button>
+                  </Act>
                 </Row>
               </Column>
             )}
@@ -391,12 +391,12 @@ function BuiltView() {
   const { newest, none, busy } = useNewest(pending)
   const large = () => w.size() === 'L'
   // Before and after are in its text, which the list does not have.
-  const whole = useSlot<Artifact>(() =>
+  const made = useSlot<Artifact>(() =>
     large() && newest() ? artifactSlot(newest()?.card as Card, newest()?.artifact.number as number, null) : null,
   )
-  const pair = createMemo<Frame | null>(() => frames(blocks(whole.value()?.body ?? '')).find((f) => f.before) ?? null)
+  const pair = createMemo<Frame | null>(() => framesOf(made.value()?.body ?? '').find((f) => f.before) ?? null)
   const pictures = () => newest()?.artifact.media.filter((m) => m.kind === 'picture') ?? []
-  const made = (a: ArtifactCard) =>
+  const what = (a: ArtifactCard) =>
     a.kind === 'html'
       ? 'a report'
       : listed(
@@ -419,7 +419,7 @@ function BuiltView() {
       }
     >
       <Ready of={pending}>
-        {(p) => (
+        {() => (
           <Show
             when={newest()}
             fallback={
@@ -451,7 +451,7 @@ function BuiltView() {
                       </Text>
                       <Row gap={4} wrap>
                         <Text role="small" tone="muted" maxLines={1}>
-                          {made(n().artifact)}
+                          {what(n().artifact)}
                         </Text>
                         <Timestamp at={n().artifact.updated} style="relative" role="small" tone="faint" />
                       </Row>
@@ -481,15 +481,11 @@ function BuiltView() {
                       )}
                     </Show>
                   </Row>
-                  <Row gap={8}>
-                    <Yes
-                      card={n().card}
-                      visible={
-                        n().card.waits?.reason === 'review' ||
-                        !n().card.pr?.opinions.some((o) => o.who.login === p().viewer.login)
-                      }
-                    />
-                    <Button testTag="built-open" weight={1} small kind="outline" onPress={() => open(n().card)}>
+                  <Row gap={12} align="center">
+                    <Text testTag="built-of" role="small" tone="muted" weight={1} maxLines={2}>
+                      {`${whole(n().card)} ${n().card.title}`}
+                    </Text>
+                    <Button testTag="built-open" small kind="outline" onPress={() => open(n().card)}>
                       Pull request
                     </Button>
                   </Row>
@@ -510,25 +506,6 @@ const Labelled = (props: { name: string; children: JSX.Element }) => (
     </Text>
   </Column>
 )
-/** Home draws no dialog, and a thumb lands there by accident: the first press asks, the second says yes. */
-function Yes(props: { card: Card; visible: boolean }) {
-  const [asks, setAsks] = createSignal(false)
-  createEffect(() => {
-    if (!asks()) return
-    const t = setTimeout(() => setAsks(false), 5_000)
-    onCleanup(() => clearTimeout(t))
-  })
-  const press = () => {
-    if (!asks()) return setAsks(true)
-    setAsks(false)
-    void approve(props.card, props.card.pr?.head ?? '')
-  }
-  return (
-    <Button testTag="built-approve" weight={1} small kind="primary" visible={props.visible} onPress={press}>
-      {asks() ? `Yes, approve #${props.card.number}` : 'Approve'}
-    </Button>
-  )
-}
 
 // ── Repositories ────────────────────────────────────────────────────────────
 
@@ -554,7 +531,7 @@ function RepositoriesView() {
   const rows = createList<PlaceRow>({ key: 'key' })
   createEffect(() => {
     const p = pending.value()
-    const { sure } = nothingWaits(pending)
+    const all = !!p && !oldness(pending) && !p.leftOut && !p.problems.length
     rows.set(
       (p?.repos ?? []).map((r) => {
         const first = r.items[0]
@@ -563,8 +540,14 @@ function RepositoriesView() {
         return {
           key: r.repo,
           who: shortRepo(r.repo),
-          why: said ? `${said.text}${which}` : sure ? 'quiet' : 'nothing in what was read',
-          tone: said?.tone ?? 'default',
+          why: said
+            ? `${said.text}${which}`
+            : r.problem
+              ? notRead(r.problem)
+              : all
+                ? 'quiet'
+                : 'nothing in what was read',
+          tone: said?.tone ?? (r.problem ? 'warning' : 'default'),
           many: r.items.length ? String(r.items.length) : '',
         }
       }),

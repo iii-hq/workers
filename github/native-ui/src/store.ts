@@ -15,6 +15,7 @@ import {
   iii,
   type JsonObject,
   onCleanup,
+  type Signal,
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
@@ -52,29 +53,6 @@ export const FN = {
   onCalled: 'github::on-called',
 } as const
 
-/** The functions that change something on GitHub, whoever calls them: a chat, the ADE, this app. */
-const WRITES: ReadonlySet<string> = new Set<string>([
-  FN.rerun,
-  FN.review,
-  FN.dismiss,
-  FN.merge,
-  FN.stopAuto,
-  FN.revert,
-  FN.viewed,
-  FN.reply,
-  FN.prComment,
-  FN.prEdit,
-  FN.issueComment,
-  FN.issueEdit,
-  FN.issueClose,
-  FN.issueReopen,
-  FN.issueCreate,
-  'github::pr::create',
-  'github::run::cancel',
-])
-/** They may have written, or only looked: heard at most twice a minute. */
-const MAYBE: ReadonlySet<string> = new Set(['github::exec', 'github::api'])
-
 // ── Which view is on screen ─────────────────────────────────────────────────
 
 /** Whether the calling view is on screen: not under another page. Widgets always are. */
@@ -92,6 +70,7 @@ export function usePlace(): Accessor<boolean> {
 // ── Slots ───────────────────────────────────────────────────────────────────
 
 const SECOND = 1000
+const MINUTE = 60 * SECOND
 /** The worker answers what it read this long ago without asking GitHub. */
 const NEW_FOR = 20 * SECOND
 const MAX_SLOTS = 48
@@ -114,8 +93,14 @@ export interface Slot<T> {
 }
 interface Kept extends Slot<unknown> {
   repo: string | null
-  /** What is here may be from before a write. */
-  old(): void
+  /**
+   * Hears of writes, by their place in the order of things: `own`, the last of
+   * the person, who looks for what they did, and `others`; `sure`: they were
+   * in this repository.
+   */
+  old(own: number, others: number, sure: boolean): void
+  /** Somebody else is signed in: nothing that was read before is theirs. */
+  empty(): void
   users: number
   used: number
 }
@@ -130,6 +115,8 @@ interface Ask<T> {
   repo: string | null
   /** When to read it again, in ms; null: only after a write. */
   pace?: (value: T) => number | null
+  /** A list, which costs GitHub's points by the dozen: what others write makes it old once a minute. */
+  dear?: boolean
   timeoutMs?: number
 }
 
@@ -145,7 +132,11 @@ function slot<T>(ask: Ask<T>): Slot<T> {
   const [value, setValue] = createSignal<T | null>(null)
   const [error, setError] = createSignal<api.Problem | null>(null)
   let turn = 0
+  let asked = 0
   let askedAt = Number.NEGATIVE_INFINITY
+  // How long what is here stands from then on; `stale`: something was written since.
+  let stands = NEW_FOR
+  let stale = false
   let place = 0
   let failures = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -158,25 +149,38 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     if (e?.code === 'function_not_found') return
     const v = untrack(value)
     const next = e ? Math.min(300, 15 * 2 ** failures) * SECOND : v !== null && ask.pace ? ask.pace(v) : null
-    if (next !== null) timer = setTimeout(() => void mine.load(), Math.max(5 * SECOND, next))
+    const sooner = stale ? Math.min(stands, askedAt + stands - Date.now()) : Number.POSITIVE_INFINITY
+    const at = Math.min(next === null ? Number.POSITIVE_INFINITY : Math.max(5 * SECOND, next), sooner)
+    if (at < Number.POSITIVE_INFINITY) timer = setTimeout(() => void mine.load(), Math.max(0, at))
   }
   const load = async (fresh?: boolean): Promise<void> => {
     const me = ++turn
     const mark = ++order
+    asked = mark
     askedAt = Date.now()
+    stands = NEW_FOR
+    stale = false
     try {
       const payload = fresh ? { ...ask.payload, fresh: true } : ask.payload
       const answer = ask.read(await iii.call(ask.fn, payload, { timeoutMs: ask.timeoutMs ?? 45_000 }))
-      if (me !== turn) return
+      if (me !== turn) return going ?? undefined
       if (answer === null) throw new Error('The github worker answered something else')
       failures = 0
       setError(null)
       place = mark
+      const who = (answer as { viewer?: api.Person }).viewer?.login
+      if (who && who !== api.GHOST.login) isOf(who, mine)
       setValue((was) => reuse(was, answer))
     } catch (e) {
-      if (me !== turn) return
+      if (me !== turn) return going ?? undefined
+      const problem = failOf(e)
       failures++
-      setError(failOf(e))
+      setError(problem)
+      if (SIGNED_OUT.has(problem.code)) isOf('', mine)
+      // The worker lends an older answer to whoever it was for. When it has none, neither does this device.
+      if (SIGNED_OUT.has(problem.code) || PASSING.has(problem.code)) setValue(null)
+      // Not there, or not for whoever is signed in now: the list says who that is.
+      else if (HIDDEN.has(problem.code) && ask.fn !== FN.pending) void pendingSlot().load()
     }
     wait()
   }
@@ -196,15 +200,32 @@ function slot<T>(ask: Ask<T>): Slot<T> {
       return now
     },
     put: (v) => void setValue(() => v as T),
-    old() {
-      askedAt = Number.NEGATIVE_INFINITY
+    old(own, others, sure) {
+      if (Math.max(own, others) <= asked) return
+      const pace = (untrack(value) as Partial<api.Told> | null)?.refresh ?? 0
+      // Under two minutes there are points for more. After that only the person's own writes don't wait, while there are some.
+      const slow = Math.max(pace > 2 * MINUTE ? pace : 0, (ask.dear ? MINUTE : 10 * SECOND) * (sure ? 1 : 2))
+      stands = own > asked && (!ask.dear || pace <= 4 * MINUTE) ? 0 : slow
+      stale = true
+      // One on its way may be from before it was written.
       going = null
+      if (!mine.users) return
+      if (since(askedAt, stands)) void mine.load()
+      else wait()
+    },
+    empty() {
+      turn++
+      going = null
+      place = 0
+      askedAt = Number.NEGATIVE_INFINITY
+      setError(null)
+      setValue(null)
       if (mine.users) void mine.load()
     },
     follow() {
       mine.used = ++order
       if (mine.users++ === 0) {
-        if (since(askedAt, NEW_FOR) || untrack(error)) void mine.load()
+        if (since(askedAt, stands) || untrack(error)) void mine.load()
         else wait()
       }
       return () => {
@@ -218,6 +239,32 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     for (const [k] of idle.slice(0, slots.size - MAX_SLOTS)) slots.delete(k)
   }
   return mine as Slot<unknown> as Slot<T>
+}
+
+// ── Whose answers they are ──────────────────────────────────────────────────
+
+const SIGNED_OUT: ReadonlySet<string> = new Set(['not_signed_in', 'bad_token'])
+const PASSING: ReadonlySet<string> = new Set(['offline', 'rate_limited', 'github_error', 'account_changed'])
+const HIDDEN: ReadonlySet<string> = new Set(['not_found', 'forbidden', 'saml', 'missing_scope'])
+let viewer = ''
+/** Goes up when somebody else is signed in: what was kept from before then is not theirs. */
+const [switches, setSwitches] = createSignal(0)
+
+export { switches }
+
+const leavers: (() => void)[] = []
+/** Runs `go` when somebody else is signed in: what it empties was the one before's. */
+export const onSwitch = (go: () => void): void => void leavers.push(go)
+/** `teller` was answered as `login` ('' for nobody): what others were answered before was somebody else's. */
+function isOf(login: string, teller: Kept): void {
+  if (same(login, viewer)) return
+  const first = !viewer
+  viewer = login
+  if (first) return
+  for (const s of slots.values()) if (s !== teller) s.empty()
+  setReruns([])
+  setSwitches((n) => n + 1)
+  for (const go of leavers) go()
 }
 
 /** A reading while the calling view is on screen; `null` asks for nothing. */
@@ -251,38 +298,40 @@ export function useSlot<T>(which: () => Slot<T> | null): Reading<T> {
 
 let listeners = 0
 let hush: (() => void) | null = null
-let soon: ReturnType<typeof setTimeout> | undefined
-/** The repositories written to since the last reading; null in it: any. */
-const written = new Set<string | null>()
-let maybeAt = Number.NEGATIVE_INFINITY
+let _soon: ReturnType<typeof setTimeout> | undefined
+/** The last write in each repository since the slots heard of one ('': it is not known in which): the person's, and others'. */
+const written = new Map<string, [own: number, others: number]>()
 
 /** Reads again, soon and once, what a write in `repo` can have changed. */
-export function changed(repo: string | null): void {
-  written.add(repo)
-  clearTimeout(soon)
-  soon = setTimeout(() => {
+export function changed(repo: string | null, own = true): void {
+  const key = (repo ?? '').toLowerCase()
+  const [by, others] = written.get(key) ?? [0, 0]
+  written.set(key, own ? [++order, others] : [by, ++order])
+  _soon ??= setTimeout(() => {
     const all = [...written]
     written.clear()
+    _soon = undefined
     for (const s of slots.values()) {
-      if (all.some((r) => r === null || s.repo === null || same(s.repo, r))) s.old()
+      const of = all.filter(([r]) => !r || s.repo === null || same(s.repo, r))
+      const last = (i: 0 | 1) => Math.max(0, ...of.map(([, marks]) => marks[i]))
+      s.old(
+        last(0),
+        last(1),
+        of.some(([r]) => !!r),
+      )
     }
   }, 350)
 }
 
-/** Hears of every write through the worker, whoever asked for it. */
+/** Hears of every write through the worker, whoever asked for it: a chat, the ADE, this app. */
 function useWrites(): void {
   createEffect(() => {
     if (!iii.env.visible || !iii.env.online) return
     if (listeners++ === 0) {
       hush = iii.on<unknown>(FN.onCalled, {}, (event) => {
+        // One that failed can have written something all the same; one that only read changed nothing.
         const e = api.obj(event)
-        if (!e) return
-        const fn = api.text(e.function_id)
-        if (e.ok === true && WRITES.has(fn)) return changed(api.str(e.repo))
-        // One that failed can have written something all the same.
-        if (!(e.ok === true ? MAYBE : WRITES).has(fn) || !since(maybeAt, 30 * SECOND)) return
-        maybeAt = Date.now()
-        changed(null)
+        if (e?.wrote === true) changed(api.str(e.repo), false)
       })
     }
     onCleanup(() => {
@@ -308,6 +357,7 @@ export const pendingSlot = (): Slot<api.Pending> => {
     read: api.pending,
     repo: null,
     pace: paced,
+    dear: true,
   })
 }
 export const recentSlot = (): Slot<api.Known[]> => slot({ fn: FN.recent, payload: {}, read: api.recent, repo: null })
@@ -317,7 +367,7 @@ export const overviewSlot = (repo: string, over: { closed?: boolean; search?: st
   const payload: JsonObject = { repo }
   if (over.closed) payload.closed = true
   if (over.search) payload.search = over.search
-  return slot({ fn: FN.overview, payload, read: api.overview, repo, pace: paced })
+  return slot({ fn: FN.overview, payload, read: api.overview, repo, pace: paced, dear: true })
 }
 export const choicesSlot = (repo: string): Slot<api.Choices> =>
   slot({ fn: FN.choices, payload: { repo }, read: api.choices, repo: null })
@@ -400,17 +450,27 @@ export interface Rerun extends api.Ref {
 const [reruns, setReruns] = createSignal<readonly Rerun[]>([])
 
 export { reruns }
-/** The run of an item that was asked for here and is not answered by a newer reading. */
-export const rerunOf = (r: api.Ref): Rerun | undefined =>
-  reruns().find((a) => a.number === r.number && same(a.repo, r.repo))
+/** The runs of an item that were asked for here, until the person is done with them. */
+export const rerunsOf = (r: api.Ref): Rerun[] => reruns().filter((a) => a.number === r.number && same(a.repo, r.repo))
+export const rerunOf = (r: api.Ref): Rerun | undefined => rerunsOf(r)[0]
 export function askedAgain(a: Rerun): void {
   setReruns((all) => [...all.filter((x) => x.run !== a.run), a])
   // GitHub takes a few seconds to say that it runs.
-  for (const after of [6, 20]) setTimeout(() => rerunOf(a) && changed(a.repo), after * SECOND)
+  for (const after of [6, 20]) setTimeout(() => rerunOf(a) && changed(a.repo, false), after * SECOND)
 }
 export const rerunTaken = (run: number): void =>
   void setReruns((all) => all.map((a) => (a.run === run ? { ...a, taken: ++order } : a)))
 export const forgetRerun = (run: number): void => void setReruns((all) => all.filter((a) => a.run !== run))
+
+// ── What is being written ───────────────────────────────────────────────────
+
+const words = new Map<string, Signal<string>>()
+/** What the person writes, by what it is about: it is there when its page comes back, until it is sent. */
+export function useWords(about: string): Signal<string> {
+  const known = words.get(about) ?? createSignal('')
+  words.set(about, known)
+  return known
+}
 
 // ── What this device keeps ──────────────────────────────────────────────────
 

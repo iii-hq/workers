@@ -40,7 +40,7 @@ import { cardMenu, createIssue, type MenuItem, menu, open } from '../actions'
 import { type Card as GitHubCard, keyOf, type Milestone, type Overview, type Person } from '../model/api'
 import { count, dueText, hueOf, isMe, kindIcon, listed, nameOf, same, why } from '../model/say'
 import { choicesSlot, overviewSlot, type Reading, usePending, useSlot } from '../store'
-import { KeptBack, LateLine, Trouble, Waiting } from '../ui'
+import { Act, KeptBack, LateLine, Trouble, Waiting } from '../ui'
 import { Peek, quick } from './peek'
 import { matches } from './repos'
 
@@ -100,9 +100,12 @@ export function RepoPage(props: { params: JsonObject }) {
     typeof props.params.milestone === 'string' ? props.params.milestone : null,
   )
   const [writing, setWriting] = createSignal(false)
-  const [peeked, setPeeked] = createSignal<string | null>(null)
+  const [peeked, setPeeked] = createSignal<GitHubCard | null>(null)
 
   const main = useSlot(() => overviewSlot(name(), {}))
+  createEffect(() => {
+    if (!main.value()) setPeeked(null)
+  })
   // What is closed, or more than the first page has: GitHub looks for it.
   const partly = () => {
     const o = main.value()
@@ -185,7 +188,7 @@ export function RepoPage(props: { params: JsonObject }) {
   const press = (r: ThingRow) => {
     const c = card(r)
     if (!c) return
-    if (c.state === 'OPEN' && quick(c)) setPeeked(r.key)
+    if (c.state === 'OPEN' && quick(c)) setPeeked(c)
     else open(c)
   }
   const total = () => (kind() === 'pr' ? shown().value()?.prsTotal : shown().value()?.issuesTotal) ?? 0
@@ -382,8 +385,13 @@ export function RepoPage(props: { params: JsonObject }) {
         )}
       </Show>
       <Peek
-        card={cards().find((c) => keyOf(c) === peeked()) ?? null}
+        card={peeked()}
         me={shown().value()?.viewer ?? null}
+        list={main}
+        now={(c) => {
+          const o = main.value()
+          return o ? [...o.prs, ...o.issues].find((x) => x.number === c.number) : c
+        }}
         onClose={() => setPeeked(null)}
       />
       <Sheet testTag="writing" open={writing()} title={`New issue in ${name()}`} onDismiss={() => setWriting(false)}>
@@ -514,7 +522,7 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
         </Row>
       </Show>
       <Switch testTag="issue-mine" visible={props.triage} label="Give it to me" checked={mine()} onChange={setMine} />
-      <Button
+      <Act
         testTag="create-issue"
         width={-1}
         kind="primary"
@@ -523,7 +531,7 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
         onPress={() => void create()}
       >
         Create issue
-      </Button>
+      </Act>
     </Column>
   )
 }

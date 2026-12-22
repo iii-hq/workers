@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { partsOf, placeOf, rowsOf } from '../src/model/diff'
 import { dueText, opinionText, why } from '../src/model/say'
-import { blocks, frames, imagesIn, isReadable, quoted, sizesIn, target } from '../src/model/text'
+import { blocks, framesOf, imagesIn, isReadable, quoted, sizesIn, target } from '../src/model/text'
 
 const SHOT = 'https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202'
 const OTHER = 'https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303'
@@ -64,7 +64,7 @@ describe('a text of GitHub', () => {
         names: ['Before', 'After'],
       },
     ])
-    expect(frames(blocks(`![a](${SHOT})\n\ntext ![b](${OTHER}) more`)).map((f) => f.alt)).toEqual(['a', 'b'])
+    expect(framesOf(`![a](${SHOT})\n\ntext ![b](${OTHER}) more`).map((f) => f.alt)).toEqual(['a', 'b'])
   })
   it('a table with more than two pictures stays a table', () => {
     const md = `| a | b | c |\n|---|---|---|\n| ![1](${SHOT}) | ![2](${OTHER}) | ![3](${SHOT}) |`

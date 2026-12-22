@@ -24,7 +24,7 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { open } from './actions'
 import type { Ref } from './model/api'
-import { beginning } from './model/much'
+import { beginning, LONG, WHOLE } from './model/much'
 import { type Block, blocks, fileOf, imagesIn, type Shot, type Sizes, sizesIn, target } from './model/text'
 import { Staged } from './shots'
 
@@ -48,12 +48,25 @@ export function follow(href: string, from: string): void {
   else open(to)
 }
 
-/** `most`: a longer one shows how it begins, and the rest when asked for. */
-export function Body(props: { text: string; at: Place; dense?: boolean; empty?: string; most?: number }) {
-  const [whole, setWhole] = createSignal(false)
-  const cut = createMemo(() => (props.most && !whole() ? beginning(props.text, props.most) : props.text))
-  const all = createMemo(() => blocks(cut()))
-  const sizes = createMemo(() => sizesIn(cut()))
+/**
+ * How it begins, and more of it when asked for. `on`: where all of it is on
+ * GitHub, for one that has more than is drawn here, or (`cut`) than was sent.
+ */
+export function Body(props: {
+  text: string
+  at: Place
+  on: string | null
+  cut?: boolean
+  dense?: boolean
+  empty?: string
+  most?: number
+}) {
+  const most = () => props.most ?? 2 * LONG
+  const [room, setRoom] = createSignal(1)
+  const shown = createMemo(() => beginning(props.text, Math.min(WHOLE, room() * most())))
+  const more = () => shown().length < props.text.length
+  const all = createMemo(() => blocks(shown()))
+  const sizes = createMemo(() => sizesIn(shown()))
   return (
     <Show
       when={all().length}
@@ -65,9 +78,24 @@ export function Body(props: { text: string; at: Place; dense?: boolean; empty?: 
     >
       <Column gap={8}>
         <Blocks blocks={all()} sizes={sizes()} at={props.at} dense={props.dense} />
-        <Show when={cut().length < props.text.length}>
-          <Button testTag="whole-text" kind="ghost" small alignSelf="start" onPress={() => setWhole(true)}>
-            Show all of it
+        <Show
+          when={more() && room() * most() < WHOLE}
+          fallback={
+            <Button
+              testTag="rest-of-text"
+              kind="ghost"
+              small
+              icon="external-link"
+              alignSelf="start"
+              visible={(more() || !!props.cut) && !!props.on}
+              onPress={() => void iii.openUrl(props.on as string)}
+            >
+              The rest is on GitHub
+            </Button>
+          }
+        >
+          <Button testTag="more-text" kind="ghost" small alignSelf="start" onPress={() => setRoom(room() + 1)}>
+            Show more
           </Button>
         </Show>
       </Column>

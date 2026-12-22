@@ -209,11 +209,7 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -396,11 +392,7 @@
         "login": "ana",
         "name": "Ana"
       },
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -577,11 +569,7 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -934,11 +922,7 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -1347,11 +1331,7 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": [
-        "squash",
-        "merge",
-        "rebase"
-      ],
+      "methods": ["squash", "merge", "rebase"],
       "my_review": null,
       "open_threads": 1,
       "queue": false

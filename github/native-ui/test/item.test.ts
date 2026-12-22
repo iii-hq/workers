@@ -1,7 +1,7 @@
 /** A pull request and an issue: what they say, and what a touch does on GitHub. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, deck, type Json, NOW, read, shown, type World, world } from './fake'
+import { app, called, deck, type Json, NOW, pressed, read, shown, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -25,10 +25,7 @@ const menu = (label: string, more: Json = {}) => ({
     actionMenu: (m: unknown) => (m as Json).actions.findIndex((a: Json) => a.label === label),
   },
 })
-const press = async (tag: string) => {
-  await host.press(tag)
-  await host.settle()
-}
+const press = (tag: string) => pressed(host, tag)
 
 describe('a pull request', () => {
   it('says how it stands, what it carries and what it looks like', async () => {
@@ -126,8 +123,9 @@ describe('a pull request', () => {
   it('with a failed check it runs again and goes in by itself, and that can be taken back', async () => {
     await item('acme/shop', 482, world(), { ui: { toast: (t: unknown) => (t as Json).action === 'Undo' } })
     await press('merge')
-    expect(host.prop('merge-sheet', 'title')).toBe('Not yet: e2e phone failed')
-    expect(host.prop('merge-say', 'text')).toContain('main asks for it to pass')
+    expect(host.prop('merge-sheet', 'title')).toBe('Merge acme/shop#482 into main')
+    expect(host.prop('merge-say', 'text')).toMatch(/^Not yet: e2e phone failed\. Run again what failed/)
+    expect(host.prop('later-pushes', 'text')).toBe('What is pushed until then goes in too, once it passes.')
     await press('merge-go')
     expect(called(host, 'github::pr::merge')[0]).toMatchObject({ auto: true, number: 482, method: 'squash' })
     expect(called(host, 'github::run::rerun')).toHaveLength(1)

@@ -1,7 +1,7 @@
 /** A file's patch, as rows that know their lines in both files. */
 
 import type { Remark, Thread } from './api'
-import { fitting, LINE, threadWeight } from './much'
+import { fitting, LINE, ROOM, threadWeight } from './much'
 
 export interface Row {
   text: string
@@ -97,15 +97,20 @@ export function settle(
 }
 
 /** How many of the rows, from the first, a part of the page has room for, with what is said under them. */
-export function rowsFor(rows: readonly Row[], threads: readonly Thread[], room: number): number {
-  const at = finder(rows)
+export function rowsFor(
+  rows: readonly Row[],
+  at: ReturnType<typeof finder>,
+  threads: readonly Thread[],
+  room: number,
+): number {
   const said = new Map<number, number>()
   for (const t of threads) {
     const row = t.outdated ? -1 : at(t.line, t.side)
     said.set(row, (said.get(row) ?? 0) + threadWeight(t))
   }
   let i = 0
-  return fitting(rows, () => LINE + (said.get(i++) ?? 0), room)
+  // What is said on one line comes in parts of its own.
+  return fitting(rows, () => LINE + Math.min(said.get(i++) ?? 0, ROOM), room)
 }
 
 export interface Part {

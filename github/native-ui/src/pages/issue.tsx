@@ -36,10 +36,10 @@ import {
   whole,
 } from '../actions'
 import { Body } from '../body'
-import type { Card, Choices, Item, Milestone, Person, Tie } from '../model/api'
+import { type Card, type Choices, type Item, keyOf, type Milestone, type Person, type Tie } from '../model/api'
 import { count, hueOf, isMe, kindIcon, listed, nameOf, same, whoOf, why } from '../model/say'
-import { choicesSlot, pendingSlot, type Reading, useSlot } from '../store'
-import { Section, Waiting, Who } from '../ui'
+import { choicesSlot, pendingSlot, type Reading, useSlot, useWords } from '../store'
+import { Act, Section, Waiting, Who } from '../ui'
 import { Answer, spoken, Talk } from './shared'
 
 type Which = '' | 'labels' | 'who' | 'when' | 'close'
@@ -58,7 +58,13 @@ export function IssueView(props: { item: Item; reading: Reading<Item>; bare?: bo
     <Scroll weight={1} testTag="issue">
       <Column gap={18} padding={16}>
         <IssueHead item={props.item} bare={props.bare} />
-        <Body text={props.item.body} at={props.item.card} empty="It has no description." />
+        <Body
+          text={props.item.body}
+          at={props.item.card}
+          on={props.item.card.url}
+          cut={props.item.cut}
+          empty="It has no description."
+        />
         <Section title={count(spoken(props.item), 'comment')} aside="oldest first" testTag="comments">
           <Column padding={[8, 0]}>
             <Talk item={props.item} at={props.item.card} />
@@ -160,11 +166,11 @@ export function IssueSide(props: { item: Item }) {
       <Column gap={8}>
         <Badge testTag="state" text={stateText(card())} variant={isOpen() ? 'ok' : 'default'} alignSelf="start" />
         <Row gap={8} visible={isOpen() && props.item.can.close}>
-          <Button testTag="close" weight={1} kind="outline" onPress={() => setSheet('close')}>
+          <Act testTag="close" weight={1} kind="outline" onPress={() => setSheet('close')}>
             Close it
-          </Button>
+          </Act>
         </Row>
-        <Button
+        <Act
           testTag="reopen"
           width={-1}
           kind="outline"
@@ -172,8 +178,8 @@ export function IssueSide(props: { item: Item }) {
           onPress={() => void reopen(card())}
         >
           Open again
-        </Button>
-        <Button
+        </Act>
+        <Act
           testTag="to-agent"
           width={-1}
           kind="outline"
@@ -182,7 +188,7 @@ export function IssueSide(props: { item: Item }) {
           onPress={() => void giveToAgent(card(), props.item.body)}
         >
           Give it to an agent
-        </Button>
+        </Act>
       </Column>
       <IssueFacts item={props.item} pick={(w) => (props.item.can.triage ? () => setSheet(w) : undefined)} />
       <IssueSheets testTag="issue-sheet" item={props.item} which={sheet()} onClose={() => setSheet('')} />
@@ -241,14 +247,14 @@ export function IssueFooter(props: { item: Item }) {
       <Answer
         item={props.item}
         idle={
-          <Button
+          <Act
             testTag={isOpen() ? 'close' : 'reopen'}
             kind="outline"
             visible={isOpen() ? props.item.can.close : props.item.can.reopen}
             onPress={() => (isOpen() ? setClosing(true) : void reopen(props.item.card))}
           >
             {isOpen() ? 'Close' : 'Open again'}
-          </Button>
+          </Act>
         }
       />
       <IssueSheets
@@ -358,7 +364,8 @@ function PickWho(props: { item: Item; onDone: () => void }) {
   const card = () => props.item.card
   const me = () => props.item.viewer
   const choices = useSlot(() => choicesSlot(card().repo))
-  const [on, setOn] = createSignal(card().assignees.map((p) => p.login))
+  const before = card().assignees.map((p) => p.login)
+  const [on, setOn] = createSignal(before)
   const [find, setFind] = createSignal('')
   const people = () => {
     const all = [...card().assignees, ...(choices.value()?.people ?? [])]
@@ -375,6 +382,7 @@ function PickWho(props: { item: Item; onDone: () => void }) {
     props.onDone()
     void setAssignees(
       card(),
+      before,
       people().filter((p) => on().includes(p.login)),
       me(),
     )
@@ -468,14 +476,16 @@ const REASONS = [
 
 function CloseIt(props: { item: Item; onDone: () => void }) {
   const [reason, setReason] = createSignal<'completed' | 'not-planned'>('completed')
-  const [said, setSaid] = createSignal('')
+  const [said, setSaid] = useWords(`close ${keyOf(props.item.card)}`)
   const [busy, setBusy] = createSignal(false)
   const closer = () => props.item.ties.find((t) => t.kind === 'pr' && t.state === 'OPEN')
   const go = async () => {
     setBusy(true)
     const ok = await closeIssue(props.item.card, reason(), said())
     setBusy(false)
-    if (ok) props.onDone()
+    if (!ok) return
+    setSaid('')
+    props.onDone()
   }
   return (
     <Column gap={14} padding={[0, 0, 16, 0]}>
@@ -501,9 +511,9 @@ function CloseIt(props: { item: Item; onDone: () => void }) {
         <Button weight={1} kind="outline" onPress={props.onDone}>
           Leave it open
         </Button>
-        <Button testTag="close-go" weight={1} kind="primary" loading={busy()} onPress={() => void go()}>
+        <Act testTag="close-go" weight={1} kind="primary" loading={busy()} onPress={() => void go()}>
           Close issue
-        </Button>
+        </Act>
       </Row>
     </Column>
   )

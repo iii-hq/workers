@@ -1,7 +1,21 @@
 /** What waits, by repository (G11 A), on a phone. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, deck, type Json, MINUTE, NOW, read, SECOND, shown, type World, world } from './fake'
+import {
+  app,
+  called,
+  deck,
+  type Json,
+  MINUTE,
+  NOW,
+  pressed,
+  read,
+  SECOND,
+  shown,
+  WIDE,
+  type World,
+  world,
+} from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -48,7 +62,7 @@ describe('what waits', () => {
     const w = world()
     await repos(w)
     expect(read(host, 'failing')).toEqual(['e2e phone failed on #482', 'Run again'])
-    await host.press('run-again')
+    await pressed(host, 'run-again')
     expect(called(host, 'github::run::rerun')).toEqual([{ repo: 'acme/shop', run_id: 482001, failed: true }])
     expect(read(host, 'again')[0]).toBe('e2e phone runs again on #482')
 
@@ -63,14 +77,14 @@ describe('what waits', () => {
     item.card.pr.checks = { ...item.card.pr.checks, running: 0, passed: 5 }
     await host.tick(30 * SECOND)
     expect(read(host, 'again')).toEqual(['#482 passed its 5 checks', 'Open'])
-    await host.press('again-open')
+    await pressed(host, 'again-open')
     expect(deck(host)[1]).toEqual(['item', { repo: 'acme/shop', number: 482 }])
   })
 
   it('a run that could not start leaves it as it was, and says why', async () => {
     const w = world({ broken: { 'github::run::rerun': new HostError('forbidden', 'Must have admin rights') } })
     await repos(w)
-    await host.press('run-again')
+    await pressed(host, 'run-again')
     expect(shown(host, 'again')).toBe(false)
     expect(shown(host, 'failing')).toBe(true)
     expect(host.toasts[0].text).toContain('GitHub did not allow it. Must have admin rights')
@@ -91,7 +105,7 @@ describe('what waits', () => {
     )
     expect(host.prop('peek-do', 'enabled')).toBe(false)
     await host.type('peek-answer', '4 for all of them.')
-    await host.press('peek-do')
+    await pressed(host, 'peek-do')
     expect(called(host, 'github::pr::reply')).toEqual([
       { repo: 'acme/mailer', number: 96, comment_id: 9011, body: '4 for all of them.' },
     ])
@@ -102,7 +116,7 @@ describe('what waits', () => {
   it('a review asked for is approved for the commit that was read', async () => {
     await repos()
     await touch(212)
-    await host.press('peek-do')
+    await pressed(host, 'peek-do')
     const [review] = called(host, 'github::pr::review')
     expect(review).toMatchObject({ repo: 'acme/billing', number: 212, event: 'approve' })
     expect(review.commit_sha).toMatch(/^[0-9a-f]{40}$/)
@@ -110,7 +124,7 @@ describe('what waits', () => {
 
   it('the search looks in titles, numbers and people', async () => {
     await repos()
-    await host.press('find')
+    await pressed(host, 'find')
     await host.type('query', 'smtp')
     expect(lines()).toEqual([
       'acme/mailer | 2 pull requests · 4 issues | 2',
@@ -138,22 +152,43 @@ describe('the reading', () => {
     expect(called(host, 'github::pending')).toHaveLength(3)
   })
 
-  it('comes again after a write by anybody, once for several', async () => {
+  /** An agent that calls `gh` every 15 s, for `minutes`. */
+  const agent = async (minutes: number, event: Json) => {
+    for (let i = 0; i < minutes * 4; i++) {
+      await host.emitObserved('github::on-called', { function_id: 'github::exec', repo: null, ok: true, ...event })
+      await host.tick(15 * SECOND)
+    }
+  }
+  it('is not asked for again by what only reads, and by what others write once a minute at most', async () => {
     await repos()
-    for (const fn of ['github::pr::review', 'github::pr::merge', 'github::pr::list']) {
-      await host.emitObserved('github::on-called', { function_id: fn, repo: 'acme/shop', ok: true })
-    }
-    await host.tick(400)
-    expect(called(host, 'github::pending')).toHaveLength(2)
-    await host.emitObserved('github::on-called', { function_id: 'github::pr::list', repo: 'acme/shop', ok: true })
-    await host.tick(400)
-    expect(called(host, 'github::pending')).toHaveLength(2)
-    // One that failed may have written all the same: looked at, once in a while.
-    for (let i = 0; i < 3; i++) {
-      await host.emitObserved('github::on-called', { function_id: 'github::pr::merge', repo: 'acme/shop', ok: false })
-      await host.tick(400)
-    }
-    expect(called(host, 'github::pending')).toHaveLength(3)
+    await agent(60, { wrote: false })
+    // Its own pace, two minutes.
+    expect(called(host, 'github::pending')).toHaveLength(31)
+    host.dispose()
+    await repos()
+    await agent(60, { wrote: true, repo: 'acme/shop' })
+    expect(called(host, 'github::pending').length).toBeGreaterThan(50)
+    expect(called(host, 'github::pending').length).toBeLessThanOrEqual(61)
+    host.dispose()
+    // One that failed may have written all the same.
+    await repos()
+    await agent(5, { wrote: true, repo: 'acme/shop', ok: false })
+    expect(called(host, 'github::pending')).toHaveLength(6)
+  })
+
+  it('keeps the worker’s pace when the hour’s points run low, whatever others write', async () => {
+    const w = world()
+    for (const answer of Object.values(w.day) as Json[]) if (answer.refresh_ms) answer.refresh_ms = 10 * MINUTE
+    host = await app(w, WIDE)
+    await host.mount('root')
+    await host.settle()
+    await host.select('which', 1)
+    await host.settle()
+    const lists = () => called(host, 'github::pending').length + called(host, 'github::repo::overview').length
+    const before = lists()
+    await agent(60, { wrote: true })
+    // Five lists on screen, six times an hour each.
+    expect(lists() - before).toBeLessThanOrEqual(5 * 6)
   })
 
   it('says how old it is when GitHub gives no new one', async () => {
@@ -191,12 +226,12 @@ describe('the repositories on the page', () => {
     w.day['github::pending {"repos":["acme/shop","acme/billing","acme/docs","acme/tools"]}'] =
       w.day['github::pending {}']
     await repos(w, pick('Choose repositories'))
-    await host.press('more')
+    await pressed(host, 'more')
     expect(read(host, 'choose')).toEqual(expect.arrayContaining(['acme/shop', '6 pull requests · 12 issues']))
     await host.toggle('follow-acme/mailer')
     await host.type('repo-name', 'acme/tools')
-    await host.press('add-repo')
-    await host.press('chosen')
+    await pressed(host, 'add-repo')
+    await pressed(host, 'chosen')
     expect(host.storage.get('settings')).toEqual({
       repos: ['acme/shop', 'acme/billing', 'acme/docs', 'acme/tools'],
       quiet: false,
@@ -207,7 +242,7 @@ describe('the repositories on the page', () => {
   })
   it('the quiet ones can be hidden', async () => {
     await repos(world(), pick('Hide quiet ones'))
-    await host.press('more')
+    await pressed(host, 'more')
     expect(rows().map((r) => r.key)).not.toContain('acme/docs')
   })
 })

@@ -59,21 +59,105 @@ const WRITES = [
   'github::issue::reopen',
   'github::issue::create',
 ]
+const SHOP = 'acme/shop'
+export const itemOf = (w: World, number: number, repo = SHOP): Json =>
+  w.day[`github::item {"number":${number},"repo":"${repo}"}`]
+/** Every answer that has a card of it. */
+const cardsOf = (w: World, number: number, repo: string): Json[] =>
+  Object.values(w.day)
+    .flatMap((a: Json) => [
+      a.card,
+      ...(a.prs ?? []),
+      ...(a.issues ?? []),
+      ...(a.repos ?? []).flatMap((r: Json) => r.items ?? []),
+    ])
+    .filter((c) => c?.number === number && c.repo === repo)
+
+/** Somebody pushes these commits, by their headlines: GitHub says so from now on. The newest of them. */
+export function push(w: World, number: number, headlines: string[], repo = SHOP): string {
+  const item = itemOf(w, number, repo)
+  const old = item.talk.flatMap((e: Json) => e.commits ?? []).length
+  const shas = headlines.map((_, i) => `e${String(old + i).padStart(2, '0')}`.repeat(14).slice(0, 40))
+  item.talk.push({
+    kind: 'commits',
+    at: new Date(NOW).toISOString(),
+    who: { login: 'mira', name: 'Mira', bot: false },
+    commits: headlines.map((headline, i) => ({ sha: shas[i].slice(0, 7), headline })),
+  })
+  const head = shas[shas.length - 1]
+  for (const c of cardsOf(w, number, repo)) c.pr.head_sha = head
+  const files = w.day[`github::pr::files {"number":${number},"patches":true,"repo":"${repo}"}`]
+  if (files) files.head_sha = head
+  return head
+}
+/** It waits for the person no more. */
+export function leave(w: World, number: number, repo = SHOP): void {
+  const all = w.day['github::pending {}']
+  for (const r of all.repos) r.items = r.items.filter((c: Json) => c.number !== number || c.repo !== repo)
+  all.order = all.order.filter((r: Json) => r.number !== number || r.repo !== repo)
+  const item = itemOf(w, number, repo)
+  if (item) item.card.waits = null
+}
+
 /**
  * What a write does to what is there, and what gh says of it: as gh 2.107
- * does, one that found it done already ends well with a warning alone.
+ * does, one that found it done already ends well with a warning alone. What
+ * GitHub or the worker refuse is refused here.
  */
 function carryOut(w: World, fn: string, p: Json): Json {
-  const item = w.day[`github::item {"number":${p.number},"repo":"${p.repo}"}`]
+  const item = itemOf(w, p.number, p.repo)
   const done = { output: w.output[fn] ?? '' }
   const already = (note: string) => ({ output: '', note, unchanged: true })
   const refuse = (message: string) => {
     throw new HostError('github_error', `${fn}: gh exited 1: ${message}`)
   }
+  if (fn === 'github::run::rerun') {
+    const runs = Object.values(w.day).flatMap((a: Json) => a.pull?.checks ?? [])
+    return runs.some((c: Json) => c.run_id === p.run_id) ? done : refuse(`run ${p.run_id} cannot be rerun`)
+  }
   if (!item) return done
   const { card, pull } = item
   const which = `${p.repo}#${p.number}`
+  const moved = (read: string) => {
+    const [head, was] = [card.pr.head_sha, read ?? 'none'].map((s) => s.slice(0, 7))
+    throw new HostError('head_moved', `${which}: the newest commit is ${head}, not ${was}. Nothing was sent.`)
+  }
+  const me = item.viewer
   switch (fn) {
+    case 'github::pr::review': {
+      const yes = p.event === 'approve'
+      if (!yes && p.event !== 'request-changes') {
+        if (!/^[0-9a-f]{40}$/.test(p.commit_sha ?? '')) return refuse('No commit found for SHA (HTTP 422)')
+        if (!p.body && !p.comments?.length) return refuse('Unprocessable Entity (HTTP 422)')
+        return done
+      }
+      if (card.state !== 'OPEN') return refuse('Can not review a closed pull request')
+      if (card.author.login === me.login) return refuse('Can not approve your own pull request (HTTP 422)')
+      if (!yes && !p.body) return refuse('body cannot be blank for request-changes review')
+      if (p.commit_sha !== card.pr.head_sha) return moved(p.commit_sha)
+      pull.my_review = { id: 900, approved: yes, older: false }
+      for (const c of cardsOf(w, p.number, p.repo))
+        c.pr.opinions = [...c.pr.opinions.filter((o: Json) => o.who.login !== me.login), { who: me, approved: yes }]
+      if (card.waits?.reason === 'review') leave(w, p.number, p.repo)
+      return done
+    }
+    case 'github::pr::dismiss-review':
+      if (pull.my_review?.id !== p.review_id) return refuse('Not Found (HTTP 404)')
+      pull.my_review = null
+      return done
+    case 'github::issue::edit':
+    case 'github::pr::edit': {
+      const choices = w.day[`github::repo::choices {"repo":"${p.repo}"}`]
+      for (const name of p.add_labels ?? [])
+        if (choices && !choices.labels.some((l: Json) => l.name === name)) return refuse(`'${name}' not found`)
+      const names = (all: Json[], add: string[] = [], remove: string[] = [], key: string) => [
+        ...all.filter((x) => !remove.includes(x[key])),
+        ...add.filter((n) => !all.some((x) => x[key] === n)).map((n) => ({ [key]: n })),
+      ]
+      card.labels = names(card.labels, p.add_labels, p.remove_labels, 'name')
+      card.assignees = names(card.assignees, p.add_assignees, p.remove_assignees, 'login')
+      return done
+    }
     case 'github::issue::close':
       if (card.state === 'CLOSED') return already(`Issue ${which} (${card.title}) is already closed`)
       card.state = 'CLOSED'
@@ -86,15 +170,17 @@ function carryOut(w: World, fn: string, p: Json): Json {
       if (card.state === 'MERGED') return already(`Pull request ${which} was already merged`)
       if (pull.in_queue) return already(`Pull request ${which} is already queued to merge`)
       if (card.state === 'CLOSED') return refuse('GraphQL: Pull Request is closed (mergePullRequest)')
-      if (p.head_sha !== card.pr.head_sha)
-        return refuse('GraphQL: Head branch was modified. Review and try the merge again.')
+      if (p.head_sha !== card.pr.head_sha) return moved(p.head_sha)
       if (pull.queue) {
         if (p.delete_branch) return refuse('X Cannot use `-d` or `--delete-branch` when merge queue enabled')
         pull.in_queue = true
         return { ...done, note: `The merge strategy for ${pull.base} is set by the merge queue` }
       }
-      if (['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(pull.merge_state)) card.state = 'MERGED'
-      else if (p.auto) pull.auto_method = p.method
+      if (['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(pull.merge_state)) {
+        Object.assign(card, { state: 'MERGED' })
+        pull.merged_by = me
+        leave(w, p.number, p.repo)
+      } else if (p.auto) pull.auto_method = p.method
       else refuse(`X Pull request ${which} is not mergeable: the base branch policy prohibits the merge.`)
       return done
     case 'github::pr::disable-auto-merge':
@@ -182,6 +268,35 @@ export const called = (host: TestHost, fn: string): Json[] =>
     .map((r) => r.args.payload as Json)
 export const shown = (host: TestHost, tag: string): boolean => host.findAll(tag).some((n) => n.props?.visible !== false)
 export const deck = (host: TestHost) => host.deck.map((c) => [c.name, c.params])
+
+/** Every file that is on screen or could be: what the app is asked to fetch. */
+export const files = (host: TestHost): Json[] => {
+  const out: Json[] = []
+  const walk = (v: unknown): void => {
+    if (!v || typeof v !== 'object') return
+    if (typeof (v as Json).fn === 'string') out.push(v as Json)
+    for (const x of Object.values(v)) walk(x)
+  }
+  walk(host.tree())
+  return out
+}
+
+/** What the worker lets through of a conversation: 240,000 characters, and of each text past that how it begins. */
+export const sent = (comments: Json[]): Json[] => {
+  let left = 240_000
+  return comments.map((c) => {
+    const body = c.body.length > left ? c.body.slice(0, 1000) : c.body
+    left = Math.max(0, left - c.body.length)
+    return { ...c, body, cut: body.length < c.body.length }
+  })
+}
+
+/** Presses as somebody who looked first: a button that decides hears nothing in its first half second. */
+export async function pressed(host: TestHost, tag: string): Promise<void> {
+  if (host.find(tag).props?.enabled === false) await host.tick(500)
+  await host.press(tag)
+  await host.settle()
+}
 
 /** What a wide window says it is. */
 export const WIDE = { env: { windowClass: 'wide', width: 1366, height: 860 } } as const

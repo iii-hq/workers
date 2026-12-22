@@ -39,7 +39,7 @@ export const person = (v: unknown): Person | null => {
   return o && login ? { login, name: str(o.name), bot: yes(o.bot) } : null
 }
 /** GitHub shows a deleted account so. */
-const GHOST: Person = { login: 'ghost', name: null, bot: false }
+export const GHOST: Person = { login: 'ghost', name: null, bot: false }
 
 export interface Label {
   name: string
@@ -217,7 +217,8 @@ const told = (o: Json): Told => ({
 export interface Pending extends Told {
   viewer: Person
   leftOut: number
-  repos: { repo: string; prs: number; issues: number; items: Card[] }[]
+  /** `problem`: why one of them could not be read. */
+  repos: { repo: string; prs: number; issues: number; items: Card[]; problem: Problem | null }[]
   order: Ref[]
 }
 export function pending(v: unknown): Pending | null {
@@ -229,7 +230,13 @@ export function pending(v: unknown): Pending | null {
     leftOut: num(o.left_out),
     repos: list(o.repos, (r) =>
       str(r.repo)
-        ? { repo: text(r.repo), prs: num(r.open_prs), issues: num(r.open_issues), items: list(r.items, card) }
+        ? {
+            repo: text(r.repo),
+            prs: num(r.open_prs),
+            issues: num(r.open_issues),
+            items: list(r.items, card),
+            problem: problem(obj(r.problem)),
+          }
         : null,
     ),
     order: list(o.order, ref),
@@ -332,6 +339,8 @@ export interface Comment {
   who: Person
   at: number | null
   body: string
+  /** GitHub has more of it than is here. */
+  cut: boolean
 }
 export interface Thread {
   path: string
@@ -352,6 +361,7 @@ const thread = (o: Json): Thread | null => {
     who: person(c.who) ?? GHOST,
     at: moment(c.at),
     body: text(c.body),
+    cut: yes(c.cut),
   }))
   if (!str(o.path) || !comments.length) return null
   return {
@@ -392,6 +402,7 @@ export interface Entry {
   who: Person
   id: number | null
   body: string
+  cut: boolean
   url: string | null
   state: string | null
   hidden: string | null
@@ -408,6 +419,7 @@ const entry = (o: Json): Entry | null =>
         who: person(o.who) ?? GHOST,
         id: id(o.id),
         body: text(o.body),
+        cut: yes(o.cut),
         url: str(o.url),
         state: str(o.state),
         hidden: str(o.hidden),
@@ -449,6 +461,7 @@ export interface Item extends Told {
   viewer: Person
   card: Card
   body: string
+  cut: boolean
   closedAt: number | null
   pull: Pull | null
   milestone: Milestone | null
@@ -502,6 +515,7 @@ export function item(v: unknown): Item | null {
     viewer: person(o.viewer) ?? GHOST,
     card: c,
     body: text(o.body),
+    cut: yes(o.cut),
     closedAt: moment(o.closed_at),
     pull: pull(o.pull),
     milestone: milestone(obj(o.milestone) ?? {}),
@@ -673,7 +687,7 @@ export interface Artifact extends Told {
   version: number
   versions: Version[]
   body: string
-  media: Media[]
+  cut: boolean
 }
 export function artifact(v: unknown): Artifact | null {
   const o = obj(v)
@@ -698,6 +712,6 @@ export function artifact(v: unknown): Artifact | null {
         : null,
     ),
     body: text(o.body),
-    media: list(o.media, media),
+    cut: yes(o.cut),
   }
 }

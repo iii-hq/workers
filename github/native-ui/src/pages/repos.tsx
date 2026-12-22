@@ -36,7 +36,8 @@ import {
 } from '@iii-dev/native-ui'
 import { cardMenu, menu, open, openRepo, runAgain } from '../actions'
 import { type Card as GitHubCard, type Item, keyOf, type Pending, type Person, type Ref } from '../model/api'
-import { count, endsOf, kindIcon, nameOf, same, shortRepo, unread, why } from '../model/say'
+import { count, endsOf, kindIcon, listed, nameOf, notRead, same, shortRepo, unread, why } from '../model/say'
+import { stillIn } from '../seen'
 import {
   forgetRerun,
   itemSlot,
@@ -47,11 +48,12 @@ import {
   recentSlot,
   rerunOf,
   reruns,
+  rerunsOf,
   settings,
   usePending,
   useSlot,
 } from '../store'
-import { hueFor, iconFor, isWide, KeptBack, LateLine, nothingWaits, Waiting } from '../ui'
+import { Act, hueFor, iconFor, isWide, KeptBack, LateLine, nothingWaits, Waiting } from '../ui'
 import { DeskPage } from './desk'
 import { Peek, quick } from './peek'
 
@@ -111,9 +113,11 @@ export function ReposPage() {
   const [finding, setFinding] = createSignal(false)
   const [query, setQuery] = createSignal('')
   const [choosing, setChoosing] = createSignal(false)
-  const [peeked, setPeeked] = createSignal<string | null>(null)
+  const [peeked, setPeeked] = createSignal<GitHubCard | null>(null)
   const all = createMemo(() => (pending.value()?.repos ?? []).flatMap((r) => r.items))
-  const peek = () => all().find((c) => keyOf(c) === peeked()) ?? null
+  createEffect(() => {
+    if (!pending.value()) setPeeked(null)
+  })
 
   const owners = () => [...new Set((pending.value()?.repos ?? []).map((r) => r.repo.split('/')[0]))]
   const under = () => {
@@ -143,19 +147,19 @@ export function ReposPage() {
     const out: PlaceRow[] = []
     for (const r of p?.repos ?? []) {
       const items = r.items.filter((c) => matches(c, query(), p?.viewer as Person))
-      if (!items.length && (settings().quiet || query().trim())) continue
+      if (!items.length && !r.problem && (settings().quiet || query().trim())) continue
       out.push({
         key: r.repo,
         kind: 0,
         title: r.repo,
-        detail: `${count(r.prs, 'pull request')} · ${count(r.issues, 'issue')}`,
+        detail: r.problem ? notRead(r.problem) : `${count(r.prs, 'pull request')} · ${count(r.issues, 'issue')}`,
         many: items.length ? String(items.length) : '',
         first: !out.length,
         who: shortRepo(r.repo),
         icon: null,
         hue: 'none',
         mark: 'dot',
-        tone: 'muted',
+        tone: r.problem ? 'warning' : 'default',
         at: null,
       })
       for (const c of items) out.push(itemRow(c, p?.viewer as Person))
@@ -171,7 +175,7 @@ export function ReposPage() {
   const press = (row: PlaceRow) => {
     const c = card(row)
     if (!c) return
-    if (quick(c)) setPeeked(row.key)
+    if (quick(c)) setPeeked(c)
     else open(c)
   }
 
@@ -243,6 +247,7 @@ export function ReposPage() {
                   <ListRow
                     title={row.title}
                     subtitle={row.detail}
+                    subtitleTone={row.tone}
                     chevron
                     padding={[8, 12, 8, 16]}
                     leading={<Avatar name={row.who} shape="rounded" size={36} />}
@@ -296,7 +301,13 @@ export function ReposPage() {
           />
         )}
       </Show>
-      <Peek card={peek()} me={pending.value()?.viewer ?? null} onClose={() => setPeeked(null)} />
+      <Peek
+        card={peeked()}
+        me={pending.value()?.viewer ?? null}
+        list={pending}
+        now={(c) => stillIn(pending.value(), c)}
+        onClose={() => setPeeked(null)}
+      />
       {choose()}
     </Page>
   )
@@ -354,15 +365,16 @@ function Failing(props: { items: GitHubCard[]; order: readonly Ref[] }) {
                   <Text role="strong" maxLines={2} weight={1} padding={[12, 0]} onPress={() => open(c())}>
                     {`${check()?.name ?? 'A check'} failed on #${c().number}`}
                   </Text>
-                  <Button
+                  <Act
                     testTag="run-again"
+                    about={`${keyOf(c())} ${check()?.run}`}
                     kind="outline"
                     small
                     visible={!!check()?.run}
                     onPress={() => void runAgain(c(), check()?.run as number, check()?.name ?? 'the check')}
                   >
                     Run again
-                  </Button>
+                  </Act>
                 </Row>
               </Card>
             )
@@ -382,7 +394,7 @@ export function Again(props: { asked: Rerun; quiet?: boolean }) {
   const checks = () => item.value()?.card.pr?.checks
   const say = () =>
     state() === 'running'
-      ? `${props.asked.name} runs again on #${props.asked.number}`
+      ? `${runAgainText(props.asked)} on #${props.asked.number}`
       : state() === 'failed'
         ? `${props.asked.name} failed again on #${props.asked.number}`
         : state() === 'silent'
@@ -418,7 +430,7 @@ export function Again(props: { asked: Rerun; quiet?: boolean }) {
               kind={state() === 'passed' ? 'primary' : 'outline'}
               small
               onPress={() => {
-                forgetRerun(props.asked.run)
+                for (const a of rerunsOf(props.asked)) forgetRerun(a.run)
                 open(props.asked)
               }}
             >
@@ -433,7 +445,14 @@ export function Again(props: { asked: Rerun; quiet?: boolean }) {
   )
 }
 
-type Again = 'running' | 'passed' | 'failed' | 'silent'
+/** `unit runs again`, `unit and e2e run again`. */
+export const runAgainText = (r: Ref): string => {
+  const names = rerunsOf(r).map((a) => a.name)
+  return `${listed(names)} ${names.length > 1 ? 'run' : 'runs'} again`
+}
+
+const AGAIN = ['running', 'failed', 'silent', 'passed'] as const
+type Again = (typeof AGAIN)[number]
 /** What the first reading after a run was asked for still showed of the old one, by the run. */
 const seen = new Map<number, { taken: number; at: number; old: string }>()
 
@@ -442,12 +461,12 @@ const seen = new Map<number, { taken: number; at: number; old: string }>()
  * some seconds it still shows the old result: it failed again only once that
  * one is another. `silent`: two minutes, and GitHub shows nothing new.
  */
-export function againState(a: Rerun, item: Reading<Item>): Again {
+function runState(a: Rerun, item: Reading<Item>): Again {
   const v = item.value()
   const checks = v?.card.pr?.checks
   if (!v || !checks || a.taken === null || item.order() < a.taken) return 'running'
   if (checks.running) return 'running'
-  if (!checks.broken.some((b) => b.run === a.run)) return checks.failed + checks.cancelled ? 'failed' : 'passed'
+  if (!checks.broken.some((b) => b.run === a.run)) return 'passed'
   const ends = endsOf(v, a.run)
   const first = seen.get(a.run)
   if (first?.taken !== a.taken) {
@@ -456,6 +475,13 @@ export function againState(a: Rerun, item: Reading<Item>): Again {
   }
   if (first.old !== ends) return 'failed'
   return (v.readAt ?? 0) - first.at < 120_000 ? 'running' : 'silent'
+}
+/** The same for all the runs of an item that were asked for. It passed once none of its checks is broken. */
+export function againState(r: Ref, item: Reading<Item>): Again {
+  const all = rerunsOf(r).map((a) => runState(a, item))
+  const now = AGAIN.find((s) => all.includes(s)) ?? 'running'
+  const checks = item.value()?.card.pr?.checks
+  return now === 'passed' && checks && checks.failed + checks.cancelled ? 'failed' : now
 }
 
 /** Which repositories the first page shows. */

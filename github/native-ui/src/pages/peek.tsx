@@ -14,15 +14,25 @@ import {
 } from '@iii-dev/native-ui'
 import { answer, approve, open } from '../actions'
 import { Body } from '../body'
-import type { Card, Person } from '../model/api'
+import { type Card, keyOf, type Person } from '../model/api'
 import { nameOf, sayCard } from '../model/say'
-import { Who } from '../ui'
+import { Gone, Moved, useFront } from '../seen'
+import { type Reading, useWords } from '../store'
+import { Act, Who } from '../ui'
 import { Hunk } from './shared'
 
 /** Whether a few words or a yes are what it waits for. */
 export const quick = (c: Card): boolean => c.waits?.reason === 'reply' || c.waits?.reason === 'review'
 
-export function Peek(props: { card: Card | null; me: Person | null; onClose: () => void }) {
+interface Peeked {
+  me: Person | null
+  list: Reading<unknown>
+  /** The card as the list has it now, nothing once it left. */
+  now: (c: Card) => Card | undefined
+  onClose: () => void
+}
+/** `card`: as it was when it was touched. */
+export function Peek(props: Peeked & { card: Card | null }) {
   return (
     <Sheet
       testTag="peek"
@@ -30,24 +40,34 @@ export function Peek(props: { card: Card | null; me: Person | null; onClose: () 
       title={props.card ? `${props.card.repo} #${props.card.number}` : undefined}
       onDismiss={props.onClose}
     >
-      <Show when={props.card}>
-        {(c: Accessor<Card>) => <Inside card={c()} me={props.me as Person} onClose={props.onClose} />}
+      <Show when={props.card} keyed>
+        {(c: Card) => <Inside card={c} me={props.me} list={props.list} now={props.now} onClose={props.onClose} />}
       </Show>
     </Sheet>
   )
 }
 
-function Inside(props: { card: Card; me: Person; onClose: () => void }) {
-  const [typed, setTyped] = createSignal('')
+function Inside(props: Peeked & { card: Card }) {
+  const { card, seen, item, gone } = useFront(
+    props,
+    () => props.now(props.card),
+    props.list,
+    undefined,
+    () => busy(),
+  )
+  const [typed, setTyped] = useWords(`answer ${keyOf(props.card)}`)
   const [busy, setBusy] = createSignal(false)
+  const me = () => props.me as Person
   const waits = () => props.card.waits
   const replies = () => waits()?.reason === 'reply'
   const go = async () => {
     if (busy()) return
     setBusy(true)
-    const ok = replies() ? await answer(props.card, typed()) : await approve(props.card, props.card.pr?.head ?? '')
+    const ok = replies() ? await answer(props.card, typed()) : await approve(props.card, seen.sha())
     setBusy(false)
-    if (ok) props.onClose()
+    if (!ok) return
+    setTyped('')
+    props.onClose()
   }
   const whole = () => {
     props.onClose()
@@ -60,10 +80,10 @@ function Inside(props: { card: Card; me: Person; onClose: () => void }) {
       </Text>
       <Row gap={10} align="center">
         <Who who={props.card.author} />
-        <Text weight={1}>{sayCard(props.card, props.me)}</Text>
+        <Text weight={1}>{sayCard(card(), me())}</Text>
       </Row>
       <Divider />
-      <Body text={props.card.excerpt} at={props.card} dense />
+      <Body text={card().excerpt} at={props.card} on={props.card.url} dense />
       <Show when={replies() && waits()?.hunk}>
         <Hunk hunk={waits()?.hunk ?? ''} path={waits()?.path ?? ''} line={waits()?.line ?? null} side={waits()?.side} />
       </Show>
@@ -71,7 +91,7 @@ function Inside(props: { card: Card; me: Person; onClose: () => void }) {
         <Row gap={10}>
           <Show when={waits()?.who}>{(who: Accessor<Person>) => <Who who={who()} />}</Show>
           <Column weight={1}>
-            <Body text={waits()?.text ?? ''} at={props.card} dense />
+            <Body text={waits()?.text ?? ''} at={props.card} on={props.card.url} dense />
           </Column>
         </Row>
       </Show>
@@ -84,20 +104,32 @@ function Inside(props: { card: Card; me: Person; onClose: () => void }) {
           onChange={setTyped}
         />
       </Show>
+      <Show
+        when={gone()}
+        fallback={
+          <Show when={!replies()}>
+            <Moved seen={seen} item={item.value()} />
+          </Show>
+        }
+      >
+        <Gone item={item.value()} me={me()} />
+      </Show>
       <Row gap={10}>
         <Button testTag="peek-open" weight={1} kind="outline" onPress={whole}>
           Open
         </Button>
-        <Button
+        <Act
           testTag="peek-do"
+          about={seen.sha()}
           weight={1}
           kind="primary"
           loading={busy()}
-          enabled={!replies() || !!typed().trim()}
+          visible={replies() || !gone()}
+          enabled={replies() ? !!typed().trim() : !seen.moved()}
           onPress={() => void go()}
         >
           {replies() ? 'Send' : 'Approve'}
-        </Button>
+        </Act>
       </Row>
     </Column>
   )

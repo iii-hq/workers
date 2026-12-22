@@ -230,6 +230,14 @@ export const endsOf = (item: Item | null, run: number): string =>
     .map((c) => `${c.name} ${c.completed}`)
     .join()
 
+/** The runs that hold a pull request up, each once, by the name of its first broken check. */
+export const brokenRuns = (pull: Pull): { run: number; name: string }[] => {
+  const runs = new Map<number, string>()
+  for (const { outcome, run, name } of pull.checks)
+    if ((outcome === 'failed' || outcome === 'cancelled') && run && !runs.has(run)) runs.set(run, name)
+  return [...runs].map(([run, name]) => ({ run, name }))
+}
+
 export type MergeStep = 'merge' | 'auto' | 'rerun' | 'queue' | 'no'
 
 /** What the merge button does now, and why not when it can't. */
@@ -240,17 +248,17 @@ export function mergeStep(card: Card, pull: Pull, can: Can): { step: MergeStep; 
   if (pr.conflicts) return { step: 'no', why: `Its conflicts with ${pull.base} have to be solved first.` }
   if (pull.queue) return { step: 'queue', why: `${pull.base} takes them in through a queue.` }
   if (['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(pull.mergeState)) return { step: 'merge', why: '' }
-  const first = pr.checks.broken[0]
   if (broken(card)) {
-    const failed = first ? `${first.name} failed` : 'a check failed'
-    if (can.autoMerge) return { step: first?.run ? 'rerun' : 'auto', why: `Not yet: ${failed}` }
-    return { step: 'no', why: `Not yet: ${failed}.` }
+    const names = [...new Set(pr.checks.broken.map((c) => c.name))]
+    const few = names.length > 3 ? [...names.slice(0, 2), count(names.length - 2, 'other')] : names
+    const why = `Not yet: ${listed(few) || 'a check'} failed.`
+    return { step: can.autoMerge ? (brokenRuns(pull).length ? 'rerun' : 'auto') : 'no', why }
   }
   if (can.autoMerge) {
     const running = pull.checks.find((c) => c.outcome === 'running')
     return {
       step: 'auto',
-      why: running ? `Not yet: ${running.name} still runs` : `Not yet: ${pull.base} asks for more`,
+      why: running ? `Not yet: ${running.name} still runs.` : `Not yet: ${pull.base} asks for more.`,
     }
   }
   if (pull.mergeState === 'BEHIND') return { step: 'no', why: `It is behind ${pull.base}.` }
@@ -367,6 +375,8 @@ export function failureText(code: string, message: string): { title: string; det
       return { title: 'The organisation asks for its own sign-in', detail: message }
     case 'forbidden':
       return { title: 'GitHub did not allow it', detail: message }
+    case 'head_moved':
+      return { title: 'Somebody pushed since you looked', detail: 'Nothing was sent.' }
     case 'not_found':
       return { title: 'It is not there', detail: 'It was deleted or moved, or this login can’t see it.' }
     case 'rate_limited':
@@ -393,6 +403,10 @@ export function failureText(code: string, message: string): { title: string; det
   }
 }
 
+/** Why nothing of a repository is here, in its row. */
+export const notRead = (p: Problem): string =>
+  p.code === 'not_found' ? 'Not there, or you can’t see it' : failureText(p.code, p.message).title
+
 /** What was open and not looked at, '' when all of it was. */
 export const unread = (p: Pick<Pending, 'leftOut'>): string =>
   p.leftOut ? `${p.leftOut} more open ${p.leftOut === 1 ? 'one was' : 'ones were'} not looked at.` : ''
@@ -403,7 +417,7 @@ export const unread = (p: Pick<Pending, 'leftOut'>): string =>
  * `chosen`: the person keeps this page to some repositories.
  */
 export function nothing(
-  p: Pick<Pending, 'leftOut' | 'problems'>,
+  p: Pick<Pending, 'leftOut' | 'problems' | 'repos'>,
   old: Problem | null,
   chosen: boolean,
 ): { title: string; detail: string; sure: boolean } {
@@ -411,7 +425,14 @@ export function nothing(
     const { title } = failureText(old.code, old.message)
     return { title: 'Nothing waited at the last look', detail: `${title}, so there may be more now.`, sure: false }
   }
-  const unknown = [p.problems.length ? 'GitHub kept some of it back.' : '', unread(p)].filter(Boolean).join(' ')
+  const lost = p.repos.filter((r) => r.problem).map((r) => r.repo)
+  const unknown = [
+    lost.length ? `${listed(lost.slice(0, 3))} could not be read.` : '',
+    p.problems.length ? 'GitHub kept some of it back.' : '',
+    unread(p),
+  ]
+    .filter(Boolean)
+    .join(' ')
   if (unknown) return { title: 'Nothing waits in what was read', detail: unknown, sure: false }
   if (chosen)
     return { title: 'Nothing waits here', detail: 'Only the repositories you chose are looked at.', sure: true }

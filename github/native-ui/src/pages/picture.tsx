@@ -21,7 +21,7 @@ import {
 } from '@iii-dev/native-ui'
 import { Film } from '../body'
 import { num, type Ref, text } from '../model/api'
-import { blocks, type Frame, fileOf, frames } from '../model/text'
+import { type Frame, fileOf, framesOf } from '../model/text'
 import { artifactSlot, itemSlot, useSlot } from '../store'
 import { Waiting } from '../ui'
 import { refOf } from './item'
@@ -33,7 +33,7 @@ function useFrames(at: Ref, url: string, artifact: number | null, version: numbe
   const all = createMemo<Frame[]>(() => {
     const body = artifact !== null ? made.value()?.body : item.value()?.body
     if (body === undefined) return []
-    const found = frames(blocks(body))
+    const found = framesOf(body)
     const has = (f: Frame) => f.url === url || f.before?.url === url
     if (found.some(has)) return found
     // In a comment: all of that comment's.
@@ -41,8 +41,12 @@ function useFrames(at: Ref, url: string, artifact: number | null, version: numbe
       e.body,
       ...e.threads.flatMap((t) => t.comments.map((c) => c.body)),
     ])
-    const there = said.map((b) => (b.includes(url) ? frames(blocks(b)) : [])).find((f) => f.some(has))
-    return there ?? [{ url, alt: '', video: false, before: null }]
+    // Many can name it: the first few that do are looked at.
+    for (const b of said.filter((b) => b.includes(url)).slice(0, 3)) {
+      const there = framesOf(b)
+      if (there.some(has)) return there
+    }
+    return [{ url, alt: '', video: false, before: null }]
   })
   return { all, of: artifact !== null ? made : item, name: () => made.value()?.name }
 }
