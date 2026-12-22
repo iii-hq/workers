@@ -231,10 +231,14 @@ pub fn outcome(form: &Form, answer: &AnswerRequest) -> Value {
             content.insert(key.clone(), json!(other));
         }
     }
-    // omp reads the text of `<key>__other` as the value of its choice `<key>`.
-    let answered =
-        |key: &String| content.contains_key(key) || content.contains_key(&format!("{key}__other"));
-    if !form.required.iter().all(answered) {
+    // omp reads the text of a choice's own `<key>__other` as the choice's value.
+    let typed = |key: &String| {
+        let other = format!("{key}__other");
+        let own = |f: &Field| f.key == *key && f.custom.as_ref() == Some(&other);
+        content.contains_key(&other) && form.fields.iter().any(own)
+    };
+    let unanswered = |key: &String| !content.contains_key(key) && !typed(key);
+    if form.required.iter().any(unanswered) {
         return decline();
     }
     json!({"action": "accept", "content": content})
@@ -403,6 +407,25 @@ mod tests {
         );
         let skipped = answer(json!([{"header": "Question", "skipped": true}]), false);
         assert_eq!(outcome(&form, &skipped), decline());
+    }
+
+    #[test]
+    fn another_choice_named_like_omps_free_text_fills_no_required_choice() {
+        let choice = json!({"type": "string", "enum": ["a", "b"]});
+        let params = json!({"mode": "form", "message": "Pick", "requestedSchema": {
+            "type": "object",
+            "properties": {"q": choice, "q__other": choice},
+            "required": ["q"],
+        }});
+        let form = form(&params).expect("two choices the card can show");
+        let only_the_other = answer(
+            json!([
+                {"header": "Question 1", "skipped": true},
+                {"header": "Question 2", "choice": "a"},
+            ]),
+            false,
+        );
+        assert_eq!(outcome(&form, &only_the_other), decline());
     }
 
     #[test]
