@@ -139,7 +139,7 @@ export function Desk(props: { found: readonly ProblemCard[] | null }) {
                     </Text>
                   }
                 />
-                <Text role="title" selectable testTag="desk-title">
+                <Text role="display" selectable testTag="desk-title">
                   {subject.card()?.problem.title ?? ''}
                 </Text>
                 <Text tone="secondary" testTag="desk-says" visible={!isLooking(subject.card() as ProblemCard)}>

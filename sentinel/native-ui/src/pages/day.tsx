@@ -138,7 +138,7 @@ function Narrow() {
         <Scroll weight={1} onRefresh={() => void load()}>
           <Show when={lanes().tracks.length} fallback={<None />}>
             <Column gap={16} padding={[16, 0, 32, 0]}>
-              <Text role="title" padding={[0, 16]} testTag="lanes-hero">
+              <Text role="display" padding={[0, 16]} testTag="lanes-hero">
                 {hero()}
               </Text>
               <Column padding={[0, 16]}>
@@ -214,7 +214,7 @@ export function Lanes() {
     <Show when={lanes().tracks.length} fallback={<None />}>
       <Row weight={1} align="stretch" testTag="lanes-view">
         <Column weight={1}>
-          <Text role="title" padding={[14, 20]} testTag="lanes-hero">
+          <Text role="display" padding={[14, 20]} testTag="lanes-hero">
             {hero()}
           </Text>
           <Divider />

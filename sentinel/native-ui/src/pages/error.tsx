@@ -159,13 +159,16 @@ export function ErrorPage(props: { params: JsonObject }) {
   )
 }
 
+/** What an error says is large while it is a line or three; past this it is something to read. */
+const LONG = 100
+
 export function OneError(props: { problem: Problem; errors: Errors; kept: Kept | null; failed: string; id: string }) {
   const it = () => props.errors.it() as Occurrence
   const p = () => props.problem
   return (
     <>
       <Column gap={4} padding={[0, 16]} testTag="said">
-        <Text role="title" selectable>
+        <Text role={it().message.length > LONG ? 'heading' : 'display'} selectable testTag="message">
           {it().message}
         </Text>
         <Text tone="secondary">

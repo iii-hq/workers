@@ -1,6 +1,6 @@
 /** One error (N17): what it said, the calls that led to it, and what sets it apart. */
 import { describe, expect, it } from 'vitest'
-import { read } from './fake'
+import { read, world } from './fake'
 import { on, shown, steps } from './kit'
 
 const last = { id: 'grp_wh', error: 'occ_wh_0' }
@@ -43,6 +43,16 @@ describe('one error', () => {
     await host.press('to-first')
     expect(read(host)[1]).toBe('Error 1 of 86')
     expect(shown(host, 'chain')).toBe(true)
+  })
+
+  it('is large while it is short, and to be read when it is long', async () => {
+    const short = await on('error', last)
+    expect(short.prop('message', 'role')).toBe('display')
+    short.dispose()
+    const w = world()
+    w.groups.wh.message = () => 'no reply, and then the whole answer of the server '.repeat(8)
+    const long = await on('error', last, w)
+    expect(long.prop('message', 'role')).toBe('heading')
   })
 
   it('is copied whole', async () => {

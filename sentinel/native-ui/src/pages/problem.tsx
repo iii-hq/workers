@@ -162,7 +162,7 @@ export function Body(props: {
         when={isLooking(c())}
         fallback={
           <Column gap={4} padding={[0, 16]} testTag="problem-hero" visible={!props.bare}>
-            <Text role="title">{said().title}</Text>
+            <Text role="display">{said().title}</Text>
             <Text tone="secondary">{said().line}</Text>
           </Column>
         }
