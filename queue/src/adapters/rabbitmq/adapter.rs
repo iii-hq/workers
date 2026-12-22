@@ -1209,7 +1209,7 @@ async fn republish_dead_letter(
     }
 
     // Function queue: republish raw data to the function queue exchange,
-    // with its headers, its id and a fresh attempt counter.
+    // with its headers, its id, its priority and a fresh attempt counter.
     let queue_name = topic.strip_prefix("__fn_queue::").unwrap_or(topic);
     let mut headers = lapin::types::FieldTable::default();
     if let Some(had) = delivery.properties.headers() {
@@ -1227,6 +1227,9 @@ async fn republish_dead_letter(
         .with_headers(headers);
     if let Some(message_id) = delivery.properties.message_id() {
         properties = properties.with_message_id(message_id.clone());
+    }
+    if let Some(priority) = delivery.properties.priority() {
+        properties = properties.with_priority(*priority);
     }
     let confirmation = channel
         .basic_publish(

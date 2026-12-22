@@ -760,6 +760,24 @@ async fn what_has_no_line_to_go_back_to_stays() {
     }
 }
 
+/// Put back in line, an urgent message is still urgent.
+#[tokio::test]
+#[serial]
+async fn a_message_goes_back_with_its_priority() {
+    for version in versions() {
+        let broker = broker(&version, None).await;
+        let adapter = adapter(&broker).await;
+        let urgent = BasicProperties::default().with_priority(7);
+        let queue = many_dead_with(&broker, &adapter, 3, urgent).await;
+        assert_eq!(adapter.redrive_dlq(&queue).await.unwrap(), 3);
+        let line = format!("iii.__fn_queue::{queue}.queue");
+        let (_connection, _channel, held) = hold(&broker, &line).await;
+        let priorities: Vec<_> = held.iter().map(|one| *one.properties.priority()).collect();
+        assert_eq!(priorities, [Some(7); 3], "{version}");
+        adapter.shutdown().await;
+    }
+}
+
 /// Too many to turn round after each look: another look shows others, and all
 /// stay.
 #[tokio::test]
