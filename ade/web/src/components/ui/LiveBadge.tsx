@@ -45,7 +45,7 @@ export function LiveBadge({
       {busy ? (
         <LoaderCircle
           aria-hidden
-          className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
         />
       ) : (
         <span

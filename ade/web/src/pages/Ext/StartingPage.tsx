@@ -108,8 +108,8 @@ export function StartingPage({
         onClose={onRequestClose}
         actions={late ? <LiveBadge live={false} label="Starting" /> : undefined}
       />
-      <div className="@container min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-3">
+      <div className="@container min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 @2xl:px-6">
           {late && <StartSteps label={label} machine={kept?.title ?? ''} />}
           {kept && kept.rows.length > 0 && (
             <LastKnown at={kept.at} rows={kept.rows} />
