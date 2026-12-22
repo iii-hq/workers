@@ -5,8 +5,11 @@
  */
 
 import { Button, IconButton, Markdown, Skeleton } from '@iii-dev/console-ui'
+import { useState } from 'react'
 import { Bot, Check, CircleStop, Clock, MessageSquare, TriangleAlert, User, Wallet, X } from '@iii-workers/icons'
 import { money } from './company'
+import type { QueueEntry } from './model'
+import { type NeedsHandlers, NeedsYouRow } from './needsyou'
 import { useMinute } from './schedules'
 import { isOver, lasted, type Started, startedFacts, type StartedMood, startedMood } from './started'
 import type { ActivityResult } from './types'
@@ -14,8 +17,27 @@ import type { ActivityResult } from './types'
 /** What the row says when the agent has said nothing. */
 const QUIET: Record<StartedMood, string> = { running: '', waits: 'Waits for you', done: 'Finished', failed: 'It failed', stopped: 'It was stopped' }
 
-export function JustStarted({ started, selectedId, onOpen, onOpenChat, phone }: { started: Started; selectedId: string | null; onOpen: (activityId: string) => void; onOpenChat: (sessionId: string) => void; phone: boolean }) {
+export interface JustStartedProps {
+  started: Started
+  /** What each one is stopped at: its row asks it and takes the answer. */
+  asks: ReadonlyMap<string, QueueEntry>
+  handlers: NeedsHandlers
+  selectedId: string | null
+  onOpenChat: (sessionId: string) => void
+  phone: boolean
+}
+
+export function JustStarted({ started, asks, handlers, selectedId, onOpenChat, phone }: JustStartedProps) {
   const now = useMinute()
+  // The machine closes the item before it answers: its row stays until it has said what happened.
+  const [acting, setActing] = useState<ReadonlyMap<string, QueueEntry>>(new Map())
+  const hold = (id: string, entry: QueueEntry | null) =>
+    setActing((held) => {
+      const next = new Map(held)
+      if (entry) next.set(id, entry)
+      else next.delete(id)
+      return next
+    })
   if (started.items.length === 0) return null
   return (
     <section className={`cp-js ${phone ? 'is-phone' : ''}`} aria-label="Just started">
@@ -30,6 +52,18 @@ export function JustStarted({ started, selectedId, onOpen, onOpenChat, phone }: 
             started.leave(work.activity_id)
             onOpenChat(work.external_id)
           }
+          const aside = (
+            <>
+              <IconButton label={`Open the chat of ${work.name}`} size="sm" variant="ghost" onClick={chat}>
+                <MessageSquare size={16} />
+              </IconButton>
+              <IconButton label="Dismiss" size="sm" variant="ghost" onClick={() => started.leave(work.activity_id)}>
+                <X size={16} />
+              </IconButton>
+            </>
+          )
+          const ask = acting.get(work.activity_id) ?? asks.get(work.activity_id)
+          if (ask) return <NeedsYouRow key={ask.item.id} entry={ask} handlers={handlers} narrow={phone} now={now} step={null} aside={aside} onActing={(state) => hold(work.activity_id, state === 'started' ? ask : null)} />
           const dots = mood === 'running' && (
             <span className="cp-js-dots" role="img" aria-label="Running">
               <i />
@@ -42,7 +76,7 @@ export function JustStarted({ started, selectedId, onOpen, onOpenChat, phone }: 
               <span className="cp-js-i" aria-hidden="true">
                 <Icon size={16} />
               </span>
-              <button type="button" className="cp-js-x" onClick={() => onOpen(work.activity_id)}>
+              <button type="button" className="cp-js-x" onClick={() => handlers.onInspect(work.activity_id)}>
                 <span className="cp-js-n">
                   <b className="cp-ui-trunc">{work.name}</b>
                   {phone && facts.length > 0 && <span className="cp-ui-faint">{facts.join(' · ')}</span>}

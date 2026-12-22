@@ -69,6 +69,7 @@ import { OutsideGlyph } from './outside'
 import { PreviewHost } from './preview'
 import { useResult } from './started'
 import { FinalAnswer } from './started-view'
+import { useNamedDetail } from './untitled'
 import type { ActivityDetail, ActivitySummary, Heavy, HistoryEntry, OriginLink, PreviewRequest, ProjectRow, UsagePoint } from './types'
 import { CountTile, FactList, Sparkline } from './ui'
 import { ToneDot } from './work'
@@ -566,7 +567,7 @@ export function DetailPanel({
   heavy?: Heavy | null
 } & DetailHandlers) {
   const live = useDetail(host, activityId)
-  const detail = live.data
+  const detail = useNamedDetail(host.iii, live.data)
   const activity = detail?.get.activity
   const Icon = activity ? kindGlyph(activity.kind) : Activity
   const drill = layout === 'drill'
@@ -675,7 +676,7 @@ export function ActivityDetailPage({
 } & DetailHandlers) {
   const live = useDetail(host, activityId)
   const { ref, narrow } = useContainerNarrow({ below: 720 })
-  const detail = live.data
+  const detail = useNamedDetail(host.iii, live.data)
   const activity: ActivitySummary | ActivityDetail | undefined = detail?.get.activity
   const Icon = activity ? glyphIcon(glyphOf(activity.kind)) : Activity
   const rows = useMemo(() => (activity ? [activity as ActivitySummary] : []), [activity])

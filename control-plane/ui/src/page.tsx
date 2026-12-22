@@ -32,7 +32,7 @@ import { DoneLine, useQuestion } from './confirm-view'
 import { ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
 import { ownedBy, scheduleCounts, scheduleName, splitHousekeeping } from './schedules-model'
 import { ActivityDetailPage, DetailPanel } from './detail'
-import { newBrowsers, othersChip, projectChips } from './first'
+import { attentionLine, newBrowsers, othersChip, projectChips } from './first'
 import { ProjectsStrip } from './first-view'
 import { useLiveState, useMachine, useRead, useWork } from './live'
 import { useBriefingScope, useMarkSeen, useSummary } from './live-company'
@@ -51,7 +51,7 @@ import { QueueCard, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
 import { pictureOf, readPicture } from './picture'
 import { useStarted } from './started'
-import { JustStarted } from './started-view'
+import { untitled, useAskedNames, withName } from './untitled'
 import { Shown, SLOW_MS, StartSteps, useKeepPicture, useLasting } from './starting'
 import { MachineStrip } from './strip'
 import type { ActivityDetail, ActivitySummary, AttentionItem, OriginLink } from './types'
@@ -113,7 +113,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [scope, setScope] = useBriefingScope()
   const summary = useSummary(host, scope)
   const schedules = useSchedules(host)
-  const started = useStarted(host, selectedId)
+  const allStarted = useStarted(host, selectedId)
   const federation = useRead(host, 'federation-page', useCallback(() => fetchFederation(host.iii), [host]), ['control-plane::on-federation-changed'])
   const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
@@ -134,7 +134,14 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const ready = work.data?.status.state === 'ready'
   const starting = !paused && !ready && (work.data != null || slow)
   const pictured = !ready && picture != null
-  const raw = pictured ? picture.work : work.data
+  const read = pictured ? picture.work : work.data
+  const untitledWork = useMemo(
+    () => (pictured ? [] : [...allStarted.items.map((w) => ({ id: w.activity_id, kind: w.kind, name: w.name, session: w.external_id })), ...(read?.active ?? []), ...(read?.completed ?? [])]).filter(untitled),
+    [pictured, allStarted.items, read],
+  )
+  const askedNames = useAskedNames(host.iii, untitledWork)
+  const raw = useMemo(() => read && { ...read, active: read.active.map((a) => withName(a, a.id, askedNames)), completed: read.completed.map((a) => withName(a, a.id, askedNames)) }, [read, askedNames])
+  const started = useMemo(() => ({ ...allStarted, items: allStarted.items.map((w) => withName(w, w.activity_id, askedNames)) }), [allStarted, askedNames])
   /** When what the page shows is from, once it is not now any more. */
   const oldAt = pictured ? picture.at : paused && work.data ? following.at : null
   // Q13 (a): what no project holds stays out of every count; the Other messages fold reads `raw`.
@@ -441,9 +448,9 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       const all = queueEntries((snapshot?.attention ?? []).filter((i) => !isMessageItem(i)), active, 500).shown
       const people = [...splitMessages(messageRows).needs, ...splitMessages(messageRows).other]
       const mh: MessageHandlers = { ...messageHandlers, host, projects, onChanged: work.refresh }
-      const critical = all.filter((e) => e.item.severity === 'critical').length
       body = (
         <div className="cp-ui-col">
+          {(all.length > 0 || people.length > 0) && <span className="cp-ui-meta">{attentionLine(snapshot?.openAttention ?? 0, all)}</span>}
           {people.length > 0 && (
             <div className="cp-ms-attn" role="list" aria-label="Messages">
               {people.map((r) => (
@@ -460,16 +467,11 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               compact
             />
           ) : (
-            <>
-              <span className="cp-ui-meta">
-                {all.length} need you{critical > 0 ? ` · ${critical} critical` : ''}
-              </span>
-              <div className="cp-ui-q is-all" role="list" aria-label="Needs you">
-                {all.map((entry, i) => (
-                  <QueueCard key={entry.item.id} entry={entry} big={i === 0 && entry.tone === 'fail'} handlers={queueHandlers} />
-                ))}
-              </div>
-            </>
+            <div className="cp-ui-q is-all" role="list" aria-label="Needs you">
+              {all.map((entry, i) => (
+                <QueueCard key={entry.item.id} entry={entry} big={i === 0 && entry.tone === 'fail'} handlers={queueHandlers} />
+              ))}
+            </div>
           )}
           <RecentlyResolved host={host} activities={[...(raw?.active ?? []), ...(raw?.completed ?? [])]} />
         </div>
@@ -597,7 +599,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               <DoneLine headline={`Assigned ${assigned} to an agent`} detail="It is under the ticket, which is in progress" onClose={() => setAssigned(null)} />
             ) : undefined)
           }
-          started={<JustStarted started={started} selectedId={selectedId} onOpen={onOpen} onOpenChat={(id) => openConversationOf(host, id)} phone={small} />}
+          started={started}
+          onOpenConversation={(id) => openConversationOf(host, id)}
           briefing={
             <Briefing
               summary={{ ...summary, data: seen }}

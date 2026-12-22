@@ -15,7 +15,7 @@ import { cloudView } from './cloud-line'
 import { type CloudHandlers, CloudRow } from './cloud-row'
 import { FilterBar } from './filters'
 import { machineCores } from './cores'
-import { countLine, countsOf } from './first'
+import { countLine, countsOf, holds, startedAsks } from './first'
 import { Counts, StripSkeleton } from './first-view'
 import { type MessageHandlers, MessagesView, OtherMessages } from './messages'
 import { type GroupBy, type MessageRowModel, splitMessages } from './model-messages'
@@ -35,6 +35,8 @@ import {
   workGroups,
 } from './model-work'
 import { NeedsYouPanel } from './needsyou'
+import type { Started } from './started'
+import { JustStarted } from './started-view'
 import { type scheduleCounts as countSchedules, scheduleWords } from './schedules-model'
 import type { ActivitySummary, Heavy, ResourcesSummary, SummaryResponse } from './types'
 import { FlatPanel, OutsidePanel, ProjectHead, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
@@ -76,7 +78,8 @@ export interface WorkViewProps {
   briefing?: ReactNode
   result?: ReactNode
   /** What the person just started, over what needs them. */
-  started?: ReactNode
+  started: Started
+  onOpenConversation: (sessionId: string) => void
   marks?: TreeCtx['marks']
   line?: TreeCtx['line']
   /** The messages: opening one, its channel, and which channels are disconnected. */
@@ -221,7 +224,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, marks = null, line = null, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false, cloudHandlers = null }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, onOpenConversation, marks = null, line = null, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false, cloudHandlers = null }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -328,18 +331,24 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const outsideOnly = filters.startedBy === 'outside'
   // A chosen project has its line though it has no panel here: nothing of it runs, or the rows are sorted.
   const alone = !lens && project && cloudOf(project, true) && (sorted || !shownGroups.some((g) => g.projectId === project)) ? project : null
+  const here = project ? attention.filter((i) => i.project_id === project) : attention
+  const startedAt = useMemo(() => startedAsks(started.items, attention, all), [started.items, attention, all])
+  const above = new Set([...startedAt.values()].map((e) => e.item.id))
+  // Messages and Schedules take the screen, but not from an agent stopped until the person answers.
+  const asked = here.filter((i) => !above.has(i.id) && (!lens || holds(i)))
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
     <div ref={setRoot} className={`cp-wk-work ${narrow ? 'is-narrow' : ''}`} onKeyDown={keys.onKeyDown} onFocus={keys.onFocus}>
       {result}
-      {started}
-      {beside !== 'preview' && !lens && (
+      <JustStarted started={started} asks={startedAt} handlers={full} selectedId={selectedId} onOpenChat={onOpenConversation} phone={phone} />
+      {beside !== 'preview' && (
         <NeedsYouPanel
-          items={project ? attention.filter((i) => i.project_id === project) : attention}
-          messages={project ? needMessages.filter((m) => m.project?.id === project) : needMessages}
+          items={asked}
+          messages={lens ? [] : project ? needMessages.filter((m) => m.project?.id === project) : needMessages}
           known={all}
-          total={project ? (summary ? counts.wait : attention.filter((i) => i.waits && i.project_id === project).length) : snapshot.openAttention}
+          total={lens ? asked.length : project ? (summary ? counts.wait : here.filter((i) => i.waits).length) : snapshot.openAttention}
+          above={lens ? 0 : here.filter((i) => above.has(i.id)).length}
           handlers={full}
           messageHandlers={msg}
           narrow={narrow}

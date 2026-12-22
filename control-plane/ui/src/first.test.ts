@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { asks, asOf, briefingLine, chipsThatFit, countLine, countsOf, failedStep, failureWords, moreChips, nameOfWork, needRows, newBrowsers, opens, othersChip, phoneButtons, projectChip, projectChips, ringSegments, rowButtons, type StateCounts } from './first'
-import type { QueueEntry } from './model'
+import { afterName, asks, asOf, attentionLine, briefingLine, chipsThatFit, countLine, countsOf, failedStep, failureWords, moreChips, nameOfWork, needRows, newBrowsers, opens, othersChip, phoneButtons, projectChip, projectChips, ringSegments, rowButtons, startedAsks, type StateCounts } from './first'
+import { type QueueEntry, sortQueue } from './model'
 import type { MessageRowModel } from './model-messages'
 import type { ActivitySummary, AttentionItem, SummaryCounts, SummaryResponse } from './types'
 
@@ -198,6 +198,25 @@ describe('a row of Needs you', () => {
     expect(labels(ask({ kind: 'action_required', activity_kind: 'terminal.agent' }))).toEqual(['Open pane'])
   })
 
+  it('says who works in the same place without the name twice, also before it has one', () => {
+    expect(afterName('Image optimization and New checkout work in the same place', 'Image optimization')).toBe('and New checkout work in the same place')
+    expect(afterName('Agent session and New checkout work in the same place', 'Read the README')).toBe('and New checkout work in the same place')
+    expect(afterName('Wants port 3000', 'Dev')).toBe('Wants port 3000')
+  })
+  it('asks in the row of what just started what it is stopped at, and never a notice', () => {
+    const items = [ask({ id: 'same', kind: 'conflict', waits: true }), ask({ id: 'read', waits: true }), ask({ id: 'other', activity_id: 'b', waits: true })]
+    const asks = startedAsks([{ activity_id: 'a' }], items, [activity({ id: 'a', name: 'Read the README' })])
+    expect([...asks].map(([id, e]) => [id, e.item.id, e.activity?.name])).toEqual([['a', 'read', 'Read the README']])
+  })
+  it('puts who works in the same place after what is asked', () => {
+    const items = [ask({ id: 'same', kind: 'conflict', created_at: 9 }), ask({ id: 'ok', created_at: 1 }), ask({ id: 'low', severity: 'info' })]
+    expect(sortQueue(items).map((i) => i.id)).toEqual(['ok', 'same', 'low'])
+  })
+  it('counts over the list what the tab counts, and apart what only tells', () => {
+    const entries = [ask({ waits: true }), ask({ kind: 'conflict', waits: false }), ask({ kind: 'failure', waits: false, severity: 'critical' })].map((item) => ({ item })) as unknown as QueueEntry[]
+    expect(attentionLine(3, entries)).toBe('3 need you · 2 to know about · 1 critical')
+    expect(attentionLine(1, [])).toBe('1 needs you')
+  })
   it('says where a run failed, without its name twice', () => {
     expect(failureWords('Release failed', 'Release', 'Step name')).toBe('failed at Step name')
     expect(failureWords('Release did not stop', 'Release', null)).toBe('did not stop')

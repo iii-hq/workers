@@ -259,11 +259,12 @@ export function summaryLine(active: ActivitySummary[]): string {
 
 const SEVERITY_RANK: Record<string, number> = { critical: 0, warning: 1, info: 2 }
 
-/** Most urgent first, then newest. */
+/** Most urgent first; of the same urgency, two works in the same place after what is asked; then newest. */
 export function sortQueue(items: AttentionItem[]): AttentionItem[] {
   return [...items].sort(
     (a, b) =>
       (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3) ||
+      Number(a.kind === 'conflict') - Number(b.kind === 'conflict') ||
       (b.created_at ?? 0) - (a.created_at ?? 0) ||
       a.id.localeCompare(b.id),
   )

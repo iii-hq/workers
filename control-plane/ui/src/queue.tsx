@@ -191,7 +191,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
               <b>{askedBy(item, nameOfWork(item, activity))}</b> <AskWords ask={ask} />
             </span>
           ) : (
-            <span className="cp-ui-qn">{name}</span>
+            <span className={`cp-ui-qn ${item.kind === 'conflict' ? 'is-ask' : ''}`}>{item.kind === 'conflict' ? <b>{name}</b> : name}</span>
           )}
           {!ask && item.kind === 'approval' && item.description && <span className="cp-ui-qk">{item.description}</span>}
         </div>

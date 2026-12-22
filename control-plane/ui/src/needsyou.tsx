@@ -7,7 +7,7 @@ import { askedBy, askOf } from './approval'
 import { AskWords } from './approval-view'
 import { fetchRecords, respond } from './api'
 import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
-import { asks, failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
+import { afterName, asks, failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
 import { Button } from './held'
 import { KIND_ICON } from './kinds'
 import { useReducedMotion } from './media'
@@ -72,7 +72,7 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
     case 'failure':
       return { who, what: failureWords(item.title, who, step) }
     case 'conflict':
-      return { who, what: item.title ?? 'wants a port another project already uses' }
+      return { who, what: item.title ? afterName(item.title, who) : 'wants a port another project already uses' }
     default:
       return { who, what: item.title ?? item.description ?? 'needs you' }
   }
@@ -183,6 +183,7 @@ export function NeedsYouRow({
   now,
   step,
   onActing,
+  aside,
 }: {
   entry: QueueEntry
   handlers: NeedsHandlers
@@ -190,6 +191,8 @@ export function NeedsYouRow({
   now: number
   step: string | null
   onActing: (state: 'started' | 'refused' | 'said') => void
+  /** What follows the answers. */
+  aside?: ReactNode
 }) {
   const { item, activity } = entry
   const reduced = useReducedMotion()
@@ -303,6 +306,7 @@ export function NeedsYouRow({
               </Button>
             ))}
       </span>
+      {aside}
     </div>
   )
   const phone = (
@@ -398,6 +402,7 @@ export function NeedsYouPanel({
   narrow,
   now,
   onOpenAttention,
+  above = 0,
 }: {
   items: AttentionItem[]
   /** The messages that wait (Q13: the ones with a project). */
@@ -410,10 +415,12 @@ export function NeedsYouPanel({
   narrow: boolean
   now: number
   onOpenAttention: () => void
+  /** How many of `total` Just started asks right over this panel. */
+  above?: number
 }) {
   const reduced = useReducedMotion()
   const visible = items.filter((i) => asks(i) && !isMessageItem(i))
-  const { people, entries: shown, more } = needRows(messages, queueEntries(visible, known, visible.length).shown, total)
+  const { people, entries: shown, more } = needRows(messages, queueEntries(visible, known, visible.length).shown, total - above)
   const [closed, setClosed] = useState<{ item: AttentionItem; words: { text: string; chip: string }; leaving: boolean; at: number }[]>([])
   const [held, setHeld] = useState<{ entry: QueueEntry; at: number }[]>([])
   const mine = useRef(new Acting())

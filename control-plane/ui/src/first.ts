@@ -8,10 +8,10 @@
 
 import { answersOf } from './approval'
 import { isTerminalAgent, isTerminalWait, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
-import { activityWord, type QueueEntry } from './model'
+import { activityWord, type QueueEntry, queueEntries } from './model'
 import { type MessageRowModel, type PersonRow, perPerson } from './model-messages'
-import { rowKindOf, rowTitle } from './model-work'
-import type { ActivitySummary, AttentionAction, AttentionItem, ChatKey, OtherMachines, ProjectRow, SummaryCounts, SummaryResponse } from './types'
+import { rowKindOf, rowKindWord, rowTitle } from './model-work'
+import type { ActivitySummary, AttentionAction, AttentionItem, ChatKey, OtherMachines, ProjectRow, StartedWork, SummaryCounts, SummaryResponse } from './types'
 
 export type StateKind = 'wait' | 'stuck' | 'run' | 'idle'
 
@@ -208,6 +208,25 @@ export function asks(item: Pick<AttentionItem, 'kind' | 'waits'>): boolean {
   return item.waits === true || item.kind === 'failure'
 }
 
+/** Over the Attention list: the number of its tab, then what is in the list and asks nothing. */
+export function attentionLine(waiting: number, entries: readonly QueueEntry[]): string {
+  const told = entries.filter((e) => !e.item.waits).length
+  const critical = entries.filter((e) => e.item.severity === 'critical').length
+  return [`${waiting} ${waiting === 1 ? 'needs' : 'need'} you`, told > 0 ? `${told} to know about` : null, critical > 0 ? `${critical} critical` : null].filter(Boolean).join(' · ')
+}
+
+/** An agent stopped until the person answers: it shows whatever the screen is filtered by. */
+export const holds = (item: Pick<AttentionItem, 'kind' | 'waits'>): boolean => item.waits === true && (item.kind === 'approval' || item.kind === 'question')
+
+/** What each work the person just started is stopped at, by its id. */
+export function startedAsks(works: readonly Pick<StartedWork, 'activity_id'>[], items: readonly AttentionItem[], known: readonly ActivitySummary[]): Map<string, QueueEntry> {
+  const mine = new Set(works.map((w) => w.activity_id))
+  const { shown } = queueEntries(items.filter((i) => holds(i) && i.activity_id != null && mine.has(i.activity_id)), [...known], items.length)
+  const asks = new Map<string, QueueEntry>()
+  for (const entry of shown) if (!asks.has(entry.item.activity_id as string)) asks.set(entry.item.activity_id as string, entry)
+  return asks
+}
+
 /** People first, and never so many that what an agent asks leaves the list. */
 const PEOPLE_ROWS = 3
 
@@ -297,9 +316,14 @@ export function phoneButtons(item: AttentionItem): RowButton[] {
   return answer ? [{ ...answer, label: 'Answer' }] : all.slice(0, 1)
 }
 
-/** "Release failed" of the item is the row's verb: the name is already in bold before it. */
+/** The title without the name already in bold before it; the machine may still know a new session by its kind. */
+export function afterName(title: string, name: string): string {
+  const said = [name, rowKindWord('agent')].find((n) => title.startsWith(`${n} `))
+  return said ? title.slice(said.length + 1) : title
+}
+
+/** "Release failed" of the item is the row's verb. */
 export function failureWords(title: string | null, name: string, step: string | null): string {
   if (step) return `failed at ${step}`
-  if (!title) return 'failed'
-  return title.startsWith(`${name} `) ? title.slice(name.length + 1) : title === name ? 'failed' : title
+  return !title || title === name ? 'failed' : afterName(title, name)
 }
