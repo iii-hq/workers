@@ -28,8 +28,12 @@ fn extension_for(mime: Option<&str>) -> &'static str {
 }
 
 /// A file name the Chat gave, safe for the disk (letters, digits, `.`, `_`, `-`).
+/// Without Korean's letters that fill an empty place: nobody sees them, and
+/// the prompt that names the file has none (`pane::typed_text`).
 fn safe_name(name: &str) -> String {
-    static UNSAFE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}._-]+").unwrap());
+    static UNSAFE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:[^\p{L}\p{N}._-]|[\x{115F}\x{1160}\x{3164}\x{FFA0}])+").unwrap()
+    });
     let cleaned = UNSAFE.replace_all(name, "-");
     cleaned.trim_matches('-').chars().take(80).collect()
 }
@@ -281,6 +285,8 @@ mod tests {
     fn names_are_made_safe() {
         assert_eq!(safe_name("Blood test (1).pdf"), "Blood-test-1-.pdf");
         assert_eq!(safe_name("../../etc/passwd"), "..-..-etc-passwd");
+        // Prevents: a path in the prompt that is not the file's.
+        assert_eq!(safe_name("a\u{3164}b\u{ffa0}.txt"), "a-b-.txt");
         assert_eq!(extension_for(Some("IMAGE/PNG")), ".png");
     }
 
