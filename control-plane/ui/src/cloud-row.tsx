@@ -11,6 +11,8 @@ export interface CloudHandlers {
   url: string | null
   /** The `iii-cloud` page of this Console, on what it is asked for. */
   onOpenPage: (environment: string | null, context?: Record<string, unknown>) => void
+  /** The person corrects what a project of the machine is linked to. */
+  onLinks: (projectId: string) => void
 }
 
 function Ring({ s }: { s: Station }) {
@@ -108,7 +110,7 @@ function Line({ project, line, named, asOf, handlers }: { project: CloudProject;
 }
 
 /** One line per project of iii cloud it is linked to; inside the project, the invitation when it is linked to none. */
-export function CloudRow({ view, handlers }: { view: CloudView; handlers: CloudHandlers }) {
+export function CloudRow({ projectId, view, handlers }: { projectId: string; view: CloudView; handlers: CloudHandlers }) {
   if (view.kind === 'lines')
     return (
       <div className="cp-cl-rows">
@@ -117,7 +119,7 @@ export function CloudRow({ view, handlers }: { view: CloudView; handlers: CloudH
         ))}
       </div>
     )
-  const { title, reason, action } = view.invite
+  const { title, reason, action, choose } = view.invite
   const here: Station = { at: 'machine', tone: 'ink', loud: false, title: '', detail: '', ring: ['ink'], inside: 'laptop', dashed: false, track: 'dotted' }
   const there: Station = { at: 'live', tone: 'idle', loud: true, title, detail: reason, ring: ['idle'], inside: 'globe', dashed: true, track: 'plain' }
   return (
@@ -125,13 +127,18 @@ export function CloudRow({ view, handlers }: { view: CloudView; handlers: CloudH
       {/* biome-ignore lint/a11y/useSemanticElements: a drawing with its sentence for a name, not a form's fieldset */}
       <div className="cp-cl" role="group" aria-label={`${title}${reason ? `. ${reason}` : ''}.`}>
         <Stations stations={[here, there]} />
-        {action && (
-          <span className="cp-cl-links">
+        <span className="cp-cl-links">
+          {choose && (
+            <Button size="sm" variant="ghost" onClick={() => handlers.onLinks(projectId)}>
+              Choose a project
+            </Button>
+          )}
+          {action && (
             <Button size="sm" variant="secondary" onClick={() => handlers.onOpenPage(null, action.context)}>
               {action.label}
             </Button>
-          </span>
-        )}
+          )}
+        </span>
       </div>
     </div>
   )

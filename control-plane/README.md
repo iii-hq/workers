@@ -407,7 +407,8 @@ what waits for the person (amber), what is stuck (red), what runs (blue), what i
 - **What is live** is one line under the name of a project linked to iii cloud, the same drawing iii cloud has: the
   commits of this machine, what is on its way and what serves, with the worst of them open in words. Its two links go
   to the environment in iii cloud and to the `iii-cloud` page, where logs, history and actions are. A project that
-  isn't linked says why only when it is the chosen one; without the `iii-cloud` worker there is no line.
+  isn't linked says why only when it is the chosen one; without the `iii-cloud` worker there is no line. "Projects in
+  iii cloud…", in the project's menu, links it to another one or takes one out (`federation::set {cloud_links}`).
 - **Schedules** is a lens of Work: the day in one lane per schedule, and in the detail the hours of a schedule and its
   last runs. The words, the times and the sentence of "Every…" are the cron app's own code
   (`@iii-workers/cron-native-ui`).

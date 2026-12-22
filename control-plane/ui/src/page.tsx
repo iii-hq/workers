@@ -24,6 +24,7 @@ import { Briefing } from './briefing'
 import { setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
 import { cloudPageContext } from './cloud-line'
+import { CloudLinksDialog } from './cloud-links-view'
 import type { CloudHandlers } from './cloud-row'
 import { contextOf, isTicket } from './company'
 import { DoneLine, useQuestion } from './confirm-view'
@@ -252,6 +253,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     [host, onOpen],
   )
 
+  const [linksOf, setLinksOf] = useState<string | null>(null)
+  const linksProject = linksOf ? seen?.projects.find((p) => p.project_id === linksOf) : null
   const cloudHandlers = useMemo<CloudHandlers>(
     () => ({
       url: link?.url ?? null,
@@ -260,6 +263,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         if (context || !environment) open(context ?? cloudPageContext(null, []))
         else void openedEnvironments(host.iii).catch(() => []).then((known) => open(cloudPageContext(environment, known)))
       },
+      onLinks: setLinksOf,
     }),
     [host, link?.url],
   )
@@ -801,6 +805,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       </PageBody>
       {!(view === 'work' && wide) && question.panel && previewIn('dialog')}
       {newWorkView}
+      {linksProject && <CloudLinksDialog host={host} project={linksProject} onChanged={summary.refresh} onClose={() => setLinksOf(null)} />}
     </PageShell>
   )
 }

@@ -37,7 +37,7 @@ import {
 import { NeedsYouPanel } from './needsyou'
 import { type scheduleCounts as countSchedules, scheduleWords } from './schedules-model'
 import type { ActivitySummary, Heavy, ResourcesSummary, SummaryResponse } from './types'
-import { FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
+import { FlatPanel, OutsidePanel, ProjectHead, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
 
 export type { Filters }
 export { NO_FILTERS }
@@ -272,14 +272,16 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   )
 
   const project = filters.project !== 'all' ? filters.project : null
-  const cloud = useCallback(
-    (projectId: string | null) => {
-      // The invitation of a project with no link is only for who is looking at that project.
-      const view = projectId && cloudHandlers ? cloudView(summary?.projects.find((p) => p.project_id === projectId), projectId === project) : null
-      return view && cloudHandlers ? <CloudRow view={view} handlers={cloudHandlers} /> : null
-    },
-    [summary, project, cloudHandlers],
-  )
+  const cloudOf = (projectId: string | null, inside: boolean) => (projectId && cloudHandlers ? cloudView(summary?.projects.find((p) => p.project_id === projectId), inside) : null)
+  // The invitation of a project with no link is only for who is looking at that project.
+  const cloud = (projectId: string | null) => {
+    const view = cloudOf(projectId, projectId === project)
+    return view && projectId && cloudHandlers ? <CloudRow projectId={projectId} view={view} handlers={cloudHandlers} /> : null
+  }
+  const onLinks = (projectId: string | null) => {
+    const view = cloudOf(projectId, true)
+    return view && projectId && cloudHandlers && (view.kind === 'lines' || view.invite.choose) ? () => cloudHandlers.onLinks(projectId) : null
+  }
 
   const ctx: TreeCtx = {
     byId,
@@ -299,6 +301,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     projectName,
     running,
     cloud,
+    onLinks,
   }
 
   const counts = useMemo(() => {
@@ -329,7 +332,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const lens = filters.show !== 'all'
   const outsideOnly = filters.startedBy === 'outside'
   // A chosen project has its line though it has no panel here: nothing of it runs, or the rows are sorted.
-  const cloudAlone = !lens && project && (sorted || !shownGroups.some((g) => g.projectId === project)) ? cloud(project) : null
+  const alone = !lens && project && cloudOf(project, true) && (sorted || !shownGroups.some((g) => g.projectId === project)) ? project : null
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
@@ -368,7 +371,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
         />
       )}
       {schedulesOnly && schedules}
-      {cloudAlone && <section className="cp-wk-panel">{cloudAlone}</section>}
+      {alone && <ProjectHead id={alone} title={projectName(alone) ?? alone} ctx={ctx} />}
       {lens ? null : idle && !filtering ? (
         <>
           <section className="cp-wk-panel">

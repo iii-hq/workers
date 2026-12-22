@@ -443,6 +443,8 @@ export interface FederationChange {
   history_sync?: boolean
   chat?: boolean
   chat_key?: { id: string; blocked: boolean }
+  /** By project of the machine: the ids of iii cloud projects to link it to, or to take out. */
+  cloud_links?: Record<string, { add?: string[]; remove?: string[] }>
 }
 
 /** One row of `commands::list {origin: 'cloud'}`: what came from iii cloud, newest first. */
@@ -476,6 +478,7 @@ export interface CloudConnection {
   status: string
   device?: DeviceCode | null
   error?: { message?: string } | null
+  teams?: { id: string; name: string; slug: string }[]
 }
 
 // --- the company view ---------------------------------------------------------------
