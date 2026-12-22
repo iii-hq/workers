@@ -10,12 +10,13 @@ import { useEffect, useId, useRef } from 'react'
 
 const CHANGED_FN = 'iii::voice-ui::settings-changed'
 
-export function useSettingsChanged(host: Host, onChange: () => void): void {
+export function useSettingsChanged(host: Host, onChange: () => void, enabled = true): void {
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
   const latest = useRef(onChange)
   latest.current = onChange
 
   useEffect(() => {
+    if (!enabled) return
     const localFn = `${CHANGED_FN}::${instance}`
     const reload = () => latest.current()
     const offHandler = host.iii.on<{ version: number }>(localFn, reload)
@@ -48,5 +49,5 @@ export function useSettingsChanged(host: Host, onChange: () => void): void {
       offObserver?.()
       offHandler()
     }
-  }, [host, instance])
+  }, [host, instance, enabled])
 }

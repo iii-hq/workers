@@ -39,7 +39,8 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
       return () => { latest.current++ }
     }, [refresh])
     useEffect(() => { if (failed) refresh() }, [failed, refresh])
-    useSettingsChanged(host, refresh)
+    const shown = report !== null && report.chat_controls !== false
+    useSettingsChanged(host, refresh, shown)
     const [lastReply, setLastReply] = useState<SpokenReply | null>(null)
     const [selected, setSelected] = useState('')
     const [autoSession, setAutoSession] = useState<{ id: string; local: boolean } | null>(null)
@@ -126,7 +127,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
 
     const busy = speakState.phase === 'speaking' || speakState.phase === 'loading'
 
-    if (!report || report.chat_controls === false) return null
+    if (!shown) return null
     return (
       <div className="voice-turn-summary">
         {(report.tts.presets?.languages ?? 0) > 0 ? (

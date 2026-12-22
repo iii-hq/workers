@@ -19,6 +19,7 @@ const playback = vi.hoisted(() => ({ state: { phase: 'idle' } as any, play: vi.f
 vi.mock('react', async (original) => {
   const react = await original<typeof import('react')>()
   return { ...react,
+    useId: () => 'voice-test',
     useState(initial: any) {
       const i = hooks.cursor++
       if (!(i in hooks.values)) hooks.values[i] = typeof initial === 'function' ? initial() : initial
@@ -221,6 +222,29 @@ describe('microphone button gestures with unresolved permission', () => {
 })
 
 describe('chat read-aloud controls use current availability on every attempt', () => {
+  it('does not observe settings or poll for a hidden chat row', async () => {
+    const { useSettingsChanged: realHook } = await vi.importActual<typeof import('./settings-events')>('./settings-events')
+    vi.mocked(useSettingsChanged).mockImplementation(realHook)
+    const on = vi.fn(() => () => {})
+    const timer = vi.fn()
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(), removeEventListener: vi.fn(), setInterval: timer, clearInterval: vi.fn(),
+    })
+    const host = { iii: { on, observe: vi.fn(), addConnectionStateListener: () => () => {} } } as unknown as Host
+    const component = createVoiceTurnSummary(host).render as (props: SessionTurnSummaryProps) => ReactNode
+    vi.mocked(doctor).mockResolvedValueOnce({ chat_controls: false, tts: { backend: 'host' } } as DoctorResponse)
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
+    try {
+      view(); await Promise.resolve(); await Promise.resolve()
+      expect(view()).toBeNull()
+      expect(doctor).toHaveBeenCalledOnce()
+      expect(on).not.toHaveBeenCalled()
+      expect(timer).not.toHaveBeenCalled()
+    } finally {
+      vi.mocked(useSettingsChanged).mockReset()
+    }
+  })
+
   it('follows a speed edit without restarting the stream or changing queued requests', async () => {
     const call = vi.fn()
     const registration = createVoiceTurnSummary({ iii: { call } } as unknown as Host)
