@@ -794,7 +794,7 @@ pub async fn respond_as(
             Ok(json!({ "status": "inspect", "explain": explain }))
         }
         ("message", _) => crate::messages::actions::respond(ctx, &request, &by).await,
-        ("action_required", "deploy") => Ok(fix_ready::deploy(ctx, &request.item_id).await),
+        ("action_required", "deploy") => Ok(fix_ready::deploy(ctx, &request.item_id, &by).await),
         (_, "dismiss") => {
             close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
             Ok(json!({ "status": "completed" }))

@@ -2988,6 +2988,8 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
     assert_eq!(answer["status"], "completed", "{answer}");
     w.no_fix_waits("it went up").await;
     assert_eq!(linked.deploy.lock().unwrap().asked.len(), 2);
+    let ended = w.item(&item["id"]).await;
+    assert_eq!(ended["resolved_by"]["actor"]["type"], "user", "{ended}");
 
     // Another one, that the person stops.
     let answer = w.offer("w2", &order).await;
@@ -3018,13 +3020,7 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
     *linked.live.lock().unwrap() = serve(45, false);
     w.moved().await;
     w.no_fix_waits("live again").await;
-    let ended = call(
-        &w.person,
-        "control-plane::attention::get",
-        json!({ "item_id": last["id"] }),
-    )
-    .await
-    .unwrap();
+    let ended = w.item(&last["id"]).await;
     assert!(
         ended.to_string().contains("Live again since #45"),
         "{ended}"
@@ -3035,6 +3031,12 @@ impl Rig {
     async fn start_again(&mut self) {
         self.plane = Plane::start(&self._engine.url, self.root.path(), &self.log);
         wait_ready(&self.person).await;
+    }
+
+    async fn item(&self, id: &Value) -> Value {
+        let id = json!({ "item_id": id });
+        let got = call(&self.person, "control-plane::attention::get", id).await;
+        got.unwrap()
     }
 
     /// The fixes that wait for the person, in Needs you.
