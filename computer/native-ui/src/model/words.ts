@@ -48,6 +48,9 @@ const thing = (act: Act) =>
 export const many = (n: number, one: string, more = `${one}s`): string =>
   `${n.toLocaleString('en-US')} ${n === 1 ? one : more}`
 
+/** `12 actions`, or `200+ actions` where there may be older ones that were not read. */
+export const actions = (n: number, cut: boolean): string => (cut ? `${n}+ actions` : many(n, 'action'))
+
 const KEYS = new Map([
   ['ctrl', 'Ctrl'],
   ['control', 'Ctrl'],

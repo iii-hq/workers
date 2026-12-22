@@ -1,7 +1,7 @@
 /** What they did (D15). */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ACTS, at } from './data'
+import { ACTS, act, at, MAC, NOW, SANDBOX } from './data'
 import { acme, app, called, KEEPS, read, visible, type World } from './fake'
 
 let host: TestHost
@@ -112,7 +112,7 @@ describe('what stays', () => {
     expect(read(host)).toContain('What they do is not remembered')
     await host.press('remember')
     expect(world.keeps.enabled).toBe(true)
-    expect(read(host)).toContain('Nothing in the last day')
+    expect(read(host)).toContain('Nothing on the list from the last day')
   })
 
   it('an act whose pictures are gone says so', async () => {
@@ -122,5 +122,19 @@ describe('what stays', () => {
     expect(read(host, 'no-picture')).toEqual(['No picture of the screen after this.'])
     expect(rows()[0]).toMatchObject({ title: 'Clicked on the left', detail: 'Nothing changed' })
     expect(at(14, 26)).toBe(newest.timestamp)
+  })
+
+  it('a list that was cut never says that it is all, or that nothing was done', async () => {
+    const acts = Array.from({ length: 230 }, (_, i) => act(SANDBOX, NOW - i * 11_000, { action: 'click', x: 5, y: i }))
+    const world = acme({ acts: [...acts, act(MAC, NOW - 3600_000, { action: 'press', keys: ['enter'] })] })
+    host = await app(world)
+    await host.mount('did')
+    await host.tick(10)
+    expect(host.find({ type: 'Page' }).props?.subtitle).toBe('200+ actions')
+    host.dispose()
+    host = await app(world)
+    await host.mount('live', { session: 'c1' })
+    await host.tick(10)
+    expect(host.prop('quiet', 'text')).toBe('Nothing among the last ones.')
   })
 })

@@ -19,7 +19,7 @@ import { stop } from '../actions'
 import { groups } from '../model/acts'
 import type { Session } from '../model/api'
 import { verb } from '../model/words'
-import { actsOf, machineOf, nameOf, session, sessions, stuck } from '../store'
+import { actsOf, machineOf, nameOf, none, session, sessions, stuck } from '../store'
 import {
   ActRow,
   isWide,
@@ -159,7 +159,7 @@ function Live(props: { of: Session }) {
                 </Show>
               }
             >
-              <Show when={mine().length} fallback={<Quiet>Nothing in the last day.</Quiet>}>
+              <Show when={mine().length} fallback={<Quiet>{none()}</Quiet>}>
                 <Column>
                   <For each={groups(mine().slice(0, 60), machineOf).slice(0, 20)}>
                     {(g) => <ActRow group={g} onPress={() => go.did({ computer: props.of.computer, act: g.act.id })} />}

@@ -35,8 +35,8 @@ import {
 import { openChat, share } from '../actions'
 import { strip, timesNowhere } from '../model/acts'
 import { type Act, fileOf, type Picture } from '../model/api'
-import { actTitle, many, ordinal, outcome, wentNowhere } from '../model/words'
-import { acts, actsOf, keeps, loadOlder, machineOf, more, nameOf, OnScreen, sessions } from '../store'
+import { actions, actTitle, many, ordinal, outcome, wentNowhere } from '../model/words'
+import { acts, actsOf, keeps, loadOlder, machineOf, more, nameOf, none, OnScreen, sessions } from '../store'
 import { pointOf, regionOf, Waiting } from '../ui'
 import { KeepNote } from './keep'
 
@@ -236,7 +236,7 @@ export function DidPage(props: { params: JsonObject }) {
   return (
     <Page
       title="What they did"
-      subtitle={many(acts().length, 'action')}
+      subtitle={actions(acts().length, more())}
       actions={
         <IconButton
           testTag="share"
@@ -260,7 +260,7 @@ export function DidPage(props: { params: JsonObject }) {
                         selected={t.computer === computer()}
                         onPress={() => switchTo(t.computer)}
                       >
-                        {`${nameOf(t)} ${t.count}`}
+                        {`${nameOf(t)} ${t.count}${more() ? '+' : ''}`}
                       </Chip>
                     )}
                   </For>
@@ -270,10 +270,9 @@ export function DidPage(props: { params: JsonObject }) {
             <Show
               when={shown.act()}
               fallback={
-                <Text
-                  tone="muted"
-                  padding={24}
-                >{`Nothing was done on ${nameOf({ computer: computer() })} in the last day.`}</Text>
+                <Text tone="muted" padding={24} testTag="none">
+                  {none()}
+                </Text>
               }
             >
               <ShownPicture shown={shown} height={height()} />
@@ -295,7 +294,7 @@ export function DidPage(props: { params: JsonObject }) {
                   Everything
                 </Chip>
                 <Chip testTag="nothing" selected={nothing()} onPress={() => setNothing(true)}>
-                  {`Changed nothing ${wrong().length}`}
+                  {`Changed nothing ${wrong().length}${more() ? '+' : ''}`}
                 </Chip>
               </Row>
             </Show>
@@ -386,7 +385,7 @@ export function Nothing() {
       <EmptyState
         testTag="empty"
         icon="history"
-        title={keeps().enabled ? 'Nothing in the last day' : 'What they do is not remembered'}
+        title={keeps().enabled ? 'Nothing on the list from the last day' : 'What they do is not remembered'}
         description={
           keeps().enabled
             ? 'What is clicked and typed on your computers shows up here, with the screen before and after.'

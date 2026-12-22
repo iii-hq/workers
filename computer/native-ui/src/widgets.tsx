@@ -23,9 +23,10 @@ import {
 } from '@iii-dev/native-ui'
 import type { Stuck } from './model/acts'
 import type { Session } from './model/api'
-import { asks, MINUTE, many } from './model/words'
+import { actions, asks, MINUTE } from './model/words'
 import {
   actsOf,
+  cutFrom,
   grouped,
   keeps,
   loadError,
@@ -223,7 +224,11 @@ function Did() {
       <Ready>
         <Show
           when={rows().length}
-          fallback={<Empty>{keeps().enabled ? 'Nothing in the last day' : 'What they do is not remembered'}</Empty>}
+          fallback={
+            <Empty>
+              {keeps().enabled ? 'Nothing on the list from the last day' : 'What they do is not remembered'}
+            </Empty>
+          }
         >
           <Column>
             <For each={rows()}>
@@ -314,10 +319,11 @@ function Minutes() {
     const s = main()
     return s ? actsOf(s.computer).filter((a) => a.at > now() - SPAN) : []
   })
+  const cut = () => cutFrom(now() - SPAN)
   return (
     <Widget
       testTag="minutes"
-      badge={main() && recent().length ? `${recent().length} on ${nameOf(main())}` : null}
+      badge={main() && recent().length ? `${recent().length}${cut() ? '+' : ''} on ${nameOf(main())}` : null}
       open={main() ? 'did' : 'root'}
       openParams={main() ? { computer: main().computer } : undefined}
     >
@@ -327,7 +333,7 @@ function Minutes() {
             <Column weight={1} gap={4} justify="center">
               <Timeline
                 testTag="marks"
-                a11yLabel={`${many(recent().length, 'action')} on ${nameOf(s())} in the last 5 minutes`}
+                a11yLabel={`${actions(recent().length, cut())} on ${nameOf(s())} in the last 5 minutes`}
                 width={-1}
                 dense
                 labelWidth={0}

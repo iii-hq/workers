@@ -110,7 +110,7 @@ export interface Stretch {
   stuck: boolean
 }
 
-const PAUSE = 10 * MINUTE
+export const PAUSE = 10 * MINUTE
 
 export function stretches(acts: readonly Act[]): Stretch[] {
   const open = new Map<string, Stretch>()

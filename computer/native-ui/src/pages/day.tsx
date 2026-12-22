@@ -29,9 +29,9 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { share } from '../actions'
-import { type Stretch, stretches, timesNowhere } from '../model/acts'
+import { PAUSE, type Stretch, stretches, timesNowhere } from '../model/acts'
 import { type Act, why } from '../model/api'
-import { actTitle, DAY, MINUTE, many, ordinal, outcome, wentNowhere } from '../model/words'
+import { actions, actTitle, DAY, MINUTE, ordinal, outcome, wentNowhere } from '../model/words'
 import { acts, keeps, loadOlder, machineOf, more, nameOf, now, readDay, sessions } from '../store'
 import { ActRow, isRoomy, SIDE, Waiting } from '../ui'
 import { Asked, Nothing, ShownPicture, useShown } from './did'
@@ -169,7 +169,7 @@ export function DayPage(props: { params: JsonObject }) {
               fallback={
                 <Show when={back() && keeps().enabled} fallback={<Nothing />}>
                   <Row gap={4} padding={24} justify="center" testTag="empty-day">
-                    <Text tone="muted">Nothing in the 24 hours before</Text>
+                    <Text tone="muted">Nothing on the list from the 24 hours before</Text>
                     <Timestamp at={end()} style="dateTime" tone="muted" />
                   </Row>
                 </Show>
@@ -203,6 +203,9 @@ export function DayPage(props: { params: JsonObject }) {
                         onPick={(act) => shown.pick(act.id)}
                         partial={!back() && more()}
                         cut={!!day()?.more}
+                        more={
+                          (back() ? !!day()?.more : more()) && w().from - (list()[list().length - 1]?.at ?? 0) <= PAUSE
+                        }
                       />
                     </Scroll>
                   </Row>
@@ -284,6 +287,8 @@ function Work(props: {
   onPick: (act: Act) => void
   partial: boolean
   cut: boolean
+  /** It may have begun before what was read. */
+  more: boolean
 }) {
   const title = () => {
     const w = props.of
@@ -308,7 +313,7 @@ function Work(props: {
           <Timestamp at={props.of.from} style="time" tone="muted" />
           <Text tone="muted">to</Text>
           <Timestamp at={props.of.to} style="time" tone="muted" />
-          <Text tone="muted" maxLines={1}>{`, ${many(props.of.acts.length, 'action')}`}</Text>
+          <Text tone="muted" maxLines={1}>{`, ${actions(props.of.acts.length, props.more)}`}</Text>
         </Row>
       </Column>
       <Asked act={props.of.acts[0]} padding={[0, 8]} />

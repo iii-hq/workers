@@ -27,13 +27,14 @@ import { mayTake, stop } from '../actions'
 import { ChordRow, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import { groups } from '../model/acts'
 import type { Act, Session, Task } from '../model/api'
-import { asks, MINUTE, many, wentNowhere } from '../model/words'
+import { actions, asks, MINUTE, wentNowhere } from '../model/words'
 import {
   actsOf,
   loadOlder,
   machineOf,
   more,
   nameOf,
+  none,
   sessions,
   setChosen,
   stuck,
@@ -317,7 +318,7 @@ function Lately(props: { of: Session; width: number; pictured: boolean }) {
       <Column gap={GAP}>
         <Timeline
           testTag="lately"
-          a11yLabel={`${many(recent().length, 'action')} on ${nameOf(props.of)}`}
+          a11yLabel={`${actions(recent().length, false)} on ${nameOf(props.of)}`}
           width={-1}
           labelWidth={0}
           from={span().from}
@@ -385,7 +386,7 @@ function ToldOn(props: { of: Session }) {
         title={`ON ${nameOf(props.of).toUpperCase()}`}
         aside={<Since at={mine()[mine().length - 1]?.at ?? null} />}
       >
-        <Show when={mine().length} fallback={<Quiet>Nothing in the last day.</Quiet>}>
+        <Show when={mine().length} fallback={<Quiet>{none()}</Quiet>}>
           <Column>
             <For each={mine().slice(0, 40)}>
               {(act) => (
@@ -405,7 +406,7 @@ function ToldOn(props: { of: Session }) {
           >
             <Row gap={4} padding={[4, SIDE]}>
               <Text role="small" tone="muted">
-                Nothing in the last day before
+                Nothing on the list before
               </Text>
               <Timestamp at={mine()[mine().length - 1]?.at ?? null} style="time" role="small" tone="muted" />
             </Row>

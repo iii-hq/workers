@@ -95,6 +95,10 @@ export const grouped = createRoot(() => createMemo(() => groups(acts(), machineO
 export const worked = createRoot(() => createMemo(() => stretches(acts())))
 
 /** The oldest act the app knows of: what "since" says. */
+/** Older acts than those on the list may have been made after `from`: a count from there on is not all of them. */
+export const cutFrom = (from: number): boolean => more() && (acts()[acts().length - 1]?.at ?? 0) > from
+/** What can be said of a computer nothing is listed for: the list, never the day, is what is known. */
+export const none = (): string => (more() ? 'Nothing among the last ones.' : 'Nothing on the list from the last day.')
 export const since = (): number | null => acts()[acts().length - 1]?.at ?? null
 
 export const holder = createRoot(() => {
