@@ -91,6 +91,8 @@ export const session = (id: string | null | undefined): Session | undefined => s
 
 export const actsOf = (computer: string): Act[] => acts().filter((a) => a.computer === computer)
 export const lastAct = (s: Session): Act | undefined => acts().find((a) => a.computer === s.computer)
+/** The last one that had a place: typing leaves the pointer where it was. */
+export const lastPlaced = (s: Session): Act | undefined => acts().find((a) => a.computer === s.computer && a.x !== null)
 export const grouped = createRoot(() => createMemo(() => groups(acts(), machineOf)))
 export const worked = createRoot(() => createMemo(() => stretches(acts())))
 

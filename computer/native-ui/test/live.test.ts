@@ -1,8 +1,8 @@
 /** One computer, live (D12). */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ACTS } from './data'
-import { acme, app, called, read, visible, type World } from './fake'
+import { ACTS, act, NOW, SANDBOX } from './data'
+import { acme, acts, app, called, read, visible, type World } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -66,4 +66,15 @@ describe('one computer, live', () => {
     await live('c8')
     expect(read(host)).toContain('This computer is not open any more')
   })
+})
+
+it('typing leaves the pointer where it was, and the part of the screen that is shown', async () => {
+  const world = acme()
+  host = await app(world)
+  await host.mount('live', { session: 'c2' })
+  await host.tick(100)
+  const before = [host.prop('live', 'point'), host.prop('live', 'region')]
+  expect(before).not.toContain(null)
+  await acts(host, world, act(SANDBOX, NOW + 1000, { action: 'type', characters: 4 }))
+  expect([host.prop('live', 'point'), host.prop('live', 'region')]).toEqual(before)
 })

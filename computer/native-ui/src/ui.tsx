@@ -41,6 +41,7 @@ import {
   inUse,
   keeps,
   lastAct,
+  lastPlaced,
   load,
   loadError,
   machineOf,
@@ -250,7 +251,9 @@ export const Thumb = (props: {
             height={props.height ?? Math.round(props.width / shapeOf(p()))}
             fit="cover"
             radius={8}
-            point={props.pointed && p().at >= (lastAct(props.of)?.at ?? Infinity) ? pointOf(lastAct(props.of)) : null}
+            point={
+              props.pointed && p().at >= (lastPlaced(props.of)?.at ?? Infinity) ? pointOf(lastPlaced(props.of)) : null
+            }
           />
         )}
       </Show>
@@ -286,12 +289,12 @@ export function useView(
     return [(h * box) / screen, h]
   }
   const place = () => {
-    const spot = spotOf(lastAct(of()) ?? ({ x: null } as Act), machineOf(of().computer)) ?? { x: 0.5, y: 0.5 }
+    const spot = spotOf(lastPlaced(of()) ?? ({ x: null } as Act), machineOf(of().computer)) ?? { x: 0.5, y: 0.5 }
     return regionAround(spot.x, spot.y, ...part())
   }
   // Each set is a request, also of the region it had: the person may have moved the picture since.
   const [region, setRegion] = createSignal<PictureRegion | null>(null, { equals: false })
-  const [close, setClose] = createSignal(near && untrack(() => !!regionOf(lastAct(of()))))
+  const [close, setClose] = createSignal(near && untrack(() => !!regionOf(lastPlaced(of()))))
   let theirs = false
   const go = (to: boolean) => {
     theirs = false
@@ -299,10 +302,7 @@ export function useView(
     setRegion(to ? untrack(place) : null)
   }
   if (untrack(close)) go(true)
-  const pressed = createMemo(() => {
-    const last = lastAct(of())
-    return last && last.x !== null ? last.id : null
-  })
+  const pressed = createMemo(() => lastPlaced(of())?.id)
   createEffect(
     on(
       pressed,
@@ -356,7 +356,7 @@ export const LiveScreen = (props: {
         weight={1}
         zoom={!!props.view}
         region={props.view?.region() ?? null}
-        point={pointOf(lastAct(props.of))}
+        point={pointOf(lastPlaced(props.of))}
         placeholder="Waiting for its screen"
         onRegion={(x, y, w, h) => props.view?.moved(x, y, w, h)}
       />

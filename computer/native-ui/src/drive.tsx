@@ -27,7 +27,7 @@ import {
 import { giveBack, takeWheel } from './actions'
 import { FN, type Session, WIRE, why } from './model/api'
 import { isSandbox, running } from './model/words'
-import { call, holds, iHold, lastAct, nameOf, now, OnScreen, session } from './store'
+import { call, holds, iHold, lastPlaced, nameOf, now, OnScreen, session } from './store'
 import { pointOf, type View } from './ui'
 
 /** The hold is asked for this often; it lasts three times as long. */
@@ -149,7 +149,7 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
         weight={1}
         zoom
         region={props.view.region()}
-        point={pointOf(lastAct(props.of))}
+        point={pointOf(lastPlaced(props.of))}
         placeholder="Waiting for its screen"
         onRegion={(x, y, w, h) => props.view.moved(x, y, w, h)}
         onError={(message) => {
