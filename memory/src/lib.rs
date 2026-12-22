@@ -27,6 +27,7 @@ pub mod native_ui;
 pub mod observed;
 mod query_projection;
 pub mod redact;
+pub mod request;
 pub mod resolved;
 pub mod retire;
 pub mod scope;

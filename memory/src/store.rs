@@ -7,6 +7,7 @@
 //! <data_dir>/<bank>/bank.yaml         # description
 //! <data_dir>/<bank>/rules/*.md        # always-injected markdown rules
 //! <data_dir>/<bank>/memories.jsonl    # append-only memory log (full records)
+//! <data_dir>/<bank>/vectors.jsonl     # what each means, rebuildable, and its `vectors.lock`
 //! <data_dir>/.trash/<bank>-<ms>/      # deleted banks (never destroyed)
 //! ```
 //!
@@ -32,6 +33,8 @@ use crate::types::{Memory, Rule, now_ms};
 
 const MEMORIES_FILE: &str = "memories.jsonl";
 const VECTORS_FILE: &str = "vectors.jsonl";
+/// Empty: who holds its lock is the one writing [`VECTORS_FILE`].
+const VECTORS_LOCK: &str = "vectors.lock";
 const RULES_DIR: &str = "rules";
 const BANK_META: &str = "bank.yaml";
 const TRASH_DIR: &str = ".trash";
@@ -267,10 +270,10 @@ struct VectorLine<'a> {
     v: &'a [f32],
 }
 
-/// Serializes every vector sidecar replay+compaction with every append.
-/// During a `data_dir` swap the OLD store's banks can still append while the
-/// NEW store's bank compacts the same file: an append landing on the inode
-/// the rename replaces would be lost.
+/// Serializes every vector sidecar rewrite with every append. During a
+/// `data_dir` swap the OLD store's banks can still append while the NEW
+/// store's bank rewrites the same file: an append landing on the inode the
+/// rename replaces would be lost.
 static SIDECAR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// How long after a change the words it left leave the sidecar: a run of
@@ -280,33 +283,92 @@ const SWEEP_AFTER: std::time::Duration = if cfg!(test) {
 } else {
     std::time::Duration::from_secs(3)
 };
+/// The longest it waits to try a rewrite that failed again.
+const SWEEP_AGAIN: std::time::Duration = std::time::Duration::from_secs(300);
 
-fn sidecar_lock() -> std::sync::MutexGuard<'static, ()> {
-    SIDECAR.lock().unwrap_or_else(|e| e.into_inner())
+/// The sidecar of one bank, for one writer: of this process, and of another
+/// with the same store (two engines given one `data_dir`).
+struct Sidecar {
+    _here: std::sync::MutexGuard<'static, ()>,
+    _everywhere: Option<std::fs::File>,
 }
 
-/// Rewrite the sidecar to exactly the vectors `open` kept: temp file,
-/// fsync, rename over. A crash leaves the old file or the new one, never a
-/// torn one; a failed rewrite removes its temp (a partial copy would only
-/// eat the disk the authoritative memories.jsonl appends need).
-fn compact_vectors(
+/// Waits for the sidecar in `dir`, which can take as long as a rewrite.
+fn sidecar_lock(dir: &Path) -> Sidecar {
+    let here = SIDECAR.lock().unwrap_or_else(|e| e.into_inner());
+    // Best effort: a file system without locks has the one above alone.
+    let file = std::fs::File::create(dir.join(VECTORS_LOCK)).ok();
+    Sidecar {
+        _here: here,
+        _everywhere: file.filter(|file| file.lock().is_ok()),
+    }
+}
+
+/// Hands `keep` each line of the sidecar that embeds the text a live memory
+/// has now, and where in the file it is: the last one of an id is the one
+/// that counts. Answers how many lines there are, and whether one is of a
+/// retired or unknown memory, of text since edited, or cannot be read.
+fn read_sidecar(
     path: &Path,
-    vectors: &HashMap<String, (String, Vec<f32>)>,
     memories: &HashMap<String, Memory>,
-) -> std::io::Result<()> {
-    // The caller holds `sidecar_lock()`, so no concurrent open writes the
-    // same temp file and no append slips in between replay and rename.
+    mut keep: impl FnMut(VectorRecord, std::ops::Range<u64>),
+) -> std::io::Result<(usize, bool)> {
+    let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+    let (mut lines, mut outdated, mut at) = (0, false, 0);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let from = at;
+        at += file.read_until(b'\n', &mut line)? as u64;
+        if at == from {
+            return Ok((lines, outdated));
+        }
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        lines += 1;
+        let current = serde_json::from_slice::<VectorRecord>(&line).ok();
+        match current.filter(|rec| {
+            memories
+                .get(&rec.id)
+                .is_some_and(|m| m.is_live() && m.text == rec.text)
+        }) {
+            Some(rec) => keep(rec, from..at),
+            None => outdated = true,
+        }
+    }
+}
+
+/// Rewrites the sidecar to the last current line of each memory, as the file
+/// has them now: what another worker wrote there stays, and what it dropped
+/// does not come back. Temp file, fsync, rename over: a crash leaves the old
+/// file or the new one, never a torn one; a failed rewrite removes its temp
+/// (a partial copy would only eat the disk the authoritative memories.jsonl
+/// appends need). The caller holds [`sidecar_lock`].
+fn rewrite_sidecar(dir: &Path, memories: &HashMap<String, Memory>) -> std::io::Result<()> {
+    let path = dir.join(VECTORS_FILE);
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut kept = HashMap::new();
+    read_sidecar(&path, memories, |rec, at| {
+        kept.insert(rec.id, at);
+    })?;
+    let mut kept: Vec<_> = kept.into_values().collect();
+    kept.sort_by_key(|at| at.start);
     let tmp = path.with_extension("jsonl.tmp");
     let rewrite = || -> std::io::Result<()> {
+        let mut from = std::fs::File::open(&path)?;
         let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-        for (id, (model, v)) in vectors {
-            // Kept means it embeds the record's current text.
-            let text = memories.get(id).map_or("", |m| m.text.as_str());
-            serde_json::to_writer(&mut out, &VectorLine { id, model, text, v })?;
+        for at in kept {
+            let mut line = vec![0; (at.end - at.start) as usize];
+            from.seek(std::io::SeekFrom::Start(at.start))?;
+            from.read_exact(&mut line)?;
+            out.write_all(line.trim_ascii_end())?;
             out.write_all(b"\n")?;
         }
         out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, &path)
     };
     rewrite().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
@@ -498,6 +560,17 @@ pub(crate) fn run_blocking<T>(
     std::future::ready(out)
 }
 
+/// Runs what can take long (a rewrite, or waiting for one) on a thread of its
+/// own. Not [`run_blocking`]: on a current-thread runtime, as the SDK's that
+/// runs the handlers, that is inline, and every call would wait for it.
+async fn aside<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, MemoryError> + Send + 'static,
+) -> Result<T, MemoryError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| MemoryError::Storage(format!("a write did not end: {e}")))?
+}
+
 /// A record to write and the one the caller read it from (`None`: the bank
 /// has none): what [`Bank::commit_all`] checks.
 pub(crate) type Change = (Memory, Option<Memory>);
@@ -644,8 +717,12 @@ impl PendingExtraction {
         Self::borrowed_identifiers(&value)?;
         crate::extraction_proof::value_bytes(&value, crate::extraction_proof::HISTORY_BYTES)
             .map_err(MemoryError::Storage)?;
-        let pending: Self = serde_json::from_value(value)
-            .map_err(|e| MemoryError::Storage(format!("invalid pending extraction: {e}")))?;
+        let pending: Self = serde_json::from_value(value).map_err(|e| {
+            MemoryError::Storage(format!(
+                "invalid pending extraction: {}",
+                crate::request::unfit(&e)
+            ))
+        })?;
         pending.checked_bytes()?;
         validate_name(&pending.bank)?;
         if !matches!(
@@ -903,8 +980,13 @@ impl Store {
             crate::extraction_proof::value_bytes(row, crate::extraction_proof::ROW_BYTES)
                 .map_err(MemoryError::Storage)?;
         }
-        let rows: Vec<crate::extraction_proof::Row> = serde_json::from_value(value)
-            .map_err(|e| MemoryError::Storage(format!("invalid authenticated history: {e}")))?;
+        let rows: Vec<crate::extraction_proof::Row> =
+            serde_json::from_value(value).map_err(|e| {
+                MemoryError::Storage(format!(
+                    "invalid authenticated history: {}",
+                    crate::request::unfit(&e)
+                ))
+            })?;
         crate::extraction_proof::rows_bytes(&rows).map_err(MemoryError::Storage)?;
         Ok(rows)
     }
@@ -1138,8 +1220,12 @@ impl Store {
                 PendingExtraction::borrowed_identifiers(&range["pending"])?;
             }
         }
-        let ledger: ExtractionRanges = serde_json::from_value(value)
-            .map_err(|e| MemoryError::Storage(format!("invalid extraction ranges: {e}")))?;
+        let ledger: ExtractionRanges = serde_json::from_value(value).map_err(|e| {
+            MemoryError::Storage(format!(
+                "invalid extraction ranges: {}",
+                crate::request::unfit(&e)
+            ))
+        })?;
         if ledger.version != 1 || ledger.ranges.len() > MAX_RANGES {
             return Err(MemoryError::Storage(
                 "unsupported extraction ranges version or bound".into(),
@@ -1530,6 +1616,52 @@ impl Store {
     }
 }
 
+/// The records in a bank's log, the last revision of each, and the receipts
+/// of what was extracted. `name`: the bank whose corrupt lines are logged.
+fn replay(
+    dir: &Path,
+    name: Option<&str>,
+) -> Result<(HashMap<String, Memory>, HashSet<String>), MemoryError> {
+    let mut memories: HashMap<String, Memory> = HashMap::new();
+    let mut receipts = HashSet::new();
+    let path = dir.join(MEMORIES_FILE);
+    if !path.exists() {
+        return Ok((memories, receipts));
+    }
+    let file = std::fs::File::open(&path)?;
+    for (lineno, line) in std::io::BufReader::new(file).lines().enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        // A corrupt line (partial write from a crash) is skipped with a
+        // warning, never a boot failure: the rest of the log is intact by
+        // construction.
+        match serde_json::from_str::<Memory>(&line) {
+            Ok(memory) => {
+                let keep = memories
+                    .get(&memory.id)
+                    .is_none_or(|prev| memory.revision >= prev.revision);
+                if keep {
+                    memories.insert(memory.id.clone(), memory);
+                }
+            }
+            Err(e) => match serde_json::from_str::<ReceiptLine>(&line) {
+                Ok(receipt) => {
+                    receipts.insert(receipt.extraction_receipt);
+                }
+                Err(_) => {
+                    if let Some(name) = name {
+                        let why = crate::request::unfit(&e);
+                        tracing::warn!(bank = name, line = lineno + 1, error = %why, "skipping corrupt memory line");
+                    }
+                }
+            },
+        }
+    }
+    Ok((memories, receipts))
+}
+
 impl Bank {
     fn load(name: &str, dir: PathBuf) -> Result<Self, MemoryError> {
         let description = std::fs::read_to_string(dir.join(BANK_META))
@@ -1541,39 +1673,7 @@ impl Bank {
             })
             .unwrap_or_default();
 
-        let mut memories: HashMap<String, Memory> = HashMap::new();
-        let mut receipts = HashSet::new();
-        let memories_path = dir.join(MEMORIES_FILE);
-        if memories_path.exists() {
-            let file = std::fs::File::open(&memories_path)?;
-            for (lineno, line) in std::io::BufReader::new(file).lines().enumerate() {
-                let line = line?;
-                if line.trim().is_empty() {
-                    continue;
-                }
-                // A corrupt line (partial write from a crash) is skipped with
-                // a warning, never a boot failure — the rest of the log is
-                // intact by construction.
-                match serde_json::from_str::<Memory>(&line) {
-                    Ok(memory) => {
-                        let keep = memories
-                            .get(&memory.id)
-                            .is_none_or(|prev| memory.revision >= prev.revision);
-                        if keep {
-                            memories.insert(memory.id.clone(), memory);
-                        }
-                    }
-                    Err(e) => match serde_json::from_str::<ReceiptLine>(&line) {
-                        Ok(receipt) => {
-                            receipts.insert(receipt.extraction_receipt);
-                        }
-                        Err(_) => {
-                            tracing::warn!(bank = name, line = lineno + 1, error = %e, "skipping corrupt memory line");
-                        }
-                    },
-                }
-            }
-        }
+        let (memories, receipts) = replay(&dir, Some(name))?;
 
         let (mut index, mut retired) = (Bm25Index::default(), Bm25Index::default());
         for memory in memories.values() {
@@ -1584,51 +1684,28 @@ impl Bank {
             }
         }
 
-        // Vector sidecar: last-wins by id; entries of retired or unknown
-        // memories, of text since edited, and corrupt or pre-text-key lines
-        // are skipped (those memories are backfill work again).
+        // Vector sidecar: last-wins by id; a memory whose line is skipped is
+        // backfill work again.
         let mut vectors: HashMap<String, (String, Vec<f32>)> = HashMap::new();
         let vectors_path = dir.join(VECTORS_FILE);
-        let mut lines = 0usize;
-        let mut outdated = false;
-        let sidecar = sidecar_lock();
         if vectors_path.exists() {
-            let file = std::fs::File::open(&vectors_path)?;
-            for line in std::io::BufReader::new(file).lines() {
-                let line = line?;
-                if line.trim().is_empty() {
-                    continue;
-                }
-                lines += 1;
-                // Keep only vectors of the record's CURRENT text — a text
-                // edit since the embed makes it stale.
-                let current = serde_json::from_str::<VectorRecord>(&line)
-                    .ok()
-                    .filter(|rec| {
-                        memories
-                            .get(&rec.id)
-                            .is_some_and(|m| m.is_live() && m.text == rec.text)
-                    });
-                match current {
-                    Some(rec) => {
-                        vectors.insert(rec.id, (rec.model, rec.v));
-                    }
-                    None => outdated = true,
-                }
+            let _alone = sidecar_lock(&dir);
+            let (lines, outdated) = read_sidecar(&vectors_path, &memories, |rec, _| {
+                vectors.insert(rec.id, (rec.model, rec.v));
+            })?;
+            // A line of words no live memory has (edited or forgotten just
+            // before the worker stopped, or taken from memories.jsonl by
+            // hand) goes now. Re-embeds of one text only take room, ~19 KB
+            // each for a 1536-dim vector: they go once they outnumber the
+            // rest.
+            // ponytail: re-embeds compact at open only; a long uptime grows
+            // until the next boot, memory::reload or forgotten memory.
+            if (outdated || lines > 2 * vectors.len())
+                && let Err(e) = rewrite_sidecar(&dir, &memories)
+            {
+                tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
             }
         }
-        // A line of words no live memory has (edited or forgotten just before
-        // the worker stopped, or taken from memories.jsonl by hand) goes now.
-        // Re-embeds of one text only take room, ~19 KB each for a 1536-dim
-        // vector: they go once they outnumber the rest.
-        // ponytail: re-embeds compact at open only; a long uptime grows until
-        // the next boot, memory::reload or forgotten memory.
-        if (outdated || lines > 2 * vectors.len())
-            && let Err(e) = compact_vectors(&vectors_path, &vectors, &memories)
-        {
-            tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
-        }
-        drop(sidecar);
 
         Ok(Self {
             name: name.to_string(),
@@ -1650,30 +1727,41 @@ impl Bank {
     /// Has the sidecar rewritten in a moment, off the caller's path, when a
     /// change left words in it that no live memory has: a person who forgets
     /// a memory finds it in no other file than the bank's own log. A run of
-    /// changes is one rewrite; the next open does what this misses.
-    // shortcut: writes to this bank wait for the rewrite, 0.3 s at 3,000
-    // memories of 1536 dimensions; append only the kept lines past that.
+    /// changes is one rewrite, and one that failed is tried again; the next
+    /// open does what this misses. Nobody waits for it: it goes by the two
+    /// files, not by what is in RAM.
     fn sweep_vectors(&self, inner: &mut BankInner) {
-        if !std::mem::take(&mut inner.outdated) || inner.sweeping {
+        if !inner.outdated || inner.sweeping {
             return;
         }
         inner.sweeping = true;
-        let (shared, name) = (self.inner.clone(), self.name.clone());
-        let path = self.dir.join(VECTORS_FILE);
+        let (shared, name, dir) = (self.inner.clone(), self.name.clone(), self.dir.clone());
         tokio::spawn(async move {
-            tokio::time::sleep(SWEEP_AFTER).await;
-            let mut inner = shared.write().await;
-            inner.sweeping = false;
-            let inner = inner.downgrade();
-            if inner.trashed {
-                return;
-            }
-            let swept = run_blocking(|| {
-                let _sidecar = sidecar_lock();
-                Ok(compact_vectors(&path, &inner.vectors, &inner.memories)?)
-            });
-            if let Err(e) = swept.await {
-                tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
+            let mut wait = SWEEP_AFTER;
+            loop {
+                tokio::time::sleep(wait).await;
+                {
+                    let mut inner = shared.write().await;
+                    if inner.trashed || !inner.outdated {
+                        inner.sweeping = false;
+                        return;
+                    }
+                    inner.outdated = false;
+                }
+                let dir = dir.clone();
+                let swept = aside(move || {
+                    let _alone = sidecar_lock(&dir);
+                    let (memories, _) = replay(&dir, None)?;
+                    Ok(rewrite_sidecar(&dir, &memories)?)
+                });
+                wait = match swept.await {
+                    Ok(()) => SWEEP_AFTER,
+                    Err(e) => {
+                        tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
+                        shared.write().await.outdated = true;
+                        SWEEP_AGAIN.min(wait * 2)
+                    }
+                };
             }
         });
     }
@@ -1688,32 +1776,45 @@ impl Bank {
         embedded_text: &str,
         v: Vec<f32>,
     ) -> Result<bool, MemoryError> {
-        let mut inner = self.inner.write().await;
         // The record vanished, or its text was edited while the embed was
         // in flight: this vector is of text the record no longer has, and
         // the record stays listed by `unembedded` for the new text.
-        if !inner
-            .memories
-            .get(id)
-            .is_some_and(|m| m.is_live() && m.text == embedded_text)
-        {
+        let current = |inner: &BankInner| {
+            !inner.trashed
+                && inner
+                    .memories
+                    .get(id)
+                    .is_some_and(|m| m.is_live() && m.text == embedded_text)
+        };
+        if !current(&*self.inner.read().await) {
             return Ok(false);
         }
-        let line = serde_json::to_string(&VectorLine {
+        let mut line = serde_json::to_vec(&VectorLine {
             id,
             model,
             text: embedded_text,
             v: &v,
         })
         .map_err(|e| MemoryError::Storage(format!("serialize vector: {e}")))?;
-        {
-            let _sidecar = sidecar_lock();
+        line.push(b'\n');
+        // Not under the bank's lock: a rewrite can hold the sidecar, and who
+        // reads would wait for both.
+        let dir = self.dir.clone();
+        aside(move || {
+            let _alone = sidecar_lock(&dir);
             let mut file = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(self.dir.join(VECTORS_FILE))?;
-            file.write_all(line.as_bytes())?;
-            file.write_all(b"\n")?;
+                .open(dir.join(VECTORS_FILE))?;
+            Ok(file.write_all(&line)?)
+        })
+        .await?;
+        let mut inner = self.inner.write().await;
+        if !current(&inner) {
+            // It changed meanwhile: the line has words nobody says any more.
+            inner.outdated = true;
+            self.sweep_vectors(&mut inner);
+            return Ok(false);
         }
         inner.vectors.insert(id.to_string(), (model.to_string(), v));
         Ok(true)
@@ -3073,6 +3174,121 @@ mod tests {
         assert!(stored.tags.is_empty(), "a secret tag is dropped");
         let rule = std::fs::read_to_string(bank.dir().join("rules/deploy.md")).unwrap();
         assert_eq!(rule, "Use the key [REDACTED:github_token] for CI.");
+    }
+
+    /// Three memories with their vectors, in a store at `dir`.
+    async fn embedded(dir: &Path) -> (Store, Arc<Bank>, Vec<Memory>) {
+        let store = Store::open(dir.to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let all: Vec<Memory> = ["alpha", "bravo", "charlie"].map(memory).into();
+        for m in &all {
+            bank.commit(m.clone()).await.unwrap();
+            let v = vec![0.5, 1.0];
+            bank.set_vector(&m.id, "m", &m.text, v).await.unwrap();
+        }
+        (store, bank, all)
+    }
+
+    async fn forget(bank: &Bank, m: &Memory) {
+        let gone = Memory {
+            invalid_at: Some(now_ms()),
+            revision: m.revision + 1,
+            ..m.clone()
+        };
+        bank.commit(gone).await.unwrap();
+    }
+
+    /// Waits until the sidecar has none of `words`; false when it still has.
+    async fn left(bank: &Bank, words: &str) -> bool {
+        let path = bank.dir().join(VECTORS_FILE);
+        for _ in 0..300 {
+            if !std::fs::read_to_string(&path).unwrap().contains(words) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_rewrite_that_failed_is_tried_again_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, bank, all) = embedded(dir.path()).await;
+        // The disk is full for the first one: ENOSPC mid-rewrite.
+        let tmp = bank.dir().join(VECTORS_FILE).with_extension("jsonl.tmp");
+        std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
+        forget(&bank, &all[0]).await;
+        assert!(left(&bank, "alpha").await, "with no other change after it");
+        assert!(std::fs::symlink_metadata(&tmp).is_err(), "it did fail once");
+    }
+
+    /// Two workers over one folder: a `data_dir` that changes hands, or two
+    /// engines given the same one.
+    #[tokio::test]
+    async fn a_rewrite_takes_in_what_another_worker_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_one, bank, all) = embedded(dir.path()).await;
+        let theirs = Store::open(dir.path().to_path_buf()).unwrap();
+        let theirs = theirs.bank("main").await.unwrap();
+        // The other one forgets a memory and learns one.
+        forget(&theirs, &all[0]).await;
+        assert!(left(&theirs, "alpha").await);
+        let delta = memory("delta");
+        theirs.commit(delta.clone()).await.unwrap();
+        let v = vec![0.5, 1.0];
+        theirs.set_vector(&delta.id, "m", "delta", v).await.unwrap();
+
+        forget(&bank, &all[1]).await;
+        assert!(left(&bank, "bravo").await);
+        let line = std::fs::read_to_string(bank.dir().join(VECTORS_FILE)).unwrap();
+        assert!(!line.contains("alpha"), "what they forgot stays forgotten");
+        assert!(line.contains("delta") && line.contains("charlie"));
+    }
+
+    /// A rewrite of 4 s, and what is asked of the bank meanwhile.
+    async fn a_slow_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, bank, all) = embedded(dir.path()).await;
+        let (held, wait) = std::sync::mpsc::channel();
+        let slow = std::thread::spawn({
+            let dir = bank.dir().to_path_buf();
+            move || {
+                let _alone = sidecar_lock(&dir);
+                held.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(4));
+            }
+        });
+        wait.recv().unwrap();
+        let start = std::time::Instant::now();
+        forget(&bank, &all[0]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let vector = tokio::spawn({
+            let (bank, m) = (bank.clone(), all[1].clone());
+            async move { bank.set_vector(&m.id, "m2", &m.text, vec![1.0]).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(bank.get(&all[1].id).await.is_some());
+        bank.commit(memory("delta")).await.unwrap();
+        let took = start.elapsed();
+        assert!(took.as_secs() < 2, "a chat's lookup waited: {took:?}");
+        slow.join().unwrap();
+        assert!(vector.await.unwrap().unwrap());
+        assert!(left(&bank, "alpha").await);
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let again = store.bank("main").await.unwrap();
+        assert_eq!(again.vector_coverage("m2").await.0, 1, "its vector is kept");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn nobody_who_reads_waits_for_a_rewrite() {
+        a_slow_rewrite().await;
+    }
+
+    /// The runtime the SDK runs the handlers on.
+    #[tokio::test(flavor = "current_thread")]
+    async fn nobody_who_reads_waits_for_a_rewrite_on_one_thread() {
+        a_slow_rewrite().await;
     }
 
     #[tokio::test]

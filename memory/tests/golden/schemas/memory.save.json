@@ -20,11 +20,6 @@
         },
         "type": "array"
       },
-      "exact": {
-        "default": false,
-        "description": "Words it knows already, or knew and forgot, are told as asked here: `pinned` and the `transient` tag also taken off when this request does not have them. Default false: known words only gain. Refused from a turn.",
-        "type": "boolean"
-      },
       "pinned": {
         "default": false,
         "description": "Refused from a turn.",

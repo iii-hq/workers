@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::deps::Deps;
 use crate::error::MemoryError;
+use crate::request::Fits;
 
 pub const REST_ID: &str = "memory::rest";
 pub const REST_DESC: &str = "Internal: target of the memory REST routes, the http::on-request observers with args \
@@ -111,9 +112,9 @@ pub fn register(iii: &IIIClient, deps: &Arc<Deps>) {
     let deps = deps.clone();
     iii.register_function(
         REST_ID,
-        RegisterFunction::new_async(move |request: RestRequest| {
+        RegisterFunction::new_async(move |request: Fits<RestRequest>| {
             let deps = deps.clone();
-            async move { Ok::<_, Error>(handle(&deps, request).await) }
+            async move { Ok::<_, Error>(handle(&deps, request.get()?).await) }
         })
         .description(REST_DESC)
         .metadata(json!({ "internal": true })),

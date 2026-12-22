@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use crate::deps::Deps;
 use crate::error::MemoryError;
 use crate::extract::past;
+use crate::request::Fits;
 
 pub const BANK_CREATE_ID: &str = "memory::bank::create";
 pub const BANK_CREATE_DESC: &str = "Create a named memory bank: an isolated scope of rules and memories, e.g. one per \
@@ -172,10 +173,10 @@ fn register<Req, Resp, F, Fut>(
     Fut: Future<Output = Result<Resp, MemoryError>> + Send + 'static,
 {
     let deps = deps.clone();
-    let reg = RegisterFunction::new_async(move |req: Req| {
+    let reg = RegisterFunction::new_async(move |req: Fits<Req>| {
         let deps = deps.clone();
         let handler = handler.clone();
-        async move { handler(deps, req).await.map_err(Error::from) }
+        async move { handler(deps, req.get()?).await.map_err(Error::from) }
     })
     .description(description);
     let reg = if internal {
@@ -387,8 +388,7 @@ where
     F: FnOnce(Req) -> Fut,
     Fut: Future<Output = Result<Resp, MemoryError>>,
 {
-    let request =
-        serde_json::from_value(input).map_err(|e| MemoryError::InvalidInput(e.to_string()))?;
+    let request = crate::request::read(input).map_err(MemoryError::InvalidInput)?;
     let response = handler(request).await?;
     serde_json::to_value(response)
         .map_err(|e| MemoryError::Storage(format!("the response did not serialize: {e}")))
@@ -495,7 +495,6 @@ mod tests {
             tags: vec![],
             pinned: false,
             session_id: None,
-            exact: false,
         };
         items::save(deps, req).await.unwrap().memory
     }

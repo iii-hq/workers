@@ -3011,7 +3011,6 @@ mod tests {
             tags: vec![],
             pinned: false,
             session_id: None,
-            exact: false,
         };
         remember_session("s-note", &json!({ "kind": "user" }));
         crate::scope::remember_turn("t-note", Some(crate::scope::Resolved::named(bank.clone())));
@@ -5169,7 +5168,6 @@ Formal."
                         tags: vec![],
                         pinned: false,
                         session_id: None,
-                        exact: false,
                     },
                 )
             };
@@ -5206,7 +5204,6 @@ Formal."
                         tags: vec![],
                         pinned: false,
                         session_id: None,
-                        exact: false,
                     },
                 )
             };
@@ -5235,7 +5232,6 @@ Formal."
                     tags: vec![],
                     pinned: false,
                     session_id: None,
-                    exact: false,
                 },
             )
             .await

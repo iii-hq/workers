@@ -19,13 +19,13 @@
 
 use std::sync::Arc;
 
-use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::journal::{Cause, Line};
+use crate::request::Fits;
 use crate::store::Bank;
 use crate::types::Memory;
 
@@ -89,13 +89,13 @@ pub struct BankChangedEvent {
 pub fn register_all(iii: &IIIClient) {
     iii.register_function(
         ON_ITEM_CHANGED_FN,
-        RegisterFunction::new(|event: ItemChangedEvent| Ok::<_, Error>(event))
+        RegisterFunction::new(|event: Fits<ItemChangedEvent>| event.get())
             .description(ON_ITEM_CHANGED_DESC)
             .private(),
     );
     iii.register_function(
         ON_BANK_CHANGED_FN,
-        RegisterFunction::new(|event: BankChangedEvent| Ok::<_, Error>(event))
+        RegisterFunction::new(|event: Fits<BankChangedEvent>| event.get())
             .description(ON_BANK_CHANGED_DESC)
             .private(),
     );

@@ -20,6 +20,8 @@ const MEMORY: &str = "Mira answers for the billing portal.";
 const WORDS: &str = "is the billing portal down";
 const MEANING: &str = "who should I ask about invoices";
 const TITLE: &str = "Release 2.4 and the portal";
+/// What somebody sends where a list, a number or a boolean belongs.
+const MISPLACED: &str = "Ana is allergic, expected nuts";
 
 struct Engine {
     port: u16,
@@ -171,6 +173,12 @@ impl Engine {
 
     /// Calls the worker as anybody on the bus does.
     async fn call(&self, function_id: &str, data: Value) -> Value {
+        let answer = self.answer(function_id, data).await;
+        assert!(answer["error"].is_null(), "{function_id}: {answer}");
+        answer["result"].clone()
+    }
+
+    async fn answer(&self, function_id: &str, data: Value) -> Value {
         let id = {
             let mut calls = self.calls.lock().unwrap();
             *calls += 1;
@@ -186,8 +194,7 @@ impl Engine {
             .unwrap();
         for _ in 0..600 {
             if let Some(answer) = self.answers.lock().unwrap().remove(&id) {
-                assert!(answer["error"].is_null(), "{function_id}: {answer}");
-                return answer["result"].clone();
+                return answer;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -289,6 +296,23 @@ async fn what_a_memory_says_reaches_no_trace_and_a_question_only_whom_it_must() 
         banks["embedding"],
         json!({ "model": "text-embedding-3-small", "provider": "openai", "here": false })
     );
+    // A value of the wrong type: it says which field, and not what was in it.
+    let wrong = [
+        ("memory::save", "entities", "a sequence"),
+        ("memory::save", "pinned", "a boolean"),
+        ("memory::recall", "limit", "u"),
+        ("memory::update", "tags", "a sequence"),
+        ("memory::hook::pre-generate", "step", "u64"),
+    ];
+    for (function_id, field, fits) in wrong {
+        let mut data = json!({ "bank": "shop", "text": MEMORY, "query": WORDS, "id": "x" });
+        data[field] = json!(MISPLACED);
+        let answer = engine.answer(function_id, data).await;
+        let said = answer["error"].to_string();
+        assert!(!said.contains("Ana"), "{function_id} quotes it: {said}");
+        let says = format!("`{field}`: invalid type: string, expected {fits}");
+        assert!(said.contains(&says), "{function_id}: {said}");
+    }
     let id = &saved["memory"]["id"];
     engine
         .call("memory::delete", json!({ "bank": "shop", "id": id }))
@@ -325,7 +349,7 @@ async fn what_a_memory_says_reaches_no_trace_and_a_question_only_whom_it_must() 
     }
     let logged = std::fs::read(&log).unwrap();
     assert!(holds(&logged, "memory ready"), "the log was not kept");
-    for words in [MEMORY, WORDS, MEANING, TITLE] {
+    for words in [MEMORY, WORDS, MEANING, TITLE, MISPLACED, "Ana is"] {
         for (path, bytes) in &traces {
             assert!(!holds(bytes, words), "{words:?} went to {path}");
         }

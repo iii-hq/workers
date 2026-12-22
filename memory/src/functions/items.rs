@@ -124,9 +124,6 @@ struct SaveInput {
     /// The user's own restatement (a save from outside a turn): only that
     /// adds corroboration.
     corroborates: bool,
-    /// Known words take `pinned` and the `transient` tag as they are asked
-    /// now, also to lose them.
-    exact: bool,
 }
 
 /// The save state transition, pure so its invariants are testable:
@@ -147,7 +144,6 @@ fn save_transition(existing: Option<Memory>, input: SaveInput) -> (Memory, ItemE
         now,
         merge_entities,
         corroborates,
-        exact,
     } = input;
     match existing {
         Some(existing) => {
@@ -156,10 +152,6 @@ fn save_transition(existing: Option<Memory>, input: SaveInput) -> (Memory, ItemE
             if !live {
                 f.invalid_at = None;
                 f.superseded_by = None;
-            }
-            if exact {
-                f.pinned = false;
-                f.tags.retain(|t| t != TRANSIENT_TAG);
             }
             // A re-observation can add labels; it never removes others.
             for tag in normalize_tags(tags) {
@@ -262,12 +254,6 @@ pub struct SaveRequest {
     /// id instead.
     #[serde(default)]
     pub session_id: Option<String>,
-    /// Words it knows already, or knew and forgot, are told as asked here:
-    /// `pinned` and the `transient` tag also taken off when this request does
-    /// not have them. Default false: known words only gain. Refused from a
-    /// turn.
-    #[serde(default)]
-    pub exact: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -322,9 +308,6 @@ pub(crate) async fn save_in(
         if req.pinned {
             return Err(crate::scope::not_from_a_turn("saving a pinned memory"));
         }
-        if req.exact {
-            return Err(crate::scope::not_from_a_turn("saving with `exact`"));
-        }
         refuse_label(&entities, crate::scope::LAYER_ENTITY, "entity")?;
         refuse_label(&tags, crate::learned::DEMOTED_TAG, "tag")?;
         Some((turn_id, deps.config().await.max_memories_per_turn))
@@ -359,7 +342,6 @@ pub(crate) async fn save_in(
         now: stated_now_ms(),
         merge_entities: demoting,
         corroborates: !in_turn,
-        exact: req.exact,
     };
     // The same text saved twice at once: the commit that lands second
     // re-reads and corroborates the first instead of failing.
@@ -1217,8 +1199,37 @@ pub struct MoveResponse {
     pub skipped: Option<String>,
 }
 
+/// Two records of one memory, as one: it goes on from the last of them, and
+/// loses nothing that was set on the other. It runs out only when both do.
+fn joined(a: &Memory, b: &Memory) -> Memory {
+    let (last, other) = if b.updated_at > a.updated_at {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let mut one = last.clone();
+    one.pinned |= other.pinned;
+    one.corroboration = one.corroboration.max(other.corroboration);
+    one.stated_at = Some(last.last_stated().max(other.last_stated()));
+    if !other.tags.iter().any(|t| t == TRANSIENT_TAG) {
+        one.tags.retain(|t| t != TRANSIENT_TAG);
+    }
+    for tag in other.tags.iter().filter(|t| *t != TRANSIENT_TAG) {
+        if !one.tags.contains(tag) && has_room(&one.tags, tag, TRANSIENT_TAG) {
+            one.tags.push(tag.clone());
+        }
+    }
+    let layer = crate::scope::LAYER_ENTITY;
+    for entity in &other.entities {
+        if !one.entities.contains(entity) && has_room(&one.entities, entity, layer) {
+            one.entities.push(entity.clone());
+        }
+    }
+    one
+}
+
 /// Takes a memory to another bank: who is told it changes, the memory does
-/// not. Into the default bank it is about the user, read under every
+/// not. Told there too, the two become one. Into the default bank it is about the user, read under every
 /// repository's bank; out of it, no longer.
 pub async fn move_to(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, MemoryError> {
     crate::scope::human_only(super::MOVE_ID)?;
@@ -1250,20 +1261,19 @@ pub async fn move_to(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Memo
     let before = to.get(&req.id).await;
     // Told there too: another memory of the same words, or, learnt at the
     // same instant, this very one, left in both by a move that stopped
-    // between its two writes. That one goes on from the last of the two.
+    // between its two writes or typed again where it was. The two are one.
     let twin = before.as_ref().filter(|m| m.is_live());
     if twin.is_some_and(|m| m.created_at != old.created_at) {
         return Ok(skipped("text_exists"));
     }
-    let latest = twin.filter(|m| m.updated_at > old.updated_at);
-    let latest = latest.unwrap_or(&old).clone();
+    let one = twin.map_or_else(|| old.clone(), |twin| joined(&old, twin));
     let now = now_ms();
     let mut memory = Memory {
         updated_at: now,
         // As `updated_at` moves: a legacy record goes by it.
-        stated_at: Some(latest.last_stated()),
+        stated_at: Some(one.last_stated()),
         revision: before.as_ref().map_or(0, |m| m.revision + 1),
-        ..latest
+        ..one
     };
     if req.to == default_bank {
         crate::scope::into_layer(&mut memory.entities);
@@ -1290,20 +1300,38 @@ pub async fn move_to(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Memo
     if !matches!(gone, Ok(true)) {
         // It changed here meanwhile, or could not be written: it stays, and
         // there it is as it was before.
-        let undone = Memory {
-            updated_at: now,
-            revision: memory.revision + 1,
-            ..before.filter(|m| !m.is_live()).unwrap_or(Memory {
+        let there = twin.is_some();
+        let undone = match before {
+            Some(m) => Memory {
+                updated_at: if there { m.updated_at } else { now },
+                revision: memory.revision + 1,
+                ..m
+            },
+            None => Memory {
                 invalid_at: Some(now),
+                updated_at: now,
+                revision: memory.revision + 1,
                 ..memory.clone()
-            })
+            },
         };
-        let change = vec![(undone.clone(), Some(memory))];
+        let change = vec![(undone.clone(), Some(memory.clone()))];
         if to.commit_all(change).await.unwrap_or(false) {
-            let cause = Cause::by(By::You).kind(Kind::Undone);
-            deps.emitter
-                .item(ItemEvent::Deleted, &to, &undone, cause)
-                .await;
+            let cause = Cause::by(By::You);
+            // The journal takes an undone line and the one before it as
+            // nothing: one that was told there has to have both.
+            if there {
+                let moved = cause.kind(Kind::Moved);
+                deps.emitter
+                    .item(ItemEvent::Updated, &to, &memory, moved)
+                    .await;
+            }
+            let event = if there {
+                ItemEvent::Updated
+            } else {
+                ItemEvent::Deleted
+            };
+            let cause = cause.kind(Kind::Undone);
+            deps.emitter.item(event, &to, &undone, cause).await;
         }
         gone?;
         return Ok(skipped("changed"));
@@ -1586,6 +1614,91 @@ mod tests {
         assert_eq!(twin.skipped.as_deref(), Some("text_exists"));
     }
 
+    /// "The freeze starts at 17:00." as it is told in `main`, moved there from
+    /// `shop` and then pinned and labelled, and as it is told in `shop`,
+    /// where the person typed it again since.
+    async fn told_in_both(deps: &Deps) -> (Memory, Memory) {
+        let old = save_to(deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let update_req = json!({ "bank": "shop", "id": old.id, "pinned": false });
+        let old = update(deps, req(update_req)).await.unwrap().memory;
+        assert!(go(deps, &old, "shop", "main").await.moved);
+        let change = json!({
+            "bank": "main", "id": old.id, "pinned": true, "tags": ["freezes"],
+        });
+        let there = update(deps, req(change)).await.unwrap().memory;
+        let again = json!({
+            "bank": "shop", "text": "The freeze starts at 17:00.", "tags": ["transient", "friday"],
+        });
+        let here = save(deps, req(again)).await.unwrap().memory;
+        assert!(here.is_live() && here.created_at == there.created_at);
+        (there, here)
+    }
+
+    #[tokio::test]
+    async fn a_move_loses_nothing_that_was_set_in_the_other_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let (there, here) = told_in_both(&deps).await;
+        let moved = go(&deps, &here, "shop", "main").await;
+        assert!(moved.moved, "{:?}", moved.skipped);
+        let memory = moved.memory.unwrap();
+        assert!(memory.pinned, "still in every chat");
+        assert_eq!(
+            memory.tags,
+            ["friday", "freezes"],
+            "told for good there, it does not run out"
+        );
+        assert_eq!(memory.entities, ["releases", "user"]);
+        assert_eq!(memory.corroboration, here.corroboration);
+        assert_eq!(memory.last_stated(), here.last_stated());
+        // And its undo is the two of them as they were.
+        let left = moved.left.unwrap();
+        let back = put_back(
+            &deps,
+            json!([
+                { "bank": "main", "id": memory.id, "revision": memory.revision, "to": there.revision },
+                { "bank": "shop", "id": left.id, "revision": left.revision, "to": here.revision },
+            ]),
+        )
+        .await;
+        assert!(back.restored, "{:?}", back.skipped);
+        assert!(back.memories.iter().all(Memory::is_live));
+        assert_eq!(back.memories[0].tags, there.tags);
+    }
+
+    #[tokio::test]
+    async fn a_move_that_failed_leaves_the_one_that_was_there_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let (there, here) = told_in_both(&deps).await;
+        let store = deps.store().await;
+        let shop = store.bank("shop").await.unwrap();
+        let main = store.bank("main").await.unwrap();
+        let entries = async || {
+            crate::functions::journal::journal(&deps, req(json!({ "bank": "main", "since": 0 })))
+                .await
+                .unwrap()
+                .entries
+        };
+        let before = entries().await;
+        break_log(&shop);
+        let ask = json!({
+            "id": here.id, "from": "shop", "to": "main",
+            "expected_memory": { "revision": here.revision },
+        });
+        assert!(move_to(&deps, req(ask)).await.is_err());
+        mend_log(&shop);
+        let now = main.get(&there.id).await.unwrap();
+        assert_eq!(
+            now,
+            Memory {
+                revision: now.revision,
+                ..there
+            }
+        );
+        assert_eq!(entries().await, before, "and nothing happened to it");
+    }
+
     #[tokio::test]
     async fn an_undo_that_failed_half_way_is_finished_by_trying_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -1691,44 +1804,6 @@ mod tests {
             "bank": "shop", "id": confirmed.id, "revision": confirmed.revision, "to": 0,
         }]);
         assert!(put_back(&deps, undo).await.memories[0].is_agent_note());
-    }
-
-    #[tokio::test]
-    async fn a_person_can_save_known_words_to_be_told_as_they_ask_now() {
-        let dir = tempfile::tempdir().unwrap();
-        let deps = deps(dir.path(), 8);
-        let mut ask = json!({
-            "bank": "shop", "text": "Mira is at the fair.", "tags": ["transient", "fairs"],
-        });
-        let first = save(&deps, req(ask.clone())).await.unwrap().memory;
-        // As before: it only gains.
-        ask["tags"] = json!([]);
-        let plain = save(&deps, req(ask.clone())).await.unwrap().memory;
-        assert_eq!(plain.tags, first.tags);
-        ask["exact"] = json!(true);
-        let exact = save(&deps, req(ask.clone())).await.unwrap();
-        assert!(!exact.created);
-        assert_eq!(exact.memory.tags, ["fairs"], "until I say otherwise");
-        assert_eq!(exact.memory.told_until(), None);
-        ask["pinned"] = json!(true);
-        assert!(save(&deps, req(ask.clone())).await.unwrap().memory.pinned);
-        // Forgotten while pinned, and saved as "when it comes up".
-        delete(&deps, req(json!({ "bank": "shop", "id": first.id })))
-            .await
-            .unwrap();
-        ask["pinned"] = json!(false);
-        ask["tags"] = json!(["transient"]);
-        let back = save(&deps, req(ask.clone())).await.unwrap();
-        assert!(back.created && !back.memory.pinned);
-        assert!(back.memory.told_until().is_some());
-
-        a_turn("exact", "user", named("shop"));
-        ask["bank"] = serde_json::Value::Null;
-        let refused = turn("exact", save(&deps, req(ask))).await;
-        assert!(
-            matches!(refused, Err(MemoryError::Forbidden(_))),
-            "{refused:?}"
-        );
     }
 
     #[tokio::test]
@@ -1991,7 +2066,6 @@ mod tests {
                 now: 99,
                 merge_entities: false,
                 corroborates: true,
-                exact: false,
             },
         );
         assert!(created);
@@ -2021,7 +2095,6 @@ mod tests {
                 now: 1,
                 merge_entities: false,
                 corroborates: true,
-                exact: false,
             },
         );
         assert_eq!(m.entities.len(), 8);
@@ -2039,7 +2112,6 @@ mod tests {
             now: 99,
             merge_entities: false,
             corroborates: true,
-            exact: false,
         };
         let (m, event, created) =
             save_transition(Some(record("fp1", 4, true, true)), input.clone());
@@ -2059,7 +2131,6 @@ mod tests {
         assert_eq!(m.entities, ["user"], "a demotion's re-save adds them");
         let echo = SaveInput {
             corroborates: false,
-            exact: false,
             ..input
         };
         let (m, ..) = save_transition(Some(record("fp1", 4, true, true)), echo);
@@ -2084,7 +2155,6 @@ mod tests {
                 now: 99,
                 merge_entities: false,
                 corroborates: true,
-                exact: false,
             },
         );
         assert!(created, "a resurrection re-enters live sets");
@@ -2186,7 +2256,6 @@ mod tests {
             tags: vec![],
             pinned: false,
             session_id: None,
-            exact: false,
         }
     }
 

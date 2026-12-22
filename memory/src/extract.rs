@@ -2404,7 +2404,7 @@ async fn execute_run(
             return Err("invalid extraction plan item schema".into());
         }
         let plan: ExtractionPlan =
-            serde_json::from_value(plan).map_err(|e| format!("invalid extraction plan: {e}"))?;
+            crate::request::read(plan).map_err(|e| format!("invalid extraction plan: {e}"))?;
         if plan.version != 1 || !plan.capture.same_source(&plan_capture) {
             return Err("extraction plan source or version mismatch".into());
         }
