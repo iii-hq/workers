@@ -223,13 +223,14 @@ pub async fn respond(
             let Some(project) = project_of(&request.input) else {
                 return Err(remote("invalid_request", "Say which project, or none."));
             };
-            if let Some(id) = &project
-                && !crate::federation::known_projects(ctx)
-                    .await
-                    .iter()
-                    .any(|(known, _)| known == id)
-            {
-                return Err(remote("invalid_request", "No such project."));
+            if let Some(id) = &project {
+                let has = |list: Vec<(String, String)>| list.iter().any(|(known, _)| known == id);
+                // One made a moment ago may not be in the cache yet.
+                if !has(crate::federation::known_projects(ctx).await)
+                    && !has(crate::federation::known_projects_now(ctx).await)
+                {
+                    return Err(remote("invalid_request", "No such project."));
+                }
             }
             set_project(ctx, &thread, project.as_deref())?;
             thread::publish(ctx, &thread.id).await;

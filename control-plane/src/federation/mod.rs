@@ -239,12 +239,16 @@ fn named(projects: &[Value]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The folders of a project on this machine; they never leave it.
+/// The folders of a project on this machine; they never leave it. The list is
+/// read again for a project it does not have, which may have just been made
+/// ([`known_projects_now`]): work there would start outside its folder.
 pub async fn folders_of(ctx: &Ctx, project: &str) -> Vec<String> {
-    project_list(ctx)
-        .await
-        .iter()
-        .find(|p| p["id"].as_str() == Some(project))
+    let find = |list: Vec<Value>| list.into_iter().find(|p| p["id"].as_str() == Some(project));
+    let mut found = find(project_list(ctx).await);
+    if found.is_none() {
+        found = read_projects(ctx).await.and_then(find);
+    }
+    found
         .and_then(|p| p["folders"].as_array().cloned())
         .unwrap_or_default()
         .iter()

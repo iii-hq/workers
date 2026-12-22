@@ -32,6 +32,7 @@ struct Harness {
     /// What `harness::status` answers.
     status: Value,
     model: Option<String>,
+    projects: Vec<Value>,
 }
 
 struct World {
@@ -50,20 +51,22 @@ struct World {
 async fn world() -> Option<World> {
     let engine = Engine::start_configured()?;
     let harness = connect(&engine.url, "harness-fake").await;
-    harness.register_function(
-        "harness::projects::list",
-        RegisterFunction::new(|_: Value| {
-            Ok::<_, Error>(json!({ "projects": [
-                { "id": "p1", "name": "My-App", "folders": ["/work/app"] },
-                { "id": "p2", "name": "Other", "folders": ["/work/other"] },
-            ]}))
-        }),
-    );
     let seen: Arc<Mutex<Harness>> = Arc::new(Mutex::new(Harness {
+        projects: vec![
+            json!({ "id": "p1", "name": "My-App", "folders": ["/work/app"] }),
+            json!({ "id": "p2", "name": "Other", "folders": ["/work/other"] }),
+        ],
         model: Some("anthropic::claude-test".into()),
         status: json!({ "status": "running" }),
         ..Harness::default()
     }));
+    let on_projects = seen.clone();
+    harness.register_function(
+        "harness::projects::list",
+        RegisterFunction::new(move |_: Value| {
+            Ok::<_, Error>(json!({ "projects": on_projects.lock().unwrap().projects }))
+        }),
+    );
     let on_send = seen.clone();
     harness.register_function(
         "harness::send",
@@ -924,6 +927,14 @@ async fn moving_keeps_the_item_open_with_the_new_project_and_redoes_the_brief() 
     .await;
     let ready = w.brief_state(&id, "ready").await;
     assert_eq!(ready["brief"]["wants"], "new");
+    // A project made a moment ago takes it at once: no event says the list changed.
+    let made = json!({ "id": "p3", "name": "Just-Made", "folders": [] });
+    w.harness_seen.lock().unwrap().projects.push(made);
+    let new = w
+        .respond(&item, "move", json!({ "project_id": "p3" }))
+        .await;
+    assert_eq!(new["status"], "completed", "{new}");
+    assert_eq!(w.thread(&id).await["project"]["id"], "p3");
     // "Not about a project" is a move too.
     let none = w
         .respond(&item, "move", json!({ "project_id": null }))
