@@ -2,7 +2,9 @@
 use super::{AppState, err_to_str, validate_key};
 use crate::backend::BackendError;
 use crate::error::{StorageError, backend_error_to_storage};
+use crate::fx::{R2, S3};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use iii_sdk::fx::{Fx, Post};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -150,6 +152,9 @@ pub async fn presign(state: &AppState, req: PresignReq) -> Result<PresignResp, S
     }
     let b = state.backend(&req.bucket).await.map_err(err_to_str)?;
     b.multipart_presign(&req)
+        // The holder of the URL writes the part later (S3 and R2 only).
+        .fx::<Post<S3>>()
+        .fx::<Post<R2>>()
         .await
         .map_err(|e| map_error(e, b.provider(), &req.bucket, &req.key))
 }

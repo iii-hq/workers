@@ -3,7 +3,9 @@
 use super::{AppState, err_to_str, validate_key};
 use crate::backend::{PresignMethod, PresignReq as BackendPresignReq};
 use crate::error::{StorageError, backend_error_to_storage};
+use crate::fx::{Gcs, LocalObjects, OnObjectCreated, R2, S3};
 use chrono::{DateTime, Utc};
+use iii_sdk::fx::{Call, Delete, Fx, Get, Post, Read, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +97,18 @@ pub async fn handle_presign_url(state: &AppState, req: PresignReq) -> Result<Pre
             response_content_disposition: req.response_content_disposition,
             response_content_type: req.response_content_type,
         })
+        // What the URL lets its holder do, later and out of this call: read
+        // the object, or write it. A function that can sign a write is a write.
+        .fx::<Read<LocalObjects>>()
+        .fx::<Get<S3>>()
+        .fx::<Get<R2>>()
+        .fx::<Get<Gcs>>()
+        .fx::<Write<LocalObjects>>()
+        .fx::<Delete<LocalObjects>>()
+        .fx::<Post<S3>>()
+        .fx::<Post<R2>>()
+        .fx::<Post<Gcs>>()
+        .fx::<Call<OnObjectCreated>>()
         .await
         .map_err(|e| {
             err_to_str(backend_error_to_storage(
