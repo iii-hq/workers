@@ -1062,6 +1062,50 @@ async fn a_worker_that_stops_lets_codex_finish_first() {
     assert!(took < Duration::from_secs(15), "{took:?}");
 }
 
+/// Also when its conversation ended before, and its input with it: then it
+/// has as long as ever to go, up to when the worker stops.
+#[tokio::test]
+async fn a_worker_that_stops_after_codex_was_told_to_go_leaves_it_to() {
+    let demo = demo();
+    demo.add("Studio").await;
+    let old = demo.write("studio", signed_in(ANA, "acc-1", -5));
+    demo.renews_as("studio", signed_in(ANA, "acc-1", LONG));
+    let mut codex = on_computer(demo.root.path(), demo.auth.session());
+    codex.renew_within = Duration::from_millis(300);
+    codex.on_stop = Duration::from_secs(1);
+    let auth = CodexAuth::new(demo.auth.session().clone(), Accounts::new(codex));
+    let demo = Demo { auth, ..demo };
+    demo.play("late6");
+    let turn = async { demo.runs_on(Some("studio")).await };
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        let stopping = Instant::now();
+        demo.accounts().shutdown().await;
+        stopping.elapsed()
+    };
+    let (_, took) = tokio::join!(turn, stop);
+    // It isn't waited for past the worker's own end,
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    let auth = demo.home("studio").join("auth.json");
+    assert_eq!(std::fs::read_to_string(&auth).unwrap(), old);
+    // and it isn't ended.
+    let until = Instant::now() + Duration::from_secs(20);
+    while std::fs::read_to_string(&auth).unwrap() == old {
+        assert!(Instant::now() < until, "it is lost");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Nor begun by a worker that stops, an hour later.
+    demo.write("studio", signed_in(ANA, "acc-1", -4));
+    let asked = demo.root.path().join("accounts/studio.renewal.json");
+    std::fs::remove_file(asked).unwrap();
+    let place = demo.accounts().place(Some("studio")).await.unwrap();
+    let AuthFile::ChatGpt(now) = file::read(&demo.home("studio")).await else {
+        panic!("it is signed in")
+    };
+    let asked = renew::ask_the_cli(demo.accounts(), &place, now.token()).await;
+    assert_eq!((asked, demo.renewals()), ("this worker stops", 1));
+}
+
 #[tokio::test]
 async fn a_codex_that_runs_all_day_is_not_looked_for_on_each_turn() {
     let demo = demo();

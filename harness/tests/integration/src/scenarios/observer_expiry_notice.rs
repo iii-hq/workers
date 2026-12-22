@@ -1,26 +1,26 @@
-//! INT-017 — a wake whose lifecycle deadline passes UNFIRED wakes its owner
-//! with the news, and the session un-parks.
+//! INT-017 — an observer whose lifecycle deadline passes WITHOUT FIRING
+//! notifies its owner with the news, and the session un-parks.
 //!
 //! This pins the parked-forever hole found in the reactive discovery run: a
-//! coordinator armed a one-shot state wake on a key nothing ever wrote and
+//! coordinator observed a state key nothing ever wrote, once, and
 //! slept next to a finished run indefinitely. Two defects compounded:
 //!
-//! * `expires_at` on a wake protected nothing — expiry was only consulted at
+//! * `expires_at` on an observer protected nothing — expiry was only consulted at
 //!   claim time, so with no fire ever arriving the deadline never mattered;
-//! * `session_expects_wake` counted exhausted bindings, so even an EXPIRED
-//!   wake kept its session non-terminal forever.
+//! * `session_observing` counted exhausted bindings, so even an EXPIRED
+//!   observer kept its session non-terminal forever.
 //!
 //! The fix under test: the binding's own deadline timer retires it at
 //! `expires_at` (delete-first, so it can never race a real fire — and no
 //! periodic sweep is involved), injects a `[notification]` naming the
 //! watch, the deadline, and the finality, and writes the same `observer_fired`
-//! record every delivery outcome writes. The woken turn then completes
+//! record every delivery outcome writes. The notified turn then completes
 //! TERMINAL — proven here by the run finishing at all, since the completion
 //! waiter only counts terminal turns.
 //!
-//! Shape: the arm turn is a PARKED completion (`terminal: false` — the first
-//! in the suite), declared via `parked_completions(1)`; the expiry wake is an
-//! externally initiated turn with its own trace. The binding's deadline is a
+//! Shape: the observe turn is a PARKED completion (`terminal: false` — the first
+//! in the suite), declared via `parked_completions(1)`; the expiry notification
+//! starts an externally initiated turn with its own trace. The binding's deadline is a
 //! relative `expires_in_ms` (the contract's only form — resolved server-side
 //! at registration); the timer fires at that instant, with no harness knob.
 
@@ -37,13 +37,13 @@ const SCOPE: &str = "e2e-012";
 const KEY: &str = "never";
 /// Relative to REGISTRATION (server-side resolution), so a slow machine can
 /// never lose the window to boot: the deadline starts counting only once the
-/// arm call lands. Comfortably inside the 60s scenario deadline; the binding's
+/// observe call lands. Comfortably inside the 60s scenario deadline; the binding's
 /// timer fires at it.
 const EXPIRES_IN_MS: u64 = 12_000;
 
 pub(super) fn scenario() -> ScenarioFixture {
     const ID: &str = "INT-017";
-    const MESSAGE: &str = "Arm a doomed wake.";
+    const MESSAGE: &str = "Observe something doomed.";
 
     let model = Model::scripted("fixture-model");
     // Never called — exposes a native tool so every generation pins
@@ -57,7 +57,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         }))
         .returns_text("recorded");
 
-    // A one-shot WAKE on a state key NOTHING will ever write — the discovery
+    // A one-shot observer that NOTIFIES, on a state key NOTHING will ever write — the discovery
     // run's exact shape — with the lifecycle deadline the fix makes real.
     let register_args = json!({
         "function_id": "state::on-changed",
@@ -69,8 +69,8 @@ pub(super) fn scenario() -> ScenarioFixture {
 
     Scenario::new(
         ID,
-        "wake-expiry-notice",
-        "A once-wake whose lifecycle deadline passes unfired notifies its owner and the \
+        "observer-expiry-notice",
+        "A once observer whose lifecycle deadline passes without firing notifies its owner and the \
          parked session goes terminal.",
         ScenarioDriver::Direct,
         model.clone(),
@@ -83,11 +83,11 @@ pub(super) fn scenario() -> ScenarioFixture {
             .allow_id("state::on-changed")
             .allow_function(&record),
     )
-    // The arm turn completes PARKED (armed unexpired wake ⇒ terminal: false);
-    // only the expiry-woken turn is terminal.
+    // The observe turn completes PARKED (active unexpired observer ⇒ terminal: false);
+    // only the turn the expiry notice starts is terminal.
     .terminal_turn_statuses(["completed", "completed"])
     .parked_completions(1)
-    // The send's trace plus the externally initiated expiry wake's.
+    // The send's trace plus the externally initiated expiry notification's.
     .expect_traces(2)
     .function(record.clone())
     .generation(
@@ -100,7 +100,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 register_args,
                 8,
@@ -116,17 +116,17 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
-            .respond(Response::text("armed and parked", 10, 2)),
+            .respond(Response::text("observing and parked", 10, 2)),
     )
-    // The expiry-woken turn: a fresh externally initiated turn carrying the
-    // wake-lost notification as its user message. The expiry's observer
+    // The turn the expiry notice starts: a fresh externally initiated turn
+    // carrying the observer-lost notification as its user message. The expiry's observer
     // disposal changes the registry, but not the functions this session may
     // call (OBSERVE and `record`), so no registry-changed notice may reach
     // it. Advisory tail messages are invisible to matchers (the scripted
@@ -151,14 +151,14 @@ pub(super) fn scenario() -> ScenarioFixture {
             .respond(Response::text("expiry noted", 10, 2)),
     )
     .verify(|run| {
-        run.expect_assistant_texts(["armed and parked", "expiry noted"])?;
+        run.expect_assistant_texts(["observing and parked", "expiry noted"])?;
 
         // The agent chose this deadline, so nothing tells it about the default.
-        let armed =
+        let observed =
             Value::Array(run.function_results(OBSERVE).into_iter().cloned().collect()).to_string();
         anyhow::ensure!(
-            !armed.contains("one-shot wake expires in"),
-            "a wake with its own deadline must not hear about the default: {armed}"
+            !observed.contains("one-shot observer expires in"),
+            "an observer with its own deadline must not hear about the default: {observed}"
         );
 
         // No registry-changed notice reached the provider: the registry moved,
@@ -187,7 +187,7 @@ pub(super) fn scenario() -> ScenarioFixture {
              provider as a registry-changed notice"
         );
 
-        // Exactly one notification, and it must carry everything the woken
+        // Exactly one notification, and it must carry everything the notified
         // session needs to act without a lookup: the watch, the zero-fire
         // fact, and the finality.
         let notifications: Vec<String> = run
@@ -209,16 +209,16 @@ pub(super) fn scenario() -> ScenarioFixture {
             .collect();
         anyhow::ensure!(
             notifications.len() == 1,
-            "expected exactly 1 wake-lost notification, got {}: {notifications:?}",
+            "expected exactly 1 observer-lost notification, got {}: {notifications:?}",
             notifications.len()
         );
         let notice = &notifications[0];
         for needle in [
-            "wake expired unfired",
+            "observer expired without firing",
             SCOPE,
             KEY,
             "0 fires",
-            "Nothing else will wake this session",
+            "Nothing else will notify this session about it",
         ] {
             anyhow::ensure!(
                 notice.contains(needle),
@@ -254,11 +254,11 @@ pub(super) fn scenario() -> ScenarioFixture {
         );
         anyhow::ensure!(
             data.get("once").and_then(Value::as_bool) == Some(true),
-            "the record must carry the wake's once flag: {data}"
+            "the record must carry the observer's once flag: {data}"
         );
         let note = data.get("note").and_then(Value::as_str).unwrap_or_default();
         anyhow::ensure!(
-            note.contains("expired unfired"),
+            note.contains("expired without firing"),
             "the record's note must name the expiry: {data}"
         );
         anyhow::ensure!(
@@ -278,19 +278,19 @@ pub(super) fn scenario() -> ScenarioFixture {
         }
 
         // The un-park, from the durable status: with the binding retired the
-        // session no longer expects a wake — the exact flag that kept the
+        // session is no longer observing — the exact flag that kept the
         // discovery run's coordinator looking alive-but-parked forever.
         anyhow::ensure!(
-            run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
-            "the session must not expect a wake after the expiry notice: {}",
+            run.status.get("observing").and_then(Value::as_bool) == Some(false),
+            "the session must not be observing after the expiry notice: {}",
             run.status
         );
         anyhow::ensure!(
             run.status
-                .get("armed_wakes")
+                .get("observers")
                 .and_then(Value::as_array)
                 .is_none_or(Vec::is_empty),
-            "no armed wake may survive its expiry: {}",
+            "no active observer may survive its expiry: {}",
             run.status
         );
         run.expect_no_duplicate_messages()
@@ -303,13 +303,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixture_declares_the_park_and_the_wake_trace() {
+    fn fixture_declares_the_park_and_the_notification_trace() {
         let fixture = scenario();
         fixture.validate().unwrap();
-        // Two completions, ONE terminal: the arm turn parks.
+        // Two completions, ONE terminal: the observe turn parks.
         assert_eq!(fixture.expected_turn_statuses.len(), 2);
         assert_eq!(fixture.expected_terminal_turns, 1);
-        // No probes — the wake is the deadline timer's, externally initiated.
+        // No probes — the notification is the deadline timer's, externally initiated.
         assert!(fixture.probe_actions.is_empty());
         assert_eq!(fixture.expected_traces(), 2);
         // No cadence knob: the deadline is a timer, not a tuned sweep.

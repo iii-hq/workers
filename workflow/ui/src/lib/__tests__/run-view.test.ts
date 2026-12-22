@@ -195,6 +195,21 @@ describe('buildRunView', () => {
     expect(view.phases.map((phase) => phase.phase)).toEqual(['work', 'check', '', 'critic', 'map', 'plan'])
   })
 
+  it('reads a parked node from observing, or from expects_wake of an older worker', () => {
+    const parkedBy = (flags: Record<string, boolean>) =>
+      buildRunView(
+        { runId: 'r_p', at: 1 },
+        parsed({
+          status: 'running',
+          nodes: { a: 'running' },
+          node_details: { a: { state: 'running', ...flags } },
+        }),
+      ).phases[0].nodes[0].parked
+    expect(parkedBy({ observing: true, expects_wake: true })).toBe(true)
+    expect(parkedBy({ expects_wake: true })).toBe(true)
+    expect(parkedBy({ observing: false })).toBe(false)
+  })
+
   it('orders fanout items by number and names a run after its node, else its id', () => {
     const nodes = Object.fromEntries([10, 2, 1].map((i) => [`map#${i}`, { state: 'pending', label: 'Map' }]))
     const view = buildRunView({ runId: 'r_fan', at: 1 }, parsed({ status: 'running', nodes: {}, node_details: nodes }))

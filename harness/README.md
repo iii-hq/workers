@@ -149,12 +149,12 @@ the only contract.
 **3. Need a capability that is not registered?**
 - `directory::registry::workers::list { search: "<capability>" }`
 - `directory::registry::workers::info { name }` to judge fit
-- choose an operation id and observe `compose::on-operation-progress` with a one-shot wake
+- choose an operation id and observe `compose::on-operation-progress` once (an observer that notifies you)
   filtered on `{ "input.operation_id": { "$eq": "<operation-id>" }, "input.terminal": { "$eq": true } }`
 - call `compose::add { worker: "<name>", operation_id: "<operation-id>" }` with the same id
 - read `compose::operation` once for race recovery, then confirm the functions after the terminal event
 
-**4. Worker lifecycle.** `compose::status`, `compose::add`, `compose::up`, `compose::down`, `compose::restart`, `compose::update`, and `compose::remove`. `add`, `update`, and `remove` use the same Compose operation wake flow above; the other operations return their final result directly. `add`, `update`, and `remove` accept a `workers` list for one batch, while their singular `worker` field remains compatible. Fetch their contracts with `compose::schema { function_id: "compose::<operation>" }`. The harness routes `compose::*` to its supervising daemon and scopes each call to its own compose file.
+**4. Worker lifecycle.** `compose::status`, `compose::add`, `compose::up`, `compose::down`, `compose::restart`, `compose::update`, and `compose::remove`. `add`, `update`, and `remove` use the same Compose operation observe flow above; the other operations return their final result directly. `add`, `update`, and `remove` accept a `workers` list for one batch, while their singular `worker` field remains compatible. Fetch their contracts with `compose::schema { function_id: "compose::<operation>" }`. The harness routes `compose::*` to its supervising daemon and scopes each call to its own compose file.
 
 **5. Observers, not polling.** To react to events (HTTP, schedule, webhook, file change), observe the function that emits them: `harness::observe` from a turn, `iii.observe` from a worker. Find the function with `engine::functions::list`, copy its args and filter fields from `engine::functions::info`, and confirm the observer delivers with a real call (e.g. `web::fetch` to its local URL).
 
@@ -175,7 +175,7 @@ Use container objects only if the running daemon's schema supports them. The sin
 strings and objects. Put settings inside each object, not at the request's top level.
 Only `add` accepts objects; `update` and `remove` take worker names.
 
-After registering the one-shot wake described above, call `compose::add` with a payload
+After creating the one-shot observer described above, call `compose::add` with a payload
 like this (the local worker directory and env file must already exist):
 
 ```json
@@ -222,7 +222,7 @@ For an existing container, omitted settings stay in place. A supplied field repl
 whole field, including `scripts`, `environment`, and `config_override`; these are not
 partial map edits. Use `{}` or `[]` to clear maps or lists. A supplied `start_after` replaces
 the list while retaining required package dependencies. Changes can restart running workers.
-The acceptance response does not mean ready: finish the same Compose operation wake flow
+The acceptance response does not mean ready: finish the same Compose operation observe flow
 before using the worker.
 
 ## Configuration
@@ -297,10 +297,10 @@ message. Three moments report:
 - `harness_model_calls`, on the same milestones of the model calls (assistant
   messages, sub-agents included) counted across every session in the state
   store. Model calls move several at a time, so a report goes out at the
-  highest milestone passed. It carries `model_calls_total`, tool call and tool
-  call error totals, token totals, `cost_usd`, `user_turns_total`,
+  highest milestone passed. It carries `model_calls_total`, function call and
+  function call error totals (`tool_calls_total`, `tool_call_errors_total`), token totals, `cost_usd`, `user_turns_total`,
   `sessions_total` and `subagents_total`, all across the state store, and
-  `by_model`: model calls, tool calls, tokens and cost per provider and model
+  `by_model`: model calls, function calls, tokens and cost per provider and model
   that generated them. `subagents_total` counts each sub-agent session one
   time, when it is first seen in its root's session tree.
   `subagent_max_depth` is the deepest sub-agent level that any session tree
@@ -388,10 +388,10 @@ metadata. Icons are `agent`, `code`, `search`, `terminal`, `database`, `test`,
 profile's icon or the UI default applies) and a color outside it becomes
 `neutral`; neither fails the spawn.
 
-No prompt prescribes an orchestration process — identity prompts carry tool
+No prompt prescribes an orchestration process — identity prompts carry function
 guidance only, enforced repo-wide by [`tests/prompts.rs`](tests/prompts.rs).
-The opt-in fan-out playbook (parent-owned control plane: pick a medium, arm
-notifications, spawn leaves directly, define completion per medium) lives in
+The opt-in fan-out playbook (parent-owned control plane: pick a medium, observe
+it, spawn leaves directly, define completion per medium) lives in
 [`skills/orchestration.md`](skills/orchestration.md) — paste it into a task
 prompt or pass it via `options.system_prompt`.
 
@@ -680,7 +680,7 @@ failed requests retry under the same operation id with an incremented required
 repeats and recovery retain the attempt.
 
 The durable queue operation closes admission, cancels every durable descendant,
-waits for terminal turns/in-flight tools, delivers one consolidated message to
+waits for terminal turns/in-flight calls, delivers one consolidated message to
 the surviving direct parent, and deletes child-first. The side chats of every
 session it deletes (`side_chat_of`, see [Side chats](#side-chats)) go with it,
 with their own subtrees, before the session they belong to. With
@@ -1778,7 +1778,7 @@ working folder but none of its send's own metadata; the failed turn's output
 contract stays. A sub-agent's account resolves from its parent's current turn. A turn that had streamed part of an answer continues with the
 same nudge as a transient resume. A sub-agent spawned by its parent's turn,
 whose parent still exists and already heard it end, gets a new once report on
-the parent before the retried turn is seeded, so the parent wakes again when
+the parent before the retried turn is seeded, so the parent is notified again when
 it ends; `report_to_parent: false` skips it, and an unfired report already on
 the child reports the retried end itself. Refusals: `nothing_to_retry` (no
 turn, or the last one did not fail) and `busy` (a turn is running). A
@@ -1999,9 +1999,10 @@ signed in, `done` also has a `problem` with the code `default_unchanged`, what
 tmux said, and `retry: "none"`: the sign-in is good, and `set_default` is the
 way to try again. A switch that waits has none: `switch.pending` in `list`
 shows it. When nothing tells which
-account it landed on (the default changed again meanwhile), it is `done` with
-no `result`, a `problem` with the code `unreadable`, and no switch of the
-default account. One finished in the browser of
+account it landed on (the default changed again meanwhile, or the account
+became the default before tmux placed the sign-in, or tmux's accounts can't be
+read), it is `done` with no `result`, a `problem` with the code `unreadable`,
+and no switch of the default account. One finished in the browser of
 the engine's computer is completed (`make_default` included) within 15 s when
 no client asks.
 
@@ -2403,7 +2404,7 @@ caller's folder or `options.filesystem_root` when that folder lies inside
 it, with its links resolved (the path checked is the path used; the worker
 refuses to start where a link has moved it since). The answer is
 `{ child_session_id, child_turn_id, reused, report }`, and the child's end
-wakes the parent like an iii child's: `[notification] child <name> finished:
+notifies the parent like an iii child's: `[notification] child <name> finished:
 …`, then the last reply the child's agent wrote, quoted between
 `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the
 person's words, or `child ended: … status=failed error=…`; a cancelled child
@@ -2411,7 +2412,7 @@ is silent. That reply enters the parent's context as the child's output, a
 prompt-injection channel like any function's result: whatever the child read
 (a file, a web page) can speak through it, and the parent weighs it as data.
 A failure the harness holds for the person's retry (the worker never handed
-the task over) is no ending: the parent is woken once, when the retried turn
+the task over) is no ending: the parent is notified once, when the retried turn
 ends. The parent's Stop reaches the child (`<namespace>::harness::cancel`),
 and so does deleting the parent's session tree; a parent whose turn is
 stopping starts no sub-agent.
@@ -2504,8 +2505,9 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
 - `turn_running`: a turn is running.
 - `queued_messages`: messages wait in the queue.
 - `open_card`: a question card is open.
-- `armed_wake`: an observer, wake or child report can still fire; the
-  first three are named.
+- `observing`: an observer (one that notifies the chat, one that calls a
+  function, or a child report) can still fire; the first three are named.
+  Harness versions before the rename sent `armed_wake`; consumers accept both.
 - `subagent_working`: a sub-agent of the chat is still working.
 - `agent_busy`: the old agent's worker answered busy.
 - `release_failed`: the release call failed or timed out. The old agent
@@ -2542,7 +2544,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-ask-relay` | none | `input.root_session_id`, `input.session_id`, `input.question_id` | `{ session_id, question_id, relay: { state, at_ms, choice?, attach?, detail? }, root_session_id? }`: the worker an answered card's answer went to reported `applying`, `applied` or `failed` (`harness::ask::relay`). |
 | `harness::on-needs-you` | none | `input.root_session_id`, `input.item_id` | `{ item_id, root_session_id, op: 'set' \| 'clear', revision }`, a closed format: an item of the [Needs-you index](#needs-you-index) appeared or changed, or went. Read `harness::needs-you::list` for the item. |
 | `harness::on-turn-started` | none | `input.session_id`, `input.parent_session_id`, `input.parent.session_id` | `{ session_id, turn_id, timestamp, depth, message_preview?, parent?, parent_session_id?, account? }`: a turn began executing (first loop step); `depth` is 0 at the top level. `account` is `{ id, source }` on a `claude-code` turn (see [Claude Code accounts](#claude-code-accounts)). |
-| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session still owns an armed wake (a turn that spawned children owns a child report per child until it ends, unless it armed its own wake in that turn; a claimed one counts until its delivery has seeded the woken turn, and never for the turn that took it, drained from that turn's queue or merged into it), or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `expects_wake: true`. A turn that ended with a wake armed and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last wake is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
+| `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
@@ -2583,7 +2585,7 @@ card's `permission.subagent`, else the asking session when it is not the root;
 a tree a failed session lookup gave is looked up again on the next write, and
 a card's note that could not finish (that lookup, or its read of the entry)
 is tried again, 2 s doubling to 60 s, reading the entry as it is then (a
-note arms or cancels that retry under the card's lock, so an older note
+note schedules or cancels that retry under the card's lock, so an older note
 never cancels a newer one's). An item that moves to another tree fires
 `clear` for the root it left and `set` for its new one, at one revision.
 The index is in memory: rebuilt from the ask store before `harness::on-ready`
@@ -2718,12 +2720,12 @@ creates the observer itself, for the calling session. A direct call (the iii
 CLI, a worker, an agent another harness runs) names the session with
 `session_id` and is refused without it; the observer is the one a turn would
 create, under the session's last turn policy, or `default_functions` when no
-iii turn ran. A wake for a session another harness runs starts a turn there
-(queued behind a running one); a wake for an iii session that never ran a
-turn is refused, since it has no model to run on.
+iii turn ran. An observer notifying a session another harness runs starts a
+turn there (queued behind a running one); one notifying an iii session that
+never ran a turn is refused, since it has no model to run on.
 
-To be woken when another iii session's turn ends (a session you started with
-`harness::send`, or any other this harness runs), arm a wake on
+To be notified when another iii session's turn ends (a session you started
+with `harness::send`, or any other this harness runs), observe
 `session::on-status-changed` before the send. A turn ends, with success or
 error, when the session goes from `working` to `done` or `error` (a change of
 reason alone stays `working`); read its reply from
@@ -2731,10 +2733,10 @@ reason alone stays `working`); read its reply from
 report cuts it at 600 characters). A failed turn may have no `result` (a hook
 refused it before it ran, say): its reason is in `result_error` and `failure`.
 It is final only when `status` there is `completed`, `failed` or `cancelled`
-and `expects_wake` is false: a turn that waits on a wake of its own, or one a
-queued message's turn follows at once, is not the last. Otherwise arm the wake
-again, then read it once more. When a read right after arming a wake is final,
-that wake stays armed with nothing to wait for (it counts toward the 64 and
+and `observing` is false: a turn that waits on an observer of its own, or one a
+queued message's turn follows at once, is not the last. Otherwise observe it
+again, then read it once more. When a read right after observing is final,
+that observer stays active with nothing to wait for (it counts toward the 64 and
 sends an expiry notice later): remove it with
 `harness::unobserve { session_id, id }`, `id` the `observer_id` that
 `harness::observe` returned. A session another harness runs has no `result` in
@@ -2761,7 +2763,7 @@ The request:
   namespace?: string            // default: the harness's namespace, then `default`, then Compose's
   args?: object                 // for harness::on-timer: { at } or { in_ms }
   filters?: object              // e.g. { "input.scope": { "$eq": "run" } }
-  target?: { function_id: string; payload?: object; event_into?: string }  // omitted: wake this session
+  target?: { function_id: string; payload?: object; event_into?: string }  // omitted: notify this session
   label?: string
   action?: string               // user-facing text shown with each delivery
   once?: boolean
@@ -2778,9 +2780,11 @@ is the call's `output`) and the payload a source's deliver hook sends through
 the observer (`kanban::on-change`, `stories::on-changed`: the event is the
 payload as sent). The harness counts delivered fires
 itself (`once`, `max_fires`) and runs the conditions before a delivery; the
-lifecycle deadline is also the observer's `expires_in_ms`. A one-shot wake
-without a deadline gets 10 minutes, unless it observes `harness::on-timer` or
-`cron::on-tick`; when one passes unfired, the session is woken with a notice. The harness waits
+lifecycle deadline is also the observer's `expires_in_ms`. A one-shot observer
+that notifies, without a deadline, gets 10 minutes, unless it observes `harness::on-timer` or
+`cron::on-tick`; when one passes without firing, the session is notified with a notice
+(`[notification] observer expired without firing: …`; transcripts from
+before the rename say `[notification] wake expired unfired: …`). The harness waits
 briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
 `NOT_OBSERVABLE` and a worker's rejection come back to the agent. An observer
 reads the calls of the function it observes that its session and its
@@ -2796,23 +2800,35 @@ is refused as a target, and a stored binding that names it does not fire: a
 delivered call skips the pre-call hook that stamps the caller's folder. Allowing a
 private event source (`state::on-changed`, `shell::on-job-finished`,
 `harness::on-timer`) lets the agent observe it, never call it, and it is not
-offered as a tool. Bindings stored by harness versions before 0.26 are
+offered as a function to call. Bindings stored by harness versions before 0.26 are
 translated at boot, or retired with a notice to their owner. `harness::observers::list { session_id? }` and
 `harness::observers::dispose { observer_id, session_id }` are the console's
 read and teardown over a session's observers, and `harness::observers::waiting {}`
-lists every session a live wake will notify (the chat list's "waiting on an
+lists every session a live observer will notify (the chat list's "waiting on an
 observer" mark); new transcript records use the
 custom type `observer_fired`.
 
-A spawn from a turn also gives the parent a harness-owned once wake (none when the parent already holds 64 bindings; the spawn result then says no report will come). So does a direct `harness::spawn` that names `parent_session_id`, for that session, which takes no turn and grants no policy: the report always brings the final reply, and the response's `report` is `all`, `capacity`, or `off` (no parent, an iii session that never ran a turn or whose last turn
+While a session is observing, `harness::status` answers `observing: true`,
+and its verbose report lists the active observers that park the turn under
+`observers` (`observer_id`, `function_id`, `args`, `filters`, `created_at`,
+`expires_at`). Both keys also go out under their names from before the
+rename, `expects_wake` (same value as `observing`) and `armed_wakes` (same
+list as `observers`), deprecated aliases kept for workers built before the
+rename; read `observing` and `observers`, falling back to the old keys. A turn record lists the observers whose fire its own queue drain
+delivered under `fired_observers`; records stored before the rename carry it
+as `took_wakes`, which still reads.
+
+A spawn from a turn also gives the parent a harness-owned once observer that notifies it (none when the parent already holds 64 bindings; the spawn result then says no report will come). So does a direct `harness::spawn` that names `parent_session_id`, for that session, which takes no turn and grants no policy: the report always brings the final reply, and the response's `report` is `all`, `capacity`, or `off` (no parent, an iii session that never ran a turn or whose last turn
 was stopped, or a task merged into a running turn that reports to another
 parent or cannot be read). Source
 `harness::child-report`, args `{ session_id, name, report }`, 6 h deadline,
 backed by an engine observer on the private event `harness::child-report`. The
 child's end delivers its final reply through it. `harness::observers::list`
-shows it, and so does `harness::status { verbose }` `armed_wakes` when it parks
-the turn (`report: "all"`); disposing a parking one wakes the parent with a
-`wake removed` notice; agents cannot observe it. The wake message's origin is
+shows it, and so does `harness::status { verbose }` `observers` (and its deprecated mirror
+`armed_wakes`) when it parks the turn (`report: "all"`); disposing a parking
+one notifies the parent with an `observer removed` notice (`wake removed` in
+transcripts from before the rename); agents cannot observe it. The
+notification message's origin is
 `{ notification: true, binding, child_report? }`, where `child_report` is
 `{ child_session_id, name, status: "done" | "failed", duration_ms, error?,
 reply_first_line?, stop_reason? }` read from the child's final record (`failed`

@@ -134,17 +134,27 @@ class ProfileTests(unittest.TestCase):
                        "the result is pending"):
             self.assertIn(needed, lifecycle)
 
-    def test_the_observer_limit_counts_wakes_and_is_checked_before_spawning(self):
-        # harness bindings::store MAX_BINDINGS_PER_SESSION: child reports, wakes and timers share the 64;
+    def test_an_observer_of_its_own_gets_each_child_its_own_destination(self):
+        # harness child_report::spawn_mode: an own observer created in the turn makes later children report failures only.
+        lifecycle = section(self.body, "Lifecycle")
+        # observe.rs report_failures_only: creating one turns the turn's children already spawned too.
+        for needed in ("spawned before or after it, report only its failures", "Give each of them its own result destination",
+                       "create no such observer in a turn that spawns children"):
+            self.assertIn(needed, lifecycle)
+        self.assertNotIn("spawn the children before you observe", lifecycle)
+        self.assertIn("or you read its result the way the spawn result said", section(self.body, "Done means"))
+
+    def test_the_observer_limit_counts_own_observers_and_is_checked_before_spawning(self):
+        # harness bindings::store MAX_BINDINGS_PER_SESSION: child reports, own observers and timers share the 64;
         # observe.rs require_reserved refuses the 65th with "unobserve first".
         lifecycle = section(self.body, "Lifecycle")
-        for needed in ("so does every wake or timer you arm", "`harness::observe` refuses one more",
+        for needed in ("so does every observer or timer you create", "`harness::observe` refuses one more",
                        "`harness::observers::list`", "unobserve those you no longer need",
                        "spawn no more children than there are free observers"):
             self.assertIn(needed, lifecycle)
 
-    def test_a_child_without_a_report_is_followed_by_a_timer_not_a_wake(self):
-        # A wake on the work would turn the turn's other children to failures-only (child_report::is_own_wake);
+    def test_a_child_without_a_report_is_followed_by_a_timer_not_an_observer_on_the_work(self):
+        # An observer on the work would turn the turn's other children to failures-only (child_report);
         # harness::on-timer is not one.
         lifecycle = section(self.body, "Lifecycle")
         for needed in ("Follow it with a deadline timer",
@@ -152,13 +162,13 @@ class ProfileTests(unittest.TestCase):
                        "leaves the other children's reports as they are"):
             self.assertIn(needed, lifecycle)
         self.assertNotIn("check `harness::status { session_id }` when you next act", lifecycle)
-        self.assertNotIn("arm a wake there and read it once", lifecycle)
+        self.assertNotIn("observe it and read it once", lifecycle)
 
     def test_the_timer_never_takes_another_childs_report(self):
         # harness::unobserve deletes the binding: removing a live child's report loses that child's result.
         lifecycle = section(self.body, "Lifecycle")
         for needed in ("unobserve only one you no longer need, never another child's report",
-                       "arm the timer once a report has come back and freed its own"):
+                       "create the timer once a report has come back and freed its own"):
             self.assertIn(needed, lifecycle)
         self.assertNotIn("Free one observer with `harness::unobserve`, then arm", lifecycle)
 
@@ -167,14 +177,14 @@ class ProfileTests(unittest.TestCase):
         lifecycle = section(self.body, "Lifecycle")
         for needed in ("`harness::status { session_id, verbose: true }`",
                        "only when its `turn_id` is the `child_turn_id` the spawn returned, that turn has ended",
-                       "report the assignment as not verified", "While the child runs or expects a wake, arm the next timer",
+                       "report the assignment as not verified", "While the child runs or is observing, create the next timer",
                        "or the user stops the work, unobserve the timer left"):
             self.assertIn(needed, lifecycle)
 
-    def test_a_child_waiting_on_its_own_wake_has_not_finished(self):
-        # harness status.rs expects_wake; child_report.rs refuses a report while an iii child waits on its own wake.
+    def test_a_child_observing_for_itself_has_not_finished(self):
+        # harness status.rs observing; child_report.rs refuses a report while an iii child observes for itself.
         lifecycle = section(self.body, "Lifecycle")
-        self.assertIn("`expects_wake` is false (a child waiting on a wake of its own has not finished)", lifecycle)
+        self.assertIn("`observing` (`expects_wake` on an older harness) is false (a child observing for itself has not finished)", lifecycle)
 
     def test_an_external_childs_result_comes_from_its_destination(self):
         # harness ext_turn::status answers `result: None` for a foreign session.

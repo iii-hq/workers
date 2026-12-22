@@ -382,7 +382,7 @@ async fn doorbell_persists_the_validated_security_report(doorbell_turn_id: &str)
         .await
         .unwrap();
 
-    assert!(response.woke);
+    assert!(response.advanced);
     assert_eq!(response.status, Some(RunStatusV1::Completed));
     let stored = runtime.run.lock().await.clone();
     assert_eq!(stored.status, RunStatusV1::Completed);
@@ -435,7 +435,7 @@ async fn max_turns_notice_is_reported_as_analysis_budget_exhaustion() {
 
     let response = executor.on_turn_completed(completion).await.unwrap();
 
-    assert!(response.woke);
+    assert!(response.advanced);
     assert_eq!(response.status, Some(RunStatusV1::Failed));
     let stored = runtime.run.lock().await.clone();
     let error = stored.error.unwrap();

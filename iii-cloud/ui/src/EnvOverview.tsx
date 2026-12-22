@@ -319,7 +319,7 @@ export function nextAction(
     }
   }
   if (waiting) {
-    // An ended turn that armed a wake is not work: say what it waits for, and that the chat or a new check moves it.
+    // An ended turn that left the agent observing is not work: say what it waits for, and that the chat or a new check moves it.
     return {
       state: 'agent',
       wait: false,

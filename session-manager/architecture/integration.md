@@ -272,17 +272,17 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 `session::messages` is the exhaustive, oldest-first reader every consumer
 already relies on and it is left exactly as is. A chat UI opening a session
 wants the opposite: the newest few exchanges, older ones as the reader
-scrolls up, and a tool run of 300 calls arriving as "300 calls, here is the
+scrolls up, and a run of 300 function calls arriving as "300 calls, here is the
 last one" until someone clicks *show all*. Two read-time views give it that.
 Nothing is removed from storage; every entry stays whole on disk and in
 `session::messages`.
 
 The unit of pagination is the **block**: one entry, or one whole **activity
 run** — a maximal stretch of assistant messages that carry `function_call`
-blocks, the `function_result` messages answering them, and the wake entries
+blocks, the `function_result` messages answering them, and the notification entries
 the harness writes when an agent's observer fires (`origin.notification`,
 an `observer_fired` record — `trigger_fired` in transcripts the 0.25 harness
-wrote — or the harness's `e_fire_*` id family) that woke the agent into them. A
+wrote — or the harness's `e_fire_*` id family) that led the agent to them. A
 page never cuts inside a block, so a page can never hold a call without its
 result, or half of what the UI collapses as one group.
 
@@ -298,7 +298,7 @@ type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data
 // the active path => session/invalid_cursor (the leaf moved: reload from the
 // top). include_custom defaults to TRUE here. Inside a run only the last
 // function-calling assistant entry, the results answering ITS calls, and the
-// wake entries come back whole; every other entry of the run is
+// notification entries come back whole; every other entry of the run is
 // `elided: true`: text blocks kept, thinking dropped, function_call keeps
 // id + function_id with arguments: {} (the harness's agent_call wrapper keeps
 // its string function + description label, payload dropped), function_result keeps

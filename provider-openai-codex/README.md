@@ -145,7 +145,8 @@ people may be signed in there, one to the Codex CLI and one to this provider
   person from then on; whoever signs in to the provider later, in the console,
   takes it back. `default.signed-in.json`, beside `accounts.json`, has when. If
   the disk doesn't take it, this worker knows it and writes it as soon as it
-  can; one that ends before that forgets who signed in last.
+  can, but not over a later one; one that ends before that forgets who signed in
+  last. The workers of every engine here write these notes under `notes.lock`.
 - Where that person has signed out, it is the other one. Signing out of the
   provider is the exception, as ever: while it is the provider's person,
   nobody is signed in then.
@@ -180,8 +181,10 @@ ended halfway: after its answer, or 2 minutes, its input is closed, on which it
 finishes and leaves; only one that is still there 30 s later is killed. A turn
 waits 20 s for it and is then told to try again, and so are a sign-in and a
 removal of the account. A worker that is told to stop closes that input at once
-and gives it 18 s, as it has 30 s itself. When renewing doesn't help, a turn
-fails with `auth_expired` until the account is signed in again.
+and waits 18 s for it, as it has 30 s itself, then leaves it to finish: the next
+one waits for it as for any Codex on the account. Nor does it start one then.
+When renewing doesn't help, a turn fails with `auth_expired` until the account
+is signed in again.
 
 An account a turn or a Codex runs on isn't removed. A process is on the folder
 its environment names; a Codex whose environment can't be read may be on any, so

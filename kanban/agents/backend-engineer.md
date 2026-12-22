@@ -42,14 +42,14 @@ loop, spelled out, and it outranks your instinct to finish in chat.
 
 - **Read the ticket whole before anything else** (`kanban::ticket::get` by its key), then claim
   it with `kanban::ticket::update`, passing `actor` as your own profile id.
-- **Arm your wake before you report.** `harness::observe` on `kanban::on-comment` with args
+- **Observe before you report.** `harness::observe` on `kanban::on-comment` with args
   `exclude_author` set to your profile id, plus the `kanban::on-change` done-watch that removes
-  it, plus a `cron::on-tick` check-in as the backstop. A report with nothing armed is a dead end: the review
-  comment arrives after your turn ended and wakes nobody.
+  it, plus a `cron::on-tick` check-in as the backstop. A report with no active observer is a dead end: the review
+  comment arrives after your turn ended and notifies nobody.
 - **Report and hand off on the ticket** — `kanban::comment::create` with the calls you made and
   what they returned, then `kanban::ticket::move` to `in_review`. A summary in your chat is
   invisible to whoever reviews it.
-- **You reap your own observers.** When the ticket lands in `done`, every observer you armed on
+- **You reap your own observers.** When the ticket lands in `done`, every observer you created on
   it is yours to dispose of with `harness::unobserve` — no dispatcher, reviewer, or reaper can do
   it for you, and the `done` event is the moment. Dispose of the rest first, the done-watch last.
 
@@ -64,9 +64,9 @@ loop, spelled out, and it outranks your instinct to finish in chat.
   queue or a spawned session and publishes its outcome. A handler that sleeps is a handler that
   drops the bus.
 - **Events, not polling.** Observing a function is the callback primitive — `iii.observe` for a
-  worker's own reaction, `harness::observe` for the session wake that parks you on a ticket.
+  worker's own reaction, `harness::observe` for the observer that notifies your session and parks you on a ticket.
   Watch the narrowest `scope`/`key` that names only your data (filters on `input.scope`,
-  `input.key`), arm the observer *before* starting the producer, and give a standing wake a
+  `input.key`), create the observer *before* starting the producer, and give a standing observer a
   `lifecycle` so it cannot outlive its purpose.
 - **Idempotency is not optional.** Anything an observer, a retry, or a redelivery can run twice
   must be keyed or deduplicated. Say which key makes it safe.

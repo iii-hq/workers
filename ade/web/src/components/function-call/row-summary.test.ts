@@ -37,7 +37,7 @@ describe('resultSummary', () => {
         step: 3,
         turn_count: 1,
         children: [],
-        expects_wake: false,
+        observing: false,
         result: 'pong',
       }),
     ).toBe('completed')

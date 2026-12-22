@@ -239,7 +239,7 @@ interface ChatAsideProps {
  * The chat's side panel: the conversation's Context, and a temporary Side
  * chat that sees the conversation up to when it opened. The side chat is a
  * `session::fork` tagged `side_chat_of`, kept out of the sidebar, rendered
- * by a second ChatView so it has the same tools and approvals.
+ * by a second ChatView so it has the same functions and approvals.
  */
 export function ChatAside({
   conversation,
@@ -860,7 +860,7 @@ export function ChatAside({
   const sent = sideChatQuotes(fork)
   const from = sideChatFrom(fork)
   const own = fork ? sideChatMessages(fork.messages, since, from) : []
-  // Only an answer counts as news: the turn's notes and tool rows land first.
+  // Only an answer counts as news: the turn's notes and function-call rows land first.
   const replies = own.filter(
     (message) => message.role === 'assistant' && message.content.trim(),
   ).length

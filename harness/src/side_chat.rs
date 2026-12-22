@@ -378,7 +378,7 @@ fn message_text(message: &MessageInput) -> Option<String> {
 /// continues from it as from any previous turn — the same system prompt,
 /// skills, policy, working folder and language — so the request it sends
 /// is the conversation's. Nothing that belongs to the conversation's
-/// running work travels: no calls, no parent, no wakes, no budget.
+/// running work travels: no calls, no parent, no observers, no budget.
 pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     let mut record = parent.clone();
     let now = AgentMessage::now_ms();
@@ -394,7 +394,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;
-    record.took_wakes.clear();
+    record.fired_observers.clear();
     record.watermark_entry_id = None;
     record.stream_request_id = None;
     record.calls.clear();

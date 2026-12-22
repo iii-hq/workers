@@ -199,7 +199,7 @@ With an API key, `secret::provide` answers `NEEDS_BROWSER_SIGN_IN` and the state
 Call `iii-cloud::check {run: true}`. It installs, builds, runs the release
 command, starts the compose file with the cloud's engine, waits for every
 worker and the routes, and calls the healthcheck. It waits for the run itself (up to 240 s). When the call returns with
-`run.status: "running"`, wake on that run, never `sleep`, with an expiry near `run_timeout_s`:
+`run.status: "running"`, observe that run, never `sleep`, with an expiry near `run_timeout_s`:
 
 ```
 harness::observe {function_id: "iii-cloud::on-change",

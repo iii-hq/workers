@@ -107,7 +107,7 @@ pub const CONVERSATIONS_ID: &str = "memory::conversations";
 pub const CONVERSATIONS_DESC: &str = "Search a bank's past conversations for what was said (session-manager's word search; \
      no LLM): the user's and the agent's messages of the top-level user sessions whose turns \
      ran in that bank, never the calling session, a sub-agent, an automation or test session, \
-     or tool output. Every query word must match (as a word's start or a typo away) \
+     or function results. Every query word must match (as a word's start or a typo away) \
      somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 \
      characters cut around the query's longest word, with the date it was written. When that line \
      does not hold the answer, call again with its session_id and entry_id: the conversation \

@@ -142,6 +142,12 @@ let the API reference supply the schema.
 - No emojis. No filler ("This document explains …").
 - Open every section with substance.
 - Keep the whole file short enough to read in one pass — typically under 120 lines.
+- Name the observer concepts with one vocabulary: a session *observes* a
+  function, `harness::observe` creates an *observer*, the session is
+  *observing* while it has one, and the observer *notifies* the session when it
+  fires. Never "arm a wake", "armed wake", "re-arm" or "woken".
+  `scripts/check-terminology.sh` enforces this in CI; a line that must keep an
+  old word goes in `scripts/terminology-allowlist.txt` with its reason.
 
 ## Copy-paste template
 

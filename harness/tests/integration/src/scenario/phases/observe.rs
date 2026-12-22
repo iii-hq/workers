@@ -7,13 +7,13 @@ use super::super::runner::ScenarioRunner;
 use super::super::state::PreparedRun;
 
 impl ScenarioRunner<'_> {
-    pub(in crate::scenario) async fn arm(
+    pub(in crate::scenario) async fn observe(
         &mut self,
         stack: &mut Stack,
         services: &RunServices,
         prepared: &PreparedRun,
     ) -> Result<(), RunError> {
-        let phase = RunPhase::Arm;
+        let phase = RunPhase::Observe;
         let probe = services.probe();
         let scenario = &prepared.scenario;
         let deadline = prepared.setup_deadline;
@@ -73,7 +73,7 @@ impl ScenarioRunner<'_> {
         services: &RunServices,
         deadline: crate::deadline::Deadline,
     ) -> Result<(), RunError> {
-        let phase = RunPhase::Arm;
+        let phase = RunPhase::Observe;
         for call in &self.fixture.setup_calls {
             discovery::wait_for_functions(
                 services.client(),

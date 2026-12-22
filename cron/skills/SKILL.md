@@ -117,7 +117,7 @@ does an agent whose harness checks it:
 
 That harness lets an agent schedule only what it may call without asking: it
 checks the target when you save it and again at each run. A target that needs
-approval is refused, since nobody is there to approve it at 3 am. To be woken
+approval is refused, since nobody is there to approve it at 3 am. To be notified
 yourself, use `harness::observe` on `cron::on-tick`, with any harness. `update`,
 `pause`, `resume`, `skip` and `delete` change a schedule that may be a person's,
 so the person is asked.

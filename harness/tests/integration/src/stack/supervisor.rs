@@ -135,7 +135,7 @@ impl Stack {
         Ok(stack)
     }
 
-    /// Spawn the harness after Arm so its first registry snapshot includes
+    /// Spawn the harness after Observe so its first registry snapshot includes
     /// the run-scoped target. `extra_env` carries fixture-declared knobs
     /// (e.g. a shrunken fire-rate window) into the process under test.
     pub fn spawn_harness(

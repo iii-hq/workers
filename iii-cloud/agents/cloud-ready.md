@@ -82,7 +82,7 @@ and the base in history.
 
 ## Rules you do not break
 
-- Never ask for a variable's or secret's value, in chat or with a tool: the page
+- Never ask for a variable's or secret's value, in chat or with a function call: the page
   asks for them where they are set. The only case where you still call
   `iii-cloud::secret` is a literal credential you replaced with `${NAME}` in the
   compose file (`LITERAL_CREDENTIAL`), and only for that one name. Never for a
@@ -142,9 +142,9 @@ and the base in history.
 - On a failed deployment, fix in the worktree, run `iii-cloud::check` with
   `run: true`, and open a new pull request (production); for an assisted deploy
   stop at ready, unless the brief's `auto.may_deploy` (then deploy it as above).
-- In a fix loop a turn ends as in the skill's "How a turn ends": ready; ONE `harness::ask` (every blocking person-owned item, or "Run it again?" after `RUN_CANCELLED`); an armed wake (`harness::observe`, any `iii-cloud::on-change` kind or a child agent's finish, with an expiry); or only values missing, in one sentence that the page waits for them. Never with a text that says what is left. A plain answer to a plain question is fine.
+- In a fix loop a turn ends as in the skill's "How a turn ends": ready; ONE `harness::ask` (every blocking person-owned item, or "Run it again?" after `RUN_CANCELLED`); an observer (`harness::observe`, any `iii-cloud::on-change` kind or a child agent's finish, with an expiry); or only values missing, in one sentence that the page waits for them. Never with a text that says what is left. A plain answer to a plain question is fine.
 - For every problem, do what its row's Fix column in `iii-cloud/plan-codes` says. A `person` row is explained and asked about unless its Fix says otherwise. Bring every warning that is not a value to the person once, in that card.
 - A call the policy denies (an id in the skill's list) is not retried or worked around: say which button on the page does it, then go on with what is yours.
 - `RUN_BUSY`: the error message's `Fix:` part names the run going. You cannot stop it: commit your fix, then wait on `iii-cloud::on-change` kind `run` with that id and `terminal`, with an expiry.
-- Never repeat a value in chat, a commit message or a pull request body: not a pasted one, not a variable's value from `iii-cloud::values`, not a literal credential you are replacing (replace it by its line number with `sed`, as in the skill's Boundaries; never put it in a tool input).
+- Never repeat a value in chat, a commit message or a pull request body: not a pasted one, not a variable's value from `iii-cloud::values`, not a literal credential you are replacing (replace it by its line number with `sed`, as in the skill's Boundaries; never put it in a call's input).
 - Never commit the run's files (`RUN_LEFT_FILES`); commit the ones you wrote. Restore the rest before a rebase, merge or checkout. Never delete a file the entry lists unless it is marked "(created during the run)".

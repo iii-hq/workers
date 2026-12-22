@@ -1116,7 +1116,7 @@ async fn a_sub_agent_follows_its_parents_current_account_after_a_switch() {
     let fake = Fake::with_accounts(json!({})).await;
     fake.session("s_child", json!({}));
     // Spawned on `personal`; the global moved to `work` since, and the
-    // parent's current turn (the one waking the child) runs on it.
+    // parent's current turn (the one notifying the child) runs on it.
     let parent = parent_turn(Some(turn_account("work", AccountSource::Global, None)));
     crate::state::put_turn(&fake.deps.iii, &parent, TIMEOUT)
         .await
@@ -1786,7 +1786,7 @@ async fn an_unreadable_ledger_day_is_moved_aside_not_counted_over() {
     );
 }
 
-// ── chat-ux W3.6: a retried sub-agent wakes its parent again ──
+// ── chat-ux W3.6: a retried sub-agent notifies its parent again ──
 
 const PARENT: &str = "s_parent";
 
@@ -1829,7 +1829,7 @@ async fn reports_of(fake: &Fake, owner: &str) -> Vec<crate::bindings::Binding> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn retry_rearms_child_report() {
+async fn retry_adds_the_child_report_again() {
     let fake = Fake::with_accounts(json!({})).await;
     let child = failed_child(&fake).await;
     assert!(
@@ -1864,7 +1864,7 @@ async fn retry_rearms_child_report() {
     assert_eq!(record.parent, child.parent);
     // An unfired report still stands: no second one.
     assert!(
-        crate::child_report::rearm_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &child)
             .await
             .is_none()
     );
@@ -1878,7 +1878,7 @@ async fn retry_rearms_child_report() {
 
 // Prevents: a direct spawn's parent that heard the failure and never hears the retried end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn retry_rearms_a_direct_childs_report() {
+async fn retry_adds_a_direct_childs_report_again() {
     let fake = Fake::with_accounts(json!({})).await;
     fake.session(PARENT, json!({}));
     let mut child = failed_turn(false);
@@ -1931,7 +1931,7 @@ async fn retry_without_parent_is_unchanged() {
         .await
         .unwrap();
     assert!(
-        crate::child_report::rearm_for_retry(&fake.deps, &child)
+        crate::child_report::observe_again_for_retry(&fake.deps, &child)
             .await
             .is_none()
     );

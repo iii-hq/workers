@@ -1,4 +1,4 @@
-//! Scenario execution lifecycle: allocate → boot → arm → send/observe →
+//! Scenario execution lifecycle: allocate → boot → observe → send →
 //! await → collect → grade → teardown → report.
 //!
 //! Every phase returns [`crate::runtime::RunError`]. Classification is derived

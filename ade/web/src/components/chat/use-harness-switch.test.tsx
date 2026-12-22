@@ -112,7 +112,7 @@ it('does nothing when the person cancels', async () => {
 
 it('shows a refusal’s sentence as a notice, word for word', async () => {
   const sentence =
-    'This chat has observers that would wake it: wake. Remove them, then switch.'
+    'This chat has observers that would notify it: deploy finished. Remove them, then switch.'
   const { api, onSwitched, onNotice } = setup({
     status: 'refused',
     code: 'switch_refused',

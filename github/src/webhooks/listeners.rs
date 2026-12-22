@@ -52,8 +52,8 @@ pub fn stale(
 }
 
 /// Mark the watches a removed observer left without listeners (an earlier mark
-/// is kept). They are not stopped yet: a one-shot wake is disposed right
-/// after it fires and observed again at the end of its turn.
+/// is kept). They are not stopped yet: a one-shot observer is disposed
+/// right after it fires, and its agent observes again at the end of its turn.
 pub fn mark_orphans(data: &mut Data, removed: &[EventFilter], now: DateTime<Utc>) -> Vec<String> {
     let ids = orphaned(data, removed);
     for id in &ids {
