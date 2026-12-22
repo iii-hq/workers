@@ -1,5 +1,5 @@
 //! What a caller asks the judge about stays out of the traces. The real hub runs against a loopback engine that keeps
-//! every byte it sends, on every connection, asked by its environment to keep payloads and to log at debug.
+//! every byte it sends, on every connection, asked by its environment to keep payloads and to log everything.
 #![cfg(unix)]
 
 use std::collections::{BTreeMap, HashSet};
@@ -188,7 +188,7 @@ async fn nothing_judged_goes_to_the_traces() {
             .env("JUDGE_PROVIDER", "local-llm")
             // Asked to keep payloads and to log more: neither may bring them back.
             .env("III_DISABLE_TRACE_PAYLOADS", "0")
-            .env("RUST_LOG", "debug")
+            .env("RUST_LOG", "trace")
             .env("OTEL_ENABLED", "true")
             .env("NO_PROXY", "127.0.0.1")
             .stdout(Stdio::from(out.try_clone().unwrap()))
@@ -212,6 +212,23 @@ async fn nothing_judged_goes_to_the_traces() {
         json!({ "messages": [{ "role": "user", "content": [{ "type": "text", "text": SAID }] }] });
     let hook = "judge::mentions::pre-generate";
     engine.call(2, hook, json!({ "generate": generate })).await;
+    // An error goes to the traces too: one about a value of the wrong type doesn't quote it.
+    let resolve = "judge::mentions::resolve";
+    for (number, function_id, wrong) in [
+        (3, hook, json!({ "generate": SAID })),
+        (4, hook, json!({ "generate": { "messages": SAID } })),
+        (5, resolve, json!({ "mentions": SAID })),
+        (
+            6,
+            resolve,
+            json!({ "mentions": [{ "name": "kanban", "id": [SAID] }] }),
+        ),
+    ] {
+        let answer = engine.call(number, function_id, wrong).await;
+        let error = answer["error"].to_string();
+        assert!(error.contains("its schema"), "{answer}");
+        assert!(!error.contains(SAID), "{error}");
+    }
 
     // Its spans leave in batches, the last one as it stops.
     let stopped = Command::new("kill")

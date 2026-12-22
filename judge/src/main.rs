@@ -3,7 +3,9 @@ use clap::Parser;
 use iii_sdk::{InitOptions, register_worker, runtime::WorkerMetadata};
 use judge::{DEFAULT_PROVIDER, JudgeConfig, configuration, register, validate_provider};
 use std::sync::Arc;
-use tracing_subscriber::EnvFilter;
+use tracing::Level;
+use tracing_subscriber::filter::{EnvFilter, filter_fn};
+use tracing_subscriber::prelude::*;
 
 #[derive(Parser)]
 #[command(
@@ -35,6 +37,19 @@ fn main() -> anyhow::Result<()> {
         .block_on(run())
 }
 
+/// Logs what `RUST_LOG` asks for, `info` without it, but for the WebSocket
+/// library's `trace`: whole messages, with what a caller asks about in them.
+fn init_logs() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let no_messages =
+        filter_fn(|m| *m.level() != Level::TRACE || !m.target().starts_with("tungstenite"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_messages)
+        .init();
+}
+
 async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     if validate_provider(&cli.provider).is_err() {
@@ -42,11 +57,7 @@ async fn run() -> anyhow::Result<()> {
             "provider must be a worker-name suffix: lowercase letters, digits and hyphens, at most 64 bytes"
         );
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    init_logs();
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {

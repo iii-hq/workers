@@ -114,7 +114,8 @@ fail_open`. See [Chat mentions](reference.md#chat-mentions);
 
 The hub records no payloads in the engine's traces, whatever its environment
 says: what it is asked about is the caller's content, and the mentions' hook
-gets a session's messages. Spans keep their names, times and errors. The
+gets a session's messages. Spans keep their names, times and errors, which
+don't quote it, and neither does the log, whatever `RUST_LOG` asks for. The
 calling worker and the provider record theirs unless they turn it off too
 (`III_DISABLE_TRACE_PAYLOADS=1`), as `judge-openai` does.
 
