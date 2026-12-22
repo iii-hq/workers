@@ -144,6 +144,54 @@ iii.observe_with(
 | `engine::queue::dlq_messages` | `{ "topic" \| "queue", "offset", "limit" }` | DLQ messages |
 | `queue::on-message` | the message (private: only this worker calls it; observe it, see above) | the same message |
 
+### Under the worker's own name
+
+The older ids stay as they are. The same work also answers under `queue::`,
+the namespace a worker's native app may call, with what the older ones don't
+tell. New ids are kebab-case.
+
+| Function id | Input | Output |
+|---|---|---|
+| `queue::overview` | `{ "time_zone"? }` | every queue at once: `{ adapter, can, clock, queues }` (below) |
+| `queue::topics` | `{}` | as `engine::queue::list_topics` |
+| `queue::stats` | `{ "topic" \| "queue" }` | as `engine::queue::topic_stats` |
+| `queue::dead` | `{ "topic" \| "queue", "offset"?, "limit"? }` (50) | `[{ id, payload, error, failed_at, retries, size_bytes, sent_at?, tries? }]` |
+| `queue::waiting` | `{ "topic" \| "queue", "limit"?, "payloads"? }` (50, at most 200) | `{ queue, running, waiting, retrying, messages: [{ id, sent_at, tries, next_at, payload? }] }`; the payloads only when asked for |
+| `queue::redrive` | `{ "topic" \| "queue" }` | `{ queue, redriven }` |
+| `queue::redrive-message` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }` |
+| `queue::replace` | `{ "topic" \| "queue", "message_id", "data" }` | `{ queue, message_id, replaced }`: puts one that gave up back in line with this data instead of its own, in one step: the same id, its tries counted again, no old copy left |
+| `queue::discard` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`; for good |
+| `queue::publish` | `{ "topic", "data" }` | `null` |
+| `queue::enqueue` | `{ "queue", "function_id", "data", "messageReceiptId" }` | `{ messageReceiptId }` |
+
+`queue::options` and `queue::native-ui` are the iii app's own (internal).
+
+**`queue::overview`.** For each queue: `name`, `depth` (waiting), `running`,
+`dlq_depth`, `delivered` and `failed` since the store began, `config` (a named
+queue's rules), `internal` (only the engine itself listens to that topic) and
+`recent`: what arrived, was done and gave up in the last five minutes, one
+count each 10 s, `until` the last. The counts are in memory: 31 a queue, for
+500 queues at most, a queue that is gone dropped with them, and a restart
+begins them again. `can` says what the adapter can do (`dead`, `totals`,
+`waiting`, `replace`); a value it cannot tell is missing, never zero. `clock`
+is the time zone asked for, with its offsets, for a reader that has no time
+zone data.
+
+**Why each try failed.** The builtin adapter keeps, with a message, `sent_at`
+and one entry a try, `{ at, took_ms, error }`: the last 20, each error cut at
+500 characters. A message stored by an earlier version has none of them, and
+`queue::dead` leaves the fields out. An error may repeat what the message
+holds: it is only answered where the message itself is, never logged and never
+in an event.
+
+| | builtin | redis | rabbitmq |
+|---|---|---|---|
+| What gave up, putting back, discarding | yes | no | named queues; a topic's subscribers not (see Known Gaps) |
+| Why each try failed | yes | no | no (only when it was sent) |
+| `queue::waiting`, `queue::replace` | yes | no | no |
+| Totals since the store began | yes | no | no |
+
+
 ### Namespace connections
 
 When the worker runs in a project namespace, the process opens two engine
@@ -152,11 +200,19 @@ functions remain available from `default`.
 
 | Worker name | Namespace | Registered functions |
 |---|---|---|
-| `queue` | project namespace | `queue::define`, publish, redrive, redrive-message, and discard functions |
+| `queue` | project namespace | everything under `queue::`, publish, redrive, redrive-message, and discard functions |
 | `queue-engine` | `default` | `engine::queue::enqueue`, list, stats, and DLQ query functions |
 
 Both names therefore appear in `engine::workers::list`. They belong to one
 queue process and stop together.
+
+### Agents' permissions
+
+[`iii-permissions.yaml`](iii-permissions.yaml): an agent reads the counts and
+the rules (`queue::overview`, `queue::topics`, `queue::stats`) without asking.
+What shows a message (`queue::dead`, `queue::waiting`) or changes a queue asks
+first. `queue::publish` and `queue::enqueue` are refused: they would call any
+listener, or any function by its name, past that function's own rule.
 
 ## Configuration
 
@@ -271,7 +327,9 @@ running worker.
 Rolling back: an older binary reads only the snapshot, so it does not see what
 is still in the journal. Stop publishing and wait one `save_interval_ms` before
 stopping the worker, or restart once on this version, which folds the journal
-into the snapshot when it opens.
+into the snapshot when it opens. This matters once more with
+`queue::replace`: its journal line is new, and a binary that doesn't know it
+stops at it instead of losing it.
 
 #### `redis`
 
@@ -366,6 +424,40 @@ A `queue::on-message` observer's `queue_config` arg accepts the full builtin
 | `backoffDelayMs` | `1000` | Base retry delay; exponential backoff. |
 | `maxPriority` | none | RabbitMQ-only: declares the subscriber's queue as an AMQP priority queue with this many levels (1-255). |
 
+## Native app
+
+The worker publishes a native app for the iii app, `queue::native-ui`: a
+bundle built from [`native-ui/`](native-ui) by `build.rs`, embedded in the
+binary. It needs catalogue 6 of the app's components; an older iii app says
+it needs a newer one.
+
+- **What needs you**: the queues where messages gave up, what they said, and
+  the button that settles it: try one first, put them back (those past their
+  own deadline left out), or look. What moves by itself is under it, in a line
+  each.
+- **What gave up**: every message by the field that tells it from the others,
+  its kind, the one that is not like the rest and why, picked one by one or
+  all together, put back or thrown away.
+- **A message**: each try with how long after the last, what the error said,
+  its fields with what the others have in them. Put it right and it goes back
+  in one step.
+- **A queue**: what arrives and what is done in the last five minutes, when
+  the line is gone at this pace, when those that gave up were sent, its rules
+  as a sentence with what a change would do to one that keeps failing. A topic
+  also takes one sent by hand; its rules are in the code of whoever listens.
+- **On a computer**: every queue on one scale with the one picked beside it,
+  and what gave up as a table with a summary over each column.
+- **Widgets for Home**: what needs you, what gave up, the wait now, one queue
+  live, every queue, and what happened since you last looked.
+
+With an adapter that cannot tell something, the app leaves it out and says
+so. It reads while it is on screen: there is no event to follow.
+
+For hot reload, run `pnpm --dir queue/native-ui watch` and start the worker
+with `III_QUEUE_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir queue/native-ui
+test`) run the bundle against a fake worker. How a worker ships such an app
+is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+
 ## Engine Compatibility
 
 Current engines do not load the legacy built-in by default. Engines with the
@@ -386,7 +478,7 @@ the legacy built-in is active.
 | Behavior | Builtin | This worker |
 |---|---|---|
 | Subscribers | per-function subscriptions of a topic | `queue::on-message` observers |
-| Function ids | 8 legacy public ids | same 8 plus `queue::define` and the engine enqueue provider |
+| Function ids | 8 legacy public ids | same 8 plus the engine enqueue provider and the ones under `queue::` |
 | Retry | `max_retries` + exponential `backoff_ms * 2^(attempts - 1)` | same |
 | DLQ | after retries exhausted; redrive/redrive_message/discard | same |
 | Restart survival | file-backed store | same (`file_based`) |

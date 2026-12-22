@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Column,
+  createMemo,
   createSignal,
   Divider,
   EmptyState,
@@ -23,8 +24,8 @@ import { FewButtons, isFew, Names, trialText, worksText } from '../few'
 import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, troubled } from '../many'
 import type { Queue } from '../model/api'
 import { kindText, titleText, underText } from '../model/letters'
-import { paceOf, sentText, waitOf, waits } from '../model/pace'
-import { aboutText, clockTime, count, grouped, listText, whenText } from '../model/time'
+import { cutText, paceOf, type Scale, scaleOf, sentText, waitOf, waits } from '../model/pace'
+import { aboutText, clockTime, count, grouped, listText, MINUTE, whenText } from '../model/time'
 import { PaceChart, RulesRow, WhenSent } from '../parts'
 import {
   clock,
@@ -73,7 +74,11 @@ export function DeskPage() {
     return width >= 160 ? Math.min(width, 640) : 0
   }
   const rates = () => queues().some((q) => q.recent)
-  const most = () => Math.max(1, ...queues().flatMap((q) => [...(q.recent?.arrived ?? []), ...(q.recent?.done ?? [])]))
+  const scale = createMemo(() => scaleOf(queues()))
+  const cut = () => cutText(queues(), scale(), clock())
+  /** All are counted from the same moment, except one that came later. */
+  const longest = () => Math.max(0, ...queues().map((q) => paceOf(q)?.span ?? 0))
+  const since = () => (longest() < 5 * MINUTE ? `counted since ${clockTime(clock(), now() - longest())}` : 'last 5 min')
   const move = (by: number) => {
     const all = shown()
     const i = all.findIndex((q) => q.name === top()?.name)
@@ -156,7 +161,7 @@ export function DeskPage() {
                     {moment() === null ? 'A minute' : clockTime(clock(), moment() as number, true)}
                   </Text>
                   <Text role="small" tone="muted" width={chart()} align="end" visible={rates() && chart() > 0}>
-                    last 5 min
+                    {since()}
                   </Text>
                 </Row>
                 <Divider />
@@ -169,7 +174,7 @@ export function DeskPage() {
                           selected={q().name === name}
                           chart={rates() ? chart() : 0}
                           rates={rates()}
-                          max={most()}
+                          scale={scale()}
                           moment={moment()}
                           onMoment={setMoment}
                           onPress={() => setPicked(name)}
@@ -184,6 +189,15 @@ export function DeskPage() {
                 <Text role="small" tone="muted" padding={16} visible={rates() && chart() > 0 && shown().length > 1}>
                   All on the same scale: when more goes down than up, the line gets shorter. Press a moment to compare
                   them.
+                </Text>
+                <Text
+                  role="small"
+                  tone="muted"
+                  padding={[0, 16, 16, 16]}
+                  visible={!!cut() && chart() > 0}
+                  testTag="cut"
+                >
+                  {`The amber bar is cut short: ${cut() ?? ''}.`}
                 </Text>
               </Scroll>
               <Divider vertical />
@@ -205,7 +219,7 @@ function DeskRow(props: {
   rates: boolean
   /** The chart's width; 0: there is no room for one. */
   chart: number
-  max: number
+  scale: Scale
   moment: number | null
   onMoment: (at: number | null) => void
   onPress: () => void
@@ -263,7 +277,8 @@ function DeskRow(props: {
                 queue={q()}
                 width={props.chart}
                 height={72}
-                max={props.max}
+                scale={props.scale}
+                quiet
                 moment={props.moment}
                 onMoment={props.onMoment}
               />

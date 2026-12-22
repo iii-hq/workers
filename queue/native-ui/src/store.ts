@@ -125,13 +125,22 @@ export function lettersOf(queue: string): readonly Letter[] {
   return letters
 }
 
+const kindsKnown = new Map<string, string[]>()
+/** Read together, each kind in the colour it had the first time: the counts change as they leave. */
+export function readFor(queue: string, letters: readonly Letter[]): Reading {
+  const known = kindsKnown.get(queue) ?? []
+  const reading = readTogether(letters, known)
+  kindsKnown.set(queue, [...new Set([...known, ...reading.kinds.map((k) => k.value)])])
+  return reading
+}
+
 const readings = new WeakMap<readonly Letter[], Reading>()
 /** What a queue's dead letters have in common, computed once for all who ask. */
 export function readingOf(queue: string): Reading {
   const letters = lettersOf(queue)
   let reading = readings.get(letters)
   if (!reading) {
-    reading = readTogether(letters)
+    reading = readFor(queue, letters)
     readings.set(letters, reading)
   }
   return reading

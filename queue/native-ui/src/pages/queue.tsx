@@ -20,6 +20,7 @@ import {
 import { putBack, tryOne } from '../actions'
 import { SendByHand } from '../by-hand'
 import { isFew, isTrying, trialText, worked, worksText } from '../few'
+import { MostSaid } from '../many'
 import type { Letter, Queue } from '../model/api'
 import { titleText, underText } from '../model/letters'
 import { clearText, lineText, moveText, sentText, waits } from '../model/pace'
@@ -128,12 +129,14 @@ export function QueuePage(props: { params: JsonObject }) {
               {untold(q()) ?? ''}
             </Text>
             <Show when={(deadCount(q()) > 0 || trialOf(name)) && isFew(q())}>
+              <MostSaid queue={name} />
               <FewList queue={q()} />
             </Show>
             <LastMinutes queue={q()} />
             <Retrying queue={q()} line={line()} />
             <Show when={many()}>
               <WhenSent queue={q()} />
+              <MostSaid queue={name} />
             </Show>
             <RulesRow queue={q()} />
             <Show

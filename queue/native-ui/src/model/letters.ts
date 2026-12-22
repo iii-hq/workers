@@ -59,6 +59,8 @@ export interface Odd {
   says: string
   /** `All the others have one.` */
   others: string
+  /** Once it is put right, after the field: `has a dot after the @`. */
+  right: string
 }
 
 interface Seen {
@@ -151,7 +153,8 @@ function oddOf(letter: Letter, fields: Map<string, Seen>, count: number): Odd | 
     const value = data[name]
     const rest = (n: number | undefined) => (n ?? 0) >= others
     if (value === undefined) {
-      if (rest(seen.count)) return { field: name, says: 'is not there', others: 'All the others have it.' }
+      if (rest(seen.count))
+        return { field: name, says: 'is not there', others: 'All the others have it.', right: 'is there' }
       continue
     }
     const type = typeOf(value)
@@ -159,7 +162,8 @@ function oddOf(letter: Letter, fields: Map<string, Seen>, count: number): Odd | 
     if (seen.count === count && seen.types.size === 2 && seen.types.get(type) === 1) {
       const says = type === 'null' ? 'is empty' : `is ${TYPE_NAMES[type] ?? type}`
       const other = [...seen.types.keys()].find((t) => t !== type) as string
-      return { field: name, says, others: `In all the others it is ${TYPE_NAMES[other] ?? other}.` }
+      const kind = TYPE_NAMES[other] ?? other
+      return { field: name, says, others: `In all the others it is ${kind}.`, right: `is ${kind}` }
     }
     if (typeof value !== 'string' || !rest(seen.types.get('string'))) continue
     const alone = (keeps: (text: string) => boolean) => {
@@ -168,13 +172,20 @@ function oddOf(letter: Letter, fields: Map<string, Seen>, count: number): Odd | 
       for (const [text, n] of seen.texts) if (keeps(text)) kept += n
       return kept >= others
     }
-    if (alone((t) => t.trim() !== '')) return { field: name, says: 'is empty', others: 'All the others have it.' }
-    if (alone((t) => EMAIL.test(t))) return { field: name, says: 'is not an address', others: 'All the others are.' }
+    if (alone((t) => t.trim() !== ''))
+      return { field: name, says: 'is empty', others: 'All the others have it.', right: 'is not empty' }
+    if (alone((t) => EMAIL.test(t)))
+      return { field: name, says: 'is not an address', others: 'All the others are.', right: 'is an address' }
     if (alone((t) => /@[^@]*\.[^@.]+$/.test(t))) {
-      return { field: name, says: 'has no dot after the @', others: 'All the others have one.' }
+      return {
+        field: name,
+        says: 'has no dot after the @',
+        others: 'All the others have one.',
+        right: 'has a dot after the @',
+      }
     }
     if (alone((t) => instantOf(t) !== null))
-      return { field: name, says: 'is not a time', others: 'All the others are.' }
+      return { field: name, says: 'is not a time', others: 'All the others are.', right: 'is a time' }
   }
   return null
 }
@@ -234,7 +245,8 @@ export function arranged(data: JsonValue, reading: Reading): JsonValue {
   )
 }
 
-export function readTogether(letters: readonly Letter[]): Reading {
+/** What a group has in common. `known`: the kinds it had before, which keep their colours. */
+export function readTogether(letters: readonly Letter[], known: readonly string[] = []): Reading {
   const count = letters.length
   const fields = look(letters)
   const title = titleOf(fields, count)
@@ -242,10 +254,15 @@ export function readTogether(letters: readonly Letter[]): Reading {
   const expires = [...fields.keys()].find((name) => EXPIRES.test(name)) ?? null
   const left = (name: string) => fields.has(name) && name !== title && name !== kind && name !== expires
   const second = SECONDS.find(left) ?? null
+  const order = [...known]
+  const hue = (value: string): Hue => {
+    if (!order.includes(value)) order.push(value)
+    return KIND_HUES[order.indexOf(value) % KIND_HUES.length]
+  }
   const kinds = kind
     ? [...(fields.get(kind)?.texts ?? [])]
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
-        .map(([value, n], i) => ({ value, count: n, hue: KIND_HUES[i % KIND_HUES.length] }))
+        .map(([value, n]) => ({ value, count: n, hue: hue(value) }))
     : []
   const odd = new Map<string, Odd>()
   for (const letter of letters) {
@@ -319,9 +336,11 @@ export function underText(letter: Letter, r: Reading, clock: Clock, now: number)
       r.second && second !== undefined && second !== null ? `${words(r.second)} ${shortText(second, clock, now)}` : null
     if (kind !== null || said) return [kind, said].filter(Boolean).join(' · ')
   }
-  // No field says what it is: the first ones do.
+  // No field says what it is: the first ones do, a yes or a no after the others.
+  const flag = (v: JsonValue | undefined) => Number(v === null || typeof v === 'boolean')
   return Object.entries(data)
     .filter(([name, v]) => name !== r.title && (v === null || typeof v !== 'object'))
+    .sort((a, b) => flag(a[1]) - flag(b[1]))
     .slice(0, 2)
     .map(([name, v]) => `${words(name)} ${shortText(v, clock, now)}`)
     .join(' · ')

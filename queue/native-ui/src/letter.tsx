@@ -21,19 +21,10 @@ import {
   withValueAt,
 } from '@iii-dev/native-ui'
 import type { Letter } from './model/api'
-import {
-  arranged,
-  expiryOf,
-  hintsFor,
-  isExpired,
-  type Reading,
-  readTogether,
-  titleText,
-  withData,
-} from './model/letters'
+import { arranged, expiryOf, hintsFor, isExpired, type Reading, titleText, withData } from './model/letters'
 import { count, onText, spanText, whenText } from './model/time'
 import { changesIn, errorsOf, stepsOf } from './model/tries'
-import { clock, lettersOf, now, readingOf } from './store'
+import { clock, lettersOf, now, readFor, readingOf } from './store'
 import { inked, Section } from './ui'
 
 /** A message being read, and what was changed in it. */
@@ -59,14 +50,14 @@ export function createDraft(queue: string, letter: Accessor<Letter>): Draft {
     // It may have left the list already: it is still read with the others.
     return letters.some((l) => l.id === letter().id) ? letters : [...letters, letter()]
   })
-  const reading = createMemo(() => (group() === lettersOf(queue) ? readingOf(queue) : readTogether(group())))
+  const reading = createMemo(() => (group() === lettersOf(queue) ? readingOf(queue) : readFor(queue, group())))
   const was = createMemo(() => arranged(letter().data, reading()))
   const data = (): JsonValue => {
     const e = edited()
     return e && e.id === letter().id ? e.data : was()
   }
   const changes = createMemo(() => changesIn(letter().data, data()))
-  const changed = createMemo(() => (changes() ? readTogether(withData(group(), letter().id, data())) : reading()))
+  const changed = createMemo(() => (changes() ? readFor(queue, withData(group(), letter().id, data())) : reading()))
   return {
     queue,
     letter,
@@ -187,7 +178,7 @@ export function Apart(props: { draft: Draft }) {
             fallback={
               <Card gap={4} testTag="like-the-others">
                 <Text role="strong">{`Now it looks like the other ${others()}`}</Text>
-                <Text tone="secondary">{`${was().field} is as in all of them.`}</Text>
+                <Text tone="secondary">{`${was().field} ${was().right} in all of them.`}</Text>
               </Card>
             }
           >
@@ -245,9 +236,9 @@ export function Inside(props: { draft: Draft; editable?: boolean; title: string 
   )
 }
 
-export function Changes(props: { draft: Draft }) {
+export function Changes(props: { draft: Draft; done?: boolean }) {
   return (
-    <Section title="WHAT CHANGES" testTag="changes">
+    <Section title={props.done ? 'WHAT CHANGED' : 'WHAT CHANGES'} testTag="changes">
       <Diff testTag="diff" kind="block" before={props.draft.was()} after={props.draft.data()} />
     </Section>
   )

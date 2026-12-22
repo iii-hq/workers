@@ -22,64 +22,90 @@ import {
 } from '@iii-dev/native-ui'
 import { type Letter, type Line, type Queue, readLine } from './model/api'
 import { readTogether, titleText } from './model/letters'
-import { paceOf, rateText, sinceBase, waitOf } from './model/pace'
+import { countedFrom, cutText, endsOf, paceOf, rateText, type Scale, scaleOf, sinceBase, waitOf } from './model/pace'
 import { shortSentence } from './model/rules'
 import { aboutText, clockTime, count, grouped, MINUTE, plural, spanText, whenText } from './model/time'
 import { base, clock, deadCount, FN, hueOfQueue, lettersOf, now, overview, useOnScreen } from './store'
 import { inked, Section } from './ui'
 
-/** Bars of ten seconds: five minutes of them, also while the worker has fewer. */
+/** Five minutes of ten seconds each. */
 const BARS = 30
+/** While it counts for less than a minute, the bars keep a width. */
+const FEW = 6
 
-const padded = (counts: readonly number[]): (number | null)[] => [
-  ...new Array<null>(Math.max(0, BARS - counts.length)).fill(null),
-  ...counts.slice(-BARS),
-]
-
-/** What arrived up, what was done down, every ten seconds. `moment` is the start of the picked stretch. */
+/**
+ * What arrived up, what was done down, every ten seconds, from where the counting began. `moment` is the start of the
+ * picked stretch; a burst past the scale is cut at the end of its side, amber, and said under the chart.
+ */
 export function PaceChart(props: {
   queue: Queue
   height: number
   width?: number
-  max?: number
+  /** One for several charts; its own when missing. */
+  scale?: Scale
   legend?: boolean
+  /** No words about a bar that is cut. */
+  quiet?: boolean
   moment?: number | null
   onMoment?: (at: number | null) => void
   testTag?: string
 }) {
   const r = () => props.queue.recent
   const pace = () => paceOf(props.queue)
+  const scale = () => props.scale ?? scaleOf([props.queue])
+  const ends = () => endsOf(props.queue, scale())
+  const bars = () => Math.max(FEW, Math.min(BARS, r()?.done.length ?? 0))
+  const side = (counts: readonly number[] | undefined): (number | null)[] => {
+    const kept = (counts ?? []).slice(-BARS)
+    return [...new Array<null>(bars() - kept.length).fill(null), ...kept]
+  }
+  /** The bars past the end of their side. */
+  const amber = (counts: readonly (number | null)[], end: number, tone: 'muted' | null) =>
+    counts.map((n) => ((n ?? 0) > end ? ('attention' as const) : tone))
+  const up = () => side(r()?.arrived)
+  const down = () => side(r()?.done)
   /** When the last stretch began. */
   const last = () => (r()?.until ?? 0) - (r()?.every ?? 0)
-  const at = (i: number) => last() - (BARS - 1 - i) * (r()?.every ?? 0)
+  const at = (i: number) => last() - (bars() - 1 - i) * (r()?.every ?? 0)
   const selected = () => {
     const moment = props.moment
     const every = r()?.every
     if (moment == null || !every) return null
-    const i = BARS - 1 - Math.round((last() - moment) / every)
-    return i >= 0 && i < BARS ? i : null
+    const i = bars() - 1 - Math.round((last() - moment) / every)
+    return i >= 0 && i < bars() ? i : null
   }
   const legend = () => {
     const p = pace()
     if (!props.legend || !p) return undefined
     return [`arrive ${rateText(p.arrived, p.span)}`, `done ${rateText(p.done, p.span)}`]
   }
+  const cut = () => (props.quiet ? null : cutText([props.queue], scale(), clock()))
   return (
-    <Chart
-      testTag={props.testTag ?? `pace-${props.queue.name}`}
-      kind="bar"
-      stack="opposed"
-      height={props.height}
-      width={props.width}
-      series={[padded(r()?.arrived ?? []), padded(r()?.done ?? [])]}
-      hues={['none', hueOfQueue(props.queue.name)]}
-      tones={['muted', null]}
-      max={props.max}
-      live={r() ? { at: last(), every: r()?.every ?? 0 } : undefined}
-      selected={selected()}
-      legend={legend()}
-      onSelect={props.onMoment ? (i) => props.onMoment?.(i === selected() || i >= BARS ? null : at(i)) : undefined}
-    />
+    <>
+      <Chart
+        testTag={props.testTag ?? `pace-${props.queue.name}`}
+        kind="bar"
+        stack="opposed"
+        height={props.height}
+        width={props.width}
+        // The host cuts what goes up at max; what goes down it draws whole.
+        series={[up(), down().map((n) => (n === null ? null : Math.min(n, ends().down)))]}
+        hues={['none', hueOfQueue(props.queue.name)]}
+        tones={[amber(up(), ends().up, 'muted'), amber(down(), ends().down, null)]}
+        max={ends().up}
+        live={r() ? { at: last(), every: r()?.every ?? 0 } : undefined}
+        selected={selected()}
+        legend={legend()}
+        onSelect={props.onMoment ? (i) => props.onMoment?.(i === selected() || i >= bars() ? null : at(i)) : undefined}
+      />
+      <Show when={cut()}>
+        {(said) => (
+          <Text role="small" tone="muted" testTag="cut">
+            {`The amber bar is cut short: ${said()}.`}
+          </Text>
+        )}
+      </Show>
+    </>
   )
 }
 
@@ -99,15 +125,23 @@ export function LastMinutes(props: { queue: Queue }) {
   const aside = () => {
     const at = moment()
     const said = at === null ? null : momentText(props.queue, at)
-    const from = (props.queue.recent?.until ?? 0) - (pace()?.span ?? 0)
-    return said ?? `${clockTime(clock(), from)} to now`
+    return said ?? `${clockTime(clock(), countedFrom(props.queue))} to now`
   }
   const wait = () => waitOf(props.queue)
   return (
     <Show when={pace()}>
       {(p) => (
         <Section title={`LAST ${spanText(p().span).toUpperCase()}`} aside={aside()} testTag="last-minutes">
-          <PaceChart queue={props.queue} height={150} legend moment={moment()} onMoment={setMoment} />
+          <Show
+            when={p().arrived + p().done > 0}
+            fallback={
+              <Text tone="muted" testTag="quiet">
+                Nothing came, and nothing was done.
+              </Text>
+            }
+          >
+            <PaceChart queue={props.queue} height={150} legend moment={moment()} onMoment={setMoment} />
+          </Show>
           <Show when={wait() !== null && (wait() as number) >= MINUTE}>
             <Divider />
             <Row gap={12} align="center" padding={[4, 0]} testTag="wait-now">
@@ -134,10 +168,10 @@ export function WhenSent(props: { queue: Queue; title?: string; bare?: boolean }
     const [first, last] = [Math.min(...all), Math.max(...all)]
     // From the last visit when it was before the first of them, else a little before it.
     const visit = base()?.at ?? Number.POSITIVE_INFINITY
-    const from =
-      visit < first && first - visit < 4 * (now() - first) ? visit : first - Math.max(MINUTE, (now() - first) / 8)
+    const since = visit < first && first - visit < 4 * (now() - first)
+    const from = since ? visit : first - Math.max(MINUTE, (now() - first) / 8)
     // A little past now: its line is drawn only inside.
-    return { from, first, last, to: now() + (now() - from) / 100 }
+    return { from, since, first, last, to: now() + (now() - from) / 100 }
   })
   const since = () => sinceBase(props.queue, base())
   const words = () => {
@@ -177,6 +211,8 @@ export function WhenSent(props: { queue: Queue; title?: string; bare?: boolean }
 
 interface Span {
   from: number
+  /** `from` is the last visit, and worth its time under the line. */
+  since: boolean
   first: number
   last: number
   to: number
@@ -197,21 +233,23 @@ function SentLine(props: { span: Span; sent: readonly number[] }) {
         tracks={[{ id: 'dead', label: 'Gave up', marks: props.sent.map((at) => ({ at, state: 'failed' as const })) }]}
         highlights={[{ at: s().first, for: s().last - s().first, tone: 'warning', label: 'When they were sent' }]}
       />
-      <Axis from={s().from} first={s().first} last={s().last} to={s().to} />
+      <Axis span={s()} />
     </Column>
   )
 }
 
 /** The times under a dense Timeline, each where it is; one that would not fit is left out. */
-function Axis(props: { from: number; first: number; last: number; to: number }) {
-  const all = () => props.to - props.from
+function Axis(props: { span: Span }) {
   const cells = () => {
-    const cuts = [props.from]
+    const { from, since, first, last, to } = props.span
+    const all = to - from
+    const cuts = [{ at: from, said: since }]
     // About 50 dp of a phone's width for a time.
-    for (const at of [props.first, props.last]) {
-      if (at - cuts[cuts.length - 1] >= all() * 0.15 && props.to - at >= all() * 0.12) cuts.push(at)
+    for (const at of [first, last]) {
+      const before = cuts[cuts.length - 1]
+      if ((!before.said || at - before.at >= all * 0.15) && to - at >= all * 0.12) cuts.push({ at, said: true })
     }
-    return cuts.map((at, i) => ({ at, weight: ((cuts[i + 1] ?? props.to) - at) / all() }))
+    return cuts.map((cut, i) => ({ ...cut, weight: ((cuts[i + 1]?.at ?? to) - cut.at) / all }))
   }
   return (
     <Row>
@@ -219,7 +257,7 @@ function Axis(props: { from: number; first: number; last: number; to: number }) 
         {(cell, i) => (
           <Row weight={cell.weight}>
             <Text role="codeSmall" tone="muted" maxLines={1} overflow="clip">
-              {clockTime(clock(), cell.at)}
+              {cell.said ? clockTime(clock(), cell.at) : ''}
             </Text>
             <Text role="codeSmall" weight={1} align="end" maxLines={1} visible={i() === cells().length - 1}>
               now

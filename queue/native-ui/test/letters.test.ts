@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { type Letter, readLetters } from '../src/model/api'
 import {
   expiredKind,
+  fieldsOf,
   hintsFor,
   hueOf,
   isExpired,
@@ -96,6 +97,17 @@ describe('what a group has in common', () => {
     expect(expiredKind(emails, r, before)).toBeNull()
   })
 
+  it('a kind keeps its colour when the counts change', () => {
+    const was = readTogether(emails).kinds
+    const few = emails.filter((l, i) => i < 3 || fieldsOf(l.data)?.template === 'password-reset')
+    const is = readTogether(
+      few,
+      was.map((k) => k.value),
+    ).kinds
+    expect(is[0].value).toBe('password-reset')
+    for (const kind of is) expect(kind.hue).toBe(was.find((k) => k.value === kind.value)?.hue)
+  })
+
   it('puts the same error together, whatever number or address is in it', () => {
     const say = (error: string) => ({ ...emails[0], error })
     expect(reasonKey(say('timeout after 3012 ms for lia@moreira.example'))).toBe(
@@ -114,7 +126,12 @@ describe('one that is not like the others', () => {
   it('is the address without a dot, and stops being it when fixed', () => {
     const r = readTogether(emails)
     expect([...r.odd.keys()]).toEqual([ODD])
-    expect(r.odd.get(ODD)).toEqual({ field: 'to', says: 'has no dot after the @', others: 'All the others have one.' })
+    expect(r.odd.get(ODD)).toEqual({
+      field: 'to',
+      says: 'has no dot after the @',
+      others: 'All the others have one.',
+      right: 'has a dot after the @',
+    })
     const fixed = withData(emails, ODD, { ...(odd.data as object), to: 'compras@casa-lume.example' })
     expect(readTogether(fixed).odd.size).toBe(0)
   })

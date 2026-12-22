@@ -32,7 +32,7 @@ import { Kinds, ManyButtons, manyText, troubled, usable } from './many'
 import type { Queue } from './model/api'
 import { isExpired, kindText } from './model/letters'
 import { clearText, lineText, paceOf, sentText, sinceBase, waitOf } from './model/pace'
-import { clockTime, count, grouped, whenText } from './model/time'
+import { clockTime, count, grouped, spanText, whenText } from './model/time'
 import { bigWait, longest, Spark } from './pages/all'
 import { PaceChart, WhenSent } from './parts'
 import {
@@ -403,7 +403,7 @@ function LiveView() {
                 )
               }
             >
-              <PaceChart queue={queue()} legend height={Math.max(60, w.box().h - LEGEND)} testTag="live-chart" />
+              <PaceChart queue={queue()} legend quiet height={Math.max(60, w.box().h - LEGEND)} testTag="live-chart" />
             </Show>
           )}
         </Show>
@@ -433,9 +433,13 @@ function AllView() {
       (a, b) => deadCount(b) - deadCount(a) || (b.waiting ?? 0) - (a.waiting ?? 0) || (a.name < b.name ? -1 : 1),
     )
   const room = () => Math.max(1, Math.floor(w.box().h / ROW))
+  const lastText = () => {
+    const span = Math.max(0, ...queues().map((q) => paceOf(q)?.span ?? 0))
+    return span ? `last ${spanText(span)}` : undefined
+  }
   const shown = () => (rows().length > room() ? rows().slice(0, room() - 1) : rows())
   return (
-    <Widget testTag="all" subtitle={queues().some((q) => q.recent) ? 'last 5 min' : undefined} open="all">
+    <Widget testTag="all" subtitle={lastText()} open="all">
       <Ready>
         <Show when={queues().length} fallback={<Nothing text="No queues yet" />}>
           <Column weight={1}>

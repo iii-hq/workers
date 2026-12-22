@@ -108,13 +108,24 @@ describe('a message', () => {
     expect(read(host, 'why')).toContain('Gave up after 5 tries\nfirst\n+10 s\n+20 s\n+40 s\n+80 s')
     expect(host.prop('error-text', 'text')).toBe(REFUSED)
     expect(host.prop('error-line', 'text')).toBe('Each try said the same. The last one took 208 ms.')
-    await host.select('tries', 1)
-    expect(host.prop('error-line', 'text')).toBe('Try 2 of 5, 13:16:57, took 187 ms')
     expect(read(host, 'odd')).toBe('Not like the other 40\nto has no dot after the @. All the others have one.')
     await host.select('inside-as', 1)
     expect(host.prop('inside-json', 'text')).toContain('"sku": "LUM-31"')
     await host.press('copy-trace')
     expect(host.clipboard).toEqual([expect.stringMatching(/^[0-9a-f]{32}$/)])
+  })
+
+  it('when the tries said different things, a tap on one shows what it said', async () => {
+    const dead = LETTERS.map((l) => {
+      if (l.id !== ODD) return l
+      const kept = l.tries as Record<string, unknown>[]
+      return { ...l, tries: kept.map((t, i) => (i === 1 ? { ...t, error: 'timeout after 3000 ms' } : t)) }
+    })
+    await page(ODD, world({ dead: { emails: dead as typeof LETTERS } }))
+    expect(host.prop('error-line', 'text')).toMatch(/^Try 5 of 5, /)
+    await host.select('tries', 1)
+    expect(host.prop('error-text', 'text')).toBe('timeout after 3000 ms')
+    expect(host.prop('error-line', 'text')).toBe('Try 2 of 5, 13:16:57, took 187 ms')
   })
 
   it('without the error, says it was not kept, and where it may be', async () => {
@@ -184,7 +195,9 @@ describe('one put right', () => {
     expect(host.prop('changes-count', 'text')).toBe('No change yet')
     await host.edit('inside-fields', ['to'], 'compras@casa-lume.example')
     expect(host.prop('changes-count', 'text')).toBe('1 change')
-    expect(read(host, 'like-the-others')).toBe('Now it looks like the other 40\nto is as in all of them.')
+    expect(read(host, 'like-the-others')).toBe(
+      'Now it looks like the other 40\nto has a dot after the @ in all of them.',
+    )
     expect(host.prop('diff', 'after')).toEqual([
       expect.objectContaining({ to: 'compras@casa-lume.example', order: 4790 }),
     ])

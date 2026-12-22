@@ -256,7 +256,7 @@ function Ended(props: { queue: string; draft: Draft; end: End }) {
       <Headline testTag="ended-title" text={`*${title[props.end]}*`} />
       <Steps testTag="ended-steps" items={items()} />
       <Show when={props.end === 'fixed'}>
-        <Changes draft={props.draft} />
+        <Changes draft={props.draft} done />
       </Show>
       <Button testTag="ended-back" kind="outline" onPress={() => iii.nav.pop(page)}>
         {left() ? `Back to the other ${left() === 1 ? 'one' : grouped(left())}` : 'Back'}

@@ -2,7 +2,19 @@
 
 import type { Hue } from '@iii-dev/native-ui'
 import type { Letter, Queue } from './api'
-import { type Clock, count, grouped, listText, MINUTE, onText, plural, SECOND, spanText, whenText } from './time'
+import {
+  type Clock,
+  clockTime,
+  count,
+  grouped,
+  listText,
+  MINUTE,
+  onText,
+  plural,
+  SECOND,
+  spanText,
+  whenText,
+} from './time'
 
 const sum = (all: readonly number[]): number => all.reduce((a, b) => a + b, 0)
 
@@ -28,6 +40,57 @@ export function paceOf(q: Queue): Pace | null {
   // One that gives up leaves the line too.
   return { span, arrived, done, gaveUp, arrive: (arrived * MINUTE) / span, leave: ((done + gaveUp) * MINUTE) / span }
 }
+
+/** What fits a chart, up and down: a burst well past what is usual is cut there, so it doesn't flatten the others. */
+export interface Scale {
+  up: number
+  down: number
+}
+
+/** Nine in ten of the stretches have this many or fewer. */
+const usualOf = (counts: readonly number[]): number =>
+  [...counts].sort((a, b) => a - b)[Math.max(0, Math.ceil(counts.length * 0.9) - 1)] ?? 0
+
+/** One scale for these queues. */
+export function scaleOf(queues: readonly Queue[]): Scale {
+  const kept = queues.flatMap((q) => (q.recent ? [q.recent] : []))
+  const usual = Math.max(0, ...kept.flatMap((r) => [usualOf(r.arrived), usualOf(r.done)]))
+  const top = (sides: readonly (readonly number[])[]) => {
+    const most = Math.max(0, ...sides.map((counts) => Math.max(0, ...counts)))
+    return usual > 0 && most > 3 * usual ? Math.min(most, Math.ceil(usual * 1.5)) : most
+  }
+  return { up: top(kept.map((r) => r.arrived)), down: top(kept.map((r) => r.done)) }
+}
+
+/** Where one queue's chart ends on a scale: what a stretch of it takes is the same in every chart as tall. */
+export function endsOf(q: Queue, scale: Scale): Scale {
+  const down = Math.min(scale.down, Math.max(0, ...(q.recent?.done ?? [])))
+  return { up: Math.max(1, scale.up + scale.down - down), down }
+}
+
+/** The biggest burst a scale cuts, in words: `32 arrived at 02:46:20`. */
+export function cutText(queues: readonly Queue[], scale: Scale, clock: Clock): string | null {
+  let most: { n: number; text: string } | null = null
+  for (const q of queues) {
+    const r = q.recent
+    if (!r) continue
+    const ends = endsOf(q, scale)
+    for (const [counts, end, did] of [
+      [r.arrived, ends.up, 'arrived'],
+      [r.done, ends.down, 'were done'],
+    ] as const) {
+      counts.forEach((n, i) => {
+        if (n <= end || n <= (most?.n ?? 0)) return
+        const at = clockTime(clock, r.until - (counts.length - i) * r.every, true)
+        most = { n, text: `${grouped(n)} ${did}${queues.length > 1 ? ` in ${q.name}` : ''} at ${at}` }
+      })
+    }
+  }
+  return (most as { text: string } | null)?.text ?? null
+}
+
+/** Since when the last minutes are counted. */
+export const countedFrom = (q: Queue): number => (q.recent ? q.recent.until - q.recent.done.length * q.recent.every : 0)
 
 /** A rate under one a minute is said as a count: `3 in the last 5 min`. */
 export function rateText(n: number, span: number): string {
