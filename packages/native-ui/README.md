@@ -736,8 +736,9 @@ engine or Claude Code read as more, as words: a `#file(…)`, an `@fn(…)`, an
 sign; a `/`, `!` or `&` that starts the text, and an `@` before a path that
 leaves the folder or is hidden (`@../notes`, `@src/.env`), an MCP server's
 resource (`@demo:doc://notes`) or an agent (`@agent-okapi`), a backslash
-before it, which the person sees and the agent reads. Control characters go;
-a text of nothing else is `invalid`, as an empty one. What stays as it is:
+before it, which the person sees and the agent reads. Control characters go,
+and so does U+FFFC, which the composers keep for the place of a pill; a text
+of nothing else is `invalid`, as an empty one. What stays as it is:
 `@src/a.ts`, a file of the folder, which an agent may attach (it works there
 already), and the words that Claude Code obeys without a sign: `ultracode`
 anywhere sets more agents to work, and `exit`, `quit`, `:q` or `:wq` (these

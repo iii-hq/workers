@@ -198,7 +198,7 @@ function Root() {
             <Button
               testTag="chat-keys"
               text="Ask"
-              onPress={() => void iii.chat.start('\u0000\u001b\u009b').catch(failed('keys'))}
+              onPress={() => void iii.chat.start('\u0000\u001b\u009b\ufffc').catch(failed('keys'))}
             />
             <Button
               testTag="chat-open"
