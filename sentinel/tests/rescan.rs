@@ -4,6 +4,7 @@
 mod db;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use db::TestDb;
@@ -11,6 +12,7 @@ use sentinel::fingerprint::trace_fingerprint;
 use sentinel::normalize::Normalizer;
 use sentinel::rescan::rescan;
 use sentinel::store::Db;
+use sentinel::store::schema::WHOLE_VALUES_SINCE_KEY;
 use sentinel::{
     ErrorSourceV1, NamedRow, OccurrenceWrite, RecordOutcome, Redactor, SentinelError, Statement,
     StepResult, Store,
@@ -24,6 +26,19 @@ async fn store() -> Store<TestDb> {
     let store = Store::new(db::test_db().await);
     store.migrate().await.expect("migrate");
     store
+}
+
+/// What is in `store` is from a version before the one that takes values whole,
+/// and that one opens it now.
+async fn upgrade<D: Db>(store: &Store<D>) {
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let note = json!(WHOLE_VALUES_SINCE_KEY);
+    store
+        .db()
+        .execute("DELETE FROM sentinel_meta WHERE key = ?", vec![note])
+        .await
+        .expect("an older version wrote no note");
+    store.migrate().await.expect("open the store");
 }
 
 fn identity(message: &str) -> String {
@@ -128,8 +143,7 @@ async fn a_value_of_which_only_the_beginning_went_goes_whole() {
     for (said, kept) in pairs {
         let store = store().await;
         let group = stored(&store, &kept, &identity(&kept)).await;
-        // This version opens the store after that.
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        upgrade(&store).await;
         go(&store).await;
         let all = everything(&store).await;
         for left in [
@@ -156,7 +170,7 @@ async fn the_rest_of_a_value_goes_once() {
         let message = format!("{name} [redacted:key_value] S3cr3tV4lue9xQ 0199f1a2b3c4");
         stored(&store, &message, &identity(&message)).await;
     }
-    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    upgrade(&store).await;
     assert_eq!(go(&store).await, 6, "three groups and their occurrences");
     let all = everything(&store).await;
     assert!(!all.contains("S3cr3t"), "{all}");
@@ -169,16 +183,17 @@ async fn the_rest_of_a_value_goes_once() {
 }
 
 /// `token=… 0199f1a2b3c4` holds a token and the id of a request: only an
-/// older version's mark says nothing about what follows it.
+/// older version's mark says nothing about what follows it. The version that
+/// captured this one took values whole and had no pass over the store yet: the
+/// next one starts later, and its first pass leaves it as it is.
 #[tokio::test]
-async fn what_this_version_captured_is_not_taken_for_what_an_older_one_left() {
+async fn what_was_captured_whole_is_not_taken_for_what_an_older_version_left() {
     let store = store().await;
-    go(&store).await;
-    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     let message = "refused [redacted:key_value] 0199f1a2b3c4";
-    let write = |n| format!("fp-{n}");
-    stored(&store, message, &write(1)).await;
-    go(&store).await;
+    stored(&store, message, &identity(message)).await;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    store.migrate().await.expect("the next version opens it");
+    assert_eq!(go(&store).await, 1, "the cookie of its evidence");
     let groups = store
         .db()
         .query("SELECT message_sample FROM sentinel_groups", vec![])
@@ -260,9 +275,16 @@ async fn an_identity_this_version_does_not_recognise_is_left_alone() {
     let store = store().await;
     stored(&store, OLD, "fp-from-other-rules").await;
     go(&store).await;
-    let all = everything(&store).await;
-    assert!(all.contains("fp-from-other-rules"), "{all}");
-    assert!(!all.contains("hunter2horse"), "{all}");
+    let groups = store
+        .db()
+        .query(
+            "SELECT fingerprint, message_sample FROM sentinel_groups",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(groups[0]["fingerprint"], json!("fp-from-other-rules"));
+    assert_eq!(groups[0]["message_sample"], json!(NEW));
 }
 
 #[tokio::test]

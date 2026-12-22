@@ -13,18 +13,17 @@
 //! An older redactor also took only the beginning of some values, and left the
 //! rest after its mark (`[redacted:key_value] dXNlcjpw…`). What that rest is
 //! can only be told by its look, so it is taken once, from the rows that were
-//! there before this version first opened the store: what it captured itself
-//! never had a rest, and a second time the word after it would go.
+//! there before the first version that takes values whole opened the store:
+//! what that one captured never had a rest, and a second time the word after
+//! it would go.
 
 use serde_json::{Value, json};
 
 use crate::normalize::Normalizer;
 use crate::redact::Redactor;
-use crate::store::{Db, NamedRow, Statement, Store};
+use crate::store::{Db, NamedRow, Statement, Store, schema};
 use crate::{ErrorSourceV1, SentinelError, fingerprint};
 
-/// When a version that takes values whole first opened this store.
-const SINCE_KEY: &str = "whole_values_since_ms";
 /// With the name of a table: the last of its rows that lost such a rest.
 const THROUGH_KEY: &str = "whole_values_through:";
 const PAGE: usize = 25;
@@ -82,7 +81,10 @@ pub async fn rescan<D: Db>(
     let pass = Pass {
         store,
         normalizer,
-        since_ms: since_ms(store).await?,
+        since_ms: meta(store, schema::WHOLE_VALUES_SINCE_KEY)
+            .await?
+            .and_then(|since| since.parse().ok())
+            .unwrap_or(0),
         now: Redactor::new(patterns).unwrap_or_default(),
         before: Redactor::for_stored(patterns)
             .or_else(|_| Redactor::for_stored(&[]))
@@ -93,19 +95,6 @@ pub async fn rescan<D: Db>(
         rewritten += pass.over(table).await?;
     }
     Ok(rewritten)
-}
-
-/// The first start writes the time down, and the later ones read it.
-async fn since_ms<D: Db>(store: &Store<D>) -> Result<i64, SentinelError> {
-    store
-        .db()
-        .execute(
-            "INSERT INTO sentinel_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
-            vec![json!(SINCE_KEY), json!(crate::ids::now_ms().to_string())],
-        )
-        .await?;
-    let since = meta(store, SINCE_KEY).await?;
-    Ok(since.and_then(|since| since.parse().ok()).unwrap_or(0))
 }
 
 async fn meta<D: Db>(store: &Store<D>, key: &str) -> Result<Option<String>, SentinelError> {
@@ -230,7 +219,7 @@ fn redacted(redactor: &Redactor, name: &str, text: &str) -> Option<String> {
 /// The step that keeps a group in its place. It is known by its redacted
 /// message, so one whose message just changed would be opened a second time by
 /// its next failure: it goes on under the identity that failure will have, when
-/// the old one is really what the store holds.
+/// the old one is really what the store holds (the update says so).
 ///
 /// Two groups that differed only in the secret read the same now: the first
 /// takes the identity, the other keeps its history.
@@ -244,7 +233,7 @@ async fn keep_identity<D: Db>(
     let rows = store
         .db()
         .query(
-            "SELECT fingerprint, source, namespace, service_name, function_id, exception_type \
+            "SELECT source, namespace, service_name, function_id, exception_type \
              FROM sentinel_groups WHERE id = ?",
             vec![json!(group_id)],
         )
@@ -269,7 +258,7 @@ async fn keep_identity<D: Db>(
         }
     };
     let (was, is) = (identity(old), identity(new));
-    if was != of("fingerprint") || was == is {
+    if was == is {
         return Ok(None);
     }
     Ok(Some(Statement::new(
