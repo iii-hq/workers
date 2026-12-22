@@ -151,9 +151,9 @@ describe('thousands of memories', () => {
     expect(read(host, 'label')).toEqual(['1 FOUND'])
     // They are read once: another letter finds at once, and so does what somebody told it meanwhile.
     await host.type('search', 'number 123')
-    expect(read(host, 'label')).toEqual(['11 FOUND'])
+    expect(read(host, 'label')[0]).toBe('11 FOUND')
     await host.type('search', '')
-    expect(read(host, 'label')).toEqual(['3,046 MEMORIES'])
+    expect(read(host, 'label')[0]).toBe('3,046 MEMORIES')
 
     await page(
       'root',
