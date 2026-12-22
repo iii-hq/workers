@@ -6,7 +6,7 @@
 //! activities that can be stopped. The criterion is for showing only: the
 //! control plane never acts on it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use iii_activity::{
@@ -15,7 +15,8 @@ use iii_activity::{
 };
 
 use super::feed::{self, Feed};
-use crate::config::OutsideSettings;
+use super::heavy::{self, ENTER_AFTER};
+use crate::config::HeavySettings;
 use crate::ctx::Ctx;
 
 pub const PROVIDER: &str = "processes";
@@ -23,10 +24,6 @@ pub const KIND: &str = "process.outside";
 /// How many processes the tick asks the system for: more than the rows shown,
 /// because an app (Chrome) is several of them.
 pub const ASKED: u32 = 50;
-/// Samples above the threshold before a row appears, and below it before it
-/// goes: a process at the edge does not blink.
-const ENTER_AFTER: u32 = 2;
-const LEAVE_AFTER: u32 = 3;
 
 /// One process of the system's `top`.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,18 +109,11 @@ pub fn apps(procs: &[TopProc]) -> Vec<App> {
     grouped.into_values().collect()
 }
 
-#[derive(Default)]
-struct Streak {
-    above: u32,
-    below: u32,
-}
-
-/// Which apps are heavy now, with the hysteresis.
+/// Which apps are heavy now, by the machine's one rule ([`heavy`]).
 #[derive(Default)]
 pub struct Tracker {
-    /// The last sample's numbers, so a threshold reads the average of two.
-    previous: Option<HashMap<Key, (f64, u64)>>,
-    streaks: HashMap<Key, Streak>,
+    heavy: heavy::Tracker<Key>,
+    /// Each heavy app as last listed.
     shown: HashMap<Key, App>,
 }
 
@@ -133,64 +123,36 @@ impl Tracker {
         &mut self,
         procs: &[TopProc],
         memory_total: Option<u64>,
-        settings: &OutsideSettings,
+        settings: &HeavySettings,
+        max_rows: u32,
     ) -> Vec<App> {
-        let mut seen = HashSet::new();
-        let mut numbers = HashMap::new();
-        for mut app in apps(procs) {
-            let key = app.key();
-            numbers.insert(key, (app.cpu_percent, app.rss_bytes));
-            // The first sample has nothing before it; an app the last one
-            // did not list was below its cut, which counts as nothing.
-            if let Some(previous) = &self.previous {
-                let (cpu, rss) = previous.get(&key).copied().unwrap_or_default();
-                app.cpu_percent = (app.cpu_percent + cpu) / 2.0;
-                app.rss_bytes = (app.rss_bytes + rss) / 2;
-            }
-            let heavy = app.cpu_percent >= settings.cpu_percent
-                || memory_total.is_some_and(|total| {
-                    total > 0
-                        && app.rss_bytes as f64 * 100.0 >= settings.memory_percent * total as f64
-                });
-            let streak = self.streaks.entry(key).or_default();
-            if heavy {
-                streak.above += 1;
-                streak.below = 0;
-            } else {
-                streak.below += 1;
-                streak.above = 0;
-            }
-            if streak.above >= ENTER_AFTER {
-                self.shown.insert(key, app.clone());
-            } else if streak.below >= LEAVE_AFTER {
-                self.shown.remove(&key);
-            } else if let Some(shown) = self.shown.get_mut(&key) {
-                *shown = app.clone();
-            }
-            seen.insert(key);
-        }
-        // What the sample no longer lists counts as below.
-        for key in self.shown.keys().cloned().collect::<Vec<_>>() {
-            if !seen.contains(&key) {
-                let streak = self.streaks.entry(key).or_default();
-                streak.below += 1;
-                if streak.below >= LEAVE_AFTER {
-                    self.shown.remove(&key);
-                }
+        let listed = apps(procs);
+        let used = listed
+            .iter()
+            .map(|app| (app.key(), (app.cpu_percent, app.rss_bytes)))
+            .collect();
+        self.shown
+            .extend(listed.into_iter().map(|app| (app.key(), app)));
+        let heavy = self.heavy.update(used, memory_total, settings);
+        let mut shown = HashMap::new();
+        for (key, (cpu_percent, rss_bytes)) in &heavy {
+            if let Some(app) = self.shown.remove(key) {
+                shown.insert(
+                    *key,
+                    App {
+                        cpu_percent: *cpu_percent,
+                        rss_bytes: *rss_bytes,
+                        ..app
+                    },
+                );
             }
         }
-        self.streaks
-            .retain(|key, _| seen.contains(key) || self.shown.contains_key(key));
-        self.previous = Some(numbers);
-        let mut heavy: Vec<App> = self.shown.values().cloned().collect();
-        heavy.sort_by(|a, b| {
-            b.cpu_percent
-                .total_cmp(&a.cpu_percent)
-                .then(b.rss_bytes.cmp(&a.rss_bytes))
-                .then(a.pid.cmp(&b.pid))
-        });
-        heavy.truncate(settings.max_rows as usize);
+        self.shown = shown;
         heavy
+            .iter()
+            .filter_map(|(key, _)| self.shown.get(key).cloned())
+            .take(max_rows as usize)
+            .collect()
     }
 }
 
@@ -270,13 +232,16 @@ impl ProcessesProvider {
         ctx: &Ctx,
         procs: &[TopProc],
         memory_total: Option<u64>,
-        settings: &OutsideSettings,
+        settings: &HeavySettings,
+        max_rows: u32,
     ) -> usize {
         let (heavy, before, settled) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.samples = inner.samples.saturating_add(1);
             (
-                inner.tracker.update(procs, memory_total, settings),
+                inner
+                    .tracker
+                    .update(procs, memory_total, settings, max_rows),
                 inner.live.clone(),
                 inner.samples >= ENTER_AFTER,
             )
@@ -344,11 +309,13 @@ mod tests {
         }
     }
 
-    fn settings() -> OutsideSettings {
-        OutsideSettings::default()
-    }
-
     const GIB: u64 = 1 << 30;
+
+    impl Tracker {
+        fn take(&mut self, procs: &[TopProc], memory_total: Option<u64>) -> Vec<App> {
+            self.update(procs, memory_total, &HeavySettings::default(), 10)
+        }
+    }
 
     #[test]
     fn an_app_sums_the_children_of_its_own_name_only() {
@@ -385,29 +352,14 @@ mod tests {
         let hot = [proc(1, 0, "build", 80.0, 100)];
         let cold = [proc(1, 0, "build", 0.0, 100)];
         let total = Some(16 * GIB);
+        assert!(tracker.take(&hot, total).is_empty(), "one is not enough");
+        assert_eq!(tracker.take(&hot, total).len(), 1, "two enter");
+        // One below stays: no blinking.
+        assert_eq!(tracker.take(&cold, total).len(), 1);
+        assert_eq!(tracker.take(&cold, total).len(), 1, "two below stay");
+        assert_eq!(tracker.take(&cold, total).len(), 0, "three leave");
         assert!(
-            tracker.update(&hot, total, &settings()).is_empty(),
-            "one is not enough"
-        );
-        assert_eq!(
-            tracker.update(&hot, total, &settings()).len(),
-            1,
-            "two enter"
-        );
-        // The average of 80 and 0 is still above 50 once: no blinking.
-        assert_eq!(tracker.update(&cold, total, &settings()).len(), 1);
-        assert_eq!(
-            tracker.update(&cold, total, &settings()).len(),
-            1,
-            "two below stay"
-        );
-        assert_eq!(
-            tracker.update(&cold, total, &settings()).len(),
-            0,
-            "three leave"
-        );
-        assert!(
-            tracker.update(&hot, total, &settings()).is_empty(),
+            tracker.take(&hot, total).is_empty(),
             "the average with the cold sample is below, and it counts again from one"
         );
     }
@@ -418,10 +370,10 @@ mod tests {
         let hot = [proc(1, 0, "build", 200.0, 100)];
         let cold = [proc(1, 0, "build", 0.0, 100)];
         let total = Some(16 * GIB);
-        tracker.update(&hot, total, &settings());
-        tracker.update(&hot, total, &settings());
+        tracker.take(&hot, total);
+        tracker.take(&hot, total);
         for sample in [&cold, &cold, &hot, &cold, &cold, &hot] {
-            assert_eq!(tracker.update(sample, total, &settings()).len(), 1);
+            assert_eq!(tracker.take(sample, total).len(), 1);
         }
     }
 
@@ -431,31 +383,29 @@ mod tests {
         let total = Some(10 * GIB);
         let list = [
             proc(1, 0, "big", 1.0, 2048),
-            proc(2, 0, "busy", 70.0, 10),
+            proc(2, 0, "busy", 90.0, 10),
             proc(3, 0, "busier", 120.0, 10),
         ];
-        tracker.update(&list, total, &settings());
-        let shown = tracker.update(&list, total, &settings());
+        tracker.take(&list, total);
+        let shown = tracker.take(&list, total);
         assert_eq!(
             shown.iter().map(|a| a.pid).collect::<Vec<_>>(),
-            vec![3, 2, 1]
+            vec![1, 3, 2],
+            "twice the memory limit, then 1.5 and 1.1 times the CPU one"
         );
-        let capped = OutsideSettings {
-            max_rows: 2,
-            ..settings()
-        };
-        assert_eq!(tracker.update(&list, total, &capped).len(), 2);
+        let settings = HeavySettings::default();
+        assert_eq!(tracker.update(&list, total, &settings, 2).len(), 2);
     }
 
     #[test]
     fn an_app_the_system_stops_listing_leaves_after_three_samples() {
         let mut tracker = Tracker::default();
         let hot = [proc(1, 0, "build", 80.0, 100)];
-        tracker.update(&hot, None, &settings());
-        tracker.update(&hot, None, &settings());
-        assert_eq!(tracker.update(&[], None, &settings()).len(), 1);
-        assert_eq!(tracker.update(&[], None, &settings()).len(), 1);
-        assert_eq!(tracker.update(&[], None, &settings()).len(), 0);
+        tracker.take(&hot, None);
+        tracker.take(&hot, None);
+        assert_eq!(tracker.take(&[], None).len(), 1);
+        assert_eq!(tracker.take(&[], None).len(), 1);
+        assert_eq!(tracker.take(&[], None).len(), 0);
     }
 
     #[test]

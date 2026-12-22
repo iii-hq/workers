@@ -152,8 +152,8 @@ A watch is kept alive by the `github::pr::on-event` observers that listen to it
   disposed), the watch is marked orphaned. If no observer listens again
   within `webhooks.orphan_grace_minutes` (default 60), maintenance stops it,
   releases its tunnel lease and deletes the repository hook once no live
-  watch remains there; the tunnel stops with its last lease. One-shot wakes are
-  disposed right after they fire, or at their deadline (10 minutes unless
+  watch remains there; the tunnel stops with its last lease. One-shot observers
+  are disposed right after they fire, or at their deadline (10 minutes unless
   `lifecycle.expires_in_ms` sets another), so observe again before the grace
   period ends.
 - Observers disposed while the worker was offline are reconciled at most every

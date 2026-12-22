@@ -468,7 +468,7 @@ fn forbidden_unprefixed_step(
         );
     }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
-    // NOT session tools: config-status is agent-policy hard-denied (it can
+    // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
     // (it reaps any session's jobs) and workspace::* is console picker
     // plumbing — all ignore fs_scope, so the stamp gate below would admit them.
@@ -515,12 +515,13 @@ fn forbidden_unprefixed_step(
     }
     if function_id.starts_with("configuration::")
         || function_id.starts_with("oauth::")
+        // An account's token, whoever holds the account (chat-projects phase
+        // 4, harness-hub).
+        || function_id.ends_with("::accounts::credential")
         || matches!(
             function_id,
             "email::config-status"
                 | "claude::auth::status"
-                // A Claude Code account's access token (chat-projects phase 4).
-                | "tmux::accounts::credential"
                 | "pi::auth::status"
                 | "storage::getBucket"
                 | "storage::saveBucket"
@@ -1402,7 +1403,7 @@ mod tests {
         .unwrap();
         assert!(validate(&ok).is_ok());
 
-        // Only the operator namespace is refused: the tools are ordinary steps,
+        // Only the operator namespace is refused: the mcp::* functions are ordinary steps,
         // approved together with the pipe call that carries them.
         let mcp = parse(json!({ "through": [
             { "function": "mcp::linear::list_issues", "payload": {} },
@@ -1775,6 +1776,7 @@ mod tests {
             ("email::config-status", "credential"),
             ("claude::auth::status", "credential"),
             ("tmux::accounts::credential", "credential"),
+            ("acme::accounts::credential", "credential"),
             ("context::compact", "turn-control"),
             ("judge-openai::on-secret-change", "lifecycle"),
             ("telegram-bot::on-message-added", "lifecycle"),

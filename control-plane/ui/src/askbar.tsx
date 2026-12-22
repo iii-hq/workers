@@ -30,7 +30,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { Bot, ChevronDown, Folder, Laptop, Pin, PinOff, Send, Ticket, X } from '@iii-workers/icons'
+import { Bot, ChevronDown, Clock, Folder, Laptop, Pin, PinOff, Send, Ticket, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { openChat } from './api-company'
 import {
@@ -147,6 +147,7 @@ function ContextIcon({ kind, pinned }: { kind: ChatContext['kind']; pinned?: boo
   if (pinned) return <Pin size={16} aria-hidden="true" />
   if (kind === 'project') return <Folder size={16} aria-hidden="true" />
   if (kind === 'ticket') return <Ticket size={16} aria-hidden="true" />
+  if (kind === 'schedule') return <Clock size={16} aria-hidden="true" />
   if (kind === 'agent' || kind === 'terminal') return <Bot size={16} aria-hidden="true" />
   return <Laptop size={16} aria-hidden="true" />
 }
@@ -154,7 +155,7 @@ function ContextIcon({ kind, pinned }: { kind: ChatContext['kind']; pinned?: boo
 /** The menu of the chip: follow, the targets, pin. */
 export function ContextMenu({ state, projects }: { state: ChatState; projects: readonly { id: string; name: string }[] }) {
   const selected = state.selection
-  const agent = selected.kind === 'agent' || selected.kind === 'ticket' || selected.kind === 'terminal' ? selected : null
+  const agent = selected.kind === 'machine' || selected.kind === 'project' ? null : selected
   return (
     <DropdownMenuContent align="start">
       <DropdownMenuGroup>

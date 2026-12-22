@@ -103,7 +103,7 @@ pub fn summary(ctx: &Ctx, scope: Option<&Scope>) -> Result<ResourcesSummary, Sto
         machine: ctx.resources.machine().map(|m| m.to_json()),
         by_project,
         top: ctx.store.with_conn(|c| top(c, scope))?,
-        heavy: Vec::new(),
+        heavy: super::heavy::list(ctx, scope)?,
         ports,
         cost_today: Some(json!({ "usd": total.cost(), "tokens": total.tokens })),
         capabilities: ctx.resources.capabilities(),

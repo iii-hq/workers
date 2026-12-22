@@ -159,20 +159,36 @@ came after the person's last value.
 
 ### What else an adapter can use
 
-- `Harness::signed_in` tells it that a sign-in was done, before `identity` says
-  whose it is. Codex writes down there who signed in last. It does nothing
-  unless the adapter has it.
+- `Harness::cli_identity` is what a sign-in is measured by: what the CLI itself
+  keeps. It is `identity` unless the adapter has it, for an account that can
+  also run as somebody who didn't sign in to the CLI (Codex's `default`).
+- `Harness::signed_in` tells it that a sign-in is done, before anybody else
+  hears of it; never one that failed or was cancelled. Codex writes down there
+  who signed in last. It does nothing unless the adapter has it.
 - `Harness::credential` gives another worker the account's token
   (`Spec::credential`). It is told whether it may renew one: not while a sign-in
   may write the same files, on any engine. Then it answers the token that is
   there while that works, and else `busy`.
 - `Accounts::with_account` does something to what the CLI keeps of an account
-  while no sign-in and no removal can, on any engine of this computer. It goes
-  on to its end like a sign-out: whoever asked is told `busy` after 20 s.
+  while no sign-in and no removal can, on any engine of this computer (on this
+  one alone, for a family of one account). It goes on to its end like a
+  sign-out, or to the limit it gives: whoever asked is told `busy` after 20 s,
+  and so is a sign-in or a removal meanwhile, with what is being done. What must
+  not be cut short hears from `Accounts::closed` that the worker stops, which
+  waits 20 s for it.
+- `Accounts::place` says where a run goes. For one that names no account while
+  `accounts.json` can't be read, that is the default account it named last, and
+  an error when this process never read it: never the built-in account on a
+  guess, who may be another person.
+- `Identity::workspace` tells two sign-ins of one e-mail apart where the CLI has
+  no more than an id for it. Nobody is told that id.
 - `Command::pipe` runs a CLI without a terminal, spoken to in lines, for one
   with a protocol for programs (`codex app-server`). It has a sign-in's
-  environment and a process group that goes with it. It isn't written down: when
-  the worker is killed, its input ends, and that must be what makes it go.
+  environment and a process group that goes with it, unless it was told to go
+  (`stop`): then it is left to, as it may still write something. One that says
+  a line of more than 4 MB, or takes none for 10 s, is ended. It isn't written
+  down: when the worker is killed, its input ends, and that must be what makes
+  it go.
 
 ## What it guarantees
 
@@ -187,8 +203,8 @@ came after the person's last value.
   a link and also through one made later, gets no accounts at all.
 - **What couldn't be deleted is tried again.** The account is off the list,
   `remove` answers `failed` and says that its folder is still there and why, and
-  every look at the accounts (at most one in 30 s) tries again. So it is while a
-  process of an earlier sign-in may still write in it. Nobody gets its id
+  every look at the accounts (at most one in 30 s) tries again, once nothing
+  runs on it. So it is while a process of an earlier sign-in may still write in it. Nobody gets its id
   meanwhile.
 - **Nothing secret leaves.** Links, codes, keys and tokens are in no log, no
   event, no `list`, and their types have no `Debug`. A CLI's own words reach
@@ -244,9 +260,10 @@ came after the person's last value.
 - One family per prefix.
 - A sign-in that is done is known by its `client_ref` for 60 s and only to the
   engine that ran it: on another one the same start makes a second account.
-- A family of one account keeps no files of its own, so two engines on one
-  computer can each start its sign-in, and `Harness::credential` may be told to
-  renew a token while the other one signs in.
+- A family of one account keeps no files of its own, so nothing is held over two
+  engines on one computer: each can start its sign-in, and `Harness::credential`
+  may be told to renew a token, or `Accounts::with_account` act, while the other
+  one signs in. An adapter that must not do that finds a way of its own.
 - A CLI that was started in the moment its worker was killed, and that ignores its
   terminal going, may outlive the time its account is kept from others: nobody
   knows its number, so nothing but a restart could prove that it is gone.

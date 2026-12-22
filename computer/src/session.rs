@@ -40,6 +40,21 @@ const UNWATCHED_STOP: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const UNWATCHED_STOP: Duration = Duration::from_millis(200);
 
+/// After an act, the capture waits this long so the desktop can draw the
+/// input's effect first.
+#[cfg(not(test))]
+const ACT_SETTLE: Duration = Duration::from_millis(30);
+#[cfg(test)]
+const ACT_SETTLE: Duration = Duration::from_millis(1);
+
+/// Identity of an encoded frame, to tell a repeated screen from a new one.
+fn digest(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -140,6 +155,9 @@ pub struct LatestFrame {
     pub frame_seq: u64,
     /// Encoded image size (before base64).
     pub bytes: u64,
+    /// Hash of the encoded bytes: a capture with the same digest is the same
+    /// screen, and is neither stored nor announced again.
+    pub digest: u64,
     pub timestamp: i64,
 }
 
@@ -174,6 +192,9 @@ pub struct Session {
     /// The ONLY frame storage: the newest frame, replaced on every capture.
     latest_frame: StdMutex<Option<Arc<LatestFrame>>>,
     screencast_task: Mutex<Option<JoinHandle<()>>>,
+    /// An act just landed: the pump captures as soon as the fps allows
+    /// instead of waiting for its next tick (see `frame_soon`).
+    capture_soon: tokio::sync::Notify,
     config: SharedConfig,
     frames: Arc<FrameNotifier>,
     /// Accessibility layer: native sessions only.
@@ -216,6 +237,7 @@ impl Session {
             frame_seq: AtomicU64::new(0),
             latest_frame: StdMutex::new(None),
             screencast_task: Mutex::new(None),
+            capture_soon: tokio::sync::Notify::new(),
             config,
             frames,
             semantic,
@@ -235,6 +257,15 @@ impl Session {
 
     pub fn touch(&self) {
         self.last_used_ms.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// Ask the screencast for a frame soon: an act just changed (or tried to
+    /// change) the desktop. A no-op while no screencast runs; a request made
+    /// during a capture is kept for the next wait.
+    pub fn frame_soon(&self) {
+        if self.screencast_active() {
+            self.capture_soon.notify_one();
+        }
     }
 
     pub fn last_used_ms(&self) -> i64 {
@@ -315,6 +346,11 @@ impl Session {
 
     async fn screencast_pump(self: Arc<Self>) {
         let mut unwatched_since: Option<std::time::Instant> = None;
+        // The last capture: an act's capture keeps to the configured fps.
+        // A still screen is captured at that rate too (a change the desktop
+        // makes by itself shows within one frame), but only a changed one is
+        // stored and announced.
+        let mut last_capture: Option<tokio::time::Instant> = None;
         loop {
             if !self.screencast_active.load(Ordering::Relaxed) {
                 break;
@@ -338,13 +374,30 @@ impl Session {
                 self.clear_frame();
                 break;
             }
-            let interval = self.config.load().screencast_interval_ms().max(1);
-            tokio::time::sleep(Duration::from_millis(interval)).await;
+            let interval =
+                Duration::from_millis(self.config.load().screencast_interval_ms().max(1));
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = self.capture_soon.notified() => {
+                    // An act: capture once its effect had time to draw, but
+                    // never faster than the configured fps.
+                    let now = tokio::time::Instant::now();
+                    let earliest = last_capture.map_or(now, |at| at + interval);
+                    tokio::time::sleep_until(earliest.max(now + ACT_SETTLE)).await;
+                }
+            }
             if !self.screencast_active.load(Ordering::Relaxed) {
                 break;
             }
+            last_capture = Some(tokio::time::Instant::now());
             match self.driver.screenshot().await {
                 Ok(shot) => {
+                    let digest = digest(&shot.bytes);
+                    if self.latest_frame().is_some_and(|f| f.digest == digest) {
+                        // The same screen as the stored frame: viewers
+                        // already have it, so nothing is stored or sent.
+                        continue;
+                    }
                     let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let bytes = shot.byte_len() as u64;
                     self.store_frame(Arc::new(LatestFrame {
@@ -354,6 +407,7 @@ impl Session {
                         height: self.screen.height,
                         frame_seq: seq,
                         bytes,
+                        digest,
                         timestamp: now_ms(),
                     }));
                 }
@@ -942,6 +996,7 @@ mod tests {
             height: 800,
             frame_seq: seq,
             bytes: 75_000,
+            digest: seq,
             timestamp: seq as i64,
         })
     }
@@ -1086,6 +1141,71 @@ mod tests {
         })
         .await;
         s.stop_screencast().await;
+    }
+
+    #[tokio::test]
+    async fn a_still_screen_is_sent_once_until_it_changes() {
+        let viewers = Arc::new(Viewers::default());
+        let notifier = FrameNotifier::detached();
+        let (s, desktop) = session("c1", &notifier);
+        observe(&notifier, &viewers, "v", "c1");
+        desktop.still.store(true, Ordering::SeqCst);
+        s.start_screencast().await;
+        wait_until("a frame", || s.latest_frame().is_some()).await;
+        // The pump keeps capturing, but the same screen is neither stored
+        // again nor announced again.
+        wait_until("repeat captures", || {
+            desktop.shots.load(Ordering::SeqCst) >= 3
+        })
+        .await;
+        assert_eq!(s.latest_frame().unwrap().frame_seq, 1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let updates = |v: &Viewers| {
+            v.for_observer("v")
+                .iter()
+                .filter(|p| p["change"] == "updated")
+                .count()
+        };
+        assert_eq!(updates(&viewers), 1);
+
+        // The desktop changes by itself (no act): the next capture sends it.
+        desktop.still.store(false, Ordering::SeqCst);
+        wait_until("the changed frame", || {
+            s.latest_frame().is_some_and(|f| f.frame_seq >= 2)
+        })
+        .await;
+        wait_until("its notification", || updates(&viewers) >= 2).await;
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_act_asks_the_screencast_for_a_frame() {
+        let (s, _desktop) = session("c1", &FrameNotifier::detached());
+        // Active with no pump running: the request stays here to be seen (a
+        // pump's own tick would capture either way).
+        s.screencast_active.store(true, Ordering::Relaxed);
+        crate::functions::act::handle(
+            &s,
+            serde_json::from_value(serde_json::json!({
+                "session_id": "c1", "action": "click", "x": 5, "y": 5
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), s.capture_soon.notified())
+            .await
+            .expect("the act asked for a frame");
+    }
+
+    #[tokio::test]
+    async fn asking_for_a_frame_without_a_screencast_does_nothing() {
+        let notifier = FrameNotifier::detached();
+        let (s, desktop) = session("c1", &notifier);
+        s.frame_soon();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(desktop.shots.load(Ordering::SeqCst), 0);
+        assert!(s.latest_frame().is_none());
     }
 
     #[tokio::test]

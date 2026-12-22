@@ -49,8 +49,8 @@ export interface TurnCompletedEvent {
   /** Short human-readable reason (failed / cancelled). */
   reason?: string
   /**
-   * `false` while the session still owns an armed wake (a one-shot notify
-   * subscription): the run continues and a later turn in this session carries
+   * `false` while the session is still observing (a one-shot observer that
+   * notifies it): the run continues and a later turn in this session carries
    * the real outcome. Absent on legacy events — treat as terminal.
    */
   terminal?: boolean

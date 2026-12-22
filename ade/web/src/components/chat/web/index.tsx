@@ -56,7 +56,7 @@ function tryRenderPreview(
   }
 }
 
-export const WebToolView = {
+export const WebFunctionView = {
   isWebFunction,
   tryRender,
   tryRenderRunning: tryRender,

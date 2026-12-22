@@ -343,7 +343,7 @@ pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, Harne
 /// ([`crate::ask_store::settle_by_message`]), in the background: the send's
 /// result and latency never depend on the ask store. Every client answers
 /// such a card with an ordinary send of its `Header: answer` lines, the way
-/// the card's tool result tells the agent its answer arrives. Which sends
+/// the card's function result tells the agent its answer arrives. Which sends
 /// are a person's: [`person_text`].
 pub async fn handle_call(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
     Ok(send_and_settle(deps, req).await?.0)
@@ -426,7 +426,7 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 9] = [
 /// worker it triggers (a nested call carries no session stamp). Nor is an
 /// observer's activation, a call an agent made (its harness stamps the
 /// session it calls for: a send to another session, a child's report, a
-/// binding's wake), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
+/// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
 /// or a message with no text (attachments only, or a custom row).
 fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
     req.session_id.as_ref()?;
@@ -1343,9 +1343,9 @@ fn caller_holds_target_session_lock(
     caller_holds_session_lock && target_session_id == Some(caller_session_id)
 }
 
-/// Inject a message into an EXISTING session and wake/steer a turn, reusing the
+/// Inject a message into an EXISTING session and start/steer a turn, reusing the
 /// session's last turn options (model / provider / dispatch policy / prompt) so
-/// a woken turn keeps the agent's capabilities. Used by ephemeral subscriptions
+/// a notified turn keeps the agent's capabilities. Used by ephemeral subscriptions
 /// to deliver a notification without polling — agents are never parked; events
 /// arrive as messages.
 ///
@@ -1860,8 +1860,8 @@ pub(crate) struct TurnLineage {
 
 impl TurnLineage {
     /// A notification or ordinary send continues the same session. Losing its
-    /// parent would let a woken leaf register mechanical calls and unbounded
-    /// wakes, and resetting depth would also reset its spawn budget.
+    /// parent would let a notified leaf register mechanical calls and unbounded
+    /// observers, and resetting depth would also reset its spawn budget.
     fn for_seed(&self, prior: Option<&TurnRecord>) -> Self {
         if self.depth == 0
             && self.parent.is_none()
@@ -1971,7 +1971,7 @@ async fn record_recall_delivery(
 /// step is streaming, else append it and CAS-seed the turn (or merge into the
 /// running one). `start`, `inject` and the sub-agent spawn all end here, so
 /// mid-stream parking, the merge double-check and the record shape are
-/// identical for a user message, a notification wake and a child's opening
+/// identical for a user message, an observer's notification and a child's opening
 /// task. Returns the outcome and the transcript entry id the message landed on.
 pub(crate) async fn deliver(
     deps: &Deps,
@@ -2836,12 +2836,12 @@ async fn seed_or_merge(
                 crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
             match recheck {
                 Some(mut r) if !r.status.is_terminal() => {
-                    // The merged turn takes a wake's fire: it reads the entry
+                    // The merged turn takes an observer's fire: it reads the entry
                     // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
-                        | crate::bindings::note_took_wake(
+                        | crate::bindings::note_fired_observer(
                             &mut r,
                             d.entry_id.unwrap_or_default(),
                             d.origin,
@@ -3040,7 +3040,7 @@ pub(crate) async fn seed_new(
         reseed_queue_id: prior
             .filter(|r| r.continues)
             .and_then(|r| r.reseed_queue_id.clone()),
-        took_wakes: Vec::new(),
+        fired_observers: Vec::new(),
         watermark_entry_id: None,
         stream_request_id: None,
         options,
@@ -4147,7 +4147,7 @@ mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
-            took_wakes: Vec::new(),
+            fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: options_with(None),
@@ -4239,7 +4239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_woken_child_keeps_its_leaf_boundary_and_depth() {
+    fn a_notified_child_keeps_its_leaf_boundary_and_depth() {
         let policy = policy::CompiledPolicy::from(Some(&FunctionPolicy {
             allow: vec!["harness::observe".into(), "state::*".into()],
             deny: vec![],
@@ -4277,7 +4277,7 @@ mod tests {
     }
 
     #[test]
-    fn a_root_wake_stays_a_root_and_explicit_spawn_lineage_wins() {
+    fn a_notified_root_stays_a_root_and_explicit_spawn_lineage_wins() {
         let root = terminal_record_with_skill_state(1, true);
         for prior in [None, Some(&root)] {
             let lineage = TurnLineage::default().for_seed(prior);
@@ -4487,7 +4487,7 @@ mod tests {
         };
 
         let cfg = WorkerConfig::default();
-        // A steer with no policy of its own keeps the run armed exactly as
+        // A steer with no policy of its own keeps the run equipped exactly as
         // the prior turn left it.
         let steer = agent_send_request(SendOptions::default());
         let compiled = policy::CompiledPolicy::from(send_functions(&cfg, &steer, Some(&broad)));

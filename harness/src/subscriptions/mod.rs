@@ -6,7 +6,7 @@
 //! `harness::on-timer`, or any other worker's function) and create ONE
 //! observer aimed at the delivery hop (`harness::observer::deliver`, metadata
 //! `__binding`). A delivery either injects a `user`-role notification into
-//! the owning session — waking (idle) or steering (running) a turn — or
+//! the owning session — starting (idle) or steering (running) a turn — or
 //! dispatches a plain, policy-checked function call. A binding never starts
 //! an agent. Nothing parks: notifications are non-blocking; only approval
 //! holds park.
@@ -25,8 +25,8 @@ pub const ON_SESSION_DELETED_DESC: &str =
 
 /// Functions the agent may NOT observe, in any shape: the harness's own
 /// functions (turn events, hook points, internal handlers) — all but
-/// `harness::on-timer`, the deadline agents arm for themselves. A session
-/// notified of its own turn ending would wake itself forever, and a child's
+/// `harness::on-timer`, the deadline agents set for themselves. A session
+/// notified of its own turn ending would notify itself forever, and a child's
 /// end reaches its parent through the harness-owned child report
 /// (`harness::child-report`, which this rule also keeps agents from
 /// observing) — never through an observer on its turns. The agent's post-turn validator is observed through its

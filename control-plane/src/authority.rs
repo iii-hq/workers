@@ -2,7 +2,7 @@
 //! engine stamps and an agent cannot forge, never from the payload:
 //!
 //! * the baggage key `iii.session.id` (the call was born in an agent's chain:
-//!   a harness tool, a workflow node, any worker those called), or
+//!   a function an agent calls, a workflow node, any worker those called), or
 //! * the call metadata `__harness_session`, which the harness stamps on the
 //!   calls it dispatches;
 //! * anything else is the person (`local`): the Console, the CLI, their code.

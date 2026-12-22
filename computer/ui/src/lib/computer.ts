@@ -61,6 +61,15 @@ export function isComputerFunction(functionId: string): boolean {
 const screenSchema = z.object({ width: z.number(), height: z.number() })
 export type Screen = z.infer<typeof screenSchema>
 
+/**
+ * Whether the session takes screenshots and coordinate input (a Wayland
+ * desktop does not: only its apps' accessibility). Absent from older workers.
+ */
+const supportSchema = z.object({
+  supported: z.boolean(),
+  reason: z.string().nullish(),
+})
+
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
   endpoint: z.string(),
@@ -69,6 +78,7 @@ export const sessionInfoSchema = z.object({
   created_ms: z.number(),
   last_used_ms: z.number(),
   screencast_active: z.boolean(),
+  coordinates: supportSchema.optional(),
 })
 export type ComputerSessionInfo = z.infer<typeof sessionInfoSchema>
 

@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest'
+import {
+  agoOf,
+  type Clock,
+  cadenceOf,
+  dayOf,
+  daysOf,
+  doesOf,
+  everyFrom,
+  expressionOf,
+  heard,
+  housekeepingLane,
+  lanesOf,
+  lastOf,
+  nextOf,
+  ownerOf,
+  pickedOf,
+  readOne,
+  readRuns,
+  readSchedules,
+  runBars,
+  runStarted,
+  sayForm,
+  scheduleCounts,
+  scheduleName,
+  scheduleWords,
+  sortSchedules,
+  splitHousekeeping,
+  startsOf,
+  targetWith,
+  weekOf,
+  whyOf,
+} from './schedules-model'
+
+const ZONE = 'Europe/Lisbon'
+// A Wednesday, 14:00 on the machine that runs the test.
+const NOW = new Date(2030, 0, 2, 14, 0).getTime()
+const at = (days: number, h: number, m = 0) => new Date(2030, 0, 2 + days, h, m).getTime()
+const DAY = dayOf(NOW)
+const clock: Clock = { timezone: ZONE, now: NOW, offsets: [{ from: 0, seconds: -new Date(NOW).getTimezoneOffset() * 60 }] }
+
+type Wire = Record<string, unknown>
+/** As the cron worker answers. */
+const wire = (over: Wire = {}): Wire => ({
+  id: 'r', origin: 'saved', name: 'Daily report', owner: { kind: 'person' }, target: { agent: { prompt: 'Write the daily report\nWith numbers.' } }, expression: '0 0 6 * * *', timezone: ZONE,
+  description: { kind: 'daily', times: ['06:00'], timezone: ZONE }, per_day: 1, enabled: true, next_at: at(1, 6), since: at(-9, 6), fires: 9, failed: 0, revision: 1, ...over,
+})
+const CODE = { origin: 'code', owner: { kind: 'worker', name: 'orders' }, target: { function_id: 'orders::sync' }, revision: undefined }
+const read = (rows: Wire[], fires: Wire[] = []) => readSchedules({ clock, schedules: rows }, { clock, schedules: fires }, DAY)
+const one = (over: Wire = {}) => {
+  const row = readOne({ schedule: wire(over) })
+  if (!row) throw new Error('not a schedule')
+  return row
+}
+const laneFor = (over: Wire, fires: Wire) => {
+  const lane = lanesOf(read([wire(over)], [{ id: 'r', fires: [], runs: [], ...fires }]), NOW).get('r')
+  if (!lane) throw new Error('no lane')
+  return lane
+}
+
+describe('when it fires, in the cron app’s words', () => {
+  const said = (over: Wire) => cadenceOf(one(over), clock, NOW)
+  it('says each kind of rule', () => {
+    expect(said({})).toBe('Every day at 06:00')
+    expect(said({ description: { kind: 'every', every_ms: 3_600_000, phase_ms: 0 } })).toBe('Every hour')
+    expect(said({ description: { kind: 'weekly', days: ['Mon'], times: ['18:00'], timezone: ZONE } })).toBe('Mondays at 18:00')
+    expect(said({ timezone: 'America/New_York', description: { kind: 'daily', times: ['06:00'], timezone: 'America/New_York' } })).toBe('Every day at 06:00 in New York')
+    expect(said({ expression: '0 0 6 1-7 * 1', description: { kind: 'custom' } })).toBe('0 0 6 1-7 * 1')
+  })
+  it('says the next one by the day, and why there is none', () => {
+    const all = read([], [])
+    const next = (over: Wire) => nextOf(one(over), all, NOW)
+    expect(next({})).toEqual({ word: 'Tomorrow at 06:00', at: at(1, 6) })
+    expect(next({ next_at: NOW + 22 * 60_000 }).word).toBe('In 22 min')
+    expect(next({ next_at: at(4, 18) }).word).toBe('Sun 18:00')
+    expect(next({ enabled: false })).toEqual({ word: 'Paused', at: null })
+    expect(next({ ...CODE, enabled: false }).word).toBe('Its worker is away')
+    expect(next({ broken: 'x' }).word).toBe('Can’t run')
+    expect(next({ next_at: undefined }).word).toBe('Ended')
+    expect(next({ next_at: NOW - 1000 }).word).toBe('Now')
+  })
+  it('says how long ago', () => {
+    expect([agoOf(NOW - 5000, NOW), agoOf(at(0, 6), NOW), agoOf(at(-3, 6), NOW)]).toEqual(['just now', '8 h ago', '3 d ago'])
+  })
+})
+
+describe('the day as a lane', () => {
+  it('puts what ran, what is next and what comes later on the clock', () => {
+    const lane = laneFor({ next_at: at(0, 18) }, { fires: [at(0, 0), at(0, 6), at(0, 12), at(0, 18)], runs: [{ id: '1', at: at(0, 6), status: 'failed' }] })
+    expect(lane.marks.map((m) => [m.x, m.kind])).toEqual([[0, 'ok'], [25, 'failed'], [50, 'ok'], [75, 'next']])
+    expect(Math.round(lane.now)).toBe(58)
+    expect(lane.label).toBe('Today: 2 passed, 1 failed, next at 18:00')
+  })
+  it('never says a call of code or of a chat went well, only that it went out', () => {
+    expect(laneFor(CODE, { fires: [at(0, 6)] }).marks[0]?.kind).toBe('sent')
+    const all = read([], [{ id: 'r', fires: [at(0, 6), at(0, 18)] }])
+    expect(lastOf(one(CODE), all.window, NOW)).toMatchObject({ tone: 'sent', word: 'Sent', at: at(0, 6) })
+    expect(lastOf(one({ last: { id: '1', status: 'failed', started_at: at(0, 6), error: 'No answer' } }), all.window, NOW)).toEqual({ tone: 'failed', word: 'Failed', at: at(0, 6), why: 'No answer' })
+    expect(lastOf(one({ fires: 0 }), all.window, NOW)).toBeNull()
+  })
+  it('does not claim a run from before the history begins', () => {
+    expect(laneFor({}, { fires: [at(0, 6)], known_from: at(0, 9) }).marks[0]?.kind).toBe('sent')
+  })
+  it('hatches what is paused or cannot run', () => {
+    expect(laneFor({ enabled: false }, {})).toMatchObject({ off: true, marks: [], label: 'Paused' })
+    expect(laneFor({ broken: 'x' }, {}).label).toBe('Can’t run')
+  })
+  it('draws ticks for what runs all the time, keeping the failures', () => {
+    const lane = laneFor({ per_day: 1440 }, { fires: undefined, band: { every_ms: 60_000, count: 1440, spans: [DAY] }, runs: [{ id: '1', at: at(0, 12), status: 'failed' }] })
+    expect(lane.marks.filter((m) => m.kind === 'tick')).toHaveLength(47)
+    expect(lane.marks.at(-1)).toMatchObject({ kind: 'failed', x: 50 })
+    expect(lane.label).toBe('1440 times today, 1 failed')
+  })
+  it('is one lane for all the housekeeping', () => {
+    const lanes = lanesOf(read([wire({ id: 'a', internal: true }), wire({ id: 'b', internal: true })], [{ id: 'a', fires: [at(0, 6)] }, { id: 'b', fires: [at(0, 6), at(0, 12)] }]), NOW)
+    expect(housekeepingLane([...lanes.values()]).marks.map((m) => m.x)).toEqual([25, 50])
+  })
+})
+
+describe('the list', () => {
+  const { rows } = read([wire({ id: 'late', name: 'B' }), wire({ id: 'off', name: 'A', enabled: false, next_at: undefined }), wire({ id: 'soon', name: 'C', next_at: at(0, 15), last: { id: '1', status: 'failed' } }), wire({ id: 'own', internal: true, last: { id: '2', status: 'failed' } })])
+  it('puts the next first and what is paused last, and folds the housekeeping apart', () => {
+    const split = splitHousekeeping(rows)
+    expect(split.internal.map((r) => r.id)).toEqual(['own'])
+    expect(sortSchedules(split.rows, 'next').map((r) => r.id)).toEqual(['soon', 'late', 'off'])
+    expect(sortSchedules(split.rows, 'name').map((r) => r.id)).toEqual(['off', 'late', 'soon'])
+    expect(scheduleCounts(split.rows)).toEqual({ total: 3, failed: 1, paused: 1 })
+    expect(scheduleWords({ total: 1, failed: 0, paused: 0 }).map((w) => `${w.n} ${w.word}`)).toEqual(['1 schedule'])
+  })
+  it('names it, says what it starts and who owns it', () => {
+    expect(doesOf(one()).word).toBe('Write the daily report')
+    expect([startsOf(one()), startsOf(one(CODE)), startsOf(one({ target: { function_id: 'workflow::start' } }))]).toEqual(['agent', 'function', 'workflow'])
+    expect(doesOf(one({ target: { function_id: 'workflow::start', input: { name: 'Release' } } }))).toEqual({ word: 'Release', mono: false })
+    expect(scheduleName(one({ ...CODE, name: undefined }))).toEqual({ name: 'orders::sync', mono: true })
+    expect([ownerOf(one()).word, ownerOf(one(CODE)).word, ownerOf(one({ owner: { kind: 'chat', name: 'x' } })).word]).toEqual(['You', 'orders', 'The chat'])
+  })
+})
+
+describe('the last runs', () => {
+  const runs = readRuns({ runs: [{ id: 'c', status: 'ok', started_at: at(0, 6), took_ms: 1000 }, { id: 'b', status: 'failed', started_at: at(-1, 6), took_ms: 100_000, error: 'No answer' }, { id: 'a', status: 'sent' }] })
+  it('draws the oldest first, as tall as it took', () => {
+    const bars = runBars(runs, 14, clock, NOW)
+    expect(bars.runs.map((r) => r.id)).toEqual(['b', 'c'])
+    expect(bars.seconds).toEqual([100, 1])
+    expect(bars.words).toEqual(['Failed', 'Passed'])
+  })
+  it('says why one failed, and nothing of one that did not', () => {
+    expect(runs.runs.map((r) => whyOf(r, clock))).toEqual([null, 'No answer', null])
+  })
+  it('finds the workflow run a call started by when it began', () => {
+    const run = { startedAt: 1000, tookMs: 500 }
+    const w = (id: string, started_at: number) => ({ id, kind: 'workflow.run', started_at })
+    expect(runStarted(run, [w('before', 900), w('mine', 1200), w('after', 9000)])?.id).toBe('mine')
+    expect(runStarted(run, [w('after', 9000)])).toBeNull()
+  })
+})
+
+describe('Every…', () => {
+  it('writes the rule cron reads, and reads it back into the two pickers', () => {
+    expect(expressionOf({ kind: 'days', days: daysOf('0123456'), times: ['06:05'] })).toEqual({ expression: '0 5 6 * * *' })
+    expect(expressionOf({ kind: 'days', days: daysOf('01234'), times: ['09:00'] })).toEqual({ expression: '0 0 9 * * Mon-Fri' })
+    expect(expressionOf({ kind: 'days', days: [0], times: [''] })).toEqual({ error: 'Choose a time' })
+    expect(pickedOf(everyFrom(one(), clock).form)).toEqual({ day: '0123456', time: '06:00' })
+    expect(pickedOf(everyFrom(one({ description: { kind: 'weekly', days: ['Mon'], times: ['18:00'], timezone: ZONE } }), clock).form)).toEqual({ day: '0', time: '18:00' })
+  })
+  it('says in words what the two pickers cannot', () => {
+    const { form, timezone } = everyFrom(one({ expression: '0 */15 * * * *', description: { kind: 'every', every_ms: 900_000, phase_ms: 0 } }), clock)
+    expect(pickedOf(form)).toBeNull()
+    expect(sayForm(form, timezone, ZONE)).toBe('Every 15 minutes')
+    expect(sayForm({ kind: 'days', days: [0, 2], times: ['09:00'] }, 'America/New_York', ZONE)).toBe('Every Mon and Wed at 09:00 in New York')
+    expect(sayForm({ kind: 'days', days: [0, 2], times: ['09:00'] }, ZONE, ZONE)).toBe('Every Mon and Wed at 09:00')
+  })
+  it('hears a time inside what is typed, and leaves a plain instruction alone', () => {
+    expect(heard('weekdays at 9, summarise open PRs', clock, NOW, [])).toEqual({ form: { kind: 'days', days: [0, 1, 2, 3, 4], times: ['09:00'] }, timezone: ZONE, task: 'summarise open PRs' })
+    expect(heard('Fix the release step', clock, NOW, [])).toBeNull()
+    expect(heard('weekdays at 9', clock, NOW, [])).toBeNull()
+  })
+  it('starts the week on the first day it can still run', () => {
+    expect(weekOf([at(1, 6), at(2, 6)], clock, NOW).slice(0, 3)).toEqual([{ day: 'Thu', runs: true, next: true }, { day: 'Fri', runs: true, next: false }, { day: 'Sat', runs: false, next: false }])
+    expect(weekOf([at(0, 18)], clock, NOW)[0]).toEqual({ day: 'Wed', runs: true, next: true })
+  })
+  it('sends an agent back whole when its instruction changes', () => {
+    const { target } = one({ target: { agent: { prompt: 'a', profile: 'writer', folder: '/x', chat: 'c' } } })
+    expect(target?.kind === 'agent' && targetWith(target, 'b')).toEqual({ agent: { prompt: 'b', profile: 'writer', folder: '/x' } })
+  })
+})

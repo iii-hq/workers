@@ -156,7 +156,7 @@ export function countsOf(summary: SummaryResponse, projectId: string | null): St
 }
 
 export interface CountWord {
-  id: 'heavy' | 'run' | 'stuck' | 'idle' | 'outside'
+  id: 'heavy' | 'run' | 'stuck' | 'idle' | 'outside' | 'schedules' | 'paused'
   n: number
   word: string
 }

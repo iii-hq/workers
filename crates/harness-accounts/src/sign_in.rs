@@ -158,16 +158,16 @@ fn same_start(live: &Live, asked: Option<&str>, shape: Shape) -> Result<(), Refu
     ))
 }
 
-/// The person, as far as the CLI tells: with another organization it is
-/// another plan and another usage.
-pub(crate) fn who(identity: &Identity) -> (Option<&str>, Option<&str>) {
-    (identity.email.as_deref(), identity.organization.as_deref())
+/// The person, as far as the CLI tells: with another organization or in
+/// another workspace it is another plan and another usage.
+pub(crate) fn who(identity: &Identity) -> [Option<&str>; 3] {
+    [&identity.email, &identity.organization, &identity.workspace].map(Option::as_deref)
 }
 
 /// Whether two accounts seem to have the same sign-in. Two refused ones that
 /// name nobody have nothing in common.
 fn same_sign_in(one: &Identity, other: &Identity) -> bool {
-    let nobody = one.held == Held::Refused && who(one) == (None, None);
+    let nobody = one.held == Held::Refused && who(one) == [None; 3];
     one.held == other.held && who(one) == who(other) && !nobody
 }
 
@@ -494,13 +494,13 @@ impl<H: Harness> Inner<H> {
             let id = id.clone();
             self.registry(move |registry| registry.token(&id)).await?
         };
-        let before = self.identity(&place).await;
+        let before = self.cli_identity(&place).await;
         if has_one(&before) && !place.builtin {
             // Whose it is: another's when its folder is empty, and when it was
             // made for a sign-in and is the same person as the built-in one.
             let anothers = untouched(&place)
                 || (tried || made.is_some()) && {
-                    let first = self.identity(&self.place_of(DEFAULT)).await;
+                    let first = self.cli_identity(&self.place_of(DEFAULT)).await;
                     if first.held == Held::Unknown {
                         let name = self.spec.name;
                         return Err(Refusal::busy(format!(
@@ -548,23 +548,31 @@ impl<H: Harness> Inner<H> {
         let _one = self.alone(&entry.id).await?;
         self.tell(ChangeKind::Accounts, Some(&entry.id));
         let place = self.place_of(&entry.id);
-        let before = self.identity(&place).await;
-        // No CLI got anywhere in it: only what the adapter prepared can be
-        // there, and a sign-in it seems to have is another's.
-        let delete = match before.held {
-            Held::Unknown => Delete::IfEmpty,
-            _ => Delete::Everything,
-        };
+        let before = self.cli_identity(&place).await;
+        if has_one(&before) {
+            // No CLI ran on it: only what the adapter prepared can be there,
+            // and the sign-in it seems to have is another's.
+            let delete = Delete::Everything;
+            self.discard(&hold, &entry.id, &token, delete).await;
+            return Err(self.one_sign_in());
+        }
         let made = Some(token.clone());
-        let started = if has_one(&before) {
-            drop(hold);
-            Err(self.one_sign_in())
-        } else {
-            self.open(request, place, shape, made, before, hold).await
-        };
+        let started = self
+            .open(request, place.clone(), shape, made, before, hold)
+            .await;
         if started.is_err()
             && let Ok(hold) = self.hold(&entry.id).await
         {
+            // Its CLI may have run, and signed in, by the time that failed.
+            let delete = match self.cli_identity(&place).await.held {
+                Held::Nothing => Delete::Everything,
+                Held::Unknown => Delete::IfEmpty,
+                Held::SignIn | Held::Refused => {
+                    // Else the next look keeps it.
+                    let _ = self.keep(&entry.id, Some(token)).await;
+                    return started;
+                }
+            };
             self.discard(&hold, &entry.id, &token, delete).await;
         }
         started
@@ -580,7 +588,12 @@ impl<H: Harness> Inner<H> {
         before: Identity,
         mut hold: Hold,
     ) -> Result<Arc<Live>, Refusal> {
-        let command = self.command(&place, shape, before.email.clone()).await?;
+        // Whom the person sees on the account, who may not be the CLI's.
+        let email = match place.builtin {
+            true => self.identity(&place).await.email,
+            false => before.email.clone(),
+        };
+        let command = self.command(&place, shape, email.clone()).await?;
         self.going()?;
         let (name, expires) = (self.spec.name, self.spec.expires);
         let opened = tokio::task::spawn_blocking(move || {
@@ -605,7 +618,7 @@ impl<H: Harness> Inner<H> {
             interval_s: None,
             browser: None,
             browser_url: None,
-            email: before.email.clone(),
+            email,
             choices: None,
             terminal: None,
             problem: None,
@@ -693,16 +706,9 @@ impl<H: Harness> Inner<H> {
         .await
         .ok();
         let end = self.ended(shape, end, &printed, &secrets, &live);
-        let says_so = matches!(end, End::Done);
-        if says_so {
-            self.signed_in(&place).await;
-        }
-        let identity = self.identity(&place).await;
+        let identity = self.cli_identity(&place).await;
         let held = identity.held;
         let gained = gained(&before, &identity);
-        if gained && !says_so {
-            self.signed_in(&place).await;
-        }
         let (state, problem) = match end {
             // Whatever it said last: the account has a sign-in it had not.
             _ if gained => (SignInState::Done, None),
@@ -717,6 +723,7 @@ impl<H: Harness> Inner<H> {
         let mut result = None;
         let mut left = None;
         if state == SignInState::Done {
+            self.signed_in(&place).await;
             // A person who cancelled it asked for no default any more, and
             // nobody can tell that one that can't be read works.
             let make_default = make_default && !stopped && held == Held::SignIn;

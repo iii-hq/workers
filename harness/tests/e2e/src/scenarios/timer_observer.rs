@@ -7,51 +7,56 @@ use super::{
     CleanupFuture, EvaluationFuture, ExecutionPolicy, ScenarioObservation, ScenarioSpec, common,
 };
 
-pub const ID: &str = "timer_wake";
+pub const ID: &str = "timer_observer";
 
 const RESULT_KEY: &str = "result";
-const TIMER_ARMED: AssessmentSpec = AssessmentSpec::hard_gated(
-    "timer_armed",
+const TIMER_OBSERVED: AssessmentSpec = AssessmentSpec::hard_gated(
+    "timer_observed",
     30,
-    "One wake-only relative timer is armed before any result write.",
+    "One relative timer that notifies this session is observed before any result write.",
 );
-const PARENT_WOKEN: AssessmentSpec = AssessmentSpec::hard_gated(
-    "parent_woken",
+const PARENT_NOTIFIED: AssessmentSpec = AssessmentSpec::hard_gated(
+    "parent_notified",
     30,
-    "The timer retires after waking the original session exactly once.",
+    "The timer retires after notifying the original session exactly once.",
 );
-const WAKE_ACTION: AssessmentSpec = AssessmentSpec::hard_gated(
-    "wake_action",
+const NOTIFIED_ACTION: AssessmentSpec = AssessmentSpec::hard_gated(
+    "notified_action",
     25,
-    "The timer-woken turn persists the requested result.",
+    "The turn the timer notification starts persists the requested result.",
 );
 const CLEAN_COMPLETION: AssessmentSpec = AssessmentSpec::hard_gated(
     "clean_completion",
     15,
     "The root completes without children, errors, or surviving bindings.",
 );
-const ASSESSMENTS: &[AssessmentSpec] = &[TIMER_ARMED, PARENT_WOKEN, WAKE_ACTION, CLEAN_COMPLETION];
+const ASSESSMENTS: &[AssessmentSpec] = &[
+    TIMER_OBSERVED,
+    PARENT_NOTIFIED,
+    NOTIFIED_ACTION,
+    CLEAN_COMPLETION,
+];
 
 pub fn scenario(run_id: &str) -> ScenarioSpec {
     let names = Names::new(run_id);
     ScenarioSpec {
         id: ID,
-        version: 3,
+        version: 4,
         prompt: format!(
             r#"Test the parent-owned timer control plane in isolated state scope `{scope}`.
 
-Observe exactly one wake-only timer for roughly six seconds from now:
+Observe exactly one timer that notifies this session, roughly six seconds from now:
 
 - call `harness::observe` on `harness::on-timer` with args `{{ "in_ms": 6000 }}`;
 - give it any non-empty top-level label;
-- omit `target` so it wakes this session;
+- omit `target` so it notifies this session;
 - do not spawn a child.
 
 After the observe succeeds, end the turn immediately without writing state.
 
 When the timer notification starts a new turn, write exactly
 `{{ "status": "fired" }}` to `{scope}` / `{result_key}`, then respond briefly that the timer
-fired. Leave no binding armed."#,
+fired. Leave no observer active."#,
             scope = names.scope,
             result_key = RESULT_KEY,
         ),
@@ -105,7 +110,7 @@ fn evaluate<'a>(
         let exact_write = writes.len() == 1
             && writes[0].1.arguments
                 == json!({ "scope": names.scope, "key": RESULT_KEY, "value": expected });
-        let timer_armed = registrations.len() == 1
+        let timer_observed = registrations.len() == 1
             && timers.len() == 1
             && writes.len() == 1
             && timers[0].0 < writes[0].0;
@@ -124,13 +129,13 @@ fn evaluate<'a>(
         let response = observation.response.to_ascii_lowercase();
         let confirmed = response.contains("timer") && response.contains("fired");
 
-        let parent_woken = timer_fired && root_only;
-        let wake_action = exact_write && observed == expected;
+        let parent_notified = timer_fired && root_only;
+        let notified_action = exact_write && observed == expected;
         let clean_completion = active_bindings == 0 && no_errors && confirmed;
 
         Ok(assessment::build_evaluation([
-            TIMER_ARMED.full_or_zero(
-                timer_armed,
+            TIMER_OBSERVED.full_or_zero(
+                timer_observed,
                 format!(
                     "registrations={}, timers={}, writes={}",
                     registrations.len(),
@@ -138,12 +143,12 @@ fn evaluate<'a>(
                     writes.len()
                 ),
             ),
-            PARENT_WOKEN.full_or_zero(
-                parent_woken,
+            PARENT_NOTIFIED.full_or_zero(
+                parent_notified,
                 format!("timer_fired={timer_fired}, root_only={root_only}"),
             ),
-            WAKE_ACTION.full_or_zero(
-                wake_action,
+            NOTIFIED_ACTION.full_or_zero(
+                notified_action,
                 format!("exact_write={exact_write}, observed={observed}"),
             ),
             CLEAN_COMPLETION.full_or_zero(
@@ -169,7 +174,7 @@ fn is_timer_registration(call: &common::ObservedFunctionCall) -> bool {
             .get("label")
             .and_then(Value::as_str)
             .is_some_and(|label| !label.trim().is_empty())
-        && common::is_wake_registration(&call.arguments)
+        && common::is_notify_registration(&call.arguments)
 }
 
 fn cleanup<'a>(context: &'a E2eContext, run_id: &'a str) -> CleanupFuture<'a> {

@@ -32,6 +32,7 @@ struct World {
     _engine: Engine,
     _plane: ControlPlane,
     _data: tempfile::TempDir,
+    projects: Arc<Mutex<Vec<Value>>>,
     person: Arc<IIIClient>,
     runtime: ProviderRuntime,
     held: Arc<Mutex<Vec<ActivityRecord>>>,
@@ -59,13 +60,15 @@ fn scope_row(db: &PathBuf, activity: &str) -> bool {
 async fn world() -> Option<World> {
     let engine = Engine::start_configured()?;
     let harness = connect(&engine.url, "harness-fake").await;
+    let projects = Arc::new(Mutex::new(vec![
+        json!({ "id": "p1", "name": "My-App", "folders": ["/work/app"] }),
+        json!({ "id": "p2", "name": "Other", "folders": ["/work/other"] }),
+    ]));
+    let list = projects.clone();
     harness.register_function(
         "harness::projects::list",
-        RegisterFunction::new(|_: Value| {
-            Ok::<_, Error>(json!({ "projects": [
-                { "id": "p1", "name": "My-App", "folders": ["/work/app"] },
-                { "id": "p2", "name": "Other", "folders": ["/work/other"] },
-            ]}))
+        RegisterFunction::new(move |_: Value| {
+            Ok::<_, Error>(json!({ "projects": *list.lock().unwrap() }))
         }),
     );
     let data = tempfile::tempdir().unwrap();
@@ -154,6 +157,7 @@ async fn world() -> Option<World> {
         _engine: engine,
         _plane: plane,
         _data: data,
+        projects,
         person,
         runtime,
         held,
@@ -522,6 +526,17 @@ async fn work_with_a_time_is_a_schedule_of_the_cron() {
     );
     assert_eq!(context.project_id.as_deref(), Some("p1"));
     assert_eq!(context.started_from.as_deref(), Some("console"));
+
+    // A project made a moment ago has its folder: no event says the list changed.
+    w.projects
+        .lock()
+        .unwrap()
+        .push(json!({ "id": "p3", "name": "Just-Made", "folders": ["/work/new"] }));
+    start(morning.clone(), json!({ "project_id": "p3" }))
+        .await
+        .unwrap();
+    let (request, _) = created.lock().unwrap().pop().unwrap();
+    assert_eq!(request["target"]["agent"]["folder"], "/work/new");
 
     // A profile's own model is the profile's to say; one without takes the default.
     for (profile, model) in [

@@ -1,6 +1,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { describe, expect, it } from 'vitest'
-import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideCount, outsideParts, outsideStartedBy, outsideStatus, outsideTitle, stopFailure, stopOutside, stopQuestion } from './model-outside'
+import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideCount, outsideParts, outsideStartedBy, outsideStatus, outsideTitle, stopFailure, stopNote } from './model-outside'
+import { isStale } from './api'
 import { countsAsRunning, rowKindOf, statusOf } from './model-work'
 import type { ActivitySummary } from './types'
 
@@ -62,7 +63,7 @@ describe('labels', () => {
       act({ kind: 'terminal.agent', observed_state: 'unknown', attributes: { where: 'outside' } }),
     ]
     for (const a of rows) expect(outsideStatus(a, false)).toMatchObject({ word: 'Unknown', tone: 'ghost', pulse: false })
-    for (const a of rows) expect(statusOf(a, rowKindOf(a, null), { orphan: false, heavy: false, waitsOn: null, terminalWaits: false, noAgent: false, now: 0 })).toMatchObject({ word: 'Unknown', hollow: true })
+    for (const a of rows) expect(statusOf(a, rowKindOf(a, null), { orphan: false, heavy: null, waitsOn: null, terminalWaits: false, noAgent: false, now: 0 })).toMatchObject({ word: 'Unknown', hollow: true })
   })
   it('does not count an outside agent in an unknown state as running', () => {
     const outside = act({ kind: 'terminal.agent', attributes: { where: 'outside' } })
@@ -89,10 +90,10 @@ describe('actions and the stop question', () => {
   it('gives a port Open and Stop', () => {
     expect(outsideActions(act({ kind: 'process.listener', ports: [3000], capabilities: ['stop', 'adopt'] })).map((a) => a.id)).toEqual(['open_port', 'stop'])
   })
-  it('asks once, saying what it ends and frees', () => {
-    expect(stopQuestion(act({ kind: 'process.listener', name: 'node · :3000', ports: [3000], attributes: { name: 'node' } }), 42)).toEqual({ headline: 'Stop node?', detail: "iii didn't start it. Stopping ends process 42 and frees :3000. Whatever it was doing stops too." })
-    expect(stopQuestion(act({ kind: 'container', name: 'db' }), null).detail).toBe('Docker keeps the container; Restart brings it back.')
-    expect(stopQuestion(act({ kind: 'terminal.agent', name: 'Claude Code', attributes: { where: 'outside' } }), 7).detail).toContain('Its conversation stays')
+  it('asks in one line, saying what it frees or what stays', () => {
+    expect(stopNote(act({ kind: 'process.listener', name: 'node · :3000', ports: [3000], attributes: { name: 'node' } }))).toBe('Frees :3000')
+    expect(stopNote(act({ kind: 'container', name: 'db' }))).toBe('Docker keeps it; Restart brings it back')
+    expect(stopNote(act({ kind: 'terminal.agent', name: 'Claude Code', attributes: { where: 'outside' } }))).toBe('Its conversation stays where it runs')
   })
   it('explains a failed stop with the next step', () => {
     expect(stopFailure('node', 'permission_denied').detail).toContain('another user')
@@ -100,30 +101,15 @@ describe('actions and the stop question', () => {
     expect(stopFailure('node', null).detail).toContain('Try again')
   })
   it('never says the banned words', () => {
-    const all = JSON.stringify([stopQuestion(act({}), 1), stopFailure('x', 'permission'), outsideStatus(act({}), false)])
+    const all = JSON.stringify([stopNote(act({})), stopFailure('x', 'permission'), outsideStatus(act({}), false)])
     expect(all).not.toMatch(/unmanaged|foreign|rogue|unknown process/i)
   })
 })
 
 describe('stopping what is outside', () => {
-  // What control-plane::commands::execute answers: a command keeps the preview it ran from (D-46).
-  const ran = (status: string, results: unknown[] = []) => ({ command_id: 'cmd_1', status, action: 'stop', results, preview: { preview_id: 'pv_1', plan_hash: 'h' } })
-  const iii = (answer: unknown) =>
-    ({
-      call: async (fn: string) => (fn === 'control-plane::commands::preview' ? { preview_id: 'pv_1' } : answer),
-    }) as unknown as ExtensionIii
-  const port = act({ kind: 'process.listener', provider: 'ports', name: 'python3 · :8088', attributes: { name: 'python3' }, ports: [8088] })
-
-  it('a completed stop closes the question, though the command carries its preview', async () => {
-    expect(await stopOutside(iii(ran('completed', [{ activity_id: 'x', status: 'completed' }])), port, 'k')).toEqual({ ok: true })
-    expect(await stopOutside(iii(ran('running')), port, 'k')).toEqual({ ok: true })
-  })
-  it('only a stale answer says it changed', async () => {
-    const stale = await stopOutside(iii({ status: 'preview_stale', preview: { preview_id: 'pv_2' } }), port, 'k')
-    expect(stale).toEqual({ ok: false, headline: "Couldn't stop python3", detail: 'It changed while you decided. Look at it again, then stop it.' })
-  })
-  it('a refused stop says why', async () => {
-    const refused = await stopOutside(iii(ran('failed', [{ activity_id: 'x', status: 'refused', reason: 'permission_denied' }])), port, 'k')
-    expect(refused).toMatchObject({ ok: false, detail: 'It belongs to another user of this machine. Stop it from a terminal with their rights.' })
+  it('a command that ran is not stale, though it carries its preview (D-46)', () => {
+    const ran = { command_id: 'cmd_1', status: 'completed', action: 'stop', results: [], preview: { preview_id: 'pv_1', plan_hash: 'h' } }
+    expect(isStale(ran as never)).toBe(false)
+    expect(isStale({ status: 'preview_stale', preview: { preview_id: 'pv_2' } } as never)).toBe(true)
   })
 })

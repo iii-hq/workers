@@ -588,13 +588,19 @@ describe('entrySegments', () => {
       entrySegments(userItem('e-1', 'normal', { notification: false }))[0],
     ).not.toHaveProperty('notification')
     expect(
-      entrySegments(userItem('e-2', 'wake', { notification: true }))[0],
+      entrySegments(
+        userItem('e-2', 'observer fired', { notification: true }),
+      )[0],
     ).toMatchObject({ notification: true })
-    expect(entrySegments(userItem('e_notify_sub_1', 'wake'))[0]).toMatchObject({
+    expect(
+      entrySegments(userItem('e_notify_sub_1', 'observer fired'))[0],
+    ).toMatchObject({
       notification: true,
       observerId: 'sub_1',
     })
-    expect(entrySegments(userItem('e_fire_sub_2_4', 'wake'))[0]).toMatchObject({
+    expect(
+      entrySegments(userItem('e_fire_sub_2_4', 'observer fired'))[0],
+    ).toMatchObject({
       notification: true,
       observerId: 'sub_2',
     })
@@ -603,7 +609,7 @@ describe('entrySegments', () => {
     ).toMatchObject({ notification: true, observerId: 'sub_3' })
     expect(
       entrySegments(
-        userItem('opaque-id', 'wake', {
+        userItem('opaque-id', 'observer fired', {
           notification: true,
           binding: 'sub_live',
         }),
@@ -865,7 +871,7 @@ describe('entrySegments', () => {
     expect((plain as FunctionCallMessage).description).toBeUndefined()
   })
 
-  // The harness plans its own tools as themselves: their arguments are
+  // The harness plans its own functions as themselves: their arguments are
   // theirs, whatever their shape.
   it("keeps the harness's own calls as written", () => {
     const args = { description: 'Plan', payload: { items: [] } }
@@ -2815,6 +2821,16 @@ describe('queuedRowText', () => {
         text: '[notification] workflow r_1: {"run_id":"r_1","status":"completed"}',
       }),
     ).toBe('Notification · workflow r_1')
+    expect(
+      queuedRowText({
+        id: 'e_expire_sub_1',
+        text: '[notification] observer expired without firing: workflow::on-run-completed (binding sub_1)',
+      }),
+    ).toBe(
+      'Notification · Stopped observing workflow::on-run-completed · expired before it fired',
+    )
+    // Legacy prefix from a harness built before the observer rename, as
+    // persisted transcripts and queues still carry it.
     expect(
       queuedRowText({
         id: 'e_expire_sub_1',

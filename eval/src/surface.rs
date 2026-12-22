@@ -7,14 +7,14 @@ use crate::contract::{
     MonitorConfigV1, MonitorStateRequestV1, MonitorStateResponseV1, RecurrenceRequestV1,
     RecurrenceResponseV1, ReproduceRequestV1, ReproduceResponseV1, ReviewRequestV1,
     ReviewsRequestV1, ReviewsResponseV1, StartValidationRequestV1, StartValidationResponseV1,
-    StepRequestV1, StepResponseV1, SuggestionReviewV1, SweepEventV1, SweepResponseV1, WakeEventV1,
-    WakeResponseV1,
+    StepRequestV1, StepResponseV1, SuggestionReviewV1, SweepEventV1, SweepResponseV1,
+    TurnCompletedEventV1, TurnCompletedResponseV1,
 };
 use crate::events::{CompletedEventV1, ON_COMPLETED_FN};
 use crate::functions::{
     ANALYZE_SESSION_ID, ATTACH_VALIDATION_ID, CANCEL_ID, CONFIG_ID, CONFIGURE_ID, DELETE_ID,
-    LIST_ID, RECURRENCE_ID, REPRODUCE_ID, RESULT_ID, REVIEW_ID, REVIEWS_ID, START_VALIDATION_ID,
-    STATUS_ID, STEP_ID, SWEEP_ID, WAKE_ID,
+    LIST_ID, ON_TURN_COMPLETED_ID, RECURRENCE_ID, REPRODUCE_ID, RESULT_ID, REVIEW_ID, REVIEWS_ID,
+    START_VALIDATION_ID, STATUS_ID, STEP_ID, SWEEP_ID,
 };
 
 pub struct FunctionSpec {
@@ -54,7 +54,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<RecurrenceRequestV1, RecurrenceResponseV1>(RECURRENCE_ID),
         spec::<ReproduceRequestV1, ReproduceResponseV1>(REPRODUCE_ID),
         spec::<StepRequestV1, StepResponseV1>(STEP_ID),
-        spec::<crate::observed::Delivered<WakeEventV1>, WakeResponseV1>(WAKE_ID),
+        spec::<crate::observed::Delivered<TurnCompletedEventV1>, TurnCompletedResponseV1>(
+            ON_TURN_COMPLETED_ID,
+        ),
         spec::<SweepEventV1, SweepResponseV1>(SWEEP_ID),
         spec::<CompletedEventV1, CompletedEventV1>(ON_COMPLETED_FN),
     ]

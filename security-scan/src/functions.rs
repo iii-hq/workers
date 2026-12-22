@@ -185,7 +185,7 @@ pub fn register_all(iii: &IIIClient, deps: &Arc<Deps>) {
                     .on_turn_completed(event.clone())
                     .await
                     .map_err(iii_sdk::errors::Error::from)?;
-                if scan.woke {
+                if scan.advanced {
                     return Ok(scan);
                 }
                 action_executor

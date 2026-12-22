@@ -238,7 +238,7 @@ impl Scenario {
     }
 
     /// Fire `function_id(payload)` from the probe once `parked` turns completed with
-    /// their session still owning a wake, a boundary `probe_after` cannot see.
+    /// their session still observing, a boundary `probe_after` cannot see.
     pub(super) fn probe_after_parked(
         mut self,
         parked: usize,
@@ -439,20 +439,20 @@ impl Scenario {
     }
 
     /// Declare that the FIRST `count` completions in the statuses list are
-    /// PARKED: the turn ended while its session still owned an armed wake, or
+    /// PARKED: the turn ended while its session was still observing, or
     /// its finalize drained a queued message and reseeded the session, so
     /// `harness::on-turn-completed` carried `terminal: false`. They appear in
     /// the statuses list and in the traces, but the completion waiter and the
     /// durable terminal check bind only to the remaining terminal turns. The
-    /// park-then-wake run (arm a once-wake, park, be woken) and a failed turn
+    /// park-then-notify run (observe once, park, be notified) and a failed turn
     /// that reseeds a parked message are the shapes that need this.
     pub(super) fn parked_completions(mut self, count: usize) -> Self {
         self.parked_completions = count;
         self
     }
 
-    /// The run's terminal completion, with this status, comes from no turn (a wake's
-    /// deadline timer), so traces hold only parked ones. The run still waits for it.
+    /// The run's terminal completion, with this status, comes from no turn (an
+    /// observer's deadline timer), so traces hold only parked ones. The run still waits for it.
     pub(super) fn terminal_outside_traces(mut self, status: &str) -> Self {
         self.terminal_outside_traces = Some(status.to_string());
         self
@@ -917,7 +917,7 @@ impl Request {
     /// turn's policy allows, so they come AHEAD of a fixture's functions,
     /// whose run-id prefix sorts after `harness::`. Their descriptions and
     /// schemas live in the harness crate, which fixtures cannot import, so
-    /// the leading harness tools are pinned by name while the registry tools
+    /// the leading harness functions are pinned by name while the registry functions
     /// that follow stay byte-exact. Still an exact match on the list as a
     /// whole: an unexpected extra tool keeps its prose and fails the
     /// comparison.

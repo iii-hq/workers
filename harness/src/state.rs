@@ -672,8 +672,7 @@ pub async fn list_turns(iii: &IIIClient, timeout_ms: u64) -> Result<TurnListing,
             Ok(record) => listing.records.extend(record),
             Err(raw) => {
                 digests_in(&raw, &mut listing.unparsed_refs);
-                let turn = conversations::Turn::unparsed(conversations::Kind::Iii, &key, &raw);
-                listing.unparsed.push(turn);
+                listing.unparsed.push(unparsed_turn(&key, &raw));
             }
         }
     }
@@ -706,6 +705,22 @@ async fn read_listed_turn(
         tracing::warn!(session_id = %key, error = %e, "skipping unparseable turn record");
         value
     }))
+}
+
+/// The stored record of a session, in what counts for its account.
+pub(crate) async fn stored_turn(
+    iii: &IIIClient,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<conversations::Turn>, HarnessError> {
+    Ok(match read_listed_turn(iii, session_id, timeout_ms).await? {
+        Ok(record) => record.as_ref().map(conversations::Turn::from),
+        Err(raw) => Some(unparsed_turn(session_id, &raw)),
+    })
+}
+
+fn unparsed_turn(session_id: &str, raw: &Value) -> conversations::Turn {
+    conversations::Turn::unparsed(conversations::Kind::Iii, session_id, raw)
 }
 
 /// The orphan redrive's read: only what changed since its last pass. Every

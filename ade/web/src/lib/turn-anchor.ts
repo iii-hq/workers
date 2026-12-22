@@ -30,7 +30,7 @@ export function entryAnchorMessageId(
  * — so the turn's rows are found by prefix. The USER row that started the
  * turn (`e_idem_<message_id>` / `e_q_<id>`) does not carry the turn id; it is
  * recovered positionally as the nearest user row directly above the turn's
- * first entry, which reads better as a landing point than an arbitrary tool
+ * first entry, which reads better as a landing point than an arbitrary function
  * call. The backward walk skips local-only rows (uid-based system notices)
  * and rows that start no exchange ({@link startsNoExchange}), but stops at
  * any other durable entry — a user row beyond one belongs to a different

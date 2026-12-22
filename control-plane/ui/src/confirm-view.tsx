@@ -7,6 +7,7 @@ import { doneWords, type Found, foundFor, lineNote, lineTitle, type Mark, marksF
 import { ACTION_ICON } from './kinds'
 import { actionWord, failedResults, nothingToDoText, previewView } from './model'
 import { refusalCopy } from './model-detail'
+import { isOutside, stopFailure, stopNote } from './model-outside'
 import { nameIn, rowKindIn } from './model-work'
 import { type PreviewControls, usePreview } from './preview'
 import type { ActivitySummary, PreviewRequest } from './types'
@@ -15,6 +16,7 @@ function InlineConfirm({
   action,
   title,
   note,
+  outside,
   controls,
   phone,
   onClose,
@@ -26,6 +28,8 @@ function InlineConfirm({
   title: string
   /** What happens, in a few words. */
   note: string
+  /** What it is about, when iii did not start it: a stop that fails says why and how to do it by hand. */
+  outside: { name: string; copyCommand: (() => void) | null } | null
   controls: PreviewControls
   phone: boolean
   onClose: () => void
@@ -88,6 +92,22 @@ function InlineConfirm({
         </Button>
       </>,
     )
+  if (state.phase === 'done' && (state.outcome === 'failed' || state.outcome === 'partial') && outside && stops) {
+    const text = stopFailure(outside.name, failedResults(state.command)[0]?.reason ?? state.command.status)
+    return line(
+      'stop',
+      text.headline,
+      text.detail,
+      <>
+        {close}
+        {outside.copyCommand && (
+          <Button size={size} variant="secondary" onClick={outside.copyCommand}>
+            Copy command
+          </Button>
+        )}
+      </>,
+    )
+  }
   if (state.phase === 'done' && (state.outcome === 'failed' || state.outcome === 'partial'))
     return line(
       'stop',
@@ -119,6 +139,12 @@ function InlineConfirm({
       </Button>
     </>,
   )
+}
+
+/** The command that ends it by hand, for what this user of the machine cannot stop from here. */
+async function copyKill(host: Host, id: string) {
+  const { activity } = await host.iii.call<{ activity: { process?: { pid?: number | null } | null } }>('control-plane::activities::get', { activity_id: id })
+  if (activity.process?.pid != null) await navigator.clipboard?.writeText(`kill ${activity.process.pid}`)
 }
 
 /** "Stopped 4 · New checkout lost :3000", in green, until it is dismissed. */
@@ -153,6 +179,10 @@ export interface Question {
   line: ReactNode | null
   /** What came of the last stop, until it is dismissed. */
   done: ReactNode | null
+  /** The same, when it was asked in the machine strip: it says so there. */
+  stopped: { id: string | null; headline: string; clear: () => void } | null
+  /** The name of what a stop asked in the strip is ending now. */
+  stopping: string | null
 }
 
 const NONE: Found = { stop: [], checking: [] }
@@ -179,7 +209,7 @@ export function useQuestion({
   onOpenAttention: () => void
 }): Question {
   const [request, setRequest] = useState<PreviewRequest | null>(null)
-  const [done, setDone] = useState<{ headline: string; detail: string | null } | null>(null)
+  const [done, setDone] = useState<{ headline: string; detail: string | null; id: string | null; strip: boolean } | null>(null)
   const controls = usePreview(host, request, onSettled)
   const { state } = controls
   const byId = useMemo(() => new Map(active.map((a) => [a.id, a])), [active])
@@ -197,11 +227,13 @@ export function useQuestion({
   // One line that went well is over: the row says its new state, and a stop, whose row leaves, says it apart.
   useEffect(() => {
     if (!request || place !== 'line' || state.phase !== 'done' || (state.outcome !== 'completed' && state.outcome !== 'working')) return
-    if (stopsWork(request.action) && state.outcome === 'completed') setDone(doneWords(request.action, state.preview, byId))
+    if (stopsWork(request.action) && state.outcome === 'completed') setDone({ ...doneWords(request.action, state.preview, byId), id: request.target.activity_id ?? null, strip: request.from === 'strip' })
     setRequest(null)
   }, [request, place, state, byId])
 
   const target = request?.target.activity_id ? byId.get(request.target.activity_id) : undefined
+  const name = target ? nameIn(target, byId) : (request?.title ?? '')
+  const clear = useCallback(() => setDone(null), [])
   const inside = 'preview' in state && state.preview ? state.preview.will_apply.length - 1 : 0
   return {
     request,
@@ -216,8 +248,9 @@ export function useQuestion({
         <InlineConfirm
           key={`${request.action}:${request.target.activity_id}`}
           action={request.action}
-          title={lineTitle(request.action, target ? nameIn(target, byId) : request.title)}
-          note={request.note ?? lineNote(request.action, target ? rowKindIn(target, byId) : 'other', inside)}
+          title={lineTitle(request.action, name)}
+          note={request.note ?? (target && isOutside(target) && stopsWork(request.action) ? stopNote(target) : lineNote(request.action, target ? rowKindIn(target, byId) : 'other', inside))}
+          outside={target && isOutside(target) ? { name, copyCommand: target.kind === 'container' ? null : () => void copyKill(host, target.id).catch(() => undefined) } : null}
           controls={controls}
           phone={phone}
           onClose={() => setRequest(null)}
@@ -225,6 +258,8 @@ export function useQuestion({
           onOpenAttention={onOpenAttention}
         />
       ) : null,
-    done: done && <DoneLine headline={done.headline} detail={done.detail} onOpenHistory={onOpenHistory} onClose={() => setDone(null)} />,
+    done: done && !done.strip ? <DoneLine headline={done.headline} detail={done.detail} onOpenHistory={onOpenHistory} onClose={clear} /> : null,
+    stopped: useMemo(() => (done?.strip ? { id: done.id, headline: done.headline, clear } : null), [done, clear]),
+    stopping: request?.from === 'strip' && place === 'line' && state.phase === 'running' ? name : null,
   }
 }

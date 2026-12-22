@@ -4,7 +4,7 @@
 //!
 //! It answers `used_by.conversations`, and keeps an account's folder from
 //! being deleted under a turn: [`reserve`] and the turns that start see each
-//! other, whichever comes first ([`being_removed`]).
+//! other, whichever comes first ([`Given::removal`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
@@ -13,10 +13,11 @@ use std::time::Duration;
 use iii_sdk::IIIClient;
 use serde_json::Value;
 
+use super::OWNER_MS;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::ExtTurnRecord;
-use crate::types::turn::TurnRecord;
+use crate::types::turn::{TurnOptions, TurnRecord};
 
 /// Whose turn a record is: a conversation that changed harness may have
 /// one of each.
@@ -32,7 +33,10 @@ type Key = (Kind, String);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Turn {
     key: Key,
+    /// The Claude Code account it ran on.
     account: Option<String>,
+    /// What it ran on: iii's provider, or the other harness.
+    ran_on: Option<String>,
     /// One a person sees. A sub-agent runs on its parent's account: only
     /// the conversation counts.
     conversation: bool,
@@ -50,6 +54,7 @@ impl Turn {
         Self {
             key: (kind, session_id.to_string()),
             account: account.map(str::to_string),
+            ran_on: None,
             conversation: false,
             running: None,
             at_ms: 0,
@@ -62,6 +67,7 @@ impl From<&TurnRecord> for Turn {
         Self {
             key: (Kind::Iii, record.session_id.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
+            ran_on: provider_of(&record.options).map(str::to_string),
             conversation: record.depth == 0,
             running: Some(!record.status.is_terminal() || record.awaits_step()),
             at_ms: record.updated_at,
@@ -75,10 +81,38 @@ impl From<&ExtTurnRecord> for Turn {
         Self {
             key: (Kind::Foreign, record.session_id.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
+            ran_on: Some(record.harness.clone()),
             conversation: record.parent_session_id.is_none(),
             running: Some(!record.status.is_terminal()),
             at_ms: last.into_iter().flatten().fold(record.started_at, i64::max),
         }
+    }
+}
+
+fn provider_of(options: &TurnOptions) -> Option<&str> {
+    let named = options.provider.as_deref();
+    named.or_else(|| Some(options.model.split_once('/')?.0))
+}
+
+/// Conversations by what their last turn ran on.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Counts {
+    /// By Claude Code account.
+    accounts: BTreeMap<String, u64>,
+    /// The others, by [`Turn::ran_on`].
+    others: BTreeMap<String, u64>,
+}
+
+impl Counts {
+    /// On a Claude Code account.
+    pub fn on(&self, account: &str) -> u64 {
+        self.accounts.get(account).copied().unwrap_or(0)
+    }
+
+    /// On any of the providers and harnesses `runs` names.
+    pub fn by(&self, runs: &[String]) -> u64 {
+        let runs: BTreeSet<&String> = runs.iter().collect();
+        runs.iter().filter_map(|id| self.others.get(*id)).sum()
     }
 }
 
@@ -90,21 +124,31 @@ struct Book {
     /// Written or deleted while their kind isn't read: what a read under
     /// way has of them may be older.
     touched: BTreeSet<Key>,
-    /// How many writes may or may not have landed: a read under way since
-    /// before one proves nothing.
-    doubts: u64,
-    /// The accounts whose folder is being deleted.
+    /// Written or deleted by a call that failed, and may have landed all the
+    /// same, since that moment: as known before until the stored record is
+    /// read ([`settle`]).
+    doubted: BTreeMap<Key, u64>,
+    /// The accounts whose folder is being deleted, by how many calls.
     removing: BTreeMap<String, u32>,
+    /// The ones among them whose deletion got no answer: they stay held until
+    /// one comes ([`Reserved::until`]).
+    unanswered: BTreeMap<String, u32>,
+    /// When each account's last removal was over, whatever came of it.
+    removed: BTreeMap<String, u64>,
+    /// The moments of the two above: they only grow.
+    moment: u64,
 }
 
 impl Book {
     fn note(&mut self, turn: Turn) {
         self.touch(&turn.key);
+        self.doubted.remove(&turn.key);
         self.turns.insert(turn.key.clone(), turn);
     }
 
     fn forget(&mut self, key: &Key) {
         self.touch(key);
+        self.doubted.remove(key);
         self.turns.remove(key);
     }
 
@@ -115,15 +159,26 @@ impl Book {
     }
 
     fn doubt(&mut self, key: &Key) {
-        self.doubts += 1;
-        self.turns.remove(key);
-        self.touched.remove(key);
-        self.read.remove(&key.0);
+        self.touch(key);
+        self.moment += 1;
+        self.doubted.insert(key.clone(), self.moment);
     }
 
-    /// Every stored record of `kind`, read since `doubts` was `asked`.
-    fn fill(&mut self, kind: Kind, turns: impl Iterator<Item = Turn>, asked: u64) {
-        if self.read.contains(&kind) || self.doubts != asked {
+    /// The stored record of `key`, read since it was `doubted`.
+    fn settle(&mut self, key: &Key, doubted: u64, stored: Option<Turn>) {
+        // Written since, or in doubt once more.
+        if self.doubted.get(key) != Some(&doubted) {
+            return;
+        }
+        match stored {
+            Some(turn) => self.note(turn),
+            None => self.forget(key),
+        }
+    }
+
+    /// Every stored record of `kind`.
+    fn fill(&mut self, kind: Kind, turns: impl Iterator<Item = Turn>) {
+        if self.read.contains(&kind) {
             return;
         }
         let touched = std::mem::take(&mut self.touched);
@@ -138,7 +193,7 @@ impl Book {
         self.read.insert(kind);
     }
 
-    fn counts(&self) -> BTreeMap<String, u64> {
+    fn counts(&self) -> Counts {
         let mut last: BTreeMap<&str, &Turn> = BTreeMap::new();
         for turn in self.turns.values().filter(|turn| turn.conversation) {
             last.entry(turn.key.1.as_str())
@@ -149,9 +204,14 @@ impl Book {
                 })
                 .or_insert(turn);
         }
-        let mut counts = BTreeMap::new();
-        for account in last.values().filter_map(|turn| turn.account.as_ref()) {
-            *counts.entry(account.clone()).or_insert(0) += 1;
+        let mut counts = Counts::default();
+        for turn in last.values() {
+            let (of, by) = match (&turn.account, &turn.ran_on) {
+                (Some(account), _) => (&mut counts.accounts, account),
+                (None, Some(ran_on)) => (&mut counts.others, ran_on),
+                (None, None) => continue,
+            };
+            *of.entry(by.clone()).or_insert(0) += 1;
         }
         counts
     }
@@ -201,36 +261,30 @@ pub(crate) fn forget(iii: &IIIClient, kind: Kind, session_id: &str) {
 }
 
 /// A write or a deletion failed, and may have landed all the same: the
-/// stored records are read again before an account's folder goes.
+/// stored record is read before it counts again.
 pub(crate) fn doubt(iii: &IIIClient, kind: Kind, session_id: &str) {
     with(iii.address(), |book| {
         book.doubt(&(kind, session_id.to_string()))
     });
 }
 
-/// A read of every record of a kind, from before it is asked for.
-pub(crate) struct Reading {
-    engine: String,
-    doubts: u64,
+/// Every stored record of a kind was read: `turns`, parsed or not.
+pub(crate) fn all(iii: &IIIClient, kind: Kind, turns: impl Iterator<Item = Turn>) {
+    with(iii.address(), |book| book.fill(kind, turns));
 }
 
-pub(crate) fn reading(iii: &IIIClient) -> Reading {
-    Reading {
-        engine: iii.address().to_string(),
-        doubts: with(iii.address(), |book| book.doubts),
+/// The conversations by account. A record in doubt that can't be read now
+/// counts as it was known.
+pub(super) async fn counts(deps: &Deps) -> Counts {
+    let settled = tokio::time::timeout(Duration::from_millis(OWNER_MS), settle(deps));
+    match settled.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "a turn record in doubt could not be read; counted as known");
+        }
+        Err(_) => tracing::debug!("the turn records in doubt took too long; counted as known"),
     }
-}
-
-impl Reading {
-    /// It came back with `turns`: every record, parsed or not.
-    pub(crate) fn done(self, kind: Kind, turns: impl Iterator<Item = Turn>) {
-        with(&self.engine, |book| book.fill(kind, turns, self.doubts));
-    }
-}
-
-/// Conversations per account id.
-pub(super) fn counts(iii: &IIIClient) -> BTreeMap<String, u64> {
-    with(iii.address(), |book| book.counts())
+    with(deps.iii.address(), |book| book.counts())
 }
 
 /// Why an account's folder can't go now.
@@ -243,24 +297,25 @@ pub(crate) enum Taken {
 }
 
 /// An account held for the deletion of its folder, until this is dropped:
-/// a turn that starts on it meanwhile sees it ([`being_removed`]).
+/// a turn given it before that, or meanwhile, sees it ([`Given::removal`]).
 #[derive(Debug)]
 pub(crate) struct Reserved {
     engine: String,
     account: String,
+    unanswered: bool,
 }
 
 impl Reserved {
-    /// How long a turn may take from being given its account to asking
-    /// whether that one is being removed.
-    const GIVEN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
-
-    /// Hold it until tmux is through with it, and a little longer: a turn
-    /// given the account just before finds it gone, not free.
-    pub fn outlast(self, through: impl Future<Output = ()> + Send + 'static) {
+    /// Its deletion got no answer: hold it until whoever deletes the folder is
+    /// `through`.
+    pub fn until(mut self, through: impl Future<Output = ()> + Send + 'static) {
+        if !std::mem::replace(&mut self.unanswered, true) {
+            with(&self.engine, |book| {
+                *book.unanswered.entry(self.account.clone()).or_insert(0) += 1;
+            });
+        }
         tokio::spawn(async move {
             through.await;
-            tokio::time::sleep(Self::GIVEN).await;
             drop(self);
         });
     }
@@ -269,13 +324,22 @@ impl Reserved {
 impl Drop for Reserved {
     fn drop(&mut self) {
         with(&self.engine, |book| {
-            if let Some(count) = book.removing.get_mut(&self.account) {
-                *count -= 1;
-                if *count == 0 {
-                    book.removing.remove(&self.account);
-                }
+            one_less(&mut book.removing, &self.account);
+            if self.unanswered {
+                one_less(&mut book.unanswered, &self.account);
             }
+            book.moment += 1;
+            book.removed.insert(self.account.clone(), book.moment);
         });
+    }
+}
+
+fn one_less(counts: &mut BTreeMap<String, u32>, account: &str) {
+    if let Some(count) = counts.get_mut(account) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(account);
+        }
     }
 }
 
@@ -286,7 +350,7 @@ pub(crate) async fn reserve(deps: &Deps, account: &str) -> Result<Reserved, Take
         .map_err(|error| Taken::Unread(error.to_string()))?;
     let engine = deps.iii.address();
     with(engine, |book| {
-        if book.read.len() < 2 {
+        if book.read.len() < 2 || !book.doubted.is_empty() {
             return Err(Taken::Unread("a turn was being written".into()));
         }
         match book.running_on(account) {
@@ -298,6 +362,7 @@ pub(crate) async fn reserve(deps: &Deps, account: &str) -> Result<Reserved, Take
                 Ok(Reserved {
                     engine: engine.to_string(),
                     account: account.to_string(),
+                    unanswered: false,
                 })
             }
             n => Err(Taken::Running(n)),
@@ -305,8 +370,8 @@ pub(crate) async fn reserve(deps: &Deps, account: &str) -> Result<Reserved, Take
     })
 }
 
-/// Read the stored records of the kinds not known here: the ones from
-/// before this process, and those a failed write left in doubt.
+/// Read the stored records not known here: the kinds from before this
+/// process, and the ones in doubt.
 async fn read(deps: &Deps) -> Result<(), HarnessError> {
     let missing = |kind| with(deps.iii.address(), |book| !book.read.contains(&kind));
     if missing(Kind::Iii) {
@@ -315,14 +380,66 @@ async fn read(deps: &Deps) -> Result<(), HarnessError> {
     if missing(Kind::Foreign) {
         crate::functions::ext_turn::list_records(deps).await?;
     }
+    settle(deps).await
+}
+
+/// Read the stored record of every turn in doubt.
+async fn settle(deps: &Deps) -> Result<(), HarnessError> {
+    let doubted = with(deps.iii.address(), |book| book.doubted.clone());
+    let timeout = deps.cfg().await.session_timeout_ms;
+    for (key, since) in doubted {
+        let (kind, session_id) = &key;
+        let stored = match kind {
+            Kind::Iii => crate::state::stored_turn(&deps.iii, session_id, timeout).await?,
+            Kind::Foreign => crate::functions::ext_turn::stored_turn(deps, session_id).await?,
+        };
+        with(deps.iii.address(), |book| {
+            book.settle(&key, since, stored);
+        });
+    }
     Ok(())
 }
 
-/// Whether `account`'s folder is being deleted. Asked once the turn that
-/// would run there is written: the removal then saw the turn, or the turn
-/// sees the removal.
-pub(crate) fn being_removed(iii: &IIIClient, account: &str) -> bool {
-    with(iii.address(), |book| book.removing.contains_key(account))
+/// The moment a turn begins to be given its account, on an engine.
+#[derive(Debug, Clone)]
+pub struct Given {
+    engine: String,
+    at: u64,
+}
+
+/// Taken before the accounts are read for a turn.
+pub fn giving(iii: &IIIClient) -> Given {
+    let engine = iii.address().to_string();
+    let at = with(&engine, |book| book.moment);
+    Given { engine, at }
+}
+
+/// The removal of an account's folder, as a turn that got it sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// Under way, or over since.
+    Seen,
+    /// tmux was asked for it and hasn't answered: the account is held until
+    /// it does.
+    Unanswered,
+}
+
+impl Given {
+    /// Whether `account`'s folder is being deleted, or was since then. Asked
+    /// once the turn that would run there is written, however long that took:
+    /// the removal then saw the turn, or the turn sees the removal.
+    pub fn removal(&self, account: &str) -> Option<Removal> {
+        with(&self.engine, |book| {
+            let over = book.removed.get(account);
+            if book.unanswered.contains_key(account) {
+                Some(Removal::Unanswered)
+            } else if book.removing.contains_key(account) || over.is_some_and(|o| *o > self.at) {
+                Some(Removal::Seen)
+            } else {
+                None
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -353,8 +470,7 @@ mod tests {
     }
 
     fn fill(book: &mut Book, records: &[TurnRecord]) {
-        let doubts = book.doubts;
-        book.fill(Kind::Iii, records.iter().map(Turn::from), doubts);
+        book.fill(Kind::Iii, records.iter().map(Turn::from));
     }
 
     fn expected(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
@@ -376,20 +492,54 @@ mod tests {
                 record("s4", 0, None),
             ],
         );
-        assert_eq!(book.counts(), expected(&[("personal", 1), ("studio", 1)]));
+        assert_eq!(
+            book.counts().accounts,
+            expected(&[("personal", 1), ("studio", 1)])
+        );
         book.note((&record("s2", 0, None)).into());
         fill(&mut book, &[record("s2", 0, Some("personal"))]);
-        assert_eq!(book.counts(), expected(&[("studio", 1)]));
+        assert_eq!(book.counts().accounts, expected(&[("studio", 1)]));
 
         // A conversation that went on in the Claude Code harness, and one
         // that left it for a harness with no account.
         book.note((&foreign("s1", "completed", Some("client"), 2)).into());
         book.note((&foreign("s5", "completed", Some("client"), 2)).into());
-        assert_eq!(book.counts(), expected(&[("client", 2)]));
+        assert_eq!(book.counts().accounts, expected(&[("client", 2)]));
         let mut left = record("s5", 0, None);
         left.updated_at = 3;
         book.note((&left).into());
-        assert_eq!(book.counts(), expected(&[("client", 1)]));
+        assert_eq!(book.counts().accounts, expected(&[("client", 1)]));
+    }
+
+    // Prevents: the conversations on another family's account counted on a
+    // Claude Code one, or not at all.
+    #[test]
+    fn the_other_families_count_by_what_ran_them() {
+        let on = |session: &str, model: &str, provider: Option<&str>| {
+            let mut turn = record(session, 0, None);
+            turn.options.model = model.into();
+            turn.options.provider = provider.map(str::to_string);
+            turn
+        };
+        let mut book = Book::default();
+        fill(
+            &mut book,
+            &[
+                on("s1", "antigravity/demo", None),
+                on("s2", "demo", Some("antigravity")),
+                on("s3", "demo", Some("acme")),
+                on("s4", "demo", None),
+                record("s5", 0, Some("studio")),
+            ],
+        );
+        let mut foreign = foreign("s6", "completed", None, 2);
+        foreign.harness = "acp-antigravity".into();
+        book.note((&foreign).into());
+        let counts = book.counts();
+        let runs = ["antigravity", "acp-antigravity", "antigravity"].map(str::to_string);
+        assert_eq!(counts.by(&runs), 3);
+        assert_eq!(counts.by(&["claude-code".into()]), 0);
+        assert_eq!(counts.on("studio"), 1);
     }
 
     // Prevents: an account's folder deleted under a turn, a sub-agent's
@@ -441,10 +591,10 @@ mod tests {
             Turn::from(&record("s1", 0, Some("studio"))),
             unparsed("s2", json!({ "account": { "id": "studio" }, "shape": 2 })),
         ];
-        book.fill(Kind::Iii, read.into_iter(), 0);
+        book.fill(Kind::Iii, read.into_iter());
         assert!(book.unknown_on("studio") && !book.unknown_on("personal"));
         assert_eq!(book.running_on("studio"), 0);
-        assert_eq!(book.counts(), expected(&[("studio", 1)]));
+        assert_eq!(book.counts().accounts, expected(&[("studio", 1)]));
         // One that names no account may be on any.
         book.note(unparsed("s3", json!({ "shape": 2 })));
         assert!(book.unknown_on("personal"));
@@ -454,27 +604,49 @@ mod tests {
         assert!(!book.unknown_on("studio") && !book.unknown_on("personal"));
     }
 
-    // Prevents: a read that began before a write or a deletion undoing it.
+    // Prevents: a read that began before a write or a deletion undoing it, or
+    // a turn lost from the counts by a deletion the state worker refused.
     #[test]
     fn what_changed_during_a_read_stays_as_written() {
         let mut running = record("s1", 0, Some("studio"));
         running.status = serde_json::from_value(json!("running")).unwrap();
+        let key = (Kind::Iii, "s1".to_string());
+        let turn = || Turn::from(&running);
         let mut book = Book::default();
-        let asked = book.doubts;
-        book.note((&running).into());
-        book.forget(&(Kind::Iii, "s1".into()));
-        let read = [Turn::from(&running)];
-        book.fill(Kind::Iii, read.clone().into_iter(), asked);
+        book.note(turn());
+        book.forget(&key);
+        book.fill(Kind::Iii, [turn()].into_iter());
         assert_eq!(book.running_on("studio"), 0);
-        assert!(book.counts().is_empty());
+        assert!(book.counts().accounts.is_empty());
 
-        // A write that failed may have landed: only a read asked for after
-        // it settles that.
-        book.doubt(&(Kind::Iii, "s1".into()));
-        book.fill(Kind::Iii, read.clone().into_iter(), asked);
-        assert!(!book.read.contains(&Kind::Iii));
-        book.fill(Kind::Iii, read.into_iter(), book.doubts);
-        assert!(book.read.contains(&Kind::Iii));
+        // As known, until the stored record says.
+        book.note(turn());
+        book.doubt(&key);
+        let first = book.doubted[&key];
         assert_eq!(book.running_on("studio"), 1);
+        book.doubt(&key);
+        // Read before the second one.
+        book.settle(&key, first, None);
+        assert_eq!(book.running_on("studio"), 1);
+        book.settle(&key, book.doubted[&key], None);
+        assert!(book.doubted.is_empty() && book.counts().accounts.is_empty());
+
+        // Written since the read was asked for.
+        book.doubt(&key);
+        let asked = book.doubted[&key];
+        book.note(turn());
+        book.settle(&key, asked, None);
+        assert_eq!(book.running_on("studio"), 1);
+    }
+
+    // Prevents: a read of all the records settling one in doubt with what
+    // was there before the write that failed.
+    #[test]
+    fn a_read_under_way_settles_no_doubt() {
+        let key = (Kind::Iii, "s1".to_string());
+        let mut book = Book::default();
+        book.doubt(&key);
+        fill(&mut book, &[record("s1", 0, Some("studio"))]);
+        assert!(book.counts().accounts.is_empty() && book.doubted.contains_key(&key));
     }
 }

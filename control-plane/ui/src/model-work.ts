@@ -22,7 +22,8 @@ import {
 } from './company'
 import { inOutsidePart, isOutside, outsideActions, outsideKind, outsideStartedBy, outsideStatus, outsideTitle } from './model-outside'
 import { buildTree, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
-import type { ActivitySummary, AttentionItem, ProjectRow } from './types'
+import type { ActivitySummary, AttentionItem, Heavy, ProjectRow } from './types'
+import type { ScheduleSort } from './schedules-model'
 
 // --- what a row is ---------------------------------------------------------------------
 
@@ -127,7 +128,7 @@ export function rowTitle(a: ActivitySummary, rk: RowKind): { name: string; sub: 
 export const rowKindIn = (a: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>): RowKind => rowKindOf(a, a.parent_id ? (byId.get(a.parent_id) ?? null) : null)
 export const nameIn = (a: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>): string => rowTitle(a, rowKindIn(a, byId)).name
 
-export type KindFilter = 'all' | 'agent' | 'subagent' | 'workflow' | 'step' | 'shell' | 'devserver' | 'browser' | 'schedule'
+export type KindFilter = 'all' | 'agent' | 'subagent' | 'workflow' | 'step' | 'shell' | 'devserver' | 'browser'
 
 export const KIND_FILTER: { value: KindFilter; label: string; plural: string }[] = [
   { value: 'all', label: 'All kinds', plural: '' },
@@ -138,7 +139,6 @@ export const KIND_FILTER: { value: KindFilter; label: string; plural: string }[]
   { value: 'shell', label: 'Shell jobs', plural: 'Shell jobs' },
   { value: 'devserver', label: 'Dev servers', plural: 'Dev servers' },
   { value: 'browser', label: 'Browser sessions', plural: 'Browser sessions' },
-  { value: 'schedule', label: 'Scheduled tasks', plural: 'Scheduled tasks' },
 ]
 
 export function kindPlural(filter: KindFilter): string | null {
@@ -160,7 +160,7 @@ export interface Status {
 
 export interface StatusContext {
   orphan: boolean
-  heavy: boolean
+  heavy: Heavy | null
   waitsOn: 'approval' | 'question' | null
   /** A terminal agent waits in its pane. */
   terminalWaits: boolean
@@ -232,7 +232,7 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
   if (a.reason === 'idle') return base('ghost', 'Idle', null, { hollow: true })
   if (kind === 'message') return a.attention_count > 0 ? base('warn', 'Waits for you', null, { pulse: true }) : base('ghost', 'Answered', null, { hollow: true })
   if (kind === 'worker') return base('ok', 'Connected')
-  if (ctx.heavy) return base('warn', 'Using a lot of CPU')
+  if (ctx.heavy) return base('warn', ctx.heavy.why === 'memory' ? 'Using a lot of memory' : 'Using a lot of CPU')
   if (kind === 'devserver') return base('accent', 'Listening', a.used_by_count ? `used by ${a.used_by_count}` : null)
   if (kind === 'browser') return base('accent', 'Open', a.ports?.[0] != null ? `:${a.ports[0]}` : null)
   return base('accent', 'Running')
@@ -351,7 +351,6 @@ export type MenuId =
   | 'copy_command'
   | 'open_port'
   | 'uses'
-  | 'edit_schedule'
   | 'open_worker'
   | 'adopt'
   | 'keep'
@@ -385,7 +384,6 @@ const MENU_LABEL: Record<MenuId, string> = {
   copy_command: 'Copy command',
   open_port: 'Open port',
   uses: 'Show what uses it',
-  edit_schedule: 'Edit schedule',
   open_worker: 'Open worker',
   adopt: 'Adopt',
   keep: 'Keep',
@@ -430,7 +428,6 @@ export function menuItems(a: ActivitySummary, rk: RowKind, opts: { orphan: boole
   }
   if (rk === 'shell' || rk === 'devserver') out.push(...m(['copy_command']))
   if (rk === 'devserver') out.push(...m(['open_port', 'uses']))
-  if (rk === 'schedule') out.push(...m(['edit_schedule']))
   if (rk === 'worker') out.push(...m(['open_worker']))
   if (rk === 'workflow' && opts.fromCloud) out.push(...m(['open_cloud']))
   if (opts.orphan) out.push(...m(['keep']))
@@ -449,10 +446,8 @@ export interface ProjectGroup {
   id: string
   title: string
   projectId: string | null
-  /** Active rows that are not scheduled tasks. */
   roots: TreeNode[]
   rowCount: number
-  scheduled: ActivitySummary[]
   finished: ActivitySummary[]
   totals: Totals
   running: number
@@ -466,26 +461,23 @@ export interface WorkGroups {
 }
 
 function groupOf(id: string, title: string, projectId: string | null, rows: ActivitySummary[], finished: ActivitySummary[], needYou: number, orphans: ReadonlySet<string>): ProjectGroup {
-  const scheduled = rows.filter(isScheduled)
-  const live = rows.filter((a) => !isScheduled(a))
-  const roots = buildTree(live)
+  const roots = buildTree(rows)
   return {
     id,
     title,
     projectId,
     // What iii runs first, then the programs of the project it only sees.
     roots: [...roots.filter((r) => !isOutside(r.activity)), ...roots.filter((r) => isOutside(r.activity))],
-    rowCount: live.length,
-    scheduled,
+    rowCount: rows.length,
     finished: [...finished].sort((a, b) => (b.finished_at ?? 0) - (a.finished_at ?? 0)),
-    totals: totalsOf(live),
+    totals: totalsOf(rows),
     running: rows.filter((a) => countsAsRunning(a, orphans)).length,
     needYou,
   }
 }
 
 /**
- * One group per project (finished and scheduled fold inside it), then "Other
+ * One group per project (what finished folds inside it; the schedules have their own lens), then "Other
  * work", then the workers. The projects follow the strip above them; without
  * it, the ones with something that needs you come first, then by CPU.
  */
@@ -506,7 +498,7 @@ export function workGroups(active: ActivitySummary[], completed: ActivitySummary
     if (!b) buckets.set(key, (b = { rows: [], done: [] }))
     return b
   }
-  for (const a of active) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '').rows.push(a)
+  for (const a of active) if (!isWorker(a) && !isScheduled(a) && !inOutsidePart(a)) bucket(a.project_id ?? '').rows.push(a)
   // A failure nobody looked at is stuck now, not history: it stays in the tree until it is restarted or dismissed.
   const unseen = new Set(attention.filter((i) => i.kind === 'failure').map((i) => i.activity_id))
   for (const a of completed) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '')[a.observed_state === 'failed' && unseen.has(a.id) ? 'rows' : 'done'].push(a)
@@ -521,7 +513,7 @@ export function workGroups(active: ActivitySummary[], completed: ActivitySummary
     return at < 0 ? order.length : at
   }
   groups.sort((a, b) => place(a) - place(b) || b.needYou - a.needYou || b.totals.cpu - a.totals.cpu || a.title.localeCompare(b.title))
-  return { projects: groups.filter((g) => g.rowCount + g.scheduled.length + g.finished.length > 0), other, workers }
+  return { projects: groups.filter((g) => g.rowCount + g.finished.length > 0), other, workers }
 }
 
 /** A large tree: projects with something that needs you open first; the rest fold to their header. */
@@ -617,19 +609,22 @@ export function flattenRows(
 
 export type SortKey = 'tree' | 'cpu' | 'memory' | 'newest' | 'name'
 
-export const SORTS: { value: SortKey; label: string; chip: string }[] = [
-  { value: 'tree', label: 'Tree: who started what', chip: '' },
-  { value: 'cpu', label: 'CPU, highest first', chip: 'Sorted by CPU' },
-  { value: 'memory', label: 'Memory, highest first', chip: 'Sorted by memory' },
-  { value: 'newest', label: 'Newest first', chip: 'Sorted by newest' },
-  { value: 'name', label: 'Name', chip: 'Sorted by name' },
+/** `label` is the menu, `chip` what the bar says on a phone, `title` how the list it makes is ordered. */
+export const SORTS: { value: SortKey; label: string; chip: string; title: string }[] = [
+  { value: 'tree', label: 'Tree: who started what', chip: '', title: '' },
+  { value: 'cpu', label: 'CPU, highest first', chip: 'CPU', title: 'by CPU' },
+  { value: 'memory', label: 'Memory, highest first', chip: 'Memory', title: 'by memory' },
+  { value: 'newest', label: 'Newest first', chip: 'Newest', title: 'newest first' },
+  { value: 'name', label: 'Name', chip: 'Name', title: 'by name' },
 ]
 
-export function sortRows(rows: ActivitySummary[], key: SortKey): ActivitySummary[] {
-  const out = [...rows]
+/** Ordered by use, only what was measured is in the list, workers too: any of them can be the heavy one. */
+export function sortRows(rows: ActivitySummary[], key: SortKey, cpuOf: (a: ActivitySummary) => number | null = (a) => a.cpu_percent): ActivitySummary[] {
+  const measured = (a: ActivitySummary) => (key === 'cpu' ? cpuOf(a) != null : key === 'memory' ? a.rss_bytes != null : !isWorker(a))
+  const out = rows.filter((a) => measured(a) && !isScheduled(a))
   switch (key) {
     case 'cpu':
-      return out.sort((a, b) => (b.cpu_percent ?? -1) - (a.cpu_percent ?? -1) || a.name.localeCompare(b.name))
+      return out.sort((a, b) => (cpuOf(b) ?? 0) - (cpuOf(a) ?? 0) || a.name.localeCompare(b.name))
     case 'memory':
       return out.sort((a, b) => (b.rss_bytes ?? -1) - (a.rss_bytes ?? -1) || a.name.localeCompare(b.name))
     case 'newest':
@@ -655,27 +650,25 @@ export function pathText(a: ActivitySummary, byId: ReadonlyMap<string, ActivityS
 // --- heavy, orphans and needs you -------------------------------------------------------------
 
 export interface Flags {
-  /** activity id → open resource_warning. */
-  heavy: ReadonlySet<string>
+  /** activity id → what the control plane calls heavy. A budget or idle warning is not. */
+  heavy: ReadonlyMap<string, Heavy>
   orphans: ReadonlySet<string>
   waits: ReadonlyMap<string, 'approval' | 'question'>
   terminalWaits: ReadonlySet<string>
 }
 
-export function flagsOf(attention: readonly AttentionItem[], byId: ReadonlyMap<string, ActivitySummary>): Flags {
-  const heavy = new Set<string>()
+export function flagsOf(attention: readonly AttentionItem[], byId: ReadonlyMap<string, ActivitySummary>, heavy: readonly Heavy[] = []): Flags {
   const orphans = new Set<string>()
   const waits = new Map<string, 'approval' | 'question'>()
   const terminalWaits = new Set<string>()
   for (const item of attention) {
     const id = item.activity_id
     if (!id) continue
-    if (item.kind === 'resource_warning') heavy.add(id)
-    else if (item.kind === 'orphan') orphans.add(id)
+    if (item.kind === 'orphan') orphans.add(id)
     else if (item.kind === 'approval' || item.kind === 'question') waits.set(id, item.kind)
     else if (item.kind === 'action_required' && (item.activity_kind === 'terminal.agent' || byId.get(id)?.kind === 'terminal.agent')) terminalWaits.add(id)
   }
-  return { heavy, orphans, waits, terminalWaits }
+  return { heavy: new Map(heavy.map((h) => [h.activity_id, h])), orphans, waits, terminalWaits }
 }
 
 /** The "n" of the bulk buttons: what the selector would touch. Approximate: the preview has the exact list. */
@@ -690,35 +683,20 @@ export function bulkCounts(active: readonly ActivitySummary[], flags: Flags, byI
   return { background, unused: flags.orphans.size }
 }
 
-/** The heavy StatusPanel: one job or several. */
-export function heavyPanel(heavy: ActivitySummary[], projectName: (id: string | null) => string | null, machineCpu: number | null): { headline: string; detail: string; single: ActivitySummary | null } | null {
-  if (heavy.length === 0) return null
-  const share = (list: ActivitySummary[]) => {
-    const total = list.reduce((n, a) => n + (a.cpu_percent ?? 0), 0)
-    return machineCpu != null && machineCpu > 0 ? ` · ${Math.round(total)}% of this machine` : ''
-  }
-  if (heavy.length === 1) {
-    const a = heavy[0] as ActivitySummary
-    const p = projectName(a.project_id)
-    return { headline: `${a.label} (${a.name}) is using a lot of CPU`, detail: `${p ? `${p} · ` : ''}${a.cpu_percent != null ? `${Math.round(a.cpu_percent)}% CPU` : 'CPU'}`, single: a }
-  }
-  const names = [...new Set(heavy.map((a) => projectName(a.project_id)).filter(Boolean))] as string[]
-  const where = names.length === 0 ? '' : names.length === 1 ? `In ${names[0]}` : `In ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
-  return { headline: `${heavy.length} jobs are using a lot of CPU`, detail: `${where}${where ? ' · ' : ''}together ${Math.round(heavy.reduce((n, a) => n + (a.cpu_percent ?? 0), 0))}%${share(heavy) ? '' : ''}`, single: null }
-}
-
 // --- filters ------------------------------------------------------------------------------------
 
 export interface Filters {
   search: string
-  show: 'all' | 'messages'
+  show: 'all' | 'messages' | 'schedules'
   project: string
   kind: KindFilter
   startedBy: 'all' | OriginKey
   sort: SortKey
+  /** The Schedules lens keeps its own. */
+  scheduleSort: ScheduleSort
 }
 
-export const NO_FILTERS: Filters = { search: '', show: 'all', project: 'all', kind: 'all', startedBy: 'all', sort: 'tree' }
+export const NO_FILTERS: Filters = { search: '', show: 'all', project: 'all', kind: 'all', startedBy: 'all', sort: 'tree', scheduleSort: 'next' }
 
 /** What the Filters menu holds; the project shows on its own chip. */
 export function activeFilterCount(f: Filters): number {
@@ -743,7 +721,7 @@ export function filterActive(rows: ActivitySummary[], f: Filters, ctx: FilterCon
     if (f.project !== 'all' && a.project_id !== f.project) return false
     if (f.kind !== 'all' && rowKindOf(a, a.parent_id ? (ctx.byId.get(a.parent_id) ?? null) : null) !== f.kind) return false
     if (!matchesStartedBy(a, ctx.byId, f.startedBy)) return false
-    if (f.show === 'messages') return false
+    if (f.show !== 'all') return false
     if (!searchMatches(a, f.search, ctx.projectName(a.project_id))) return false
     return true
   })
@@ -774,10 +752,11 @@ export function noMatch(f: Filters, projectName: string | null): { title: string
 
 // --- the columns -----------------------------------------------------------------------------------
 
-export type ColumnId = 'name' | 'status' | 'by' | 'cpu' | 'mem' | 'age' | 'act'
+export type ColumnId = 'name' | 'where' | 'status' | 'by' | 'cpu' | 'mem' | 'age' | 'act'
 
 export const COLUMN: Record<ColumnId, { label: string; width: string }> = {
   name: { label: 'Name', width: 'minmax(0, 1fr)' },
+  where: { label: 'Where', width: '200px' },
   status: { label: 'Status', width: '210px' },
   by: { label: 'Started by', width: '150px' },
   cpu: { label: 'CPU', width: '130px' },
@@ -794,9 +773,15 @@ export function columnsFor(rows: readonly ActivitySummary[], tight: boolean): Co
   return ['name', 'status', 'by', ...(cpu ? (['cpu'] as const) : []), ...(mem ? (['mem'] as const) : []), 'age', 'act']
 }
 
+/** The columns of the flat list: where each one runs, in place of its status and who started it. */
+export function flatColumns(rows: readonly ActivitySummary[], tight: boolean): ColumnId[] {
+  return columnsFor(rows, tight).flatMap((c): ColumnId[] => (c === 'status' ? ['where'] : c === 'by' ? [] : [c]))
+}
+
 /** The grid template of those columns; beside a panel the last one keeps only the menu. */
 export function columnsTemplate(columns: readonly ColumnId[], tight: boolean): string {
-  return columns.map((c) => (tight && c === 'act' ? '32px' : tight && c === 'status' ? '172px' : COLUMN[c].width)).join(' ')
+  const flat = columns.includes('where')
+  return columns.map((c) => (flat && c === 'cpu' && !tight ? '180px' : tight && c === 'act' ? '32px' : tight && (c === 'status' || c === 'where') ? '172px' : COLUMN[c].width)).join(' ')
 }
 
 export { ticketHasNoAgent }

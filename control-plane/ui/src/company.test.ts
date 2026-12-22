@@ -193,6 +193,8 @@ describe('the chat', () => {
     expect(agent.kind).toBe('agent')
     expect(contextBlock(agent)).toBe(`<iii-context scope="activity" project="prj_1" activity="act_1">\n${CONTEXT_BODY}\n</iii-context>`)
     expect(contextOf({ activity: act({ kind: 'ticket', name: 'KAN-4 · x' }) }).label).toBe('KAN-4')
+    expect(contextOf({ activity: act({ label: 'Agent session', name: 'Fix the release step' }) }).label).toBe('Fix the release step')
+    expect(contextOf({ activity: act({ kind: 'schedule', provider: 'cron', name: 'Daily report' }) })).toMatchObject({ kind: 'schedule', label: 'Daily report' })
     expect(contextOf({ activity: act({ kind: 'terminal.agent', name: 'Claude Code · pane' }) }).label).toBe('Claude Code')
   })
 

@@ -45,6 +45,8 @@ struct World {
     keeps_nulls: AtomicBool,
     connected: AtomicBool,
     targets: Mutex<HashMap<String, Target>>,
+    /// They answer, and the engine does not list them yet.
+    unlisted: AtomicBool,
     calls: Mutex<Vec<Outgoing>>,
     events: Mutex<Vec<(&'static str, Value)>>,
     on_event: Mutex<Option<Hook>>,
@@ -69,6 +71,7 @@ impl World {
             keeps_nulls: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             targets: Mutex::default(),
+            unlisted: AtomicBool::new(false),
             calls: Mutex::default(),
             events: Mutex::default(),
             on_event: Mutex::default(),
@@ -266,7 +269,8 @@ impl Bus for Wire {
             if id == crate::fire::FUNCTION_INFO_FN {
                 lock(&world.calls).push(call.clone());
                 let asked = call.payload["function_id"].as_str().unwrap_or_default();
-                return match lock(&world.targets).contains_key(asked) {
+                let listed = !world.unlisted.load(Ordering::SeqCst);
+                return match listed && lock(&world.targets).contains_key(asked) {
                     true => Ok(json!({ "function_id": asked })),
                     false => Err(remote("NOT_FOUND", asked)),
                 };
@@ -1197,12 +1201,12 @@ async fn the_events_say_ids_times_and_states_and_nothing_else() {
     };
     let called = create(&keeper, named.clone()).await;
     let agent = json!({ "agent": { "prompt": secret, "session_id": secret, "model": secret } });
-    let woken = Wanted {
+    let agent_run = Wanted {
         target: Some(serde_json::from_value(agent).unwrap()),
         ..named
     };
-    let woken = create(&keeper, woken).await;
-    for id in [&called, &woken] {
+    let agent_run = create(&keeper, agent_run).await;
+    for id in [&called, &agent_run] {
         keeper.run_now(id, None).await.unwrap();
         until("it failed", || log(&keeper, id).totals.failed == 1).await;
         assert!(log(&keeper, id).latest.as_ref().unwrap().error.is_some());
@@ -1862,16 +1866,16 @@ async fn a_run_says_it_came_from_its_schedule_an_agents_too() {
     let called = create(&keeper, wanted(HOURLY)).await;
     // An agent's schedule starts an agent too ("liberar tudo", L20).
     let agent = json!({ "agent": { "prompt": "Look at the failed runs", "model": "acme/small" } });
-    let woken = Wanted {
+    let starting = Wanted {
         target: Some(serde_json::from_value(agent).unwrap()),
         ..by_an_agent(HOURLY)
     };
-    let woken = create(&keeper, woken).await;
-    for id in [&called, &woken] {
+    let starting = create(&keeper, starting).await;
+    for id in [&called, &starting] {
         keeper.run_now(id, None).await.unwrap();
     }
     until("both called", || lock(&contexts).len() >= 2).await;
-    for (function_id, id) in [(SYNC, &called), ("harness::send", &woken)] {
+    for (function_id, id) in [(SYNC, &called), ("harness::send", &starting)] {
         let context = lock(&contexts)
             .iter()
             .find(|(called, _)| called == function_id)
@@ -1904,7 +1908,7 @@ async fn a_run_says_it_came_from_its_schedule_an_agents_too() {
     let states: Vec<SavedIs> = of(&called).iter().map(|s| s.is).collect();
     assert!(states.contains(&SavedIs::Paused), "{states:?}");
     assert_eq!(states.last(), Some(&SavedIs::Deleted));
-    assert_eq!(of(&woken)[0].target, "harness::send");
+    assert_eq!(of(&starting)[0].target, "harness::send");
 
     // One of every second waits with no next run to show.
     let fast = create(&keeper, wanted(EVERY_SECOND)).await;

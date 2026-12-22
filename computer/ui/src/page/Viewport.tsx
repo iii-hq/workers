@@ -1,13 +1,36 @@
+import type { Host } from '@iii-dev/console-ui'
+import { MousePointerClick, RefreshCw } from '@iii-workers/icons'
 import {
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
+  useState,
 } from 'react'
 import { TYPING_SENTINEL, typedEdits } from '../lib/softKeyboard'
-import { createTouchRecognizer, type TouchGesture } from '../lib/touchGestures'
-import type { LiveFrame } from './useLiveFrames'
+import {
+  createTouchRecognizer,
+  type Point,
+  type TouchGesture,
+} from '../lib/touchGestures'
+import {
+  createTrackpadRecognizer,
+  pointerTravel,
+  type TrackpadGesture,
+} from '../lib/trackpadGestures'
+import {
+  type AlignY,
+  type Box,
+  clampView,
+  FIT,
+  nearestVisible,
+  type Size,
+  type ZoomView,
+  zoomView,
+} from '../lib/zoom'
+import { useLiveFrames } from './useLiveFrames'
 
 /**
  * The desktop viewport: the latest screencast frame scaled to fit the pane
@@ -18,10 +41,20 @@ import type { LiveFrame } from './useLiveFrames'
  * keys all forward as `computer::act`. Events in the letterbox margin outside
  * the image do nothing.
  *
- * Touch and pen go through the touch recognizer instead (tap, hold, drag, two
- * fingers to scroll; see lib/touchGestures), and a phone types through a
- * hidden text field the status bar's keyboard button focuses, since a soft
- * keyboard only opens for a text field.
+ * Touch and pen go through one of two recognizers, as the page's pointer
+ * mode says. Touch (lib/touchGestures): the picture is the desktop, a tap
+ * clicks where it lands. Trackpad (lib/trackpadGestures): the whole surface
+ * is a trackpad, the picture sits at the top with the pad's hints in the
+ * room below it (none in landscape, where the picture is the pad), a drawn
+ * pointer follows the finger's travel and every action lands where it is.
+ * A phone types through a hidden text field the status bar's keyboard
+ * button focuses, since a soft keyboard only opens for a text field. A pinch
+ * zooms the picture, not the desktop (lib/zoom): input maps through the
+ * zoomed image all the same, and a zoomed picture follows the pointer.
+ *
+ * The viewport follows its session's frames itself (useLiveFrames), so a
+ * new frame repaints this component and nothing around it. While the page's
+ * connection is down it says so over the picture and sends nothing.
  */
 
 const SCROLL_FLUSH_MS = 150
@@ -72,6 +105,9 @@ function chordKeyName(e: React.KeyboardEvent<Element>): string {
   return (physical?.[1] ?? physical?.[2] ?? e.key).toLowerCase()
 }
 
+/** The desktop pointer's margin from a zoomed picture's visible edge. */
+const FOLLOW_MARGIN_PX = 24
+
 /**
  * How far the visual viewport shrinks when a soft keyboard opens, at least;
  * and how close to its height before the keyboard it grows back once the
@@ -83,15 +119,26 @@ const KEYBOARD_GONE_PX = 40
 export interface ViewportHandle {
   /** Opens the soft keyboard, or closes it when it is open. */
   toggleKeyboard(): void
+  /** Zooms the picture back out to fit the pane. */
+  fitZoom(): void
 }
 
+/** How touch drives the desktop: the picture itself, or a trackpad. */
+export type PointerMode = 'touch' | 'trackpad'
+
 interface ViewportProps {
-  frame: LiveFrame | null
-  loading: boolean
-  error: string | null
+  host: Host
+  /** The desktop shown; its screencast runs while the viewport is mounted. */
+  sessionId: string
   /** Input forwarding is off until a session is selected and interactive. */
   interactive: boolean
-  onClickAt: (x: number, y: number, button: 'left' | 'right') => void
+  /** `repeat`: a quick second tap on the first one's spot (a double tap). */
+  onClickAt: (
+    x: number,
+    y: number,
+    button: 'left' | 'right',
+    repeat?: boolean,
+  ) => void
   onDoubleClickAt: (x: number, y: number) => void
   onScrollAt: (x: number, y: number, notches: number) => void
   onDrag: (from: { x: number; y: number }, to: { x: number; y: number }) => void
@@ -99,16 +146,24 @@ interface ViewportProps {
   onPressKeys: (keys: string[]) => void
   /** The soft keyboard opened or closed (the hidden field took or lost focus). */
   onKeyboardChange?: (open: boolean) => void
+  /** The picture's zoom, to one decimal (1 = fit). */
+  onZoomChange?: (scale: number) => void
+  /** Touch and pen: the desktop under the finger, or a trackpad. */
+  pointerMode: PointerMode
+  /**
+   * The picture's size at fit against the desktop's, to two decimals (0.3 =
+   * a third of its real size): the page picks the pointer mode by it.
+   */
+  onFitScaleChange?: (scale: number) => void
 }
 
 export const Viewport = forwardRef(ViewportSurface)
 
 function ViewportSurface(
   {
-    frame,
-    loading,
-    error,
-    interactive,
+    host,
+    sessionId,
+    interactive: interactiveProp,
     onClickAt,
     onDoubleClickAt,
     onScrollAt,
@@ -116,9 +171,20 @@ function ViewportSurface(
     onTextInput,
     onPressKeys,
     onKeyboardChange,
+    onZoomChange,
+    pointerMode,
+    onFitScaleChange,
   }: ViewportProps,
   ref: React.ForwardedRef<ViewportHandle>,
 ) {
+  const { frame, loading, error, connected } = useLiveFrames(
+    host,
+    sessionId,
+    true,
+  )
+  // Nothing goes out while the connection is down: an act sent then would
+  // land on a desktop that has moved on since the picture shown.
+  const interactive = interactiveProp && connected
   const surfaceRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const typingRef = useRef<HTMLTextAreaElement>(null)
@@ -135,9 +201,14 @@ function ViewportSurface(
   onScrollAtRef.current = onScrollAt
   const onDragRef = useRef(onDrag)
   onDragRef.current = onDrag
-  // The touch recognizer lives across renders; it reads the newest callbacks.
-  const actionsRef = useRef({ onClickAt, onDoubleClickAt })
-  actionsRef.current = { onClickAt, onDoubleClickAt }
+  // The recognizers live across renders; they read the newest callbacks.
+  const actionsRef = useRef({ onClickAt })
+  actionsRef.current = { onClickAt }
+  const trackpad = pointerMode === 'trackpad'
+  const trackpadRef = useRef(trackpad)
+  trackpadRef.current = trackpad
+  /** A zoomed picture smaller than the pane: centred, or at the top. */
+  const alignY = (): AlignY => (trackpadRef.current ? 'start' : 'center')
 
   /**
    * Client point → desktop pixel, null outside the rendered image. With
@@ -226,23 +297,250 @@ function ViewportSurface(
     timer: number | undefined
   }>({ notches: 0, pt: null, timer: undefined })
 
+  // The picture's zoom: a CSS transform on the image, so the image's own
+  // bounding rect (what mapToDesktop reads) is the zoomed one.
+  const [zoom, setZoom] = useState<ZoomView>(FIT)
+  /** The surface's inner box and the fitted image in it, unzoomed. */
+  const zoomGeometry = useCallback(() => {
+    const surface = surfaceRef.current
+    const img = imgRef.current
+    if (!surface || !img) return null
+    const rect = surface.getBoundingClientRect()
+    return {
+      origin: {
+        x: rect.left + surface.clientLeft,
+        y: rect.top + surface.clientTop,
+      },
+      size: { width: surface.clientWidth, height: surface.clientHeight },
+      image: {
+        left: img.offsetLeft,
+        top: img.offsetTop,
+        width: img.offsetWidth,
+        height: img.offsetHeight,
+      },
+    }
+  }, [])
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+  // The other mode lays the picture out elsewhere (centred, or at the top):
+  // its zoom starts over at fit.
+  const laidOutForRef = useRef(trackpad)
+  useEffect(() => {
+    if (laidOutForRef.current === trackpad) return
+    laidOutForRef.current = trackpad
+    setZoom(FIT)
+  }, [trackpad])
+  // The page shows the level and the way back (in its status bar, off the
+  // picture: a control over the picture would hide the desktop under it).
+  const zoomLevel = Math.round(zoom.scale * 10) / 10
+  const onZoomChangeRef = useRef(onZoomChange)
+  onZoomChangeRef.current = onZoomChange
+  useEffect(() => onZoomChangeRef.current?.(zoomLevel), [zoomLevel])
+  // The picture's size at fit, for the page's choice of pointer mode.
+  const onFitScaleChangeRef = useRef(onFitScaleChange)
+  onFitScaleChangeRef.current = onFitScaleChange
+  const fitScaleRef = useRef(0)
+  const reportFitScale = useCallback(() => {
+    const img = imgRef.current
+    const current = frameRef.current
+    if (!img || !current || current.width <= 0 || img.offsetWidth <= 0) return
+    const scale = Math.round((img.offsetWidth / current.width) * 100) / 100
+    if (scale === fitScaleRef.current) return
+    fitScaleRef.current = scale
+    onFitScaleChangeRef.current?.(scale)
+  }, [])
+
+  // Trackpad mode: where the desktop pointer is, in desktop pixels (kept
+  // fractional so slow slides add up), and the arrow drawn there.
+  const pointerRef = useRef<{ x: number; y: number } | null>(null)
+  const cursorRef = useRef<HTMLDivElement>(null)
+  /** Where a held finger's drag started. */
+  const dragFromRef = useRef<{ x: number; y: number } | null>(null)
+  const placeCursor = useCallback(() => {
+    const cursor = cursorRef.current
+    if (!cursor) return
+    const surface = surfaceRef.current
+    const img = imgRef.current
+    const current = frameRef.current
+    if (!trackpadRef.current || !surface || !img || !current) {
+      cursor.hidden = true
+      return
+    }
+    // The pointer starts in the middle, drawn before any slide, and stays on
+    // the desktop when its resolution shrinks.
+    pointerRef.current ??= { x: current.width / 2, y: current.height / 2 }
+    const at = pointerRef.current
+    at.x = Math.min(current.width - 1, at.x)
+    at.y = Math.min(current.height - 1, at.y)
+    const picture = img.getBoundingClientRect()
+    const box = surface.getBoundingClientRect()
+    const x =
+      picture.left -
+      box.left -
+      surface.clientLeft +
+      (at.x / current.width) * picture.width
+    const y =
+      picture.top -
+      box.top -
+      surface.clientTop +
+      (at.y / current.height) * picture.height
+    cursor.hidden = false
+    cursor.style.transform = `translate(${x}px, ${y}px)`
+  }, [])
+  /**
+   * Show a new zoom. The pinch or the resize decides what is in sight and
+   * the trackpad's pointer comes along: a tap acts where it is drawn, so it
+   * is never left out of view.
+   */
+  const showView = useCallback(
+    (next: ZoomView, { image, size }: { image: Box; size: Size }) => {
+      zoomRef.current = next
+      setZoom(next)
+      const at = pointerRef.current
+      const current = frameRef.current
+      if (!trackpadRef.current || !at || !current) return
+      const spot = nearestVisible(
+        { x: at.x / current.width, y: at.y / current.height },
+        next,
+        image,
+        size,
+        FOLLOW_MARGIN_PX,
+      )
+      at.x = Math.min(current.width - 1, spot.x * current.width)
+      at.y = Math.min(current.height - 1, spot.y * current.height)
+    },
+    [],
+  )
+  /**
+   * A zoomed picture pans to keep the pointer in sight: the finger is on the
+   * pad, not on the spot it aims at.
+   */
+  const followPointer = useCallback(() => {
+    // From the zoom model, not the drawn picture: several moves can land
+    // before the next render, and each must start from the last one's pan.
+    const view = zoomRef.current
+    const current = frameRef.current
+    const at = pointerRef.current
+    const geometry = zoomGeometry()
+    if (view.scale <= 1 || !current || !at || !geometry) return
+    const { image, size } = geometry
+    const x =
+      image.left + view.x + (at.x / current.width) * image.width * view.scale
+    const y =
+      image.top + view.y + (at.y / current.height) * image.height * view.scale
+    const margin = Math.min(FOLLOW_MARGIN_PX, size.width / 4, size.height / 4)
+    const shift = (pos: number, room: number) =>
+      pos < margin
+        ? margin - pos
+        : pos > room - margin
+          ? room - margin - pos
+          : 0
+    const dx = shift(x, size.width)
+    const dy = shift(y, size.height)
+    if (dx === 0 && dy === 0) return
+    const next = clampView(
+      { ...view, x: view.x + dx, y: view.y + dy },
+      image,
+      size,
+      alignY(),
+    )
+    zoomRef.current = next
+    setZoom(next)
+  }, [zoomGeometry])
+  // Every render may have moved the picture (a frame, a zoom, a resize).
+  useLayoutEffect(() => {
+    placeCursor()
+    reportFitScale()
+  })
+
+  // The pane or the picture changed size (a rotation, a new resolution): the
+  // zoom stays, kept inside the new bounds.
+  const hasFrame = frame !== null
+  useEffect(() => {
+    const surface = surfaceRef.current
+    if (!surface || !hasFrame) return
+    const observer = new ResizeObserver(() => {
+      const geometry = zoomGeometry()
+      if (geometry) {
+        showView(
+          clampView(zoomRef.current, geometry.image, geometry.size, alignY()),
+          geometry,
+        )
+      }
+      placeCursor()
+      reportFitScale()
+    })
+    observer.observe(surface)
+    if (imgRef.current) observer.observe(imgRef.current)
+    return () => observer.disconnect()
+  }, [hasFrame, zoomGeometry, showView, placeCursor, reportFitScale])
+
+  /** One pinch step, the same in both modes. */
+  const zoomStep = useCallback(
+    (g: { from: Point; to: Point; factor: number }) => {
+      const geometry = zoomGeometry()
+      if (!geometry) return
+      const local = (p: Point) => ({
+        x: p.x - geometry.origin.x,
+        y: p.y - geometry.origin.y,
+      })
+      showView(
+        zoomView(
+          zoomRef.current,
+          g.factor,
+          local(g.from),
+          local(g.to),
+          geometry.image,
+          geometry.size,
+          alignY(),
+        ),
+        geometry,
+      )
+    },
+    [zoomGeometry, showView],
+  )
+
+  /** Scroll notches from either mode batch into one act per short window. */
+  const queueScroll = useCallback(
+    (pt: { x: number; y: number }, notches: number) => {
+      const scroll = touchScrollRef.current
+      scroll.notches += notches
+      scroll.pt = pt
+      if (scroll.timer !== undefined) return
+      scroll.timer = window.setTimeout(() => {
+        scroll.timer = undefined
+        const { notches: total, pt: point } = scroll
+        scroll.notches = 0
+        scroll.pt = null
+        if (point && total !== 0) onScrollAtRef.current(point.x, point.y, total)
+      }, TOUCH_SCROLL_FLUSH_MS)
+    },
+    [],
+  )
+
   const recognizerRef = useRef<ReturnType<typeof createTouchRecognizer> | null>(
     null,
   )
   useEffect(() => {
     const scroll = touchScrollRef.current
     const onGesture = (g: TouchGesture) => {
+      // Zooming changes only this page's view: it works while input waits.
+      if (g.kind === 'zoom') {
+        zoomStep(g)
+        return
+      }
       if (!interactiveRef.current) return
-      const { onClickAt: click, onDoubleClickAt: doubleClick } =
-        actionsRef.current
       switch (g.kind) {
         case 'click':
-        case 'right_click':
-        case 'double_click': {
+        case 'right_click': {
           const pt = mapToDesktop(g.at.x, g.at.y, true)
           if (!pt) return
-          if (g.kind === 'double_click') doubleClick(pt.x, pt.y)
-          else click(pt.x, pt.y, g.kind === 'click' ? 'left' : 'right')
+          actionsRef.current.onClickAt(
+            pt.x,
+            pt.y,
+            g.kind === 'click' ? 'left' : 'right',
+            g.kind === 'click' && g.repeat === true,
+          )
           return
         }
         case 'drag': {
@@ -253,19 +551,7 @@ function ViewportSurface(
         }
         case 'scroll': {
           const pt = mapToDesktop(g.at.x, g.at.y, true)
-          if (!pt) return
-          scroll.notches += g.notches
-          scroll.pt = pt
-          if (scroll.timer !== undefined) return
-          scroll.timer = window.setTimeout(() => {
-            scroll.timer = undefined
-            const { notches, pt: point } = scroll
-            scroll.notches = 0
-            scroll.pt = null
-            if (point && notches !== 0) {
-              onScrollAtRef.current(point.x, point.y, notches)
-            }
-          }, TOUCH_SCROLL_FLUSH_MS)
+          if (pt) queueScroll(pt, g.notches)
           return
         }
       }
@@ -280,10 +566,93 @@ function ViewportSurface(
       scroll.notches = 0
       scroll.pt = null
     }
-  }, [mapToDesktop])
+  }, [mapToDesktop, zoomStep, queueScroll])
+
+  const trackpadRecognizerRef = useRef<ReturnType<
+    typeof createTrackpadRecognizer
+  > | null>(null)
+  useEffect(() => {
+    const cursorState = (state: 'drag' | null) => {
+      if (!cursorRef.current) return
+      if (state) cursorRef.current.dataset.state = state
+      else delete cursorRef.current.dataset.state
+    }
+    const onGesture = (g: TrackpadGesture) => {
+      if (g.kind === 'zoom') {
+        zoomStep(g)
+        return
+      }
+      const current = frameRef.current
+      const img = imgRef.current
+      if (!interactiveRef.current || !current || !img) {
+        if (g.kind === 'release') {
+          cursorState(null)
+          dragFromRef.current = null
+        }
+        return
+      }
+      pointerRef.current ??= { x: current.width / 2, y: current.height / 2 }
+      const at = pointerRef.current
+      const spot = () => ({ x: Math.round(at.x), y: Math.round(at.y) })
+      switch (g.kind) {
+        case 'move': {
+          const drawn = img.getBoundingClientRect().width
+          if (drawn <= 0) return
+          const step = pointerTravel(g, current.width / drawn)
+          at.x = Math.min(current.width - 1, Math.max(0, at.x + step.dx))
+          at.y = Math.min(current.height - 1, Math.max(0, at.y + step.dy))
+          placeCursor()
+          followPointer()
+          return
+        }
+        case 'click': {
+          const p = spot()
+          actionsRef.current.onClickAt(p.x, p.y, 'left', g.repeat === true)
+          return
+        }
+        case 'right_click': {
+          const p = spot()
+          actionsRef.current.onClickAt(p.x, p.y, 'right')
+          return
+        }
+        case 'scroll':
+          queueScroll(spot(), g.notches)
+          return
+        case 'hold':
+          dragFromRef.current = spot()
+          cursorState('drag')
+          return
+        case 'release': {
+          cursorState(null)
+          const from = dragFromRef.current
+          dragFromRef.current = null
+          if (g.dragged && from) {
+            // The resolution may have shrunk since the hold.
+            const x = Math.min(current.width - 1, from.x)
+            const y = Math.min(current.height - 1, from.y)
+            onDragRef.current({ x, y }, spot())
+          }
+          return
+        }
+      }
+    }
+    const recognizer = createTrackpadRecognizer(onGesture)
+    trackpadRecognizerRef.current = recognizer
+    return () => {
+      recognizer.dispose()
+      trackpadRecognizerRef.current = null
+      dragFromRef.current = null
+    }
+  }, [zoomStep, queueScroll, placeCursor, followPointer])
 
   /** Touch and pen pointers the recognizer is following. */
   const touchPointersRef = useRef(new Set<number>())
+  /** The recognizer the current gesture started in (a mode switch waits). */
+  const gestureInRef = useRef<'touch' | 'trackpad'>('touch')
+  const recognizer = () =>
+    gestureInRef.current === 'trackpad'
+      ? trackpadRecognizerRef.current
+      : recognizerRef.current
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // A pen pressed with its barrel (or eraser) button acts like a mouse
@@ -301,11 +670,15 @@ function ViewportSurface(
       surfaceRef.current?.focus({ preventScroll: true })
     }
     // A gesture starts on the image; a first finger in the letterbox is not
-    // aimed at the desktop. A second finger may land anywhere.
-    if (!interactive) return
+    // aimed at the desktop. A second finger may land anywhere. A paused
+    // connection still takes touches: a pinch zooms; the rest waits.
+    if (!interactiveProp) return
     const point = { x: e.clientX, y: e.clientY }
     const first = !touchPointersRef.current.size
-    if (first && !mapToDesktop(point.x, point.y)) return
+    if (first) gestureInRef.current = trackpad ? 'trackpad' : 'touch'
+    // On a trackpad the whole surface is the pad; in Touch mode the gesture
+    // starts on the picture.
+    if (first && !trackpad && !mapToDesktop(point.x, point.y)) return
     // Its moves and lift come here even off the surface (a pen has no
     // implicit capture, and the image can be swapped mid-gesture).
     try {
@@ -314,22 +687,22 @@ function ViewportSurface(
       // The pointer is already gone; its cancel or lift follows.
     }
     touchPointersRef.current.add(e.pointerId)
-    recognizerRef.current?.down(e.pointerId, point)
+    recognizer()?.down(e.pointerId, point)
   }
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!touchPointersRef.current.has(e.pointerId)) return
-    recognizerRef.current?.move(e.pointerId, { x: e.clientX, y: e.clientY })
+    recognizer()?.move(e.pointerId, { x: e.clientX, y: e.clientY })
   }
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!touchPointersRef.current.delete(e.pointerId)) return
-    recognizerRef.current?.up(e.pointerId, { x: e.clientX, y: e.clientY })
+    recognizer()?.up(e.pointerId, { x: e.clientX, y: e.clientY })
   }
   // A capture lost before the lift (the browser took the pointer) ends the
   // gesture like a cancel. After a lift the pointer is no longer tracked.
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!touchPointersRef.current.delete(e.pointerId)) return
-    recognizerRef.current?.cancel(e.pointerId)
+    recognizer()?.cancel(e.pointerId)
   }
 
   // A touch on the desktop keeps the browser's own reading of it out: no
@@ -544,78 +917,127 @@ function ViewportSurface(
         resetTyping()
         field.focus({ preventScroll: true })
       },
+      fitZoom() {
+        setZoom(FIT)
+      },
     }),
     [resetTyping],
   )
 
+  const zoomed = zoom.scale > 1
   return (
-    <div
-      ref={surfaceRef}
-      role="application"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: a live desktop surface forwarding raw mouse/keyboard input; focus is how typing reaches the desktop
-      tabIndex={0}
-      aria-label="computer viewport: clicks, scrolling, and typing forward to the desktop"
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerCancel}
-      onLostPointerCapture={handlePointerCancel}
-      onClick={handleClick}
-      onDoubleClick={handleDoubleClick}
-      onContextMenu={handleContextMenu}
-      onKeyDown={handleKeyDown}
-      className={`cp-ui-vp${interactive ? ' is-live' : ''}`}
-    >
-      {frame ? (
-        <img
-          ref={imgRef}
-          src={frame.dataUrl}
-          alt="live view of the desktop"
-          draggable={false}
-          className="cp-ui-vp-img"
+    <div className="cp-ui-vp-frame">
+      <div
+        ref={surfaceRef}
+        role="application"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a live desktop surface forwarding raw mouse/keyboard input; focus is how typing reaches the desktop
+        tabIndex={0}
+        aria-label="computer viewport: clicks, scrolling, and typing forward to the desktop"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
+        onClick={handleClick}
+        onDoubleClick={handleDoubleClick}
+        onContextMenu={handleContextMenu}
+        onKeyDown={handleKeyDown}
+        className={`cp-ui-vp${interactive ? ' is-live' : ''}${trackpad ? ' is-trackpad' : ''}`}
+      >
+        {frame ? (
+          <img
+            ref={imgRef}
+            src={frame.dataUrl}
+            alt="live view of the desktop"
+            draggable={false}
+            className="cp-ui-vp-img"
+            style={
+              zoomed
+                ? {
+                    transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`,
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          <p className="cp-ui-vp-empty">
+            {error
+              ? `live view failed: ${error}`
+              : loading
+                ? 'waiting for the first frame...'
+                : 'no frame yet'}
+          </p>
+        )}
+        {trackpad && frame ? (
+          // The room under the picture, where the finger goes. Touches pass
+          // through it: the whole surface is the pad.
+          <div className="cp-ui-vp-pad" aria-hidden>
+            <div className="cp-ui-vp-pad-inner">
+              <MousePointerClick size={20} />
+              <span className="cp-ui-vp-pad-title">Trackpad</span>
+              <span className="cp-ui-vp-pad-detail">
+                Slide anywhere to move the pointer. Tap to click.
+              </span>
+              <span className="cp-ui-vp-pad-chips">
+                <span>Two-finger tap · right-click</span>
+                <span>Two fingers · scroll</span>
+                <span>Hold, then slide · drag</span>
+                <span>Pinch · zoom</span>
+              </span>
+            </div>
+          </div>
+        ) : null}
+        <div ref={cursorRef} className="cp-ui-vp-cursor" hidden aria-hidden>
+          <span className="cp-ui-vp-arrow" />
+        </div>
+        <textarea
+          ref={typingRef}
+          className="cp-ui-vp-typing"
+          aria-label="type on the desktop"
+          tabIndex={-1}
+          defaultValue={TYPING_SENTINEL}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          onInput={(e) => replayTyping(e.currentTarget)}
+          onKeyDown={handleTypingKeyDown}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false
+            replayTyping(e.currentTarget)
+          }}
+          onFocus={() => {
+            keyboardOpenRef.current = true
+            keyboardBaseRef.current = {
+              width: window.visualViewport?.width ?? 0,
+              height: window.visualViewport?.height ?? 0,
+              shown: false,
+            }
+            onKeyboardChange?.(true)
+          }}
+          onBlur={() => {
+            keyboardOpenRef.current = false
+            onKeyboardChange?.(false)
+          }}
         />
-      ) : (
-        <p className="cp-ui-vp-empty">
-          {error
-            ? `live view failed: ${error}`
-            : loading
-              ? 'waiting for the first frame...'
-              : 'no frame yet'}
-        </p>
+      </div>
+      {connected ? null : (
+        <div className="cp-ui-vp-paused">
+          <div className="cp-ui-vp-paused-card" role="status">
+            <RefreshCw size={20} aria-hidden />
+            <span className="cp-ui-vp-paused-text">
+              <span className="cp-ui-vp-paused-title">Reconnecting…</span>
+              <span className="cp-ui-vp-paused-detail">
+                The picture may be old. Taps and keys do nothing until it is
+                live again.
+              </span>
+            </span>
+          </div>
+        </div>
       )}
-      <textarea
-        ref={typingRef}
-        className="cp-ui-vp-typing"
-        aria-label="type on the desktop"
-        tabIndex={-1}
-        defaultValue={TYPING_SENTINEL}
-        autoCapitalize="off"
-        autoComplete="off"
-        autoCorrect="off"
-        spellCheck={false}
-        onInput={(e) => replayTyping(e.currentTarget)}
-        onKeyDown={handleTypingKeyDown}
-        onCompositionStart={() => {
-          composingRef.current = true
-        }}
-        onCompositionEnd={(e) => {
-          composingRef.current = false
-          replayTyping(e.currentTarget)
-        }}
-        onFocus={() => {
-          keyboardOpenRef.current = true
-          keyboardBaseRef.current = {
-            width: window.visualViewport?.width ?? 0,
-            height: window.visualViewport?.height ?? 0,
-            shown: false,
-          }
-          onKeyboardChange?.(true)
-        }}
-        onBlur={() => {
-          keyboardOpenRef.current = false
-          onKeyboardChange?.(false)
-        }}
-      />
     </div>
   )
 }

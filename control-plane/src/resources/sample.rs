@@ -89,11 +89,11 @@ pub async fn run(ctx: Arc<Ctx>) {
         let wait = Duration::from_secs(u64::from(settings.sample_interval_observed_s.max(1)));
         // Discovery woke us: the `system` worker may just have come. Sample at
         // once instead of at the next tick (and past the missing backoff).
-        let woken = tokio::select! {
+        let notified = tokio::select! {
             () = tokio::time::sleep(wait) => false,
             () = ctx.resources.kick.notified() => true,
         };
-        if woken && ctx.resources.system() == SystemWorker::Missing {
+        if notified && ctx.resources.system() == SystemWorker::Missing {
             tick(&ctx, ctx.iii.is_observed(SAMPLED)).await;
             last = now_ms();
             continue;
@@ -566,10 +566,15 @@ pub async fn tick(ctx: &Arc<Ctx>, observed: bool) {
             ctx,
             &parsed.top,
             parsed.machine.memory_total,
-            &settings.outside,
+            &settings.heavy,
+            settings.outside.max_rows,
         )
         .await;
     ctx.resources.containers.refresh(ctx).await;
+    // Last, when every row has this sample's numbers.
+    ctx.resources
+        .heavy
+        .refresh(ctx, parsed.machine.memory_total, &settings.heavy);
     ctx.send(vec![Emit {
         function: SAMPLED,
         payload: json!(SampledEvent { at: now }),

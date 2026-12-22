@@ -5,6 +5,7 @@
  */
 
 import { channelWord } from './company'
+import { machineCores } from './cores'
 import type {
   ActivitySummary,
   AttentionAction,
@@ -409,13 +410,17 @@ export type MachineTone = 'ok' | 'warn' | 'ghost'
 export interface StripView {
   tone: MachineTone
   label: string
-  cpu: number | null
+  /** Cores in use, of `cpuCount`. */
+  cores: number | null
+  cpuCount: number | null
   memoryUsed: number | null
   memoryTotal: number | null
   memoryFraction: number | null
   pressure: boolean
   needsSystemWorker: boolean
+  /** The agent sessions, a subagent inside another apart, and how many of them work now. */
   agents: number
+  agentsWorking: number
   cost: string | null
 }
 
@@ -437,24 +442,21 @@ export function stripView(
   const known = machine != null && (machine.cpu_percent != null || machine.memory_used != null)
   const used = machine?.memory_used ?? null
   const total = machine?.memory_total ?? null
+  const agents = active.filter((a) => a.kind === 'agent.session' && !a.parent_id)
   return {
     tone: !known ? 'ghost' : pressure ? 'warn' : 'ok',
     label: !known ? 'Unknown' : pressure ? 'Under pressure' : 'Healthy',
-    cpu: machine?.cpu_percent ?? null,
+    cores: machineCores(machine?.cpu_percent, machine?.cpu_count),
+    cpuCount: machine?.cpu_count ?? null,
     memoryUsed: used,
     memoryTotal: total,
     memoryFraction: used != null && total ? Math.min(1, used / total) : null,
     pressure,
     needsSystemWorker: !unresponsive && summary?.system_worker === 'missing',
-    agents: active.filter((a) => a.kind === 'agent.session' && !a.parent_id).length,
+    agents: agents.length,
+    agentsWorking: agents.filter((a) => a.observed_state === 'running' && a.reason !== 'idle').length,
     cost: unresponsive ? null : costLabel(summary?.cost_today),
   }
-}
-
-/** The rolling CPU series the strip draws; the control plane keeps no series for the machine itself. */
-export function pushSample(series: number[], value: number | null, keep = 30): number[] {
-  if (value == null) return series
-  return [...series, value].slice(-keep)
 }
 
 // --- the command preview ------------------------------------------------------------

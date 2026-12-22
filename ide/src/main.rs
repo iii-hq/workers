@@ -510,7 +510,7 @@ async fn main() -> Result<()> {
     git_events::register_git_changed(&iii, watch_resolver.clone());
 
     // The background-job completion feed: observers name a job_id in their
-    // args and are woken once, without polling shell::status.
+    // args and are notified once, without polling shell::status.
     job_events::register_job_finished(&iii);
 
     // The activity provider of the local control plane: every background job

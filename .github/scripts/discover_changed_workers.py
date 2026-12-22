@@ -67,6 +67,12 @@ INTEGRATION_DOC_GLOBS = (
     "**/AGENTS-*.md",
 )
 INTEGRATION_INFRA_PATHS = {
+    ".github/actions/harness-stack/action.yml",
+    ".github/actions/sccache/action.yml",
+    ".github/scripts/ci_cache.py",
+    ".github/scripts/harness_stack.mk",
+    ".github/scripts/harness_stack_build.sh",
+    ".github/scripts/harness_stack_bundle.sh",
     ".github/scripts/discover_changed_workers.py",
     ".github/workflows/ci.yml",
     ".github/workflows/_harness-integration.yml",
@@ -147,6 +153,8 @@ SHARED_TEST_SUPPORT = {
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # control-plane/ui bundles how the cron app says a schedule: its words, its lanes and its rules.
+    "cron/native-ui/src/model/": ("control-plane",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
@@ -576,7 +584,9 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"source_changed={json.dumps(source_changed)}\n")
             for lang in ("rust", "go", "node", "python"):
                 f.write(f"{lang}={json.dumps(by_language[lang])}\n")
-            f.write(f"binary={json.dumps(sorted(by_language['rust'] + by_language['go']))}\n")
+            # The rust job boots its own workers, but for Voice.
+            smoke = sorted(by_language["go"] + [w for w in by_language["rust"] if w == "voice"])
+            f.write(f"smoke={json.dumps(smoke)}\n")
             f.write(
                 f"integration_changed={'true' if integration_changed else 'false'}\n"
             )

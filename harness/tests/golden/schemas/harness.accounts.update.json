@@ -7,7 +7,6 @@
         "type": "string"
       },
       "color": {
-        "default": null,
         "type": [
           "string",
           "null"
@@ -17,14 +16,12 @@
         "type": "string"
       },
       "name": {
-        "default": null,
         "type": [
           "string",
           "null"
         ]
       },
       "shared": {
-        "default": null,
         "description": "claude-code: what its folder shares with `~/.claude` from now on.",
         "items": {
           "type": "string"

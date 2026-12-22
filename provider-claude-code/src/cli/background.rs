@@ -1018,6 +1018,59 @@ pub fn notifications(text: &str) -> Vec<Notification> {
         .collect()
 }
 
+/// Whether `text` holds only the notes Claude Code writes as it resumes a
+/// session whose last process ended with tasks left (a stop, a restart, a
+/// move to another account): "Background shell command didn't finish
+/// before the previous session ended", "Background agent "…" was
+/// restarted after the previous session ended". Measured on 2.1.348 and
+/// 2.1.353: they start no turn, and the model reads them with its next
+/// message, so they open no Chat turn either (D402).
+/// Its words come after the task's quoted description (which may say
+/// anything): `Background <kind> "<description>" <words>`.
+pub fn left_by_a_restart(text: &str) -> bool {
+    let found = notifications(text);
+    !found.is_empty()
+        && found
+            .iter()
+            .all(|n| n.summary.as_deref().is_some_and(restart_summary))
+}
+
+/// A summary Claude Code writes of a task its last process left: after
+/// `Background <kind> "<description>"`, "didn't finish before the previous
+/// session ended" or "was restarted after the previous session ended".
+fn restart_summary(summary: &str) -> bool {
+    const WORDS: [&str; 2] = [
+        "didn't finish before the previous session ended",
+        "was restarted after the previous session ended",
+    ];
+    let Some(rest) = summary.trim().strip_prefix("Background ") else {
+        return false;
+    };
+    // The words that follow the kind and the description, if it has one.
+    let words = match (rest.find('"'), rest.rfind('"')) {
+        (Some(open), Some(close)) if close > open && !rest[..open].trim().is_empty() => {
+            rest[close + 1..].trim_start()
+        }
+        (None, None) => {
+            // No description: the kind is a word or two before them.
+            let Some(at) = WORDS.iter().find_map(|w| rest.find(w)) else {
+                return false;
+            };
+            let kind = &rest[..at];
+            if kind.trim().is_empty() || !kind.chars().all(|c| c.is_ascii_lowercase() || c == ' ') {
+                return false;
+            }
+            &rest[at..]
+        }
+        _ => return false,
+    };
+    WORDS.iter().any(|end| {
+        words
+            .strip_prefix(end)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('.'))
+    })
+}
+
 /// The exit code a notification's summary names (`… (exit code 1)`,
 /// `… failed with exit code 144`, `… failed (exit 144)`).
 pub fn summary_exit_code(summary: &str) -> Option<i64> {
@@ -1085,6 +1138,16 @@ impl Tracker {
     /// the ones running.
     pub fn busy(&self) -> bool {
         self.items.iter().any(|i| i.state.is_live())
+    }
+
+    /// The shells and monitors that still run, as the Chat names them
+    /// (a restart ends them: its notice says which, D392).
+    pub fn live_labels(&self) -> Vec<(Kind, String)> {
+        self.items
+            .iter()
+            .filter(|i| i.state.is_live())
+            .map(|i| (i.kind, i.label()))
+            .collect()
     }
 
     fn item_mut(&mut self, id: &str) -> Option<&mut Item> {

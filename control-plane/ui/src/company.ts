@@ -380,7 +380,7 @@ export const BRIEFING_SCOPES: { value: BriefingScope; label: string }[] = [
 
 // --- the chat (§3) ---------------------------------------------------------------------
 
-export type ContextKind = 'machine' | 'project' | 'ticket' | 'agent' | 'terminal'
+export type ContextKind = 'machine' | 'project' | 'ticket' | 'agent' | 'terminal' | 'schedule'
 
 export interface ChatContext {
   kind: ContextKind
@@ -400,7 +400,7 @@ export function contextOf(selection: { project?: { id: string; name: string } | 
   if (a) {
     if (isTicket(a.kind)) return { kind: 'ticket', label: ticketKey(a), project_id: a.project_id, activity_id: a.id }
     if (isTerminalAgent(a.kind)) return { kind: 'terminal', label: terminalAgentWord(a), project_id: a.project_id, activity_id: a.id }
-    return { kind: 'agent', label: a.label, project_id: a.project_id, activity_id: a.id }
+    return { kind: a.provider === 'cron' ? 'schedule' : 'agent', label: a.name || a.label, project_id: a.project_id, activity_id: a.id }
   }
   if (selection.project) return { kind: 'project', label: selection.project.name, project_id: selection.project.id }
   return MACHINE_CONTEXT

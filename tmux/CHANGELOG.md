@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A command left in the background no longer holds a switch.** A session outside tmux on
+  the new account's folder (a Chat conversation, `claude --bg` by hand, Claude Code in a
+  terminal) whose turn ended with only a background command or a monitor running kept the
+  switch waiting for ever: `claude agents` lists it as `busy`, as it does one at work. The
+  worker now reads the word Claude Code itself recorded for the session
+  (`sessions/<pid>.json`), `shell` for this one, and a switch waits only for a turn, a
+  sub-agent, or a permission or a dialog. A `busy` session with no record, one that can't be
+  read, or another word in it still counts as at work. So does a `shell` one whose job
+  (`jobs/<id>/state.json`) lists a running sub-agent, or that cannot tell (the file missing,
+  unreadable, or with no `inFlight.kinds`): only a job that lists no sub-agent lets it move. A tmux window on that folder with
+  such a command waits as before: moving it would end the command.
+
 ### Added
 
 - **Claude Code and Codex outside tmux are `terminal.agent` activities.** Found
@@ -11,8 +25,6 @@
   Code background session also has `open`, which answers with the argv of
   `claude::terminal::describe`. The `cwd` and `where` attributes are declared by
   the kind.
-
-## 0.6.1
 
 ### Fixed
 
@@ -24,8 +36,6 @@
   `tmux:waiting:<agent>:<opened>`; a Claude Code that asks for permission again
   after idling opens a new item (the control plane never reopens one that
   closed). `respond` still reads the old `tmux:waiting:<agent>` ids.
-
-## 0.6.0
 
 ### Added
 
@@ -42,14 +52,10 @@
 - The `adoptable: false` mark and the `observed` management of terminal agents:
   they are no longer only watched.
 
-## 0.5.1
-
 ### Changed
 
 - A `terminal.agent` activity is named `<label> · <pane title>` (local only), or
   `<label> · <session:window.pane>` when the pane has no title of its own.
-
-## 0.5.0
 
 ### Added
 

@@ -160,6 +160,20 @@ export interface Capabilities {
   [key: string]: unknown
 }
 
+/** What uses 80% of a core or 10% of the memory, in iii or outside it, the heaviest first. */
+export interface Heavy {
+  activity_id: string
+  name: string
+  kind: string
+  project_id: string | null
+  /** cpu | memory */
+  why: string
+  /** Percent of one core. */
+  cpu_percent: number
+  rss_bytes: number
+  capabilities: string[]
+}
+
 export interface ResourcesSummary {
   machine: MachineNumbers | null
   by_project: ProjectUse[]
@@ -169,6 +183,8 @@ export interface ResourcesSummary {
   capabilities: Capabilities
   /** present | missing */
   system_worker: string
+  /** Absent from an older worker. */
+  heavy?: Heavy[]
 }
 
 export interface Lease {
@@ -345,7 +361,7 @@ export interface PreviewRequest {
   /** What to call the target in the panel title: "Project A", "Shell job". */
   title: string
   /** Where the click was: the question about one thing opens there, in one line. Without it, in the panel. */
-  from?: 'row' | 'detail'
+  from?: 'row' | 'detail' | 'strip'
   /** What it does, when the caller knows better than the action's own words. */
   note?: string
 }
@@ -594,7 +610,14 @@ export interface MessageContext {
 }
 
 export interface MessageBrief {
-  text: string
+  /** What the person wants, in one line. */
+  wants?: string | null
+  /** What matters to answer it. */
+  matters?: string | null
+  /** What to say back. */
+  reply?: string | null
+  /** The summary of an older worker, one line per bullet. */
+  text?: string
   facts?: { kind: string; ref: string; label: string }[]
 }
 

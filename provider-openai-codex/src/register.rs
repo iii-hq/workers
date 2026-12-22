@@ -1,5 +1,6 @@
 //! Boot wiring: function surface, the router::on-ready observer, and the
 //! declare-with-backoff loop (spec § Registration lifecycle).
+use crate::accounts::{Codex, CodexAuth};
 use crate::config::{DEFAULT_API_URL, DEFAULT_MAX_TOKENS};
 use crate::discovery::{
     CatalogRefreshState, make_refresh_models, refresh_models, refresh_models_periodically,
@@ -9,6 +10,8 @@ use crate::session::AuthManager;
 use crate::stream_fn::make_stream;
 use crate::surface;
 use crate::{PROVIDER_ID, router_client, state};
+use iii_harness_accounts::Accounts;
+use iii_harness_accounts::wire::{ChangeKind, OwnerEvent, SignInState};
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
@@ -23,11 +26,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::broadcast;
 
 pub fn declaration() -> ProviderDeclaration {
     ProviderDeclaration {
         id: PROVIDER_ID.into(),
-        display_name: Some("OpenAI Codex".into()),
+        display_name: Some("Codex".into()),
         // OAuth-only: credentials come from the provider session, never
         // from a router-config api_key or an env var.
         credential_env_var: None,
@@ -128,7 +132,7 @@ pub async fn declare_and_refresh(
     iii: IIIClient,
     http: reqwest::Client,
     refresh_state: Arc<CatalogRefreshState>,
-    auth: Arc<AuthManager>,
+    auth: CodexAuth,
 ) {
     declare_with_backoff(iii.clone()).await;
     match refresh_models(&iii, &http, &refresh_state, true, &auth).await {
@@ -136,6 +140,23 @@ pub async fn declare_and_refresh(
         Err(e) => eprintln!(
             "[provider-openai-codex] post-register reconcile failed ({e}); keeping last known catalog"
         ),
+    }
+}
+
+/// Until the default account may have other models: it is another one, or a
+/// sign-in is done. Never without accounts.
+async fn other_models(changes: &mut Option<broadcast::Receiver<OwnerEvent>>) {
+    let Some(changes) = changes else {
+        return std::future::pending().await;
+    };
+    loop {
+        match changes.recv().await {
+            Ok(event) if event.change == ChangeKind::Default => return,
+            Ok(event) if event.state == Some(SignInState::Done) => return,
+            Ok(_) => {}
+            Err(broadcast::error::RecvError::Lagged(_)) => return,
+            Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
+        }
     }
 }
 
@@ -150,7 +171,8 @@ fn read_timeout() -> Duration {
         .unwrap_or(Duration::from_secs(120))
 }
 
-pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
+/// The provider's own session (`session.rs`), with OpenAI as its issuer.
+fn session(iii: &IIIClient) -> Arc<AuthManager> {
     // OAuth POST bodies must never be forwarded to a redirect target.
     let oauth_http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -158,8 +180,25 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
         .timeout(Duration::from_secs(20))
         .build()
         .expect("OAuth HTTP client");
-    let auth = AuthManager::new(iii.clone(), oauth_http);
+    AuthManager::new(iii.clone(), oauth_http)
+}
+
+/// Register the provider without its accounts: nothing outside the engine is
+/// looked at but the Codex CLI's own sign-in.
+pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
+    let auth = session(&iii);
     register_provider_with_auth(iii, auth).await
+}
+
+/// Register the provider and, as the owner of the `codex` accounts of this
+/// computer, `provider::openai-codex::accounts::*`. Whoever stops the worker
+/// awaits [`Accounts::shutdown`] first.
+pub async fn register_provider_and_accounts(iii: IIIClient) -> Result<Accounts<Codex>, Error> {
+    let session = session(&iii);
+    let accounts = Accounts::new(Codex::new(session.clone()));
+    register(iii.clone(), CodexAuth::new(session, accounts.clone())).await?;
+    iii_harness_accounts::register(&iii, crate::accounts::PREFIX, &accounts);
+    Ok(accounts)
 }
 
 /// Register using an injected session authority (also used by hermetic engine
@@ -168,6 +207,10 @@ pub async fn register_provider_with_auth(
     iii: IIIClient,
     auth: Arc<AuthManager>,
 ) -> Result<(), Error> {
+    register(iii, auth.into()).await
+}
+
+async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
     // Shared per-process cache for the registration token and the resolve
     // response (see llm_router::provider_scaffold::cache). Invalidated on
     // router::on-ready — a restarted router may carry new config and reissues
@@ -284,10 +327,11 @@ pub async fn register_provider_with_auth(
     // llm-router is down, and every router start's ready event reaches it.
     observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
 
-    crate::login::register(&iii, auth.clone());
+    crate::login::register(&iii, auth.session().clone());
     crate::token::register(&iii, auth.clone());
     {
-        let mut changed = auth.subscribe();
+        let mut changed = auth.session().subscribe();
+        let mut accounts = auth.accounts().map(Accounts::changes);
         let (iii, http, refresh_state, auth) = (
             iii.clone(),
             http.clone(),
@@ -295,7 +339,11 @@ pub async fn register_provider_with_auth(
             auth.clone(),
         );
         tokio::spawn(async move {
-            while changed.changed().await.is_ok() {
+            loop {
+                tokio::select! {
+                    signed_in = changed.changed() => if signed_in.is_err() { return },
+                    () = other_models(&mut accounts) => {}
+                }
                 cache.invalidate();
                 if let Err(e) = refresh_models(&iii, &http, &refresh_state, true, &auth).await {
                     tracing::warn!(error = %e, "Codex signed in; catalog refresh failed");

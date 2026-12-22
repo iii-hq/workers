@@ -104,8 +104,13 @@ fn json_text<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
 }
 
+/// The `reason` of an agent that is open and does nothing.
+const IDLE: &str = "idle";
+
 /// Writes the whole row. `management`, `owner` and `project_id` come from
-/// `keep` when the stored row was adopted by a person.
+/// `keep` when the stored row was adopted by a person. An agent that was idle
+/// and still is keeps its `updated_at`, the hour it stopped: a snapshot says
+/// the same row again every few minutes.
 pub fn put(
     conn: &Connection,
     record: &ActivityRecord,
@@ -138,6 +143,11 @@ pub fn put(
             derived.project_id.clone(),
         ),
     };
+    let observed_state = enum_text(&record.observed_state);
+    let still_idle = record.reason.as_deref() == Some(IDLE)
+        && keep.is_some_and(|kept| {
+            kept.reason.as_deref() == Some(IDLE) && kept.observed_state == observed_state
+        });
     conn.execute(
         "INSERT OR REPLACE INTO activities (
             id, provider, namespace, kind, external_id, instance_id, name, label, description,
@@ -150,7 +160,8 @@ pub fn put(
             cpu_permille, rss_bytes, listening_ports, work_id, started_from, started_from_ref)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
                  (SELECT class FROM activities WHERE id = ?1),
-                 ?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,
+                 ?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,
+                 COALESCE((SELECT updated_at FROM activities WHERE id = ?1 AND ?40), ?37),
                  (SELECT cpu_permille FROM activities WHERE id = ?1),
                  (SELECT rss_bytes FROM activities WHERE id = ?1),
                  (SELECT listening_ports FROM activities WHERE id = ?1),
@@ -179,7 +190,7 @@ pub fn put(
             management,
             derived.priority,
             enum_text(&record.desired_state),
-            enum_text(&record.observed_state),
+            observed_state,
             enum_text(&record.health),
             record.reason,
             json_text(&record.capabilities),
@@ -197,6 +208,7 @@ pub fn put(
             now,
             record.context.started_from,
             record.context.started_from_ref,
+            still_idle,
         ],
     )?;
     Ok(())

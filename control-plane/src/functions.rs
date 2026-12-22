@@ -558,6 +558,7 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
                 read_scope(ctx).as_ref(),
             )
             .map_err(db)?;
+            crate::acted::listed(ctx, &authority::current_in(ctx), &items);
             Ok(AttentionListResponse {
                 items,
                 open_count,

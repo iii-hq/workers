@@ -258,7 +258,7 @@ pub fn history(
 
 fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let parse = |text: Option<String>| text.and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    Ok(json!({
+    let mut item = json!({
         "id": r.get::<_, String>(0)?, "activity_id": r.get::<_, Option<String>>(1)?,
         "source": r.get::<_, Option<String>>(2)?, "kind": r.get::<_, Option<String>>(3)?,
         "severity": r.get::<_, Option<String>>(4)?, "title": r.get::<_, Option<String>>(5)?,
@@ -268,7 +268,12 @@ fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "resolved_by": parse(r.get(12)?), "cp_rev": r.get::<_, Option<i64>>(13)?,
         "project_id": r.get::<_, Option<String>>(14)?, "activity_kind": r.get::<_, Option<String>>(15)?,
         "activity_label": r.get::<_, Option<String>>(16)?,
-    }))
+    });
+    // What a message's brief warns of, so its row says it unopened (5.6.3).
+    if let Some(risk) = r.get::<_, Option<String>>(17)? {
+        item["risk"] = Value::String(risk);
+    }
+    Ok(item)
 }
 
 /// What the channels did with the item (`deliveries`), and, when a channel
@@ -305,7 +310,8 @@ fn with_channels(conn: &rusqlite::Connection, item: &mut Value) -> rusqlite::Res
 
 const ATTENTION_SELECT: &str = "SELECT t.id, t.activity_id, t.source, t.kind, t.severity, t.title, t.description,
     t.subject, t.actions, t.state, t.created_at, t.resolved_at, t.resolved_by, t.cp_rev, a.project_id, a.kind,
-    a.label
+    a.label, (SELECT json_extract(m.brief, '$.risk.kind') FROM message_threads m
+              WHERE t.kind = 'message' AND m.id = t.activity_id)
     FROM attention t LEFT JOIN activities a ON a.id = t.activity_id";
 
 pub fn attention_list(

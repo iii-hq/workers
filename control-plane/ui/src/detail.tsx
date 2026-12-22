@@ -29,6 +29,8 @@ import { type DetailSnapshot, } from './api'
 import { fetchOrigin } from './api-company'
 import { PAGE_ID } from './chat-slots'
 import { useQuestion } from './confirm-view'
+import { coresOf, coresText } from './cores'
+import { nameIn } from './model-work'
 import { glyphIcon } from './glyphs'
 import { Lens } from './lens'
 import { useDetail, useRelations } from './live'
@@ -64,11 +66,12 @@ import {
 import { outsideActions, outsideStatus } from './model-outside'
 import { OutsideGlyph } from './outside'
 import { PreviewHost } from './preview'
-import type { ActivityDetail, ActivitySummary, HistoryEntry, OriginLink, PreviewRequest, ProjectRow, UsagePoint } from './types'
+import type { ActivityDetail, ActivitySummary, Heavy, HistoryEntry, OriginLink, PreviewRequest, ProjectRow, UsagePoint } from './types'
 import { CountTile, FactList, Sparkline } from './ui'
 import { ToneDot } from './work'
 
 const NOTHING: ReadonlySet<string> = new Set()
+const NOBODY: ReadonlyMap<string, ActivitySummary> = new Map()
 const NOT_FOUND = /not.?found|no such/i
 
 /** The state of the activity over its history: one bar per stretch, markers for commands. */
@@ -172,29 +175,27 @@ export interface DetailHandlers {
   onOpenLink?: (link: NonNullable<OriginLink['link']>) => void
   /** The name of an activity this Console already loaded (names the schedule an origin points at). */
   nameOf?: (id: string) => string | null
-  /** Stop something outside iii: asks once. */
-  onStopOutside?: (activity: ActivitySummary, anchor: HTMLElement | null) => void
   /** `open` on an agent outside tmux. */
   onOpenTerminal?: (activity: ActivitySummary) => void
 }
 
-function ResourceTiles({ activity, usage, cpuCount }: { activity: ActivityDetail; usage: UsagePoint[]; cpuCount: number | null }) {
+function ResourceTiles({ activity, usage, cpuCount, heavy }: { activity: ActivityDetail; usage: UsagePoint[]; cpuCount: number | null; heavy: Heavy | null }) {
   const cpu = usage.map((u) => u.cpu_percent ?? 0)
   const rss = usage.map((u) => (u.rss_bytes ?? 0) / 1048576)
   const port = activity.ports?.[0] ?? activity.local_port_targets?.[0]
-  const heavy = (activity.cpu_percent ?? 0) >= 80
-  const share = activity.cpu_percent != null && cpuCount ? Math.round(activity.cpu_percent / cpuCount) : null
+  const cores = coresOf(heavy?.cpu_percent ?? activity.cpu_percent)
+  const bytes = heavy?.rss_bytes ?? activity.rss_bytes
   return (
     <div className="cp-ui-res3">
-      <div className={`cp-ui-rc ${heavy ? 'is-warn' : ''}`}>
+      <div className={`cp-ui-rc ${heavy?.why === 'cpu' ? 'is-warn' : ''}`}>
         <span className="cp-ui-k">CPU</span>
-        <span className="cp-ui-v">{activity.cpu_percent != null ? `${Math.round(activity.cpu_percent)}%` : '—'}</span>
+        <span className="cp-ui-v">{cores != null ? coresText(cores) : '—'}</span>
         <Sparkline values={cpu} label="CPU over the last readings" width={96} />
-        {share != null && <span className="cp-ui-meta">{`${share}% of this machine`}</span>}
+        {cores != null && cpuCount != null && <span className="cp-ui-meta">{`of ${cpuCount} cores`}</span>}
       </div>
-      <div className="cp-ui-rc">
+      <div className={`cp-ui-rc ${heavy?.why === 'memory' ? 'is-warn' : ''}`}>
         <span className="cp-ui-k">Memory</span>
-        <span className="cp-ui-v">{activity.rss_bytes != null ? formatBytes(activity.rss_bytes) : '—'}</span>
+        <span className="cp-ui-v">{bytes != null ? formatBytes(bytes) : '—'}</span>
         <Sparkline values={rss} label="Memory over the last readings" width={96} />
       </div>
       <div className="cp-ui-rc">
@@ -221,6 +222,7 @@ function DetailBody({
   data,
   narrow,
   cpuCount,
+  heavy,
   handlers,
   onOpen,
   onPreview,
@@ -232,6 +234,7 @@ function DetailBody({
   data: DetailSnapshot
   narrow: boolean
   cpuCount: number | null
+  heavy: Heavy | null
   handlers: DetailHandlers
   onOpen: (id: string) => void
   onPreview: (request: PreviewRequest) => void
@@ -340,7 +343,7 @@ function DetailBody({
       )}
 
       <div className={mood === 'disconnected' ? 'cp-ui-dim' : undefined}>
-        <ResourceTiles activity={activity} usage={data.usage} cpuCount={cpuCount} />
+        <ResourceTiles activity={activity} usage={data.usage} cpuCount={cpuCount} heavy={heavy} />
       </div>
 
       <section className="cp-ui-dt-sec" aria-label="Started by">
@@ -425,14 +428,13 @@ function DetailFooter({
             key={o.id}
             size={size}
             variant={i === 0 && o.id !== 'stop' ? 'secondary' : 'ghost'}
-            onClick={(e) => {
-              if (o.id === 'stop') handlers.onStopOutside?.(activity as ActivitySummary, e.currentTarget)
-              else if (o.id === 'open_terminal') handlers.onOpenTerminal?.(activity as ActivitySummary)
+            onClick={() => {
+              if (o.id === 'open_terminal') handlers.onOpenTerminal?.(activity as ActivitySummary)
               else if (o.id === 'open_port' && port != null) window.open(`http://localhost:${port}`, '_blank', 'noopener')
               else onPreview({ action: o.id, target: { activity_id: activity.id }, title: activity.name, from: 'detail' })
             }}
           >
-            {o.id === 'stop' ? 'Stop…' : o.id === 'open_port' && port != null ? `Open :${port}` : o.label}
+            {o.id === 'open_port' && port != null ? `Open :${port}` : o.label}
           </Button>
         ))}
       </footer>
@@ -495,7 +497,7 @@ export function detailCrumbs(
  *   onNavigate(view)        History, Policies, Attention
  *   onPreview(request)      Stop/Pause/Restart/Adopt ask the page, which answers with `line` or its panel
  *   onMaximize()            "Open in its own pane" (side only)
- *   cpuCount                `resources::summary.machine.cpu_count`, for "n% of this machine"
+ *   cpuCount                `resources::summary.machine.cpu_count`, for "of n cores"
  *   onOpenChat, onOpenLink  see DetailHandlers
  */
 export function DetailPanel({
@@ -508,10 +510,10 @@ export function DetailPanel({
   onPreview,
   onMaximize,
   cpuCount = null,
+  heavy = null,
   onOpenChat,
   onOpenLink,
   nameOf,
-  onStopOutside,
   onOpenTerminal,
   line,
 }: {
@@ -525,6 +527,7 @@ export function DetailPanel({
   line: ReactNode | null
   onMaximize?: () => void
   cpuCount?: number | null
+  heavy?: Heavy | null
 } & DetailHandlers) {
   const live = useDetail(host, activityId)
   const detail = live.data
@@ -546,8 +549,8 @@ export function DetailPanel({
         <header className="cp-ui-dt-h">
           <Icon size={16} />
           <span className="cp-ui-dt-title">
-            <b>{activity?.label ?? 'Activity'}</b>
-            {activity && <span className="cp-ui-mono cp-ui-faint cp-ui-trunc">{activity.name}</span>}
+            <b className="cp-ui-trunc">{activity ? nameIn(activity as ActivitySummary, NOBODY) : 'Activity'}</b>
+            {activity && <span className="cp-ui-faint">{activity.label}</span>}
           </span>
           {onMaximize && (
             <IconButton label="Open in its own pane" size="sm" variant="ghost" onClick={onMaximize}>
@@ -562,7 +565,7 @@ export function DetailPanel({
       {drill && activity && (
         <h2 className="cp-ui-dt-h2">
           <Icon size={16} />
-          {activity.label}
+          {nameIn(activity as ActivitySummary, NOBODY)}
         </h2>
       )}
       <div className="cp-ui-dt-scroll">
@@ -589,7 +592,8 @@ export function DetailPanel({
             data={detail}
             narrow={drill}
             cpuCount={cpuCount}
-            handlers={{ onOpenChat, onOpenLink, nameOf, onStopOutside, onOpenTerminal }}
+            heavy={heavy}
+            handlers={{ onOpenChat, onOpenLink, nameOf, onOpenTerminal }}
             onOpen={onOpen}
             onPreview={onPreview}
             line={line}
@@ -615,6 +619,7 @@ export function ActivityDetailPage({
   onNavigate,
   pane,
   cpuCount = null,
+  heavy = null,
   onOpenChat,
   onOpenLink,
   nameOf,
@@ -626,6 +631,7 @@ export function ActivityDetailPage({
   onNavigate: (view: 'work' | 'attention' | 'resources' | 'history' | 'policies' | 'sharing') => void
   pane: Pick<PageRenderProps, 'onRequestClose' | 'panelSide'>
   cpuCount?: number | null
+  heavy?: Heavy | null
 } & DetailHandlers) {
   const live = useDetail(host, activityId)
   const { ref, narrow } = useContainerNarrow({ below: 720 })
@@ -700,6 +706,7 @@ export function ActivityDetailPage({
                 data={detail}
                 narrow={narrow}
                 cpuCount={cpuCount}
+                heavy={heavy}
                 handlers={{ onOpenChat, onOpenLink, nameOf }}
                 onOpen={onOpen}
                 onPreview={question.ask}

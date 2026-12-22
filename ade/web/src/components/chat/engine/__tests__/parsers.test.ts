@@ -511,7 +511,7 @@ describe('harness::observe', () => {
     expect(isEngineListFunction('harness::observe')).toBe(true)
   })
 
-  it('parses a state wake (no target, has label/once)', () => {
+  it('parses a state observer that notifies the session (no target, has label/once)', () => {
     const req = safeParseRequest(observeRequestSchema, {
       function_id: 'state::on-changed',
       filters: {
@@ -558,7 +558,7 @@ describe('harness::observe', () => {
     const input = {
       function_id: 'state::on-changed',
       filters: { 'input.scope': { $eq: 'rx_run' } },
-      label: 'wake when all couriers done',
+      label: 'notify when all couriers done',
       once: true,
       conditions: [
         {

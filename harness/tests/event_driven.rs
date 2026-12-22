@@ -30,7 +30,7 @@ struct Store {
     /// While set, the next compare-and-set finds its record deleted — a
     /// binding retired between a delivery's read and its claim.
     retire_before_claim: bool,
-    /// While set, every step enqueue fails: a woken turn cannot be scheduled.
+    /// While set, every step enqueue fails: a notified turn cannot be scheduled.
     fail_enqueue: bool,
     /// While set, a binding record cannot be deleted: a delivery's retire fails.
     fail_binding_delete: bool,
@@ -295,7 +295,7 @@ impl Stack {
 }
 
 /// A mechanical reaction (call target), so retirement records without the
-/// wake path's message injection.
+/// notify path's message injection.
 fn call_binding(id: &str, once: bool, expires_at: i64) -> Binding {
     Binding {
         id: id.into(),
@@ -335,11 +335,11 @@ fn call_binding(id: &str, once: bool, expires_at: i64) -> Binding {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_expired_binding_is_retired_by_its_own_timer_without_any_sweep() {
     let stack = Stack::new().await;
-    let armed_at = Instant::now();
+    let scheduled_at = Instant::now();
     let binding = call_binding("sub_deadline", false, AgentMessage::now_ms() + 400);
     stack.insert_binding(&binding);
 
-    harness::bindings::expiry::arm(&stack.deps, &binding);
+    harness::bindings::expiry::schedule_deadline(&stack.deps, &binding);
     assert!(stack.deps.expiry_timers.is_armed("sub_deadline"));
 
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -353,7 +353,7 @@ async fn an_expired_binding_is_retired_by_its_own_timer_without_any_sweep() {
             store.appended("e_obsexpired_sub_deadline")
         })
         .await;
-    let waited = armed_at.elapsed();
+    let waited = scheduled_at.elapsed();
     assert!(
         waited >= Duration::from_millis(380),
         "retired after {waited:?}, before its deadline"
@@ -379,7 +379,7 @@ async fn a_binding_that_fires_before_its_deadline_cancels_its_timer() {
     let stack = Stack::new().await;
     let binding = call_binding("sub_fired", true, AgentMessage::now_ms() + 60_000);
     stack.insert_binding(&binding);
-    harness::bindings::expiry::arm(&stack.deps, &binding);
+    harness::bindings::expiry::schedule_deadline(&stack.deps, &binding);
     assert!(stack.deps.expiry_timers.is_armed("sub_fired"));
 
     let result = harness::functions::observer_deliver::handle(
@@ -410,7 +410,7 @@ async fn a_binding_that_fires_before_its_deadline_cancels_its_timer() {
     );
 }
 
-/// The e2e regression: a once Compose wake's terminal event reached the
+/// The e2e regression: a once Compose observer's terminal event reached the
 /// harness twice — the binding's own observer and a recovery replay (the
 /// standing terminal watch). The replay landed between the live delivery's
 /// claim and its retirement, found the binding spent, retired it itself and
@@ -521,16 +521,16 @@ async fn a_spent_binding_left_to_a_delivery_is_rechecked() {
     );
 }
 
-/// A once wake delivered back into its owner session.
-fn wake_binding(id: &str) -> Binding {
-    let mut wake = call_binding(id, true, AgentMessage::now_ms() + 60_000);
-    wake.target = BindingTarget::new(harness::functions::SEND_ID);
-    wake.capability = None;
-    wake
+/// A once observer that notifies its owner session.
+fn notify_binding(id: &str) -> Binding {
+    let mut observer = call_binding(id, true, AgentMessage::now_ms() + 60_000);
+    observer.target = BindingTarget::new(harness::functions::SEND_ID);
+    observer.capability = None;
+    observer
 }
 
-fn park(stack: &Stack, wake: &Binding) {
-    stack.insert_binding(wake);
+fn park(stack: &Stack, observer: &Binding) {
+    stack.insert_binding(observer);
     stack.store.lock().unwrap().put(
         "harness_turn",
         "s_owner",
@@ -582,15 +582,15 @@ async fn status_returns_the_stored_todo_list() {
     assert_eq!(status(&stack).await.todo, None);
 }
 
-/// The live regression: a wake fired while its session's lock was held (a
+/// The live regression: an observer fired while its session's lock was held (a
 /// running tool call). The claimed record was then deleted by the binding
 /// pass every engine worker change runs, so `harness::status` read the
-/// parked turn as the outcome for the seconds before the woken turn started.
+/// parked turn as the outcome for the seconds before the notified turn started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_binding_pass_leaves_a_claimed_wake_to_its_delivery() {
+async fn a_binding_pass_leaves_a_claimed_observer_to_its_delivery() {
     let stack = Stack::new().await;
-    let wake = wake_binding("sub_wake");
-    park(&stack, &wake);
+    let observer = notify_binding("sub_notify");
+    park(&stack, &observer);
     let held = stack.deps.locks.guard("s_owner").await;
 
     let delivery = {
@@ -599,7 +599,7 @@ async fn a_binding_pass_leaves_a_claimed_wake_to_its_delivery() {
             harness::functions::observer_deliver::handle(
                 &deps,
                 json!({ "type": "state", "scope": "watched", "key": "k", "new_value": 1 }),
-                Some(json!({ "__binding": "sub_wake" })),
+                Some(json!({ "__binding": "sub_notify" })),
                 None,
             )
             .await
@@ -607,7 +607,7 @@ async fn a_binding_pass_leaves_a_claimed_wake_to_its_delivery() {
     };
     stack
         .wait_for("the claim", |store| {
-            store.get("harness_binding", "sub_wake")["fires"] == 1
+            store.get("harness_binding", "sub_notify")["fires"] == 1
         })
         .await;
     assert!(
@@ -615,31 +615,31 @@ async fn a_binding_pass_leaves_a_claimed_wake_to_its_delivery() {
             .store
             .lock()
             .unwrap()
-            .get("harness_binding", "sub_wake")["claimed_at"]
+            .get("harness_binding", "sub_notify")["claimed_at"]
             .is_i64()
     );
 
     harness::bindings::expiry::sweep(&stack.deps).await;
     harness::bindings::expiry::sweep(&stack.deps).await;
     let due = AgentMessage::now_ms();
-    assert!(!harness::bindings::expiry::retire_due(&stack.deps, "sub_wake", due).await);
+    assert!(!harness::bindings::expiry::retire_due(&stack.deps, "sub_notify", due).await);
     assert!(
-        stack.binding_stored("sub_wake"),
+        stack.binding_stored("sub_notify"),
         "the delivery retires its own record"
     );
     let parked = status(&stack).await;
     assert_eq!(parked.turn_id.as_deref(), Some("t_parked"));
     assert_eq!(parked.status, harness::types::turn::TurnStatus::Completed);
-    assert!(parked.expects_wake, "the parked turn is not the outcome");
+    assert!(parked.observing, "the parked turn is not the outcome");
 
     drop(held);
     let delivered = delivery.await.unwrap().unwrap();
     assert!(delivered.delivered, "{delivered:?}");
-    let woken = status(&stack).await;
-    assert_eq!(woken.status, harness::types::turn::TurnStatus::Running);
-    assert_ne!(woken.turn_id.as_deref(), Some("t_parked"));
-    assert!(!stack.binding_stored("sub_wake"));
-    assert!(!stack.deps.deliveries.contains("sub_wake"));
+    let notified = status(&stack).await;
+    assert_eq!(notified.status, harness::types::turn::TurnStatus::Running);
+    assert_ne!(notified.turn_id.as_deref(), Some("t_parked"));
+    assert!(!stack.binding_stored("sub_notify"));
+    assert!(!stack.deps.deliveries.contains("sub_notify"));
 }
 
 /// A delivery that gives up before dispatching leaves no in-flight marker:
@@ -647,7 +647,7 @@ async fn a_binding_pass_leaves_a_claimed_wake_to_its_delivery() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_delivery_that_loses_its_claim_leaves_no_marker() {
     let stack = Stack::new().await;
-    stack.insert_binding(&wake_binding("sub_gone"));
+    stack.insert_binding(&notify_binding("sub_gone"));
     stack.store.lock().unwrap().retire_before_claim = true;
 
     let result = harness::functions::observer_deliver::handle(
@@ -667,14 +667,14 @@ async fn a_delivery_that_loses_its_claim_leaves_no_marker() {
     assert!(!stack.deps.deliveries.contains("sub_gone"));
 }
 
-/// A claimed wake whose claimer died (no delivery in flight here) is still
+/// A claimed observer whose claimer died (no delivery in flight here) is still
 /// the binding pass's to delete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_binding_pass_deletes_a_claimed_wake_nobody_delivers() {
+async fn a_binding_pass_deletes_a_claimed_observer_nobody_delivers() {
     let stack = Stack::new().await;
-    let mut wake = wake_binding("sub_orphan");
-    wake.fires = 1;
-    park(&stack, &wake);
+    let mut observer = notify_binding("sub_orphan");
+    observer.fires = 1;
+    park(&stack, &observer);
 
     harness::bindings::expiry::sweep(&stack.deps).await;
 
@@ -685,59 +685,61 @@ fn stored_turn(stack: &Stack) -> Value {
     stack.store.lock().unwrap().get("harness_turn", "s_owner")
 }
 
-async fn deliver_wake(stack: &Stack) -> harness::functions::observer_deliver::DeliverResult {
+async fn deliver_notification(
+    stack: &Stack,
+) -> harness::functions::observer_deliver::DeliverResult {
     harness::functions::observer_deliver::handle(
         &stack.deps,
         json!({ "type": "state", "scope": "watched", "key": "k", "new_value": 1 }),
-        Some(json!({ "__binding": "sub_wake" })),
+        Some(json!({ "__binding": "sub_notify" })),
         None,
     )
     .await
     .unwrap()
 }
 
-/// The woken turn fails inside the delivery, before `retire` deletes the
-/// claimed record. It must still end the exchange: it is the wake's outcome,
+/// The notified turn fails inside the delivery, before `retire` deletes the
+/// claimed record. It must still end the exchange: it is the observer's outcome,
 /// not a turn parked on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_woken_turn_that_cannot_be_scheduled_ends_the_exchange() {
+async fn a_notified_turn_that_cannot_be_scheduled_ends_the_exchange() {
     let stack = Stack::new().await;
-    park(&stack, &wake_binding("sub_wake"));
+    park(&stack, &notify_binding("sub_notify"));
     stack.store.lock().unwrap().fail_enqueue = true;
 
-    let result = deliver_wake(&stack).await;
+    let result = deliver_notification(&stack).await;
 
     assert!(!result.delivered, "{result:?}");
     let turn = stored_turn(&stack);
     assert_eq!(turn["status"], "failed", "{turn}");
     assert_ne!(turn["turn_id"], "t_parked", "{turn}");
     assert_eq!(turn["exchange_finished"], true, "{turn}");
-    assert!(!status(&stack).await.expects_wake);
-    assert!(!stack.binding_stored("sub_wake"));
+    assert!(!status(&stack).await.observing);
+    assert!(!stack.binding_stored("sub_notify"));
 }
 
 /// A delivery whose retire fails leaves its claimed record behind until the
-/// binding pass. The woken turn and every later one must not wait on it.
+/// binding pass. The notified turn and every later one must not wait on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_woken_turn_outlasting_a_failed_retire_ends_the_exchange() {
+async fn a_notified_turn_outlasting_a_failed_retire_ends_the_exchange() {
     let stack = Stack::new().await;
-    park(&stack, &wake_binding("sub_wake"));
+    park(&stack, &notify_binding("sub_notify"));
     stack.store.lock().unwrap().fail_binding_delete = true;
 
-    let result = deliver_wake(&stack).await;
+    let result = deliver_notification(&stack).await;
 
     assert!(result.delivered, "{result:?}");
     let lingering = stack
         .store
         .lock()
         .unwrap()
-        .get("harness_binding", "sub_wake");
+        .get("harness_binding", "sub_notify");
     assert_eq!(lingering["fires"], 1, "{lingering}");
     assert!(lingering["claimed_at"].is_i64(), "{lingering}");
-    assert!(!stack.deps.deliveries.contains("sub_wake"));
-    let woken = status(&stack).await;
-    assert_eq!(woken.status, harness::types::turn::TurnStatus::Running);
-    let turn_id = woken.turn_id.expect("the woken turn");
+    assert!(!stack.deps.deliveries.contains("sub_notify"));
+    let notified = status(&stack).await;
+    assert_eq!(notified.status, harness::types::turn::TurnStatus::Running);
+    let turn_id = notified.turn_id.expect("the notified turn");
     assert_ne!(turn_id, "t_parked");
 
     harness::turn_loop::fail_turn(&stack.deps, "s_owner", &turn_id, "boom")
@@ -746,22 +748,22 @@ async fn a_woken_turn_outlasting_a_failed_retire_ends_the_exchange() {
 
     let turn = stored_turn(&stack);
     assert_eq!(turn["exchange_finished"], true, "{turn}");
-    assert!(!status(&stack).await.expects_wake);
+    assert!(!status(&stack).await.observing);
     assert!(
-        stack.binding_stored("sub_wake"),
+        stack.binding_stored("sub_notify"),
         "the record outlived the seed"
     );
 }
 
 /// The race the claim guards against: a turn that started before the claim
-/// still finalizes parked while its wake is being delivered.
+/// still finalizes parked while its observer's notification is being delivered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_that_predates_the_claim_stays_parked_on_it() {
     let stack = Stack::new().await;
-    let mut wake = wake_binding("sub_wake");
-    wake.fires = 1;
-    wake.claimed_at = Some(AgentMessage::now_ms());
-    stack.insert_binding(&wake);
+    let mut observer = notify_binding("sub_notify");
+    observer.fires = 1;
+    observer.claimed_at = Some(AgentMessage::now_ms());
+    stack.insert_binding(&observer);
     stack.store.lock().unwrap().put(
         "harness_turn",
         "s_owner",
@@ -780,7 +782,7 @@ async fn a_turn_that_predates_the_claim_stays_parked_on_it() {
     let turn = stored_turn(&stack);
     assert_eq!(turn["status"], "failed", "{turn}");
     assert!(turn.get("exchange_finished").is_none(), "{turn}");
-    assert!(status(&stack).await.expects_wake);
+    assert!(status(&stack).await.observing);
 }
 
 /// A message enqueued while a turn fails, after its first drain, is collected
@@ -898,14 +900,14 @@ async fn a_worker_disconnect_event_redrives_an_orphaned_turn() {
         .await;
 }
 
-/// The wake fires while its owner's turn still runs: the delivery claims it
+/// The observer fires while its owner's turn still runs: the delivery claims it
 /// after that turn began, queues it into the turn instead of seeding one, and
-/// fails to retire it. The turn takes the wake through its in-step drain, so
+/// fails to retire it. The turn takes the notification through its in-step drain, so
 /// the lingering claimed record must not park it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_running_turn_that_drained_its_wake_ends_the_exchange() {
+async fn a_running_turn_that_drained_its_notification_ends_the_exchange() {
     let stack = Stack::new().await;
-    stack.insert_binding(&wake_binding("sub_wake"));
+    stack.insert_binding(&notify_binding("sub_notify"));
     {
         let mut store = stack.store.lock().unwrap();
         store.put(
@@ -921,7 +923,7 @@ async fn a_running_turn_that_drained_its_wake_ends_the_exchange() {
         store.fail_binding_delete = true;
     }
 
-    let result = deliver_wake(&stack).await;
+    let result = deliver_notification(&stack).await;
     assert!(result.delivered, "{result:?}");
     assert_eq!(
         stored_turn(&stack)["turn_id"],
@@ -929,7 +931,7 @@ async fn a_running_turn_that_drained_its_wake_ends_the_exchange() {
         "queued, not seeded"
     );
 
-    // The step drains the wake, then errors on the mock's missing context
+    // The step drains the notification, then errors on the mock's missing context
     // RPCs; the turn fails from its stored record, as a step error does.
     let payload = harness::turn_loop::TurnStepPayload {
         session_id: "s_owner".into(),
@@ -948,8 +950,8 @@ async fn a_running_turn_that_drained_its_wake_ends_the_exchange() {
     assert_eq!(turn["turn_id"], "t_running", "{turn}");
     assert_eq!(turn["status"], "failed", "{turn}");
     assert_eq!(turn["exchange_finished"], true, "{turn}");
-    assert!(!status(&stack).await.expects_wake);
-    assert_eq!(turn["took_wakes"], json!(["sub_wake"]), "{turn}");
+    assert!(!status(&stack).await.observing);
+    assert_eq!(turn["fired_observers"], json!(["sub_notify"]), "{turn}");
     assert!(
         stack
             .store
@@ -958,23 +960,23 @@ async fn a_running_turn_that_drained_its_wake_ends_the_exchange() {
             .calls
             .iter()
             .any(|(function, data, _)| {
-                function == "session::append" && data["entry_id"] == "e_fire_sub_wake_1"
+                function == "session::append" && data["entry_id"] == "e_fire_sub_notify_1"
             }),
-        "the step drained the wake"
+        "the step drained the notification"
     );
     assert!(
-        stack.binding_stored("sub_wake"),
+        stack.binding_stored("sub_notify"),
         "the record outlived the drain"
     );
 }
 
-/// The wake fires while its owner's turn waits on its functions: the delivery
+/// The observer fires while its owner's turn waits on its functions: the delivery
 /// appends it straight into the transcript and merges it into that turn, which
 /// reads it when it resumes. The lingering claimed record must not park it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turn_a_wake_merged_into_ends_the_exchange() {
+async fn a_turn_a_notification_merged_into_ends_the_exchange() {
     let stack = Stack::new().await;
-    stack.insert_binding(&wake_binding("sub_wake"));
+    stack.insert_binding(&notify_binding("sub_notify"));
     {
         let mut store = stack.store.lock().unwrap();
         store.put(
@@ -991,7 +993,7 @@ async fn a_turn_a_wake_merged_into_ends_the_exchange() {
         store.fail_binding_delete = true;
     }
 
-    let result = deliver_wake(&stack).await;
+    let result = deliver_notification(&stack).await;
     assert!(result.delivered, "{result:?}");
     assert!(
         stack
@@ -1001,7 +1003,7 @@ async fn a_turn_a_wake_merged_into_ends_the_exchange() {
             .calls
             .iter()
             .any(|(function, data, _)| {
-                function == "session::append" && data["entry_id"] == "e_fire_sub_wake_1"
+                function == "session::append" && data["entry_id"] == "e_fire_sub_notify_1"
             }),
         "appended, not queued"
     );
@@ -1014,10 +1016,10 @@ async fn a_turn_a_wake_merged_into_ends_the_exchange() {
     let turn = stored_turn(&stack);
     assert_eq!(turn["status"], "failed", "{turn}");
     assert_eq!(turn["exchange_finished"], true, "{turn}");
-    assert!(!status(&stack).await.expects_wake);
-    assert_eq!(turn["took_wakes"], json!(["sub_wake"]), "{turn}");
+    assert!(!status(&stack).await.observing);
+    assert_eq!(turn["fired_observers"], json!(["sub_notify"]), "{turn}");
     assert!(
-        stack.binding_stored("sub_wake"),
+        stack.binding_stored("sub_notify"),
         "the record outlived the delivery"
     );
 }

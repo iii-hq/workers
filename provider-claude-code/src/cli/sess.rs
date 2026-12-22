@@ -397,6 +397,43 @@ pub struct Sess {
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
+    /// A move to another account waits (D392), and the Chat was told so:
+    /// the account in use it was to move to (`in_use.rs`). Told again for
+    /// another account.
+    pub move_held_told: Option<String>,
+    /// The account Claude Code runs on, and whether the conversation's
+    /// metadata says so yet (D390, `in_use.rs`).
+    pub in_use: crate::cli::in_use::InUse,
+    /// "Switch now" stops what holds a move (`switch.rs`), as many as run:
+    /// what the stop causes opens no Chat turn meanwhile, and any other
+    /// wake waits in [`Self::wake_after_switch`].
+    pub switching: u32,
+    /// The tasks a stop for a switch ends (sub-agents' ids, background
+    /// commands'), each until when (ms): what Claude Code says of them opens
+    /// no turn, also after the switch, until their end is told or the time
+    /// is over.
+    pub stop_tasks: std::collections::HashMap<String, u64>,
+    /// The stop of a switch typed into Claude Code (Escape for its answer,
+    /// its stop of sub-agents): its output until the switch ends is what
+    /// the stop caused.
+    pub stop_output: bool,
+    /// The wakes that came during a switch, each reason once: their turn
+    /// opens once the switch ends.
+    pub wake_after_switch: Vec<String>,
+    /// One "Switch now" at a time; a second one waits for the first.
+    pub switch: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// The account a "Switch now" stopped Claude Code for and has not
+    /// started it on yet: the worker's next start finishes it.
+    pub switch_to: Option<crate::cli::accounts::SessAccount>,
+    /// The last "Switch now" that answered: to which account, how many had
+    /// answered then, and its answer, for one that waited for it.
+    pub last_switch: Option<(String, u64, Value)>,
+    /// What a "Switch now" stopped before Claude Code starts on the new
+    /// account: the start's notice names it (D391).
+    pub switch_ended: Option<crate::cli::in_use::Ended>,
+    /// Claude Code's sign-in error in a wake whose Chat turn had not come
+    /// yet: that turn fails on it when it comes (D396).
+    pub early_failure: Option<crate::cli::accounts::Failure>,
 }
 
 impl Sess {
@@ -461,6 +498,17 @@ impl Sess {
             prompt_owed: None,
             ready_wait: false,
             restart_held_told: false,
+            move_held_told: None,
+            in_use: Default::default(),
+            switching: 0,
+            stop_tasks: Default::default(),
+            stop_output: false,
+            wake_after_switch: Vec::new(),
+            switch: Default::default(),
+            switch_to: None,
+            last_switch: None,
+            switch_ended: None,
+            early_failure: None,
             term_card: None,
             term_missed: 0,
             dialog_since: None,
@@ -526,6 +574,14 @@ pub struct SavedSession {
         skip_serializing_if = "crate::cli::background::Tracker::is_empty"
     )]
     pub background: crate::cli::background::Tracker,
+    /// The account its Claude Code runs on, and whether its metadata says
+    /// so yet (D390).
+    #[serde(default, skip_serializing_if = "crate::cli::in_use::InUse::is_empty")]
+    pub in_use: crate::cli::in_use::InUse,
+    /// A "Switch now" stopped Claude Code for this account and had not
+    /// started it there yet (`switch.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_to: Option<crate::cli::accounts::SessAccount>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

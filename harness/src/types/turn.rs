@@ -483,12 +483,12 @@ pub struct TurnRecord {
     #[serde(default)]
     pub abort: bool,
     /// A stopped turn already has its `terminal: true` completion. It can come from
-    /// the turn's finalizer or from any of its wakes going, and those who wait on it
+    /// the turn's finalizer or from any of its observers going, and those who wait on it
     /// act on each one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exchange_finished: bool,
     /// A finished turn whose finalize drained a queued message and reseeds the
-    /// session: `harness::status` reports `expects_wake` on it until the
+    /// session: `harness::status` reports `observing` on it until the
     /// reseeded turn replaces this record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continues: bool,
@@ -502,10 +502,12 @@ pub struct TurnRecord {
     /// `continues`, cleared once that completion is sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owes_completion: bool,
-    /// Wake bindings whose fire this turn's own queue drain delivered: their
-    /// claimed record can outlive the delivery, and must not park this turn.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub took_wakes: Vec<String>,
+    /// Observers that notify the session whose fire this turn's own queue
+    /// drain delivered: their claimed record can outlive the delivery, and
+    /// must not park this turn. Read from records stored before the rename
+    /// under `took_wakes` (only one of the two names is ever stored).
+    #[serde(default, alias = "took_wakes", skip_serializing_if = "Vec::is_empty")]
+    pub fired_observers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark_entry_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -776,7 +778,7 @@ pub(crate) mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
-            took_wakes: Vec::new(),
+            fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,
             options: TurnOptions {
@@ -837,6 +839,20 @@ pub(crate) mod tests {
             created_at: 1,
             updated_at: 1,
         }
+    }
+
+    #[test]
+    fn fired_observers_reads_records_stored_under_took_wakes() {
+        // A record stored before the rename carries the list as `took_wakes`.
+        let mut legacy = serde_json::to_value(record()).unwrap();
+        legacy["took_wakes"] = json!(["sub_1"]);
+        let decoded: TurnRecord = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.fired_observers, ["sub_1"]);
+
+        // New records write only the new name.
+        let wire = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(wire["fired_observers"], json!(["sub_1"]));
+        assert!(wire.get("took_wakes").is_none(), "{wire}");
     }
 
     #[test]

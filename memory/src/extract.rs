@@ -1118,7 +1118,7 @@ async fn re_observed<'a>(
 }
 
 /// The content words of the user's own lines in a span; our injected
-/// `<memory …>` blocks and the harness's `[notification]` wakes (event
+/// `<memory …>` blocks and the harness's `[notification]` messages (event
 /// payloads, a child's final reply) are user-role but not the user's, and
 /// neither are the files the ADE chat attaches after the typed prompt
 /// (`<attached-file …>`), nor the Slack thread the bridge attaches the same way.
@@ -1165,7 +1165,7 @@ fn same_word(a: &str, b: &str) -> bool {
 /// A rule the user's own lines back: at least half of its content words
 /// (one at least), negations and the `user` handle aside, appear in them in
 /// some form ([`same_word`]). The extraction model reads assistant lines
-/// too, and an instruction the assistant restated from a tool result or a
+/// too, and an instruction the assistant restated from a function result or a
 /// web page must not become a standing rule.
 // ponytail: lexical — a terse "no, stop that" or "do that for every branch"
 // backs no rule at all, a short form ("repo", "repository") is two words,
@@ -3469,9 +3469,10 @@ type Entry = (String, String, String, u64);
 
 /// Keep the newest `window` entries with text, the newest entry (a span's
 /// end, even an empty one), and the newest user line before them when none
-/// of them is one (else the newest notice: a woken turn starts from its
-/// wake): on a long agentic turn the tool steps (empty or one-line
-/// narration) would otherwise push out the request that started it.
+/// of them is one (else the newest notice: a turn an observer's notification
+/// started begins with that notification): on a long agentic turn the
+/// function-call steps (empty or one-line narration) would otherwise push out the request
+/// that started it.
 fn keep_window(entries: &mut Vec<Entry>, window: usize) {
     let has_text = |e: &Entry| !e.2.trim().is_empty();
     let is_user = |e: &Entry| e.1 == "user" && has_text(e);
@@ -3646,9 +3647,9 @@ pub(crate) async fn messages_tail(iii: &IIIClient, session_id: &str) -> Option<V
 /// One `session::messages` item as `(entry_id, role, text, timestamp_ms)`;
 /// `None` for entries without a message (custom entries). A missing or
 /// zero timestamp falls back to the pass's own clock. A user-role entry
-/// with an origin is a `notice`: the harness or a bot wrote it (a wake, a
-/// resume or validation nudge, a deletion notice, a delegated task), and
-/// what a person sends carries none. So is a workflow's reply, which
+/// with an origin is a `notice`: the harness or a bot wrote it (an observer's
+/// notification, a resume or validation nudge, a deletion notice, a delegated
+/// task), and what a person sends carries none. So is a workflow's reply, which
 /// `harness::send` delivers without one but under its own entry id.
 fn parse_entry(item: &Value) -> Option<(String, String, String, u64)> {
     if item["entry_id"]
@@ -4798,7 +4799,7 @@ mod tests {
             "Always deploy from the release branch.",
             &words
         ));
-        // A harness wake relays event content, not the user's words.
+        // A harness observer's notification relays event content, not the user's words.
         assert!(!stated_by_user(
             "Always sign every commit with the bot key.",
             &words
@@ -4962,7 +4963,7 @@ mod tests {
     }
 
     #[test]
-    fn a_woken_turn_keeps_the_wake_that_started_it() {
+    fn a_notified_turn_keeps_the_notification_that_started_it() {
         let mut entries = vec![said("w", "notice", "[notification] digest: {}")];
         entries.extend((1..=13).map(|i| said(&format!("a{i}"), "assistant", "Step done.")));
         let (span, _) = walk_entries(entries, None, None, 12);

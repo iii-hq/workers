@@ -106,6 +106,16 @@ pub type FunctionsCell = Arc<RwLock<Arc<FunctionsSnapshot>>>;
 const FUNCTIONS_FN_ID: &str = "harness::on-functions-change";
 const ON_FUNCTIONS_CHANGED_FN: &str = "engine::on-functions-changed";
 
+/// Bumped whenever a snapshot of this process is replaced.
+static CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+
+/// Hears of every new snapshot from now on, internal functions included. The
+/// snapshot may still be the old one for a moment: reading it waits.
+pub fn subscribe_changes() -> tokio::sync::watch::Receiver<u64> {
+    CHANGES.subscribe()
+}
+
 /// An empty registry snapshot (generation 0) — seeded at boot, then kept live
 /// by the `engine::on-functions-changed` observer. The boot seed bumps it to 1 on the first non-empty apply.
 pub fn new_cell() -> FunctionsCell {
@@ -193,6 +203,7 @@ pub async fn apply_with_internal(
     if fingerprint == guard.fingerprint && internal_ids == guard.internal_ids {
         return;
     }
+    CHANGES.send_modify(|changes| *changes = changes.wrapping_add(1));
     let generation = guard.generation + u64::from(fingerprint != guard.fingerprint);
     *guard = Arc::new(FunctionsSnapshot {
         functions,
@@ -590,7 +601,7 @@ mod tests {
     async fn re_applying_an_identical_set_does_not_bump_generation() {
         // Availability events now route through this same `apply` (the forced
         // bump was removed), so this covers that path too. A no-op bump would
-        // fire the registry-changed notice and re-arm the discovery hint,
+        // fire the registry-changed notice and reset the discovery hint,
         // invalidating the provider prompt-cache for nothing.
         let cell = new_cell();
         let fns = vec![desc("a::b", Some(json!({ "type": "object" })))];

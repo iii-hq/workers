@@ -1,0 +1,85 @@
+name: Shared Rust compile cache
+description: >-
+  Wraps rustc in sccache over the CI bucket (Cloudflare R2). Entries are one
+  compilation unit each, keyed by its inputs, so a changed line recompiles its
+  crate and what depends on it, and everything else is served. Any failure
+  here compiles without the cache; it never fails the job.
+
+# Who reads and writes what:
+#   push to main  R2 `main`, read-write
+#   pull request  R2 `main` read-only, then what the same pull request compiled
+#                 before, on the GitHub Actions cache (scoped to its ref)
+#   fork          no credentials: only its own GitHub Actions cache entries
+# The credentials go to the sccache server's environment, not the job's: build
+# scripts and tests do not inherit them.
+
+inputs:
+  endpoint:
+    description: S3 endpoint of the bucket's account
+    required: false
+    default: ''
+  bucket:
+    description: Bucket name
+    required: false
+    default: ''
+  access-key-id:
+    description: Access key of a token limited to the bucket
+    required: false
+    default: ''
+  secret-access-key:
+    description: Its secret
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # Also exports the GitHub Actions cache credentials sccache needs, and
+    # prints the statistics when the job ends.
+    - name: Install sccache
+      continue-on-error: true
+      uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      with:
+        # SCCACHE_S3_RW_MODE and multi-level caches need a recent sccache.
+        version: v0.19.0
+
+    - name: Enable sccache
+      shell: bash
+      env:
+        CI_CACHE_ENDPOINT: ${{ inputs.endpoint }}
+        CI_CACHE_BUCKET: ${{ inputs.bucket }}
+        CI_CACHE_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        CI_CACHE_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        TRUSTED: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+      run: |
+        # sccache cannot cache incremental builds.
+        echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"
+        # harness/build.rs bakes the commit into the harness. A fixed value
+        # keeps its compiled crate valid from one commit to the next.
+        echo 'GIT_SHA=ci' >> "$GITHUB_ENV"
+
+        export SCCACHE_IDLE_TIMEOUT=0
+        chain=()
+        if [[ -n "$CI_CACHE_ENDPOINT" && -n "$CI_CACHE_BUCKET" && -n "$CI_CACHE_ACCESS_KEY_ID" && -n "$CI_CACHE_SECRET_ACCESS_KEY" ]]; then
+          chain+=(s3)
+          export SCCACHE_BUCKET=$CI_CACHE_BUCKET SCCACHE_ENDPOINT=$CI_CACHE_ENDPOINT SCCACHE_REGION=auto
+          export SCCACHE_S3_KEY_PREFIX="${GITHUB_REPOSITORY#*/}/v1/sccache/main"
+          export AWS_ACCESS_KEY_ID=$CI_CACHE_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$CI_CACHE_SECRET_ACCESS_KEY
+          [[ "$TRUSTED" == true ]] || export SCCACHE_S3_RW_MODE=READ_ONLY
+        fi
+        if [[ "$TRUSTED" != true || ${#chain[@]} -eq 0 ]]; then
+          chain+=(gha)
+          export SCCACHE_GHA_ENABLED=true SCCACHE_GHA_VERSION=ci-rust-v2
+        fi
+        if (( ${#chain[@]} > 1 )); then
+          SCCACHE_MULTILEVEL_CHAIN=$(IFS=,; echo "${chain[*]}")
+          export SCCACHE_MULTILEVEL_CHAIN SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY=ignore
+        fi
+
+        if command -v sccache >/dev/null && sccache --start-server >/dev/null 2>&1 && sccache rustc -vV >/dev/null 2>&1; then
+          echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+          echo "sccache: ${chain[*]} ($([[ "$TRUSTED" == true ]] && echo 'publishing to main' || echo 'reading main'))"
+        else
+          sccache --stop-server >/dev/null 2>&1 || true
+          echo '::warning::sccache unavailable; compiling without the shared cache'
+        fi

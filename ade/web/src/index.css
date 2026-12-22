@@ -438,7 +438,7 @@
   --color-account-no-project: #737373;
   /* ── Syntax tones ─────────────────────────────────────────────────────
      Token colours for read-only highlighted code (`CodeHighlight` /
-     `JsonHighlight`: fenced Markdown blocks, tool-card payloads). Light
+     `JsonHighlight`: fenced Markdown blocks, function-call card payloads). Light
      takes GitHub's "prettylights" palette, dark takes Vesper (below), each
      tone at least 4.5:1 (AA) against `bg`, the block's own background. Code text only: never a fill, a
      border, chrome text or a status. Comments and punctuation stay on
@@ -1457,7 +1457,7 @@
   font-family: var(--font-mono);
 }
 
-/* Tool descriptions use the chat typeface; code inside a tool card is set
+/* Function-call descriptions use the chat typeface; code inside a function-call card is set
    like the traces page's payload panes — Geist Mono (the raw request and
    response panes wear `.code-theme-editor` for the size, leading and token
    palette). */
@@ -2155,7 +2155,7 @@
   animation: trace-flash 600ms ease-out forwards;
 }
 
-/* Function/tool-call card chrome — an accent-tinted raised surface (soft
+/* Function-call card chrome — an accent-tinted raised surface (soft
    gradient wash, no border) so calls read as special without any outline.
    Derived from the accent token, so it tints blue in dark mode and burnt
    orange in light mode. */

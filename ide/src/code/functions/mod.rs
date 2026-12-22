@@ -2,7 +2,7 @@
 //! `main.rs` calls `register_all` after `register_worker`; each
 //! `register_<verb>` below uses `RegisterFunction::new_async` with typed
 //! `JsonSchema` request/response structs so the SDK can emit schemas for
-//! tools and docs (docs/sops/binary-worker.md §7).
+//! callers and docs (docs/sops/binary-worker.md §7).
 //!
 //! WIRE-SURFACE CATALOG — `catalog()` below is the single source of truth
 //! for every function's id + registration description, plus the
@@ -182,7 +182,7 @@ const SCAFFOLD_WORKER_DESC: &str = "Create a new iii worker from a coder::list-t
      C233), then add it to the stack in the same call (compose::add with the \
      worker, its start_after and the requires the stack lacks) and return \
      operation_id and started, or start_error with the files kept. A \
-     container already named <name> fails C235 before any write. To be woken \
+     container already named <name> fails C235 before any write. To be notified \
      when it is up, observe compose::on-operation-progress with a filter on \
      input.operation_id you pick and pass it here. start: false writes the files only; send the returned \
      compose_add whole to compose::add, adding start_after to its workers \

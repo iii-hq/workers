@@ -53,15 +53,16 @@ const MAX_LIMIT: u32 = 200;
 pub struct TurnStatus {
     pub turn_id: Option<String>,
     pub status: String,
-    /// The harness is waiting on something and will wake itself.
-    pub expects_wake: bool,
+    /// The session is observing: an observer will notify it and start
+    /// another turn, so the run is not over.
+    pub observing: bool,
     pub error: Option<String>,
 }
 
 impl TurnStatus {
     /// Whether the harness still owes this turn an answer.
     pub fn in_flight(&self) -> bool {
-        self.expects_wake || matches!(self.status.as_str(), "running" | "awaiting_functions")
+        self.observing || matches!(self.status.as_str(), "running" | "awaiting_functions")
     }
 }
 
@@ -1114,7 +1115,7 @@ mod tests {
         assert!(
             TurnStatus {
                 status: "completed".into(),
-                expects_wake: true,
+                observing: true,
                 ..TurnStatus::default()
             }
             .in_flight()

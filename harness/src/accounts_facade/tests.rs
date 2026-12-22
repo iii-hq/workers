@@ -5,9 +5,10 @@
 
 use serde_json::{Value, json};
 
+use super::calls::{CallError, refusal};
 use super::tmux::*;
 use super::wire::*;
-use super::{HarnessError, Offered, driven_family, owner_error};
+use super::{HarnessError, Offered, owner_error};
 
 const NOW: u64 = 1_766_300_000_000;
 
@@ -302,20 +303,6 @@ fn a_tmux_too_old_is_told_from_none() {
     assert!(family.can.set_default);
 }
 
-#[test]
-fn only_a_known_family_is_driven() {
-    assert!(driven_family("claude-code", "sign in").is_ok());
-    let code = |harness: &str| {
-        code_of(&driven_family(harness, "sign in").unwrap_err())["code"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
-    assert_eq!(code("codex"), "not_supported");
-    assert_eq!(code("iii"), "unknown_harness");
-    assert_eq!(code(""), "invalid_input");
-}
-
 // Prevents: a payload tmux refuses, or "the default account, even in a
 // pinned project" lost on the way to it (D113).
 #[test]
@@ -391,12 +378,6 @@ fn a_trace_masks_what_the_person_typed() {
     let traced = iii_helpers::observability::redact(&payload);
     assert_eq!(traced["login_id"], "l");
     assert!(!traced.to_string().contains("demo#x"), "{traced}");
-    // The name it had first, for whoever still sends it.
-    for field in ["secret_value", "value"] {
-        let payload = json!({ "harness": "claude-code", "login_id": "l", field: "demo#x" });
-        let request: SignInInputRequest = serde_json::from_value(payload).unwrap();
-        assert_eq!(request.secret_value, "demo#x");
-    }
 }
 
 // Prevents: a sign-in's link or code, or a typed value, printed by a log's

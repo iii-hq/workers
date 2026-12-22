@@ -1,0 +1,93 @@
+{
+  "function_id": "harness::accounts::switch_now",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`switch_now`'s request (harness-hub D393).",
+    "properties": {
+      "conversation": {
+        "description": "The Chat conversation (its session id) to move to its account now.",
+        "type": "string"
+      },
+      "harness": {
+        "description": "The account family, `claude-code`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "conversation",
+      "harness"
+    ],
+    "title": "SwitchNowRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SwitchNowState": {
+        "oneOf": [
+          {
+            "description": "Its agent stopped and started again on the account.",
+            "enum": [
+              "moved"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nothing to move: it already runs there, or nothing runs.",
+            "enum": [
+              "unchanged"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "SwitchStopped": {
+        "description": "What a \"Switch now\" stopped.",
+        "properties": {
+          "answer": {
+            "description": "Its answer under way.",
+            "type": "boolean"
+          },
+          "commands": {
+            "description": "Its background shells and monitors, which end with the move.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sub_agents": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answer",
+          "commands",
+          "sub_agents"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "account": {
+        "description": "The account its agent runs on now: an id, or `global` (the default account's own place). Absent when that can't be told.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "state": {
+        "$ref": "#/definitions/SwitchNowState"
+      },
+      "stopped": {
+        "$ref": "#/definitions/SwitchStopped"
+      }
+    },
+    "required": [
+      "state",
+      "stopped"
+    ],
+    "title": "SwitchNowResponse",
+    "type": "object"
+  }
+}
