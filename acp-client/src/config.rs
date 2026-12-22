@@ -89,6 +89,28 @@ pub struct Issue {
     pub message: String,
 }
 
+/// What the worker allows with no card. Ordered: a stricter level is smaller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AutoAllow {
+    /// Every permission request shows a card.
+    Off,
+    /// Reads, and file changes inside the chat's folder; the rest shows a card.
+    Edits,
+    /// Every permission request.
+    All,
+}
+
+impl AutoAllow {
+    /// `true`, `"edits"` or `false`: the settings' own spelling.
+    pub fn to_json(self) -> Value {
+        match self {
+            AutoAllow::All => json!(true),
+            AutoAllow::Edits => json!("edits"),
+            AutoAllow::Off => json!(false),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// Disabled entries included.
@@ -97,8 +119,8 @@ pub struct Settings {
     pub turn_idle_timeout: Duration,
     /// Agents get `III_URL` and a note on how to call iii functions with `iii call`.
     pub iii_cli: bool,
-    /// Every permission request is answered with its allow option, with no card.
-    pub auto_allow: bool,
+    /// What a permission request gets with no card.
+    pub auto_allow: AutoAllow,
     /// The agent PATH gets the folders the person's login shell adds.
     pub login_shell_path: bool,
     /// Installed agent CLIs of the built-in table become agents.
@@ -160,14 +182,15 @@ pub fn parse(raw: &RawConfig) -> Settings {
     };
     // A mistyped value must not allow anything, so only absence reads as on.
     let auto_allow = match present(&raw.0, "auto_allow") {
-        None => true,
-        Some(Value::Bool(on)) => *on,
+        None | Some(Value::Bool(true)) => AutoAllow::All,
+        Some(Value::Bool(false)) => AutoAllow::Off,
+        Some(Value::String(level)) if level == "edits" => AutoAllow::Edits,
         Some(_) => {
             issues.push(issue(
                 "auto_allow",
-                "Allow every permission request must be true or false.",
+                "Permission requests must be true, false or \"edits\".",
             ));
-            false
+            AutoAllow::Off
         }
     };
     // Off when mistyped: it runs the person's shell and its startup files.
@@ -734,28 +757,52 @@ mod tests {
     #[test]
     fn auto_allow_is_on_by_default() {
         let s = settings(json!({}));
-        assert_eq!((s.auto_allow, s.issues), (true, vec![]));
-        assert!(settings(json!({"auto_allow": null})).auto_allow);
+        assert_eq!((s.auto_allow, s.issues), (AutoAllow::All, vec![]));
+        let s = settings(json!({"auto_allow": null}));
+        assert_eq!(s.auto_allow, AutoAllow::All);
     }
 
     #[test]
     fn auto_allow_reads_true_and_false() {
         let s = settings(json!({"auto_allow": true}));
-        assert_eq!((s.auto_allow, s.issues), (true, vec![]));
+        assert_eq!((s.auto_allow, s.issues), (AutoAllow::All, vec![]));
         let s = settings(json!({"auto_allow": false}));
-        assert_eq!((s.auto_allow, s.issues), (false, vec![]));
+        assert_eq!((s.auto_allow, s.issues), (AutoAllow::Off, vec![]));
+    }
+
+    #[test]
+    fn auto_allow_reads_edits() {
+        let s = settings(json!({"auto_allow": "edits"}));
+        assert_eq!((s.auto_allow, s.issues), (AutoAllow::Edits, vec![]));
+    }
+
+    #[test]
+    fn a_stricter_level_is_smaller() {
+        assert!(AutoAllow::Off < AutoAllow::Edits && AutoAllow::Edits < AutoAllow::All);
+        assert_eq!(
+            [AutoAllow::All, AutoAllow::Edits, AutoAllow::Off].map(AutoAllow::to_json),
+            [json!(true), json!("edits"), json!(false)]
+        );
     }
 
     #[test]
     fn a_wrong_auto_allow_is_an_issue_and_reads_as_off() {
-        for bad in [json!("true"), json!(1), json!({})] {
+        let wrong = [
+            json!("true"),
+            json!("all"),
+            json!("Edits"),
+            json!(""),
+            json!(1),
+            json!({}),
+        ];
+        for bad in wrong {
             let s = settings(json!({ "auto_allow": bad }));
-            assert!(!s.auto_allow, "{bad}");
+            assert_eq!(s.auto_allow, AutoAllow::Off, "{bad}");
             assert_eq!(
                 s.issues,
                 vec![issue(
                     "auto_allow",
-                    "Allow every permission request must be true or false."
+                    "Permission requests must be true, false or \"edits\"."
                 )],
                 "{bad}"
             );

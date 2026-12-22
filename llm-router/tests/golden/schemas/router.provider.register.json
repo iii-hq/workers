@@ -437,6 +437,13 @@
           "null"
         ]
       },
+      "supports_voice_listing": {
+        "description": "`true` when the provider serves `provider::<id>::voices`, so `router::voices::list` asks it. Absent means it is not asked unless a caller names it.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "token": {
         "description": "Registration token proving ownership on re-register (omit on first declare).",
         "type": [

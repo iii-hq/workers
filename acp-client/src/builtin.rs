@@ -27,6 +27,30 @@ pub struct Builtin {
     /// A session resumed in another folder runs there, as seen live: a chat
     /// that moves to another folder keeps its session.
     pub moves_sessions: bool,
+    /// The account family its turns run on (harness-hub W8): the worker
+    /// that holds the family names each account's folder, and the agent
+    /// starts with it ([`account_home`]).
+    pub account_family: Option<&'static str>,
+}
+
+/// The variable that names an account's folder, by family.
+pub fn account_home(family: &str) -> Option<&'static str> {
+    match family {
+        CODEX_FAMILY => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+/// Codex's account family (harness-hub D101).
+pub const CODEX_FAMILY: &str = "codex";
+
+/// The id provider-openai-codex gives Codex's own folder (`~/.codex`), the
+/// account a Codex agent runs on when it is given no other (D479).
+pub const CODEX_BUILTIN_ACCOUNT: &str = "default";
+
+/// The built-in account of `family`: the agent's own sign-in.
+pub fn builtin_account(family: &str) -> Option<&'static str> {
+    (family == CODEX_FAMILY).then_some(CODEX_BUILTIN_ACCOUNT)
 }
 
 /// The agent's npm package, run through `npx`, when the row's command is not
@@ -121,6 +145,21 @@ pub fn iii_cli_env(
     row.map_or(&[], |r| r.iii_cli_env)
 }
 
+/// The account family of `entry`'s row in `table`, when `entry` is that
+/// built-in: a person's own entry runs on what its `env` says.
+pub fn account_family(table: &[Builtin], entry: &AgentEntry) -> Option<&'static str> {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.and_then(|r| r.account_family)
+}
+
+/// Whether `entry` is a person's own entry in place of a built-in that runs
+/// on an account family: its conversations may still say the built-in's
+/// account is in use.
+pub fn replaces_family(table: &[Builtin], entry: &AgentEntry) -> bool {
+    let row = table.iter().find(|r| !entry.builtin && r.key == entry.key);
+    row.is_some_and(|r| r.account_family.is_some())
+}
+
 /// Whether `entry` is the built-in of a row in `table` whose sessions move
 /// to the folder they are resumed in.
 pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
@@ -140,10 +179,11 @@ pub fn command_line(entry: &AgentEntry) -> String {
         .join(" ")
 }
 
-/// The agent CLIs the worker knows, in the README's order: two verified
+/// The agent CLIs the worker knows, in the README's order: three verified
 /// live, the others from the ACP registry.
 pub const BUILTINS: &[Builtin] = &[
     row("antigravity", "Antigravity", "agy", &["acp"]),
+    row("omp", "omp", "omp", &["acp"]),
     row("opencode", "OpenCode", "opencode", &["acp"]),
     row("auggie", "Auggie CLI", "auggie", &["--acp"]),
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
@@ -160,6 +200,7 @@ pub const BUILTINS: &[Builtin] = &[
         iii_cli_env: CODEX_III_CLI_ENV,
         protocol: 2,
         moves_sessions: true,
+        account_family: Some(CODEX_FAMILY),
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
@@ -213,6 +254,7 @@ const fn row(
         iii_cli_env: &[],
         protocol: 1,
         moves_sessions: false,
+        account_family: None,
     }
 }
 
@@ -498,6 +540,7 @@ mod tests {
             iii_cli_env: &[],
             protocol: 1,
             moves_sessions: false,
+            account_family: None,
         },
         Builtin {
             key: "k2",
@@ -508,6 +551,7 @@ mod tests {
             iii_cli_env: &[],
             protocol: 1,
             moves_sessions: false,
+            account_family: None,
         },
     ];
 
@@ -594,7 +638,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 31);
+        assert_eq!(BUILTINS.len(), 32);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -605,6 +649,7 @@ mod tests {
                 &["exec", "--output-format", "acp-daemon"][..],
             ),
             ("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[][..]),
+            ("omp", "omp", "omp", &["acp"][..]),
             ("pi", "pi", "pi-acp", &[][..]),
             (
                 "qwen",
@@ -626,9 +671,16 @@ mod tests {
                     iii_cli_env: row.iii_cli_env,
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
+                    account_family: row.account_family,
                 }
             );
         }
+        // Only Codex's accounts are held by a worker (harness-hub W8).
+        let on_accounts: Vec<_> = BUILTINS
+            .iter()
+            .filter_map(|r| r.account_family.map(|family| (r.key, family)))
+            .collect();
+        assert_eq!(on_accounts, [("codex", "codex")]);
         let v2: Vec<_> = BUILTINS
             .iter()
             .filter(|r| r.protocol == 2)
@@ -659,7 +711,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[30].key, "vibe");
+        assert_eq!(BUILTINS[31].key, "vibe");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -691,7 +743,7 @@ mod tests {
                         f.needs
                     );
                 }
-                let source = if ["antigravity", "opencode"].contains(&r.key) {
+                let source = if ["antigravity", "omp", "opencode"].contains(&r.key) {
                     "Verified live"
                 } else {
                     "ACP registry"
@@ -722,6 +774,7 @@ mod tests {
                     iii_cli_env: &[],
                     protocol: 1,
                     moves_sessions: false,
+                    account_family: None,
                 })
                 .collect()
         };

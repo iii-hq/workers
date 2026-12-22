@@ -23,6 +23,7 @@ use crate::session::AuthManager;
 
 mod call;
 mod file;
+pub mod home;
 mod notes;
 mod person;
 mod renew;
@@ -93,8 +94,9 @@ impl Codex {
     /// The one of this computer and user.
     pub fn new(session: Arc<AuthManager>) -> Self {
         let home = auth::codex_home();
+        // Compared whole: a relative one is made whole in `home`.
         let is_set = std::env::var_os("CODEX_HOME")
-            .is_some_and(|set| home.as_deref() == Some(Path::new(&set)));
+            .is_some_and(|set| home == Some(auth::absolute(PathBuf::from(set))));
         Self::on_computer(home, is_set, root(), None, session)
     }
 

@@ -123,6 +123,8 @@ async fn the_real_claude_code_signs_in_through_the_worker_s_pty() {
         ),
         collector,
         transcripts: Default::default(),
+        projects: Default::default(),
+        codex_homes: Default::default(),
     };
     let id = account_fns::add(
         &ctx,
@@ -187,7 +189,8 @@ async fn the_real_claude_code_signs_in_through_the_worker_s_pty() {
         &ctx,
         account_fns::LoginCodeInput {
             login_id: started.login_id.clone(),
-            code: "not a code".into(),
+            secret_code: None,
+            code: Some("not a code".into()),
         },
     )
     .await
@@ -198,7 +201,8 @@ async fn the_real_claude_code_signs_in_through_the_worker_s_pty() {
         &ctx,
         account_fns::LoginCodeInput {
             login_id: started.login_id.clone(),
-            code: "madeupcode0000000000000000000000#madeupstate0000000000000000000".into(),
+            secret_code: None,
+            code: Some("madeupcode0000000000000000000000#madeupstate0000000000000000000".into()),
         },
     )
     .await

@@ -193,7 +193,7 @@ async fn pin_conversation(
             source: match source {
                 AccountSource::Session => EffectiveSource::Conversation,
                 AccountSource::Project => EffectiveSource::Project,
-                AccountSource::Global => EffectiveSource::Default,
+                AccountSource::Global | AccountSource::Fallback => EffectiveSource::Default,
             },
             project_id: pin.project_id,
         },
@@ -303,6 +303,25 @@ async fn pin_window(
     if !tmux::has_pane(&read_sessions(deps).await?, pane) {
         return Err(unknown_target("tmux window with this pane"));
     }
+    // An older tmux ignores `over_project` and gives the window to the
+    // default account: never that in its project's place.
+    if account.is_none() {
+        match super::takes(deps, tmux::PANE_ACCOUNT_ID, "over_project").await {
+            Some(true) => {}
+            Some(false) => {
+                return Err(refused(
+                    "not_supported",
+                    "This tmux gives the window to the default account; update tmux to give it \
+                     back to its project.",
+                ));
+            }
+            None => {
+                return Err(super::owner_unavailable(
+                    "What the tmux worker takes could not be read: try again.",
+                ));
+            }
+        }
+    }
     let payload = tmux::pane_account_payload(pane, account.as_deref());
     let answer = ask(deps, tmux::PANE_ACCOUNT_ID, payload, SWITCH_MS).await?;
     let state: PinState = super::parse(tmux::PANE_ACCOUNT_ID, answer["state"].clone())?;
@@ -310,16 +329,22 @@ async fn pin_window(
     let pinned = account
         .as_deref()
         .is_some_and(|account| account != tmux::GLOBAL);
+    // Who pins it, as tmux says from W2 on; an older one doesn't.
+    let source = match answer["pinned_by"].as_str() {
+        Some("project") => EffectiveSource::Project,
+        Some("window") => EffectiveSource::Window,
+        _ if pinned => EffectiveSource::Window,
+        _ => EffectiveSource::Default,
+    };
+    let project_id = (source == EffectiveSource::Project)
+        .then(|| answer["project_id"].as_str().map(str::to_string))
+        .flatten();
     Ok(PinResponse {
         target,
         effective: Effective {
             account: runs_on.to_string(),
-            source: if pinned {
-                EffectiveSource::Window
-            } else {
-                EffectiveSource::Default
-            },
-            project_id: None,
+            source,
+            project_id,
         },
         account,
         state: Some(state),
