@@ -37,7 +37,7 @@ const ANSWER_BYTES: usize = (8 << 20) - (64 << 10);
 /// How long after the worker last said iii cloud keeps a set of names it is known to take them.
 const TAKEN_MS: i64 = 10 * 60_000;
 /// The kinds of risk a message's brief may say (§5.6).
-const RISKS: [&str; 3] = ["prompt_injection", "asks_for_secrets", "destructive"];
+pub const RISKS: [&str; 3] = ["prompt_injection", "asks_for_secrets", "destructive"];
 
 // --- what the iii-cloud worker sees -------------------------------------------------------
 

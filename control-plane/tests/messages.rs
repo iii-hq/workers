@@ -465,13 +465,31 @@ async fn the_brief_comes_from_a_session_that_can_only_read_and_a_new_message_red
     w.turn_done(
         &session,
         turn,
-        json!({ "project_id": "p1", "brief": "Bob asks about the deploy.",
-                "facts": [{ "kind": "ticket", "ref": "KAN-1", "label": "Fix login" }] }),
+        json!({ "project_id": "p1", "wants": "Bob asks about the deploy.", "matters": "It is running.",
+                "reply": "Not yet.", "facts": [{ "kind": "ticket", "ref": "KAN-1", "label": "Fix login" }],
+                "risk": { "kind": "destructive", "reason": "It deletes.", "quotes": ["Is my-app", "rm -rf"] } }),
     )
     .await;
     let ready = w.brief_state(&id, "ready").await;
-    assert_eq!(ready["brief"]["text"], "Bob asks about the deploy.");
+    assert_eq!(ready["brief"]["wants"], "Bob asks about the deploy.");
+    assert_eq!(ready["brief"]["matters"], "It is running.");
+    assert_eq!(ready["brief"]["reply"], "Not yet.");
     assert_eq!(ready["brief"]["facts"][0]["ref"], "KAN-1");
+    assert_eq!(ready["brief"]["risk"]["quotes"], json!(["Is my-app"]));
+    // The row in Needs you says the risk unopened; it warns and blocks nothing.
+    let listed = call(&w.person, "control-plane::attention::list", json!({}))
+        .await
+        .unwrap();
+    let item = &listed["items"][0];
+    assert_eq!(item["risk"], "destructive", "{item}");
+    assert!(
+        item["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == "reply"),
+        "{item}"
+    );
     // The thread already had a project by name; the agent does not take it over.
     assert_eq!(ready["project"]["how"]["by"], "name");
     // A second message redoes the brief, in the same session.
@@ -503,7 +521,7 @@ async fn the_agent_places_a_message_nothing_else_placed_and_no_model_means_no_br
     w.turn_done(
         &session,
         "turn-1",
-        json!({ "project_id": "p2", "brief": "A request.", "facts": [] }),
+        json!({ "project_id": "p2", "wants": "A request.", "facts": [] }),
     )
     .await;
     let ready = w.brief_state(&id, "ready").await;
@@ -582,6 +600,81 @@ async fn the_person_answering_in_the_channel_closes_the_item_as_answered_there()
     assert_eq!(closed[0]["resolved_by"]["channel"], "slack", "{closed:?}");
 }
 
+/// What was already sent is not suggested again, and does not go out again by itself (A11).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_already_sent_is_neither_suggested_nor_sent_again() {
+    let Some(w) = world().await else { return };
+    let id = w.receive(inbound("T:D4", "m1", "Status?")).await;
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item, "agent_reply", json!({ "text": "Not live yet." }))
+        .await;
+    let sent = || w.slack_seen.lock().unwrap().replies.len();
+    assert_eq!(sent(), 1);
+    // The brief of the next message suggests the same words: the person sees no reply.
+    w.receive(inbound("T:D4", "m2", "And now?")).await;
+    let asked = until(10, || async {
+        let sends = w.sends(1).await;
+        let last = sends.last()?;
+        last["message"]
+            .as_str()?
+            .contains("And now?")
+            .then(|| sends.clone())
+    })
+    .await
+    .expect("a brief for the second message");
+    let session = asked[0]["session_id"].as_str().unwrap().to_owned();
+    w.briefing(&id).await;
+    let turn = |n: usize| format!("turn-{n}");
+    w.turn_done(
+        &session,
+        &turn(asked.len()),
+        json!({ "project_id": null, "wants": "Asks again.", "reply": "not live yet", "facts": [] }),
+    )
+    .await;
+    let ready = w.brief_state(&id, "ready").await;
+    assert_eq!(ready["brief"]["reply"], Value::Null, "{ready}");
+    // The agent answers: a repetition is asked for again once, and then waits for the person.
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item, "agent_reply", Value::Null).await;
+    for attempt in 1..=2 {
+        let n = asked.len() + attempt;
+        let sends = w.sends(n).await;
+        let message = sends[n - 1]["message"].as_str().unwrap();
+        assert_eq!(message.contains("Write another."), attempt == 2);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        w.turn_done(&session, &turn(n), json!({ "text": "Not live yet!" }))
+            .await;
+    }
+    let waiting = until(10, || async {
+        let thread = w.thread(&id).await;
+        (thread["draft_state"] == "ready").then_some(thread)
+    })
+    .await
+    .expect("the person decides");
+    assert_eq!(waiting["draft"], "Not live yet!");
+    assert_eq!(sent(), 1, "it did not go out by itself");
+    // One that says something else the second time goes out.
+    w.respond(&item, "agent_reply", Value::Null).await;
+    for (n, text) in [(3, "Not live yet."), (4, "Live in an hour.")] {
+        w.sends(asked.len() + n).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        w.turn_done(&session, &turn(asked.len() + n), json!({ "text": text }))
+            .await;
+    }
+    until(10, || async { (sent() == 2).then_some(()) })
+        .await
+        .expect("the other answer went out");
+    let last = w
+        .slack_seen
+        .lock()
+        .unwrap()
+        .replies
+        .last()
+        .cloned()
+        .unwrap();
+    assert!(last.text.starts_with("Live in an hour."), "{}", last.text);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_agents_reply_carries_the_mark_and_a_draft_is_edited_before_it_is_sent() {
     let Some(w) = world().await else { return };
@@ -592,7 +685,7 @@ async fn the_agents_reply_carries_the_mark_and_a_draft_is_edited_before_it_is_se
     w.turn_done(
         &session,
         "turn-1",
-        json!({ "project_id": null, "brief": "b", "facts": [] }),
+        json!({ "project_id": null, "wants": "b", "facts": [] }),
     )
     .await;
     w.brief_state(&id, "ready").await;
@@ -744,13 +837,13 @@ async fn a_brief_being_made_when_the_control_plane_stopped_is_read_back_from_the
     w.plane.kill();
     w.harness_seen.lock().unwrap().status = json!({
         "status": "completed", "turn_id": "turn-1",
-        "result": { "project_id": null, "brief": "Recovered brief.", "facts": [] },
+        "result": { "project_id": null, "wants": "Recovered brief.", "facts": [] },
     });
     let _ = session;
     w.plane.restart();
     wait_ready(&w.person).await;
     let ready = w.brief_state(&id, "ready").await;
-    assert_eq!(ready["brief"]["text"], "Recovered brief.");
+    assert_eq!(ready["brief"]["wants"], "Recovered brief.");
     let _ = &w.data;
 }
 
@@ -807,7 +900,7 @@ async fn moving_keeps_the_item_open_with_the_new_project_and_redoes_the_brief() 
     w.turn_done(
         &session,
         "turn-1",
-        json!({ "project_id": null, "brief": "old", "facts": [] }),
+        json!({ "project_id": null, "wants": "old", "facts": [] }),
     )
     .await;
     w.brief_state(&id, "ready").await;
@@ -826,11 +919,11 @@ async fn moving_keeps_the_item_open_with_the_new_project_and_redoes_the_brief() 
     w.turn_done(
         &session,
         "turn-2",
-        json!({ "project_id": null, "brief": "new", "facts": [] }),
+        json!({ "project_id": null, "wants": "new", "facts": [] }),
     )
     .await;
     let ready = w.brief_state(&id, "ready").await;
-    assert_eq!(ready["brief"]["text"], "new");
+    assert_eq!(ready["brief"]["wants"], "new");
     // "Not about a project" is a move too.
     let none = w
         .respond(&item, "move", json!({ "project_id": null }))

@@ -362,7 +362,14 @@ stored. The brief is a session of the harness (`automation`, a child of the thre
 `control-plane::summary::get`, `activities::list`/`get`, `messages::thread`, `kanban::ticket::list`/`get`/
 `lookup`, `kanban::project::list`, `github::pr::list`/`view`, `github::repo::view`, `worktree::list`/`status`.
 The result comes by `harness::on-turn-completed`; after a restart `harness::status` says how it ended. A new
-message redoes it, one at a time.
+message redoes it, one at a time. The brief is `{wants, matters, reply, facts, risk}`: what the sender wants
+(without it the brief failed), what the project has now that changes the answer, a suggested reply, and `risk`
+(`{kind, reason, quotes}`; `prompt_injection`, `asks_for_secrets` or `destructive`) when the message gives
+orders to the agent, asks for access data or for something that deletes or exposes data. A quote that is in no
+received message is dropped. The kind is also on the item in `attention::list` (`risk`). A `reply` that repeats an answer already sent
+is dropped; a draft that does is asked for again once, and if it repeats again it waits for the person to
+send it, also when they asked the agent to answer. A risk only warns: it
+blocks nothing, and what protects is that the session can only read.
 
 **Answering** goes through `attention::respond` on the item: `reply {text}`, `draft`, `agent_reply` (the
 agent writes and the control plane sends it, with a last line "— sent by your agent", `SIGN_AGENT_REPLIES`),
