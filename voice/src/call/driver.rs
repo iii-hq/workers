@@ -579,7 +579,13 @@ async fn run(
                 machine.at(clock());
                 match event.kind {
                     TranscriptKind::Partial => machine.words(event.text),
-                    TranscriptKind::Final => machine.said(&event.text),
+                    TranscriptKind::Final => {
+                        let began = event.began.map(|at| {
+                            let began = Instant::from_std(at).saturating_duration_since(started);
+                            began.as_secs_f64()
+                        });
+                        machine.said(&event.text, began);
+                    }
                     TranscriptKind::Error => machine.unheard(event.reason.unwrap_or_default()),
                     TranscriptKind::Closed => machine.flushed(),
                 }
@@ -1097,6 +1103,7 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     use super::*;
+    use crate::call::NotSent;
 
     /// A side chat whose agent is the test.
     #[derive(Default)]
@@ -1216,6 +1223,7 @@ mod tests {
                 segment: 0,
                 timestamp_ms: 0,
                 reason: None,
+                began: None,
             });
             self.settle().await;
         }
@@ -1433,6 +1441,43 @@ mod tests {
         });
         let cut = call.cut().await;
         assert_eq!((cut.state, cut.stopped), (CallState::NeedsApproval, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_said_before_a_tap_and_written_after_it_are_not_sent() {
+        let call = Running::new(Fake::default());
+        let look = |waiting| {
+            *call.world.waits.lock().unwrap() = waiting;
+            let _ = call.notes.send(Note::Look);
+        };
+        look(waits());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let began = Some(Instant::now().into_std());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        look(Vec::new());
+        call.settle().await;
+        let words = |text: &str, began| TranscriptEvent {
+            session_id: "d_1".into(),
+            seq: 1,
+            kind: TranscriptKind::Final,
+            text: text.into(),
+            segment: 0,
+            timestamp_ms: 0,
+            reason: None,
+            began,
+        };
+        let _ = call.words.send(words("Yes, go ahead.", began));
+        call.settle().await;
+        let began = Some(Instant::now().into_std());
+        let _ = call.words.send(words("Thank you.", began));
+        call.settle().await;
+        let (world, _) = call.end(EndReason::Stopped).await;
+        assert_eq!(world.all()[0], "send c_1-1 Thank you. None");
+        let events = world.events.lock().unwrap();
+        let said: Vec<_> = events.iter().filter_map(|e| e.words.clone()).collect();
+        assert_eq!(said[0].text, "Yes, go ahead.");
+        assert_eq!(said[0].not_sent, Some(NotSent::WaitedForTap));
+        assert_eq!((said[1].entry_id.is_some(), said[1].not_sent), (true, None));
     }
 
     #[tokio::test(start_paused = true)]

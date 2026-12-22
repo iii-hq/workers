@@ -212,6 +212,14 @@ pub fn samples(secs: f64) -> usize {
     (secs * f64::from(TARGET_SAMPLE_RATE)) as usize
 }
 
+/// Where the first speech of `audio` begins, knocks aside.
+pub fn begins(audio: &[f32], silence: usize) -> Option<usize> {
+    let mut detector = Detector::with(silence, usize::MAX);
+    let spans = detector.feed(audio);
+    let first = spans.first().map(|span| span.start);
+    first.or_else(|| detector.speaking_since())
+}
+
 /// Where the sound still going on at the end of `audio` began, when that was
 /// after a pause and later than the `silence` that closed the sentence before
 /// it. The words of that sentence are older than that, so this is the next one.
@@ -308,8 +316,25 @@ mod tests {
             assert_eq!(after(0.9, 1.0, room).0, None);
         }
         assert_eq!(began_again(&[], silence), None);
+        assert_eq!(begins(&[], silence), None);
         // A sentence alone is not a next one, nor is one closed by its length.
         assert_eq!(began_again(&speech(1.5, 0.08, 0.0), silence), None);
+    }
+
+    #[test]
+    fn the_first_speech_is_found_after_a_knock() {
+        let silence = RATE * 4 / 5;
+        let mut audio = noise(1.0, 0.0);
+        audio.extend(noise(0.09, 0.3));
+        audio.extend(noise(1.0, 0.0));
+        assert_eq!(begins(&audio, silence), None);
+        let onset = audio.len();
+        for end in [0.0, 1.0] {
+            audio.extend(speech(0.5, 0.08, 0.0));
+            audio.extend(noise(end, 0.0));
+            let begins = begins(&audio, silence).unwrap();
+            assert!((onset - 2_000..=onset).contains(&begins), "{begins}");
+        }
     }
 
     #[test]

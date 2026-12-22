@@ -394,6 +394,8 @@ pub struct Session {
     last_push_seq: Option<u64>,
     line: Arc<Line>,
     segments: Vec<Segment>,
+    /// When each of them began to be said.
+    begins: Vec<Instant>,
     partial: String,
     /// Audio since the last committed segment, for the second pass.
     utterance: Vec<f32>,
@@ -427,6 +429,7 @@ impl Session {
             segment: self.stream.segment(),
             timestamp_ms: now_ms(),
             reason,
+            began: None,
         }
     }
 
@@ -509,6 +512,7 @@ impl Session {
     /// parted before its first sound. Otherwise the utterance buffer keeps a
     /// short tail, for an onset too faint to tell.
     fn stage(&mut self, seg: Segment) -> RefineJob {
+        let heard = self.utterance.len();
         let audio = match utterance::began_again(&self.utterance, self.silence) {
             Some(onset) => {
                 let next = onset.saturating_sub(ONSET_LEAD_SAMPLES);
@@ -521,6 +525,10 @@ impl Session {
                 audio
             }
         };
+        let begins = utterance::begins(&audio, self.silence).unwrap_or(0);
+        let ago = (heard - begins) as f32 / TARGET_SAMPLE_RATE as f32;
+        let began = self.last_audio.checked_sub(Duration::from_secs_f32(ago));
+        self.begins.push(began.unwrap_or(self.last_audio));
         self.partial.clear();
         let index = self.segments.len();
         self.segments.push(seg);
@@ -554,6 +562,7 @@ impl Session {
             };
             let mut event = self.event(kind, text, lost);
             event.segment = segment;
+            event.began = Some(self.begins[index]);
             events.push(event);
         }
         events
@@ -755,6 +764,7 @@ impl Sessions {
             last_push_seq: None,
             line: Arc::default(),
             segments: Vec::new(),
+            begins: Vec::new(),
             partial: String::new(),
             utterance: Vec::new(),
             silence: utterance::samples(cfg.stt.silence_after_speech_secs),
@@ -1346,6 +1356,26 @@ pub(crate) mod tests {
         let (sessions, _) = portuguese(dir, "model.bin");
         let output = Output::Function("app::words".into());
         sessions.open(output, Some("pt-BR".into())).await.unwrap()
+    }
+
+    /// A final is written long after its words: a tap may come in between.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_final_says_when_its_words_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "model.bin");
+        let (words, mut heard) = mpsc::unbounded_channel();
+        let language = Some("pt-BR".into());
+        let session = sessions.open(Output::Reader(words), language).await;
+        let session = session.unwrap();
+        let mut said = spoken(0.0, 1.0);
+        said.extend(spoken(1.0, 1.2));
+        sessions.feed(&session, 1, said).await.unwrap();
+        let fed = Instant::now();
+        let event = heard.recv().await.unwrap();
+        assert_eq!(event.kind, TranscriptKind::Final);
+        let ago = fed.duration_since(event.began.unwrap()).as_secs_f32();
+        assert!((2.0..2.8).contains(&ago), "{ago} s ago");
     }
 
     /// Whoever goes on after a short pause is already speaking when the live

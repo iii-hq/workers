@@ -8,6 +8,7 @@
 //! event's fields, `input.session_id` for dictation events.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
@@ -91,6 +92,10 @@ pub struct TranscriptEvent {
     pub timestamp_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When the words of a `final` began to be said, for the calls of this
+    /// worker: they are written a while later.
+    #[serde(skip)]
+    pub began: Option<Instant>,
 }
 
 /// `voice::on-session-started` — a dictation session is ready for audio.
@@ -374,6 +379,7 @@ mod tests {
             segment: 0,
             timestamp_ms: 7,
             reason: None,
+            began: Some(Instant::now()),
         };
         let value = serde_json::to_value(&event).unwrap();
         let back: TranscriptEvent = serde_json::from_value(value.clone()).unwrap();

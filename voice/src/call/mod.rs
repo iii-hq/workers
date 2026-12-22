@@ -68,10 +68,22 @@ pub struct Words {
     /// `false` replaces the words in progress; `true` is what was heard.
     #[serde(rename = "final")]
     pub is_final: bool,
-    /// The message of the side chat it became. Absent when it was not sent:
-    /// something waits for a tap.
+    /// The message of the side chat it became. Absent when it was not sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<String>,
+    /// With `final` and no `entry_id`: why the agent did not get these words.
+    /// Nobody sends them later but the person, by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sent: Option<NotSent>,
+}
+
+/// Why words of the person were not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotSent {
+    /// They were said while something waited for a tap, also when the tap came
+    /// before they were written.
+    WaitedForTap,
 }
 
 /// A sentence of the agent, for the end of the speaker's queue.

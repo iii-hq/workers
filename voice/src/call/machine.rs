@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::sentences::{Reader, Sentence, heard_part};
 use super::{
-    Approval, CallEvent, CallState, CallTurn, EndReason, Playing, SaidSentence, ToolUse, Who, Words,
+    Approval, CallEvent, CallState, CallTurn, EndReason, NotSent, Playing, SaidSentence, ToolUse,
+    Who, Words,
 };
 
 /// Seconds nobody speaks and the agent has nothing to do.
@@ -160,6 +161,8 @@ pub struct Machine {
     called: HashSet<String>,
     tools: Vec<Tool>,
     waiting: Vec<Approval>,
+    /// When the last of them stopped waiting.
+    waited: Option<f64>,
     /// What says aloud that something waits for a tap.
     tap: Option<String>,
     /// The approvals that were there already.
@@ -208,6 +211,7 @@ impl Machine {
             called: HashSet::new(),
             tools: Vec::new(),
             waiting: Vec::new(),
+            waited: None,
             tap: None,
             met: HashSet::new(),
             last_entry: String::new(),
@@ -340,8 +344,9 @@ impl Machine {
         true
     }
 
-    /// A sentence of the person, written. Empty: it was a noise.
-    pub fn said(&mut self, text: &str) {
+    /// A sentence of the person that `began` so many seconds into the call,
+    /// written. Empty: it was a noise.
+    pub fn said(&mut self, text: &str, began: Option<f64>) {
         let text = text.trim();
         if self.ended.is_some() {
             return;
@@ -350,7 +355,8 @@ impl Machine {
             self.noise();
             return;
         }
-        let (from, secs) = match self.hearing.take() {
+        let hearing = self.hearing.take();
+        let (from, secs) = match began.or(hearing) {
             Some(from) => (from, (self.last_audible - from).max(0.0)),
             // It came whole, with nobody heard before: about this long.
             None => {
@@ -360,14 +366,19 @@ impl Machine {
         };
         // Whoever goes on talking is heard with the next chunk.
         self.audible = false;
-        let discard = self.outstanding();
-        let cuts = self.reply_outstanding() || self.mid_reply();
+        // While something waits, what is said is shown and goes nowhere. It is
+        // written later than it is said, and the tap may come in between.
+        let waits = !self.waiting.is_empty();
+        let late = !waits && self.waited.is_some_and(|waited| from <= waited);
+        // By then the agent answers the tap, and these words change nothing.
+        let resume = late && self.goes_on();
+        let discard = !late && self.outstanding();
+        let cuts = !late && (self.reply_outstanding() || self.mid_reply());
         if discard || cuts {
             self.cut_speech();
         }
         self.paused = None;
-        // While something waits, what is said is shown and goes nowhere.
-        let entry_id = self.waiting.is_empty().then(|| self.send(text, cuts));
+        let entry_id = (!waits && !late).then(|| self.send(text, cuts));
         self.turns.push(CallTurn {
             who: Who::You,
             at_secs: from,
@@ -381,8 +392,10 @@ impl Machine {
             words: Some(Words {
                 text: text.to_string(),
                 is_final: true,
+                not_sent: entry_id.is_none().then_some(NotSent::WaitedForTap),
                 entry_id,
             }),
+            resume,
             discard,
             ..CallEvent::default()
         });
@@ -439,18 +452,26 @@ impl Machine {
     fn noise(&mut self) {
         self.hearing = None;
         self.audible = false;
-        if let Some(paused) = self.paused.take() {
-            let pause = self.now - paused;
-            for sentence in self.said.iter_mut().filter(|s| s.dropped.is_none()) {
-                if sentence.ends() > paused {
-                    sentence.starts += pause;
-                }
-            }
+        if self.goes_on() {
             self.push(CallEvent {
                 resume: true,
                 ..CallEvent::default()
             });
         }
+    }
+
+    /// The speaker goes on from where it paused, if it did.
+    fn goes_on(&mut self) -> bool {
+        let Some(paused) = self.paused.take() else {
+            return false;
+        };
+        let pause = self.now - paused;
+        for sentence in self.said.iter_mut().filter(|s| s.dropped.is_none()) {
+            if sentence.ends() > paused {
+                sentence.starts += pause;
+            }
+        }
+        true
     }
 
     /// "Cut in": the speech and the turn stop. Answers how far it was heard.
@@ -550,6 +571,7 @@ impl Machine {
                 text,
                 is_final: true,
                 entry_id: None,
+                not_sent: Some(NotSent::WaitedForTap),
             }),
             ..CallEvent::default()
         });
@@ -721,6 +743,7 @@ impl Machine {
         }
         self.waiting = items;
         if self.waiting.is_empty() {
+            self.waited = Some(self.now);
             // Answered: nobody needs to hear of it any more.
             self.queue.retain(|queued| !queued.own);
         } else if let Some(tap) = self.tap.clone().filter(|_| begins && news) {
@@ -1118,7 +1141,7 @@ mod tests {
                 m.audio(true, None);
             });
             self.step(at - 0.1, |m| m.audio(false, None));
-            self.step(at, |m| m.said(text))
+            self.step(at, |m| m.said(text, None))
         }
 
         /// The harness takes send `number` into `turn`.
@@ -1206,7 +1229,7 @@ mod tests {
         assert_eq!(events[0].words.as_ref().unwrap().text, "Why");
         call.step(2.9, |m| m.audio(false, None));
 
-        let (events, effects) = call.step(3.0, |m| m.said("Why five tries?"));
+        let (events, effects) = call.step(3.0, |m| m.said("Why five tries?", None));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].state, CallState::Thinking);
         let words = events[0].words.clone().unwrap();
@@ -1276,7 +1299,7 @@ mod tests {
         assert_eq!(events[0].state, CallState::Hearing);
 
         call.step(8.0, |m| m.audio(false, None));
-        let (events, effects) = call.step(8.5, |m| m.said("And the last one?"));
+        let (events, effects) = call.step(8.5, |m| m.said("And the last one?", None));
         assert!(events[0].discard);
         assert_eq!(events[0].state, CallState::Thinking);
         // Two of its four seconds were heard: the pause does not count.
@@ -1319,7 +1342,7 @@ mod tests {
         };
         call.step(7.0, |m| m.audio(true, Some(playing)));
         call.step(7.5, |m| m.audio(false, None));
-        let (_, effects) = call.step(8.0, |m| m.said("Wait"));
+        let (_, effects) = call.step(8.0, |m| m.said("Wait", None));
         assert_eq!(effects[1], send(2, "Wait", Some("The")));
         assert_eq!(call.machine.turns()[1].duration_secs, 1.0);
     }
@@ -1327,7 +1350,7 @@ mod tests {
     #[test]
     fn a_sentence_nobody_heard_coming_has_a_length() {
         let mut call = Call::new();
-        call.step(5.0, |m| m.said("Run the stock sync, please."));
+        call.step(5.0, |m| m.said("Run the stock sync, please.", None));
         let turn = &call.machine.turns()[0];
         assert_eq!((turn.at_secs, turn.duration_secs), (3.2, 1.8));
     }
@@ -1353,7 +1376,7 @@ mod tests {
         let mut call = speaking();
         call.step(7.0, |m| m.audio(true, None));
         call.step(7.4, |m| m.audio(false, None));
-        let (events, effects) = call.step(10.0, |m| m.said("  "));
+        let (events, effects) = call.step(10.0, |m| m.said("  ", None));
         assert!(events[0].resume);
         assert_eq!(events[0].state, CallState::Speaking);
         assert!(effects.is_empty());
@@ -1674,12 +1697,41 @@ mod tests {
     }
 
     #[test]
+    fn words_said_before_the_tap_are_not_sent_when_they_are_written_after_it() {
+        for began in [None, Some(6.8)] {
+            let (mut call, _) = waiting_for_a_tap();
+            call.sound(6.5, 1, 2.0);
+            // Heard while it waits, over the sentence that asks for the tap.
+            call.step(7.0, |m| m.words("Yes, go".into()));
+            // Denied by touch, and the agent goes on at once.
+            call.step(7.5, |m| m.waiting(Vec::new()));
+            call.writes(7.8, "e_2", "t_1", "Then I leave it.", true);
+            let (events, effects) = call.step(8.4, |m| m.said("Yes, go ahead.", began));
+            let words = events[0].words.as_ref().unwrap();
+            assert_eq!(words.text, "Yes, go ahead.");
+            assert_eq!(words.entry_id, None);
+            assert_eq!(words.not_sent, Some(NotSent::WaitedForTap));
+            assert!(events[0].resume && !events[0].discard, "{:?}", events[0]);
+            assert_eq!(
+                effects,
+                [speak(2, "Then I leave it.")],
+                "and the agent goes on"
+            );
+            assert_eq!(call.machine.turns().last().unwrap().entry_id, None);
+            // What began after the tap is a message as ever.
+            let (events, effects) = call.step(12.0, |m| m.said("Thanks.", Some(9.0)));
+            assert_eq!(events[0].words.as_ref().unwrap().not_sent, None);
+            assert!(matches!(effects.last(), Some(Effect::Send { text, .. }) if text == "Thanks."));
+        }
+    }
+
+    #[test]
     fn talking_over_the_tap_sentence_is_not_cutting_the_reply() {
         let (mut call, _) = waiting_for_a_tap();
         call.sound(6.5, 1, 2.0);
         let (events, _) = call.step(7.0, |m| m.words("Yes".into()));
         assert!(events[0].interrupts);
-        let (events, effects) = call.step(8.0, |m| m.said("Yes, go."));
+        let (events, effects) = call.step(8.0, |m| m.said("Yes, go.", None));
         assert!(events[0].discard, "the speaker drops the sentence");
         assert!(effects.is_empty(), "and the turn that waits stays");
         // Answered by touch: the rest of the reply is read, and the next
@@ -1710,7 +1762,7 @@ mod tests {
             at += 60.0;
             call.step(at, |m| m.audio(true, None));
             call.step(at + 1.0, |m| m.audio(false, None));
-            call.step(at + 2.0, |m| m.said(""));
+            call.step(at + 2.0, |m| m.said("", None));
         }
         assert_eq!(call.machine.ended(), Some(EndReason::TimeLimit));
     }
@@ -1764,7 +1816,7 @@ mod tests {
         call.sound(4.1, 0, 1.0);
         call.sound(4.2, 1, 1.0);
         call.sound(4.3, 2, 1.0);
-        let (_, effects) = call.step(8.0, |m| m.said("Stop."));
+        let (_, effects) = call.step(8.0, |m| m.said("Stop.", None));
         let Effect::Send {
             heard: Some(heard), ..
         } = &effects[1]
