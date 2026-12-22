@@ -176,6 +176,8 @@ fn clip(text: &str) -> Option<String> {
 struct Packer {
     parts: Vec<Part>,
     used: usize,
+    /// Something did not fit: what comes after matters less, and is not read.
+    full: bool,
 }
 
 impl Packer {
@@ -184,13 +186,18 @@ impl Packer {
         Self {
             parts: vec![Part::default()],
             used: PART_FRAME,
+            full: false,
         }
     }
 
     /// The part where an entry of this size goes; `None` when the set is full.
     fn part(&mut self, bytes: usize) -> Option<&mut Part> {
         if self.used + bytes > PART_BYTES {
-            if self.parts.len() == PARTS_MAX || PART_FRAME + bytes > PART_BYTES {
+            if PART_FRAME + bytes > PART_BYTES {
+                return None;
+            }
+            if self.parts.len() == PARTS_MAX {
+                self.full = true;
                 return None;
             }
             self.parts.push(Part::default());
@@ -217,6 +224,8 @@ impl Packer {
 
 /// The name, parent and root of an activity of a shared project.
 struct Named {
+    /// Only what came after this is told of the project's past.
+    since_seq: i64,
     name: Option<String>,
     around: [Option<String>; 2],
 }
@@ -239,51 +248,39 @@ fn named(
             ))
         })
         .optional()?;
-    Ok(row
-        .filter(|(project, ..)| project.as_ref().is_some_and(|p| projects.contains_key(p)))
-        .map(|(_, name, parent, root)| Named {
+    Ok(row.and_then(|(project, name, parent, root)| {
+        Some(Named {
+            since_seq: projects.get(&project?)?.since_seq,
             name: name.as_deref().and_then(clip),
             around: [parent, root],
-        }))
+        })
+    }))
 }
 
-/// The shared activities whose state changed, or that a command touched, in the last 48 hours,
-/// newest first. As the synced history, nothing from before the project was shared.
-fn changed(
-    conn: &Connection,
-    projects: &BTreeMap<String, SharedProject>,
-    now: i64,
-) -> rusqlite::Result<Vec<String>> {
+/// The activities whose state changed, or that a command touched, in the last 48 hours, newest
+/// first, each with its newest entry. One read back from the end, which stops at the cut.
+fn changed(conn: &Connection, now: i64) -> rusqlite::Result<Vec<(String, i64)>> {
     // By the hour, so the set does not change on its own at every look.
     let from = (now - WINDOW_MS).div_euclid(HOUR_MS) * HOUR_MS;
-    let before: i64 = conn
-        .query_row(
-            "SELECT seq FROM history WHERE at < ?1 ORDER BY seq DESC LIMIT 1",
-            [from],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
-    let mut statement = conn.prepare_cached(
-        "SELECT h.activity_id, a.project_id, MAX(h.seq) FROM history h
-         JOIN activities a ON a.id = h.activity_id
-         WHERE h.seq > ?1 AND h.type IN ('state','command') AND a.project_id IS NOT NULL
-         GROUP BY h.activity_id ORDER BY MAX(h.seq) DESC",
-    )?;
-    let rows = statement
-        .query_map([before], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
-        .filter(|(_, project, seq)| projects.get(project).is_some_and(|p| *seq > p.since_seq))
-        .map(|(id, ..)| id)
-        .collect())
+    let mut statement =
+        conn.prepare_cached("SELECT activity_id, seq, at, type FROM history ORDER BY seq DESC")?;
+    let mut rows = statement.query([])?;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, Option<i64>>(2)?.is_some_and(|at| at < from) {
+            break;
+        }
+        let kind = row.get_ref(3)?.as_str_or_null()?;
+        let Some(id) = row.get_ref(0)?.as_str_or_null()? else {
+            continue;
+        };
+        if matches!(kind, Some("state" | "command")) && !seen.contains(id) {
+            seen.insert(id.to_owned());
+            found.push((id.to_owned(), row.get(1)?));
+        }
+    }
+    Ok(found)
 }
 
 /// What an open item says of its own: who wrote, the step that failed, the kind of risk.
@@ -330,8 +327,9 @@ fn item_of(
 }
 
 /// Reads the set: the open items, then the work in the view that is active and that finished,
-/// each with its parent and root, then what changed in the last 48 hours. What does not fit in
-/// the parts stays with its kind and state on the screen.
+/// each with its parent and root, then what changed in the last 48 hours, as the synced history:
+/// nothing from before the project was shared. What does not fit in the parts stays with its
+/// kind and state on the screen.
 pub(super) fn read(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
@@ -343,7 +341,8 @@ pub(super) fn read(
     if projects.is_empty() {
         return Ok(packer.parts);
     }
-    let mut order: Vec<String> = Vec::new();
+    // Each with the entry that brings it, when it is only its past that does.
+    let mut order: Vec<(String, Option<i64>)> = Vec::new();
     for item in items {
         let (Some(id), Some(kind), Some(activity)) = (
             item["id"].as_str(),
@@ -355,7 +354,7 @@ pub(super) fn read(
         if let Some(said) = item_of(conn, projects, kind, activity)? {
             packer.item(id, said);
         }
-        order.push(activity.to_owned());
+        order.push((activity.to_owned(), None));
     }
     let (mut active, mut finished): (Vec<&Value>, Vec<&Value>) =
         activities.iter().partition(|a| !super::view::is_final(a));
@@ -365,17 +364,27 @@ pub(super) fn read(
         active
             .into_iter()
             .chain(finished)
-            .filter_map(|a| a["id"].as_str().map(str::to_owned)),
+            .filter_map(|a| Some((a["id"].as_str()?.to_owned(), None))),
     );
-    order.extend(changed(conn, projects, now)?);
+    order.extend(
+        changed(conn, now)?
+            .into_iter()
+            .map(|(id, seq)| (id, Some(seq))),
+    );
     let mut seen: HashSet<String> = HashSet::new();
-    for id in order {
-        if !seen.insert(id.clone()) {
+    for (id, seq) in order {
+        if packer.full {
+            break;
+        }
+        if seen.contains(&id) {
             continue;
         }
-        let Some(activity) = named(conn, projects, &id)? else {
+        let Some(activity) =
+            named(conn, projects, &id)?.filter(|a| seq.is_none_or(|seq| seq > a.since_seq))
+        else {
             continue;
         };
+        seen.insert(id.clone());
         if let Some(name) = &activity.name {
             packer.name(&id, name);
         }
