@@ -75,7 +75,7 @@ describe('Need you', () => {
     await host.press('need-go:grp_smtp')
     expect(host.menus).toEqual([])
     expect(shown(host, 'problem')).toBe(true)
-    expect(host.toasts.at(-1)?.text).toBe('Press Find out why there and pick a model: none is set yet')
+    expect(host.toasts.at(-1)?.text).toBe('No model is set yet: press Find out why on the problem’s page and pick one')
   })
 
   it('opens the page also when the agent takes long to start', async () => {
@@ -161,6 +161,32 @@ describe('Next step', () => {
     w.looks.unshift(look('smtp', { status: 'failed', created_ms: NOW - 60_000, finished_ms: NOW - 1000 }))
     const host = await home('step', 'M', {}, w)
     expect(read(host, 'step-says')).toEqual(['New today, 9 errors. An agent began to look, and broke off.'])
+  })
+
+  it('opens the page in time when there is a model to pick, however long the worker takes to say so', async () => {
+    for (const ms of [500, 3900, 5100, 9000]) {
+      const w = world({ offers: [{ model: 'm', provider: 'acme', name: 'M' }] })
+      const host = await home('step', 'M', {}, w)
+      const { pass } = slow(w, ms)
+      void host.press('step-go')
+      await pass(host, 4500)
+      expect(shown(host, 'problem'), `${ms}`).toBe(true)
+      await pass(host, ms)
+      expect(host.requests.filter((r) => r.method === 'navPush')).toHaveLength(1)
+      expect(host.toasts.at(-1)?.text).toBe(
+        'No model is set yet: press Find out why on the problem’s page and pick one',
+      )
+    }
+  })
+
+  it('stays on Home when an agent begins in time', async () => {
+    const w = world()
+    const host = await home('step', 'M', {}, w)
+    const { pass } = slow(w, 3000)
+    void host.press('step-go')
+    await pass(host, 6000)
+    expect(called(host, 'sentinel::investigate')).toHaveLength(1)
+    expect(host.requests.filter((r) => r.method === 'navPush')).toEqual([])
   })
 
   it('offline starts nothing', async () => {

@@ -244,20 +244,22 @@ const OPENS = 4 * SECOND
 
 /**
  * From a widget. With no model set, the page of the problem is where one is
- * picked. With `go` it opens once the agent began, or before that when it
- * takes long to: its button says there that it is on its way.
+ * picked, and with `go` it opens once the agent began. When the answer takes
+ * long it opens before it, whichever it will be: its button says there that
+ * the agent is on its way.
  */
 export async function findOutFromHome(p: Problem, go: boolean): Promise<void> {
   let open = false
   const show = () => {
-    if (!open) openProblem(p.id)
+    // Home may not open it. What is said below is so either way.
+    if (!open) iii.nav.push('problem', { id: p.id }).catch(() => {})
     open = true
   }
-  const late = setTimeout(() => go && show(), OPENS)
+  const late = setTimeout(show, OPENS)
   const began = await findOut(p, {
     pick: async () => {
       show()
-      toast('Press Find out why there and pick a model: none is set yet')
+      toast('No model is set yet: press Find out why on the problem’s page and pick one')
       return null
     },
   })
