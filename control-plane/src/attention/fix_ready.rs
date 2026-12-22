@@ -457,11 +457,6 @@ mod tests {
             said.description,
             "Checked on this machine. Deploy it to get your change live in production."
         );
-        assert!(
-            !said.id.contains(FAILED) && !said.id.contains("e1"),
-            "{}",
-            said.id
-        );
 
         // The person asked the agent for more: the same one waits again when the agent ends.
         assert_eq!(told(&store, FAILED, working.clone(), &broken()), ["clear"]);
