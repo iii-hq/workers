@@ -1687,8 +1687,11 @@ class PeerFrame(unittest.TestCase):
         self.assertEqual(re.findall(r'need\((.*?)\);(?:\s|$)', body), [
             'fd >= 0',
             'truncating == -1 && beyond(errno)',
-            'truncate("/data/b", 0) == -1 && beyond(errno)',
-            'ftruncate(fd, 0) == -1 && beyond(errno)',
+            'fstat(fd, &b) == 0 && b.st_size > 0',
+            'truncate("/data/b", b.st_size + 1) == 0',
+            'fstat(fd, &now) == 0 && now.st_size == b.st_size + 1',
+            'ftruncate(fd, b.st_size) == 0',
+            'fstat(fd, &now) == 0 && now.st_size == b.st_size',
             'appending == -1 && beyond(errno)',
             'chmod("/data/b", 0644) == -1 && beyond(errno)',
             'utimensat(AT_FDCWD, "/data/b", epoch, 0) == -1 && beyond(errno)',
