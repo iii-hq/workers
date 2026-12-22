@@ -311,8 +311,8 @@ function Reading({
                 </ol>
               ) : null}
               <p className="sentinel-ui-quiet">
-                Want the patch? Continue in the session — it keeps the transcript, and the read-only policy
-                until you widen it.
+                Want the patch? This session only reads. Open in chat starts a new one with the same evidence,
+                where the agent can change things.
               </p>
             </div>
             {fix.files.length > 0 ? (
