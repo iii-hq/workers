@@ -18,7 +18,7 @@ test('CI selects only outcomes, excluding raw credentials and diagnostics', asyn
     await writeFile(resolve(directory, 'results.log'), `=== RUN   TestFixture\n${raw}\n--- PASS: TestFixture (1.25s)\n--- FAIL: TestFailure (0.10s)\n--- SKIP: TestSkipped (0.00s)\n`)
     execFileSync(process.execPath, [script.pathname, directory])
     const workflow = await readFile(new URL('../../../.github/workflows/mesh-e2e.yml', import.meta.url), 'utf8')
-    const selection = workflow.match(/name: mesh-e2e-report\s+path: (.+)/)[1]
+    const selection = workflow.match(/name: mesh-e2e-report-\$\{\{ matrix\.slug \}\}\s+path: (.+)/)[1]
     const selected = resolve(directory, selection.replace(/^mesh\/tests\/e2e\/reports\//, ''))
     const publicText = await readFile(selected, 'utf8')
     assert(!publicText.includes(token), 'selected artifact contains a fixture credential')
