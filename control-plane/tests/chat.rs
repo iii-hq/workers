@@ -354,7 +354,16 @@ impl Rig {
             list.retain(|r| r.id != record.id);
             list.push(record.clone());
         }
+        let id = json!({ "activity_id": record.id });
         self.runtime.emit_upsert(record).await;
+        // It is told by an event: what comes next may be about it.
+        until(10, || async {
+            call(&self.person, "control-plane::activities::get", id.clone())
+                .await
+                .ok()
+        })
+        .await
+        .expect("the control plane knows the conversation");
     }
 
     async fn raise(&self, record: AttentionRecord) {

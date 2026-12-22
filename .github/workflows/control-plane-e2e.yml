@@ -24,7 +24,7 @@ env:
 
 jobs:
   e2e:
-    name: Experiments E1-E6 and overhead
+    name: Engine suites, experiments E1-E6 and overhead
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -63,6 +63,20 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/e2e
         run: control-plane/tests/e2e/build.sh "$RUNNER_TEMP/e2e-bin"
+
+      # Every suite of tests/ but e2e, which runs below: without an engine they skip, and
+      # ci.yml has none for this worker. A new suite is picked up by its file.
+      - name: Run the engine suites
+        env:
+          SKIP_UI_BUILD: '1'
+          III_E2E_REQUIRE: '1'
+          III_SYSTEM_BIN: ${{ runner.temp }}/e2e-bin/system
+          III_IDE_BIN: ${{ runner.temp }}/e2e-bin/ide
+        working-directory: control-plane
+        run: |
+          suites=()
+          for file in tests/*.rs; do suites+=(--test "$(basename "$file" .rs)"); done
+          cargo test --locked --release "${suites[@]}"
 
       - name: Run E1-E6
         env:

@@ -110,8 +110,7 @@ async fn the_queue_admits_in_order_and_a_person_allows_the_cost_once() {
     })
     .await;
     let first = request_until(&caller, ask("b1", "shell.job", Some("cargo")), "granted").await;
-    let second = request(&caller, ask("b2", "shell.job", Some("cargo"))).await;
-    assert_eq!(second["decision"], "queued", "{second}");
+    let second = request_until(&caller, ask("b2", "shell.job", Some("cargo")), "queued").await;
     assert_eq!(second["reason"], "class_limit");
     assert_eq!(second["position"], 1);
     // Asking again returns the same lease: a retry does not queue twice.
