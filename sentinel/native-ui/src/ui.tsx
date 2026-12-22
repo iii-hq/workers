@@ -326,7 +326,9 @@ export function Notice() {
   return (
     <Show when={said()}>
       {(s: Accessor<{ headline: string; detail: string }>) => (
-        <StatusPanel testTag="notice" variant="warn" headline={s().headline} detail={s().detail} padding={[8, 12]} />
+        <Column padding={[8, 16]}>
+          <StatusPanel testTag="notice" variant="warn" headline={s().headline} detail={s().detail} />
+        </Column>
       )}
     </Show>
   )
