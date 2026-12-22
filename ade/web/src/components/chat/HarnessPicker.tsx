@@ -82,7 +82,9 @@ export function HarnessPicker({
   const triggerContent = (
     <>
       <HarnessMark harness={current} />
-      <span className="max-w-32 truncate">{current.name}</span>
+      <span className="composer-fold-label max-w-32 truncate">
+        {current.name}
+      </span>
       <ChevronDown aria-hidden className="size-4 shrink-0" />
     </>
   )

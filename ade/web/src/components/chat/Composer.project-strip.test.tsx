@@ -92,6 +92,11 @@ describe('composer controls placement', () => {
     const attach = toolbar.indexOf('aria-label="attach files"')
     const judge = toolbar.indexOf('data-control="judge-provider"')
     expect(toolbar).toContain('data-fold="controls"')
+    // Prevents: the controls' group shrinking under its own buttons, which
+    // drew the harness picker over them in a narrow pane.
+    const group = toolbar.match(/^[^>]*><div class="([^"]*)"/)?.[1] ?? ''
+    expect(group.split(' ')).toContain('flex-1')
+    expect(group.split(' ')).not.toContain('min-w-0')
     expect(judge).toBeGreaterThan(attach)
     expect(toolbar).not.toContain('>Options<')
 
