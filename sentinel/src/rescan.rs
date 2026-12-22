@@ -149,9 +149,10 @@ pub async fn keep<D: Db>(store: Arc<Store<D>>, config: ConfigCell, counters: Arc
     }
 }
 
-/// Go through `tables` again and again until one time ends well, and say in
-/// the status why the last one did not. The database worker restarts, a disk
-/// fills up, a call takes too long: none of them may cost a day.
+/// Go through `tables` until the end is reached, each time from where the last
+/// one stopped, and say in the status why it did. The database worker restarts,
+/// a disk fills up, a call takes too long: none of them may cost a day, and on
+/// a busy machine the last of them comes back before a large store is read.
 async fn until_it_ends<D: Db>(
     store: &Store<D>,
     config: &ConfigCell,
@@ -159,11 +160,11 @@ async fn until_it_ends<D: Db>(
     tables: &[Table],
 ) {
     let mut wait = RETRY;
-    let read = counters.pass().rows_read;
+    let mut place = Place::default();
     loop {
         let numbers = &config.read().await.fingerprint.identity_numbers.clone();
-        counters.set_pass(|pass| pass.rows_read = read);
-        let error = match go(store, &Normalizer::new(numbers), counters, tables).await {
+        let normalizer = Normalizer::new(numbers);
+        let error = match go(store, &normalizer, counters, tables, &mut place).await {
             Ok(()) => return counters.set_pass(|pass| pass.error = None),
             Err(error) => Redactor::default().redact(&error.to_string()).0,
         };
@@ -180,8 +181,17 @@ pub async fn rescan<D: Db>(
     normalizer: &Normalizer,
     counters: &Counters,
 ) -> Result<(), SentinelError> {
-    go(store, normalizer, counters, &GROUPS).await?;
-    go(store, normalizer, counters, &THE_REST).await
+    for tables in [&GROUPS[..], &THE_REST] {
+        go(store, normalizer, counters, tables, &mut Place::default()).await?;
+    }
+    Ok(())
+}
+
+/// How far a pass has come: every row up to here was read and written.
+#[derive(Default)]
+struct Place {
+    table: usize,
+    after: String,
 }
 
 async fn go<D: Db>(
@@ -189,6 +199,7 @@ async fn go<D: Db>(
     normalizer: &Normalizer,
     counters: &Counters,
     tables: &[Table],
+    place: &mut Place,
 ) -> Result<(), SentinelError> {
     let pass = Pass {
         store,
@@ -202,8 +213,12 @@ async fn go<D: Db>(
         now: Redactor::default(),
         before: Redactor::for_stored(),
     };
-    for table in tables {
-        pass.over(table).await?;
+    while let Some(table) = tables.get(place.table) {
+        pass.over(table, &mut place.after).await?;
+        *place = Place {
+            table: place.table + 1,
+            ..Place::default()
+        };
     }
     Ok(())
 }
@@ -254,7 +269,8 @@ impl Rewrite {
 }
 
 impl<D: Db> Pass<'_, D> {
-    async fn over(&self, table: &Table) -> Result<(), SentinelError> {
+    /// One table, from the row behind `after` on.
+    async fn over(&self, table: &Table, after: &mut String) -> Result<(), SentinelError> {
         let page = format!(
             "{} WHERE {key} > ? ORDER BY {key} LIMIT {}",
             table.select(),
@@ -262,18 +278,21 @@ impl<D: Db> Pass<'_, D> {
             key = table.key
         );
         let mut through = self.through(table).await?;
-        let mut after = String::new();
         loop {
             let rows = self.store.db().query(&page, vec![json!(after)]).await?;
+            let mut last = "";
             let mut batch = Vec::new();
             for row in &rows {
-                after = column(row, "row_key").unwrap_or_default().to_string();
-                batch.extend(self.rewrite(table, &after, row, &mut through));
+                last = column(row, "row_key").unwrap_or_default();
+                batch.extend(self.rewrite(table, last, row, &mut through));
                 if batch.iter().map(Rewrite::bytes).sum::<usize>() > BYTES {
                     self.write(table, std::mem::take(&mut batch)).await?;
                 }
             }
             self.write(table, batch).await?;
+            if !last.is_empty() {
+                *after = last.to_string();
+            }
             self.counters
                 .set_pass(|pass| pass.rows_read += rows.len() as u64);
             if rows.len() < table.page {

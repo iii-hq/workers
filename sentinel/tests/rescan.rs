@@ -395,6 +395,31 @@ async fn a_pass_that_stops_is_tried_again_within_minutes() {
     pass.abort();
 }
 
+/// On a busy machine a call takes too long every few minutes, and a pass that
+/// began again each time would never come to the last row.
+#[tokio::test(start_paused = true)]
+async fn a_pass_goes_on_from_where_it_stopped() {
+    let mid = "row_key, message";
+    let db = Stops::after(7, Stops::after(3, SqliteDb::in_memory(), mid, 1), mid, 2);
+    let store = Arc::new(Store::new(db));
+    store.migrate().await.expect("migrate");
+    for n in 10..70 {
+        stored(&store, &format!("{OLD} {n}"), &format!("fp-{n}")).await;
+    }
+    let counters = Arc::new(Counters::default());
+    let pass = tokio::spawn(keep(store.clone(), config(&[]), counters.clone()));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let now = counters.pass();
+    assert!(now.finished_ms.is_some(), "{now:?}");
+    assert_eq!(
+        (now.rows_read, now.rows_rewritten),
+        (120, 120),
+        "no row twice"
+    );
+    assert!(!everything(&store).await.contains("hunter2horse"));
+    pass.abort();
+}
+
 /// A failure looks for its problem by what that says now, so the jobs of the
 /// queue wait for the problems, and not for every failure ever kept.
 #[tokio::test(start_paused = true)]
