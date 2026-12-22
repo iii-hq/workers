@@ -2032,6 +2032,15 @@ jobs:
         working-directory: ${{ matrix.worker }}
         run: npm test
 
+      # What a wiki page holds asks no other site until the person taps: the
+      # real page in a real browser.
+      - name: Browser test (openwiki)
+        if: matrix.worker == 'openwiki'
+        working-directory: openwiki
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser
+
   # ──────────────────────────────────────────────────────────────
   # Python per-worker lint (ruff) + test (pytest)
   # ──────────────────────────────────────────────────────────────
