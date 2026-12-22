@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod attention;
+pub mod info;
 pub mod issue;
 pub mod passthrough;
 pub mod pr;
@@ -509,6 +510,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
     );
 
     passthrough::register(iii, cell, emitter);
+    info::register(iii);
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -638,6 +640,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<search::CodeRequest, ValueResponse>(search::CODE_ID, search::CODE_DESC),
         spec::<passthrough::ExecRequest, GhOutcome>(passthrough::EXEC_ID, passthrough::EXEC_DESC),
         spec::<passthrough::ApiRequest, ValueResponse>(passthrough::API_ID, passthrough::API_DESC),
+        spec::<info::InfoRequest, info::InfoResponse>(info::INFO_ID, info::INFO_DESC),
         spec::<crate::webhooks::WatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::watch",
             "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry.",
