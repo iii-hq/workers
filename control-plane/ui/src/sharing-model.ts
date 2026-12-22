@@ -252,7 +252,7 @@ export function leavesRows(view: { machine: Record<string, unknown>; projects: r
   const items = view.attention.length
   return [
     { term: 'Machine', lines: [String(view.machine.name ?? f.machine_name)], note: 'Its system, the versions of iii and of the control plane, and the CPU and memory in use.' },
-    { term: 'Projects', lines: [view.projects.map((p) => p.name).join(' · ') || 'None'], note: 'How much work each one has and what it spent.' },
+    { term: 'Projects', lines: [view.projects.map((p) => p.name).join(' · ') || 'None'], note: 'How much work each one has, and what it spent today and this month.' },
     {
       term: 'Projects in iii cloud',
       lines: linked.map((p) => `${p.name}: ${p.cloud?.join(', ')}`),
