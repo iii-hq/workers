@@ -99,7 +99,7 @@ impl Ask {
 }
 
 /// The worker's code as iii cloud and the page read codes.
-fn code_of(code: &str) -> String {
+pub(crate) fn code_of(code: &str) -> String {
     match code {
         "function_not_found" => "worker_missing".into(),
         "INVALID_REQUEST" => "invalid_input".into(),
@@ -358,6 +358,10 @@ pub(super) fn keep(
         let Some(activity) = session.or_else(|| before.map(|b| b.activity.clone())) else {
             continue;
         };
+        // A refusal is of the check that was sent: it ends when the agent works on it again.
+        let still = |b: &Last| {
+            fix.state == "ready" && (&b.checked_at, &b.commit) == (&fix.checked_at, &fix.commit)
+        };
         let last = Last {
             handoff_id: fix.handoff_id.clone(),
             state: fix.state.clone(),
@@ -370,7 +374,10 @@ pub(super) fn keep(
                 .clone()
                 .filter(|risk| super::names::RISKS.contains(&risk.as_str())),
             commit: fix.commit.clone(),
-            deploy: before.and_then(|b| b.last.deploy.clone()),
+            deploy: before.and_then(|b| {
+                let deploy = b.last.deploy.clone();
+                deploy.filter(|d| d.state != "refused" || still(&b.last))
+            }),
         };
         match before {
             Some(b) if b.activity == activity && b.last == last => continue,
@@ -547,15 +554,17 @@ pub(crate) async fn deploy(
     ctx: &Arc<Ctx>,
     activity: &str,
     environment: Option<&str>,
+    about: Option<&str>,
 ) -> Result<(), String> {
     let rows: Vec<(Row, bool)> = ctx
         .store
         .with_conn(|conn| {
             conn.prepare_cached(
                 "SELECT activity_id, environment_id, about, at, last, closed_at FROM fixes
-                  WHERE activity_id = ?1 AND (?2 IS NULL OR environment_id = ?2) ORDER BY at DESC",
+                  WHERE activity_id = ?1 AND (?2 IS NULL OR environment_id = ?2)
+                    AND (?3 IS NULL OR about = ?3) ORDER BY at DESC",
             )?
-            .query_map(params![activity, environment], |r| {
+            .query_map(params![activity, environment, about], |r| {
                 Ok((row(r)?, r.get::<_, Option<i64>>("closed_at")?.is_some()))
             })?
             .collect()
@@ -856,6 +865,51 @@ mod tests {
                     (&gone["state"], &gone["why"]),
                     (&json!("stopped"), &json!("replaced"))
                 );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// D-92: after another check the fix still said why the one before was refused.
+    #[test]
+    fn a_refusal_ends_with_the_check_it_was_for() {
+        store()
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let (now, none) = (now_ms(), BTreeMap::new());
+                let ready = |checked: &str, commit: &str| Told {
+                    checked_at: Some(checked.into()),
+                    commit: Some(commit.into()),
+                    ..told("h1", "s1", "ready")
+                };
+                let refuse = |c: &Connection| -> rusqlite::Result<()> {
+                    let row = open_rows(c)?.remove(0);
+                    let deploy = Some(Deploy {
+                        state: "refused".into(),
+                        why: Some("main_moved".into()),
+                        ..Deploy::default()
+                    });
+                    let last = Last {
+                        deploy,
+                        ..row.last.clone()
+                    };
+                    set_last(c, &row, &last, None)
+                };
+                let refused = |c: &Connection| all(c)["s1"][0].get("deploy").is_some();
+                keep(c, &[ready("9:41", "a")], &none, now)?;
+                refuse(c)?;
+                assert!(!keep(c, &[ready("9:41", "a")], &none, now)?);
+                assert!(refused(c), "the same check");
+                // The same commit with another check, another commit, and the agent at work on it.
+                for next in [
+                    ready("9:50", "a"),
+                    ready("9:50", "b"),
+                    told("h1", "s1", "working"),
+                ] {
+                    refuse(c)?;
+                    assert!(keep(c, std::slice::from_ref(&next), &none, now)?);
+                    assert!(!refused(c), "{next:?}");
+                }
                 Ok(())
             })
             .unwrap();

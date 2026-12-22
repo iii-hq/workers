@@ -738,23 +738,20 @@ pub async fn execute_as(
 }
 
 /// A command nobody previewed: the policies run theirs through the same
-/// gateway, recorded with their own actor, once per `key`. Returns whether it
-/// ran (false: it ran before, or the plan is not safe to run unasked).
+/// gateway, recorded with their own actor, once per `key`. Returns the command
+/// that ran (none: it ran before, or the plan is not safe to run unasked).
 pub async fn run_direct(
     ctx: &Arc<Ctx>,
     authority: &Authority,
     key: &str,
     request: &PreviewRequest,
-) -> bool {
+) -> Option<String> {
     let origin = origin_str(authority.origin);
-    let fresh = match plan(&ctx.store, authority, None, request) {
-        Ok(fresh) => fresh,
-        Err(_) => return false,
-    };
+    let fresh = plan(&ctx.store, authority, None, request).ok()?;
     // Only what is alone, managed and able: no shared child, nothing that a
     // stop would take from another activity.
     if fresh.will_apply.is_empty() || !fresh.kept_shared.is_empty() || !fresh.impacted.is_empty() {
-        return false;
+        return None;
     }
     let command_id = format!("cmd_{}", uuid::Uuid::new_v4().simple());
     let now = now_ms();
@@ -782,10 +779,10 @@ pub async fn run_direct(
         Ok(true)
     });
     if !stored.unwrap_or(false) {
-        return false;
+        return None;
     }
     run(ctx, &command_id, &fresh, authority).await;
-    true
+    Some(command_id)
 }
 
 // --- dispatch ----------------------------------------------------------------

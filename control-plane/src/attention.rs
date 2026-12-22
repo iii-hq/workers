@@ -679,7 +679,7 @@ pub async fn diverged(ctx: &Arc<Ctx>, activity_id: &str, what: &str, command_id:
 fn close(
     ctx: &Ctx,
     id: &str,
-    by: &Authority,
+    by: &impl serde::Serialize,
     state: &str,
 ) -> Result<Option<AttentionEvent>, StoreError> {
     let now = now_ms();
@@ -720,7 +720,7 @@ pub(crate) fn is_open(ctx: &Ctx, id: &str) -> bool {
         .unwrap_or_default()
 }
 
-pub(crate) async fn close_and_tell(ctx: &Ctx, id: &str, by: &Authority, state: &str) {
+pub(crate) async fn close_and_tell(ctx: &Ctx, id: &str, by: &impl serde::Serialize, state: &str) {
     if let Ok(Some(event)) = close(ctx, id, by, state) {
         ctx.send(vec![Emit {
             function: ATTENTION,
@@ -946,6 +946,9 @@ pub async fn respond_as(
         }
         ("message", _) => crate::messages::actions::respond(ctx, &request, &by).await,
         ("action_required", "deploy") => Ok(fix_ready::deploy(ctx, &request.item_id, &by).await),
+        ("action_required", fix_ready::CHECK_AGAIN) => {
+            Ok(fix_ready::check_again(ctx, &request.item_id, &by).await)
+        }
         (_, "dismiss") => {
             close_and_tell(ctx, &request.item_id, &by, "dismissed").await;
             Ok(json!({ "status": "completed" }))

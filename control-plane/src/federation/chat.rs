@@ -1213,7 +1213,7 @@ async fn deploy_fix(asked: &Asked<'_>) -> Done {
     }
     let by = authority(&asked.key.id, "respond");
     let environment = asked.request["environment_id"].as_str();
-    match crate::attention::put_live(ctx, activity, environment, &by).await {
+    match crate::attention::put_live(ctx, activity, environment, None, &by).await {
         Ok(()) => Done::new(activity, ok()),
         Err(code) => Done::refused(activity, &code),
     }

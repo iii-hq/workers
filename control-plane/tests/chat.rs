@@ -3276,6 +3276,109 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
     );
 }
 
+/// D-92: main moved between the check and the person's yes. The item says so and asks the agent,
+/// in its chat, to check again; the new check waits for the person with nothing of the refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    w.put(session("s1", Some("p1"))).await;
+    let fix = |state: &str, commit: &str| {
+        json!([{
+            "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+            "about": FAILED, "state": state, "files": 3, "checked_at": format!("at {commit}"),
+            "check_id": "c1", "commit": commit,
+        }])
+    };
+    *linked.fixes.lock().unwrap() = fix("ready", "0c7a95e3");
+    w.moved().await;
+    let item = w.fix_waits("ready").await;
+    let respond = |action: &str| {
+        let answer = json!({ "item_id": item["id"], "action_id": action });
+        let person = w.person.clone();
+        async move { call(&person, "control-plane::attention::respond", answer).await }
+    };
+    let ids = |item: &Value| -> Vec<Value> {
+        let actions = item["actions"].as_array().unwrap();
+        actions.iter().map(|a| a["id"].clone()).collect()
+    };
+    linked.deploy.lock().unwrap().answer = Err("MAIN_MOVED");
+    let answer = respond("deploy").await.unwrap();
+    let refused = w.fix_waits("refused").await;
+    assert_eq!(refused["id"], item["id"]);
+    assert_eq!(
+        (&refused["description"], &answer["message"]),
+        (
+            &json!("main changed since the check. Ask the agent to check it again."),
+            &refused["description"]
+        )
+    );
+    assert_eq!(ids(&refused), ["check_again", "dismiss"]);
+
+    let answer = respond("check_again").await.unwrap();
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let said = w.seen.lock().unwrap().messages.pop().unwrap();
+    assert_eq!(
+        (&*said.external_id, said.by.origin),
+        ("s1", iii_activity::Origin::Local)
+    );
+    assert!(
+        said.text.contains("main changed since the check."),
+        "{}",
+        said.text
+    );
+    assert!(said.text.ends_with("check it again."), "{}", said.text);
+    w.no_fix_waits("the agent was asked").await;
+    let ended = w.item(&item["id"]).await;
+    assert_eq!(ended["resolved_by"]["reason"], "check_again", "{ended}");
+    // Read again before the agent began: the refusal does not come back.
+    let reads = linked.asked.lock().unwrap().len();
+    w.moved().await;
+    until(15, || async {
+        (linked.asked.lock().unwrap().len() > reads + 1).then_some(())
+    })
+    .await;
+    w.no_fix_waits("the agent begins").await;
+
+    *linked.fixes.lock().unwrap() = fix("working", "0c7a95e3");
+    w.moved().await;
+    *linked.fixes.lock().unwrap() = fix("ready", "4d2e9a10");
+    w.moved().await;
+    let next = w.fix_waits("checked again").await;
+    assert_eq!(ids(&next), ["deploy", "dismiss"]);
+    assert!(
+        next["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Checked on this machine.")
+    );
+
+    // Two of one conversation wait for the same environment: each deploys its own.
+    let mut both = fix("ready", "4d2e9a10");
+    let mut commits = both[0].clone();
+    commits["handoff_id"] = json!("h2");
+    commits["about"] = json!("unpublished");
+    commits["deployment_id"] = Value::Null;
+    both.as_array_mut().unwrap().push(commits);
+    *linked.fixes.lock().unwrap() = both;
+    w.moved().await;
+    let two = until(15, || async {
+        let items = w.fixes_waiting().await;
+        (items.len() == 2).then_some(items)
+    })
+    .await
+    .expect("two wait");
+    let commits = two.iter().find(|i| i["id"] != next["id"]).unwrap();
+    linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d43", "number": 43 }));
+    let answer = json!({ "item_id": commits["id"], "action_id": "deploy" });
+    let answer = call(&w.person, "control-plane::attention::respond", answer).await;
+    assert_eq!(answer.unwrap()["status"], "completed");
+    let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
+    assert_eq!(sent["handoff_id"], "h2", "{sent}");
+    assert_eq!(w.fix_waits("the other").await["id"], next["id"]);
+}
+
 impl Rig {
     async fn start_again(&mut self) {
         self.plane = Plane::start(&self._engine.url, self.root.path(), &self.log);

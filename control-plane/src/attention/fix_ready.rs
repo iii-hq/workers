@@ -8,24 +8,30 @@
 use std::sync::Arc;
 
 use iii_activity::{
-    AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject, Authority, now_ms,
+    AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject,
+    Authority, now_ms,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{action, close_and_tell, item};
+use crate::commands;
 use crate::ctx::Ctx;
 use crate::federation::cloud::{self, Environment};
 use crate::ingest::{ATTENTION, Emit};
 use crate::store::rows;
-use crate::types::AttentionEvent;
+use crate::types::{AttentionEvent, PreviewRequest};
 
 const PREFIX: &str = "control-plane:fix:";
 /// The type of the item's subject. Only a `function_id` leaves the machine.
 const SUBJECT: &str = "fix";
 /// Why an item closed when what broke is live again and the fix is not needed: it stays closed.
 const LIVE_AGAIN: &str = "live_again";
+/// The answer that asks the agent to check the fix again, and why the item closed then.
+pub(super) const CHECK_AGAIN: &str = "check_again";
+/// How long the agent has to begin, before a refusal it was asked about waits for the person again.
+const BEGINS_MS: i64 = 2 * 60_000;
 
 /// A fix that is ready and waits for the person.
 struct Ready {
@@ -37,7 +43,7 @@ struct Ready {
     incident: Option<String>,
     files: u32,
     commit: String,
-    /// Why iii cloud refused it, when the person tried already.
+    /// Why it was refused, when the person tried already.
     refused: Option<String>,
 }
 
@@ -59,6 +65,9 @@ struct Raised {
     state: String,
     title: String,
     description: String,
+    /// The buttons, as they are stored.
+    actions: String,
+    closed_at: i64,
     why: Option<String>,
     of: Of,
 }
@@ -91,6 +100,10 @@ impl Ready {
         over.then_some(live.number)
     }
 
+    fn environment<'a>(&self, seen: &'a [Environment]) -> Option<&'a Environment> {
+        seen.iter().find(|e| e.id == self.environment)
+    }
+
     fn title(&self) -> String {
         let what = match self.about.as_str() {
             "unpublished" => "Ready to deploy",
@@ -105,21 +118,38 @@ impl Ready {
 
     /// What the person gets when they deploy it.
     fn description(&self, seen: &[Environment]) -> String {
+        let environment = self.environment(seen);
         if let Some(code) = &self.refused {
-            return refusal(code);
+            return refusal(code, environment.and_then(|e| e.branch.as_deref())).words();
         }
-        let place = seen
-            .iter()
-            .find(|e| e.id == self.environment)
-            .map_or("iii cloud", |e| &e.name);
-        let gain = if self.about == "unpublished" {
-            format!("Deploy it to put your commits live in {place}.")
-        } else if self.deployment.is_some() {
-            format!("Deploy it to get your change live in {place}.")
-        } else {
-            format!("Deploy it to get {place} working again.")
+        let place = environment.map_or("iii cloud", |e| &e.name);
+        if self.about == "unpublished" {
+            return format!(
+                "Checked on this machine. Deploy it to put your commits live in {place}."
+            );
+        }
+        let gain = match self.deployment {
+            Some(_) => format!("get your change live in {place}"),
+            None => format!("get {place} working again"),
         };
-        format!("Checked on this machine. {gain}")
+        format!("Checked on this machine. Deploy it to {gain}.")
+    }
+
+    fn actions(&self) -> Vec<AttentionAction> {
+        let next = self.refused.as_deref().map(|code| refusal(code, None).next);
+        let first = match next {
+            Some(Next::CheckAgain) => Some(action(
+                CHECK_AGAIN,
+                "Ask to check it again",
+                Some("primary"),
+            )),
+            Some(Next::Nothing) => None,
+            Some(Next::Deploy) | None => Some(action("deploy", "Deploy the fix", Some("primary"))),
+        };
+        first
+            .into_iter()
+            .chain([action("dismiss", "Dismiss", None)])
+            .collect()
     }
 
     fn record(&self, seen: &[Environment], live: Option<u32>, now: i64) -> AttentionRecord {
@@ -144,37 +174,163 @@ impl Ready {
                 AttentionSeverity::Warning,
                 self.title(),
                 self.description(seen),
-                vec![
-                    action("deploy", "Deploy the fix", Some("primary")),
-                    action("dismiss", "Dismiss", None),
-                ],
+                self.actions(),
             )
         }
     }
 }
 
-/// A refusal of "Deploy the fix": what happened, and what to do.
-fn refusal(code: &str) -> String {
-    match code {
-        "not_ready" => "Checked before the last change. Ask the agent to check it again.".into(),
-        "values_changed" => {
-            "A setting changed since the check. Ask the agent to check it again.".into()
+/// What the person can do about a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// The check no longer holds, or the agent is who can solve it.
+    CheckAgain,
+    /// Deploy again, once what the words say is done.
+    Deploy,
+    Nothing,
+}
+
+/// A refusal of a deploy: what happened, and what to do.
+struct Refusal {
+    /// With `CheckAgain`, only what happened: the agent is told the same.
+    said: String,
+    next: Next,
+}
+
+impl Refusal {
+    fn words(&self) -> String {
+        match self.next {
+            Next::CheckAgain => format!("{} {ASK}", self.said),
+            _ => self.said.clone(),
         }
-        "deploy_busy" => "Another deployment is on its way. Try again when it ends.".into(),
-        "signed_out" => "This machine is signed out of iii cloud. Sign in, then try again.".into(),
-        "worker_missing" => {
-            "The iii-cloud worker isn't running on this machine. Nothing changed: start it, then try again.".into()
-        }
-        "worker_silent" => {
-            "The iii-cloud worker on this machine didn't answer. Nothing changed: try again.".into()
-        }
-        // It may have gone: asked again, the worker answers with the same deployment.
-        "no_answer" | "cloud_unreachable" => {
-            "iii cloud didn't say if it took it. It's safe to try again.".into()
-        }
-        code => format!("iii cloud didn't take it ({code}). Open the chat to see what it needs."),
     }
 }
+
+/// Every code the `iii-cloud` worker refuses a deploy with, and this control plane's own. None is
+/// shown: one that is not here is a refusal the agent looks at.
+fn refusal(code: &str, branch: Option<&str>) -> Refusal {
+    use Next::{CheckAgain, Deploy, Nothing};
+    let (said, next) = match code {
+        "main_moved" => {
+            let branch = branch.unwrap_or("The branch it goes into");
+            return Refusal {
+                said: format!("{branch} changed since the check."),
+                next: CheckAgain,
+            };
+        }
+        "not_ready" => ("It was checked before the last change.", CheckAgain),
+        "values_changed" => ("A setting changed since the check.", CheckAgain),
+        "source_changed" => (
+            "The project's source or compose file changed since the check.",
+            CheckAgain,
+        ),
+        "plan_changed" => (
+            "What iii cloud would create changed since the check.",
+            CheckAgain,
+        ),
+        "pr_head_changed" => ("The pull request changed since the check.", CheckAgain),
+        "no_pull_request" | "now_production" | "merge_first" => (
+            "How this environment is deployed changed since the check.",
+            CheckAgain,
+        ),
+        "pr_not_mergeable" => ("GitHub can't merge the pull request.", CheckAgain),
+        "wrong_worktree" => (
+            "The agent's copy of the code is on another branch now.",
+            CheckAgain,
+        ),
+        "no_project" => (
+            "The agent's copy of the code lost its project in iii cloud.",
+            CheckAgain,
+        ),
+        "invalid_input" => ("It isn't clear which change this would deploy.", CheckAgain),
+        "deploy_busy" => (
+            "Another deployment is on its way. Try again when it ends.",
+            Deploy,
+        ),
+        "push_still_running" => (
+            "It is on its way already, and what iii cloud would create changed since the check. Look at it in iii cloud before you try again.",
+            Deploy,
+        ),
+        "push_unknown" => (
+            "GitHub didn't say if it took the change. Look at the deployments in iii cloud before you try again.",
+            Deploy,
+        ),
+        "push_refused" => (
+            "GitHub refused the push. Check that you can push to this repository, then try again.",
+            Deploy,
+        ),
+        "own_branch_taken" => (
+            "GitHub already has a branch with this environment's name. Choose the environment's branch in iii cloud, then try again.",
+            Deploy,
+        ),
+        "branch_not_moved" => (
+            "iii cloud didn't change the environment's branch. Try again, or choose the branch in iii cloud.",
+            Deploy,
+        ),
+        "gh_not_logged_in" => (
+            "This machine is signed out of GitHub. Run gh auth login in a terminal, then try again.",
+            Deploy,
+        ),
+        "gh_failed" => ("GitHub didn't answer as it should. Try again.", Deploy),
+        "git_failed" => (
+            "Git couldn't read the repository on this machine. Try again.",
+            Deploy,
+        ),
+        "tool_missing" => (
+            "Git or the GitHub CLI isn't installed on this machine. Install it, then try again.",
+            Deploy,
+        ),
+        "signed_out" | "sign_in_required" => (
+            "This machine is signed out of iii cloud. Sign in, then try again.",
+            Deploy,
+        ),
+        "key_rejected" => (
+            "iii cloud didn't accept this machine's key. Sign in again, then try again.",
+            Deploy,
+        ),
+        "browser_session_only" => (
+            "An API key can't do this. Sign in to iii cloud with the browser, then try again.",
+            Deploy,
+        ),
+        "forbidden" | "no_access" => (
+            "Your role in iii cloud can't deploy this. Ask an Owner or Admin of the team.",
+            Deploy,
+        ),
+        "vault_unavailable" => (
+            "This machine's secret store didn't answer. Nothing changed: try again.",
+            Deploy,
+        ),
+        "worker_missing" => (
+            "The iii-cloud worker isn't running on this machine. Nothing changed: start it, then try again.",
+            Deploy,
+        ),
+        "worker_silent" => (
+            "The iii-cloud worker on this machine didn't answer. Nothing changed: try again.",
+            Deploy,
+        ),
+        // It may have gone: asked again, the worker answers with the same deployment.
+        "no_answer" | "cloud_unreachable" | "invocation_stopped" => (
+            "iii cloud didn't say if it took it. It's safe to try again.",
+            Deploy,
+        ),
+        "cloud_error" | "idempotency_key_reused" => {
+            ("iii cloud had a problem. Try again in a moment.", Deploy)
+        }
+        "failed" => ("This machine couldn't save the request. Try again.", Deploy),
+        "project_deleted" | "environment_deleted" => (
+            "It isn't in iii cloud any more, so there is nowhere to deploy it.",
+            Nothing,
+        ),
+        _ => (OTHER, CheckAgain),
+    };
+    Refusal {
+        said: said.into(),
+        next,
+    }
+}
+
+const OTHER: &str = "iii cloud didn't take it.";
+const ASK: &str = "Ask the agent to check it again.";
 
 fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
     conn.prepare_cached(
@@ -205,20 +361,23 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
 fn raised(conn: &Connection) -> rusqlite::Result<Vec<Raised>> {
     conn.prepare_cached(
         "SELECT id, COALESCE(activity_id, ''), state, COALESCE(title, ''), COALESCE(description, ''),
+                COALESCE(actions, ''), COALESCE(resolved_at, 0),
                 CASE WHEN json_valid(resolved_by) THEN json_extract(resolved_by, '$.reason') END,
                 CASE WHEN json_valid(subject) THEN json_extract(subject, '$.value') END
          FROM attention WHERE source = 'control-plane' AND substr(id, 1, ?2) = ?1
          ORDER BY created_at DESC, rowid DESC",
     )?
     .query_map(params![PREFIX, PREFIX.len() as i64], |r| {
-        let of: Option<String> = r.get(6)?;
+        let of: Option<String> = r.get(8)?;
         Ok(Raised {
             id: r.get(0)?,
             activity: r.get(1)?,
             state: r.get(2)?,
             title: r.get(3)?,
             description: r.get(4)?,
-            why: r.get(5)?,
+            actions: r.get(5)?,
+            closed_at: r.get(6)?,
+            why: r.get(7)?,
             of: of
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default(),
@@ -283,14 +442,16 @@ fn settle(
                 continue;
             }
             let now_says = fix.record(seen, item.of.live.or_else(|| live_in(seen, fix)), now);
-            let subject = json!(now_says.subject);
-            if (&item.title, &item.description) != (&now_says.title, &now_says.description)
+            let (subject, actions) = (json!(now_says.subject), rows::json_text(&now_says.actions));
+            if (&item.title, &item.description, &item.actions)
+                != (&now_says.title, &now_says.description, &actions)
                 || subject["value"] != json!(json!(item.of).to_string())
             {
                 let rev = rows::next_rev(conn)?;
                 conn.execute(
-                    "UPDATE attention SET title = ?2, description = ?3, subject = ?4, cp_rev = ?5 WHERE id = ?1",
-                    params![item.id, now_says.title, now_says.description, subject.to_string(), rev],
+                    "UPDATE attention SET title = ?2, description = ?3, subject = ?4, cp_rev = ?5, actions = ?6
+                     WHERE id = ?1",
+                    params![item.id, now_says.title, now_says.description, subject.to_string(), rev, actions],
                 )?;
                 tell(&item.id, "set", rev);
             }
@@ -307,9 +468,13 @@ fn settle(
     for fix in &ready {
         let last = raised.iter().find(|i| fix.has(i));
         // Put aside by the person, or not needed any more: until the agent makes another commit.
+        // Asked to check it again, the agent takes a moment to begin.
         let over = |i: &Raised| {
+            let begins = fix.refused.is_some() && now - i.closed_at < BEGINS_MS;
             i.of.commit == fix.commit
-                && (i.state == "dismissed" || i.why.as_deref() == Some(LIVE_AGAIN))
+                && (i.state == "dismissed"
+                    || i.why.as_deref() == Some(LIVE_AGAIN)
+                    || i.why.as_deref() == Some(CHECK_AGAIN) && begins)
         };
         if last.is_some_and(|i| i.state == "open" || over(i)) {
             continue;
@@ -321,8 +486,8 @@ fn settle(
             let rev = rows::next_rev(conn)?;
             conn.execute(
                 "UPDATE attention SET state = 'open', created_at = ?2, resolved_at = NULL, resolved_by = NULL,
-                        title = ?3, description = ?4, cp_rev = ?5 WHERE id = ?1",
-                params![i.id, now, record.title, record.description, rev],
+                        title = ?3, description = ?4, cp_rev = ?5, actions = ?6 WHERE id = ?1",
+                params![i.id, now, record.title, record.description, rev, rows::json_text(&record.actions)],
             )?;
             tell(&i.id, "set", rev);
             continue;
@@ -358,21 +523,69 @@ fn closed_by(again: Option<u32>) -> Value {
     }
 }
 
+fn item_of(ctx: &Ctx, id: &str) -> Option<Raised> {
+    let all = ctx.store.with_conn(raised).unwrap_or_default();
+    all.into_iter().find(|i| i.id == id)
+}
+
+/// The person's "Ask to check it again", after a refusal the agent can solve: it goes to the
+/// agent's chat as the person's words, and the fix waits for them again when it is ready.
+pub(super) async fn check_again(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
+    let refused = |reason: &str, message: &str| json!({ "status": "refused", "message": message, "reason": reason });
+    let Some(item) = item_of(ctx, id) else {
+        return refused("not_ready", "It doesn't wait for this any more.");
+    };
+    let why = item.description.trim_end_matches(ASK).trim_end();
+    let request = PreviewRequest {
+        action: "message".into(),
+        target: json!({ "activity_id": item.activity }),
+        include_shared: None,
+        args: Some(json!({
+            "text": format!("I tried to deploy this, and it was refused: {why} Bring it up to date and check it again.")
+        })),
+    };
+    let key = uuid::Uuid::new_v4().to_string();
+    let sent = match commands::run_direct(ctx, by, &key, &request).await {
+        Some(command) => ctx
+            .store
+            .with_conn(|c| commands::command_json(c, &command))
+            .ok()
+            .flatten()
+            .is_some_and(|c| c["results"][0]["status"] == "completed"),
+        None => false,
+    };
+    if !sent {
+        return refused(
+            "not_sent",
+            "The agent's chat didn't take the message. Open the chat to see why.",
+        );
+    }
+    let mut asked = json!(by);
+    asked["reason"] = json!(CHECK_AGAIN);
+    close_and_tell(ctx, id, &asked, "resolved").await;
+    ctx.federation.cloud.kick();
+    json!({ "status": "completed" })
+}
+
 /// The person's "Deploy the fix", from the item.
 pub(super) async fn deploy(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
-    let item = ctx
-        .store
-        .with_conn(raised)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|i| i.id == id);
+    let item = item_of(ctx, id);
     let sent = match &item {
-        Some(i) => put_live(ctx, &i.activity, Some(&i.of.environment), by).await,
+        Some(i) => {
+            let (environment, about) = (Some(&*i.of.environment), Some(&*i.of.about));
+            put_live(ctx, &i.activity, environment, about, by).await
+        }
         None => Err("not_ready".into()),
     };
     match sent {
         Ok(()) => json!({ "status": "completed" }),
-        Err(code) => json!({ "status": "refused", "message": refusal(&code), "reason": code }),
+        Err(code) => {
+            // The item says it with the name of the branch.
+            let said = item_of(ctx, id)
+                .filter(|i| i.state == "open")
+                .map_or_else(|| refusal(&code, None).words(), |i| i.description);
+            json!({ "status": "refused", "message": said, "reason": code })
+        }
     }
 }
 
@@ -382,6 +595,7 @@ pub(crate) async fn put_live(
     ctx: &Arc<Ctx>,
     activity: &str,
     environment: Option<&str>,
+    about: Option<&str>,
     by: &Authority,
 ) -> Result<(), String> {
     let mut open = ctx.store.with_conn(raised).unwrap_or_default();
@@ -389,12 +603,13 @@ pub(crate) async fn put_live(
         i.state == "open"
             && i.activity == activity
             && environment.is_none_or(|e| i.of.environment == e)
+            && about.is_none_or(|a| i.of.about == a)
     });
     // With more than one, the deploy asks which: none of them is on its way.
     if let [one] = &open[..] {
         close_and_tell(ctx, &one.id, by, "resolved").await;
     }
-    let sent = crate::federation::fixes::deploy(ctx, activity, environment).await;
+    let sent = crate::federation::fixes::deploy(ctx, activity, environment, about).await;
     fixes(ctx).await;
     sent
 }
@@ -408,12 +623,71 @@ mod tests {
     #[test]
     fn a_refusal_says_who_did_not_answer() {
         for code in ["worker_missing", "worker_silent"] {
-            let said = refusal(code);
+            let said = refusal(code, None).words();
             assert!(said.starts_with("The iii-cloud worker"), "{code}: {said}");
             assert!(said.contains("Nothing changed"), "{code}: {said}");
         }
         // Too long to answer may be after it took it.
-        assert_eq!(refusal("cloud_unreachable"), refusal("no_answer"));
+        let said = |code: &str| refusal(code, None).words();
+        assert_eq!(said("cloud_unreachable"), said("no_answer"));
+    }
+
+    /// D-92: a refusal read "iii cloud didn't take it (main_moved)". The list is every code the
+    /// worker has, which a test of its own keeps whole.
+    #[test]
+    fn every_refusal_says_what_happened_and_what_to_do_and_none_shows_a_code() {
+        let listed: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../iii-cloud/ui/src/__tests__/worker-codes.json"
+        ))
+        .unwrap();
+        // What a deploy runs through: a code of these has words of its own.
+        let deploys = [
+            include_str!("../../../iii-cloud/src/deploy.rs"),
+            include_str!("../../../iii-cloud/src/cloud.rs"),
+            include_str!("../../../iii-cloud/src/tool.rs"),
+        ]
+        .map(|source| source.split("#[cfg(test)]").next().unwrap());
+        let mut codes: Vec<(String, bool)> = listed
+            .iter()
+            .map(|entry| {
+                let code = entry["code"].as_str().unwrap();
+                let quoted = format!("\"{code}\"");
+                let known = deploys.iter().any(|source| source.contains(&quoted));
+                (crate::federation::fixes::code_of(code), known)
+            })
+            .collect();
+        for code in [
+            "not_ready",
+            "invalid_input",
+            "failed",
+            "worker_missing",
+            "worker_silent",
+        ] {
+            codes.push((code.into(), true));
+        }
+        for code in ["wrong_worktree", "no_project", "signed_out", "no_answer"] {
+            codes.push((code.into(), true));
+        }
+        codes.push(("a_code_of_next_year".into(), false));
+        assert!(codes.iter().filter(|(_, known)| *known).count() > 30);
+        for (code, known) in codes {
+            let refusal = refusal(&code, Some("main"));
+            let said = refusal.words();
+            assert!(!said.contains('_') && !said.contains('('), "{code}: {said}");
+            assert!(said.ends_with('.'), "{code}: {said}");
+            assert!(
+                !known || refusal.said != OTHER,
+                "{code} has no words of its own"
+            );
+            let solved = ["again", "Ask", "nowhere"]
+                .iter()
+                .any(|way| said.contains(way));
+            assert!(solved, "{code} does not say what to do: {said}");
+        }
+        assert_eq!(
+            refusal("main_moved", Some("main")).words(),
+            "main changed since the check. Ask the agent to check it again."
+        );
     }
 
     const FAILED: &str = "d42";
@@ -461,6 +735,22 @@ mod tests {
         let mut all = store.with_conn(raised).unwrap();
         all.reverse();
         all.into_iter().map(|i| (i.state, i.title)).collect()
+    }
+
+    /// `(id, label)` of the first button of the last item, or `dismiss`.
+    fn button(store: &Store) -> (String, String) {
+        let actions: String = store
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT actions FROM attention ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        let first = &serde_json::from_str::<Value>(&actions).unwrap()[0];
+        let word = |key: &str| first[key].as_str().unwrap().to_owned();
+        (word("id"), word("label"))
     }
 
     fn open(title: &str) -> (String, String) {
@@ -523,12 +813,51 @@ mod tests {
         assert_eq!(told(&store, FAILED, going("sending"), &broken()), ["clear"]);
         assert_eq!(told(&store, FAILED, going("refused"), &broken()), ["set"]);
         let said = store.with_conn(raised).unwrap().remove(0);
-        assert_eq!(said.description, refusal("values_changed"));
+        assert_eq!(
+            said.description,
+            "A setting changed since the check. Ask the agent to check it again."
+        );
+        assert_eq!(button(&store).0, "check_again");
+        // What the person solves is tried again from here.
+        let mut busy = going("refused");
+        busy["deploy"]["why"] = json!("deploy_busy");
+        assert_eq!(told(&store, FAILED, busy, &broken()), ["set"]);
+        assert_eq!(button(&store).0, "deploy");
         let mut sent = going("sent");
         sent["closed"] = json!(5);
         assert_eq!(told(&store, FAILED, sent, &serving("d43", 43)), ["clear"]);
         assert!(again(&store, &serving("d43", 43)).is_empty());
         assert!(items(&store).iter().all(|(state, _)| state == "resolved"));
+    }
+
+    /// Asked to check it again, the agent takes a moment to begin: the refusal does not come back
+    /// meanwhile, and does when nothing begins.
+    #[test]
+    fn what_the_agent_was_asked_to_check_again_does_not_wait_for_the_person() {
+        let store = store();
+        let mut refused = a_ready(1, "a");
+        refused["deploy"] = json!({ "state": "refused", "why": "main_moved" });
+        let mut place = broken();
+        place["branch"] = json!("main");
+        assert_eq!(told(&store, FAILED, refused, &place), ["set"]);
+        let said = store.with_conn(raised).unwrap().remove(0);
+        assert!(
+            said.description
+                .starts_with("main changed since the check.")
+        );
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE attention SET state = 'resolved', resolved_at = 1000,
+                            resolved_by = '{\"actor\":{\"type\":\"user\"},\"reason\":\"check_again\"}'",
+                    [],
+                )
+            })
+            .unwrap();
+        let seen: Vec<Environment> = serde_json::from_value(json!([place])).unwrap();
+        let at = |now: i64| store.with_tx(|c| settle(c, &seen, now)).unwrap().len();
+        assert_eq!(at(2_000), 0, "it begins");
+        assert_eq!(at(1_000 + BEGINS_MS), 1, "nothing began");
     }
 
     #[test]
