@@ -365,6 +365,10 @@ pub struct FixStatus {
     /// What it is about: the deployment, the incident, `errors` or `unpublished`.
     #[serde(default)]
     pub about: String,
+    /// Whether the agent saw the cause in what failed or in the code, or only took a guess at it.
+    /// Absent: it did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<FixCause>,
     /// Why it asks before it fixes: `prompt_injection`, `asks_for_secrets` or `destructive`.
     #[serde(default)]
     pub risk: Option<String>,
@@ -377,6 +381,13 @@ pub struct FixStatus {
     /// When `ready`, the commit that passed.
     #[serde(default)]
     pub commit: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FixCause {
+    Found,
+    NotFound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -558,6 +569,10 @@ pub struct CheckRequest {
     /// file, engine and run environment exists.
     #[serde(default)]
     pub force: Option<bool>,
+    /// With `handoff_id`, for a fix: whether the cause was found, when that is no longer what the first
+    /// turn said. `true` only for a cause seen in the evidence, the code or a run here.
+    #[serde(default)]
+    pub cause_found: Option<bool>,
     /// The page's own: a check the person started on the page. When the hand-off's agent
     /// is observing, it hears what is left for it. Agents never send it.
     #[serde(default)]
@@ -1360,6 +1375,9 @@ pub struct Fix {
     pub evidence: Vec<String>,
     /// While the agent only reads. None: it may fix.
     pub study: Option<Study>,
+    /// Whether the agent saw the cause, as it last said. None: it did not say.
+    #[serde(default)]
+    pub cause_found: Option<bool>,
     /// The pull request of the fix branch, once the check passed.
     pub pull: Option<FixPull>,
 }

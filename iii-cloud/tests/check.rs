@@ -310,6 +310,7 @@ async fn the_commit_goes_to_the_cloud_in_lowercase() {
             manifest: None,
             push: None,
             force: None,
+            cause_found: None,
             from_page: false,
         },
     )
@@ -344,6 +345,7 @@ async fn the_commit_goes_to_the_cloud_in_lowercase() {
             manifest: None,
             push: None,
             force: None,
+            cause_found: None,
             from_page: false,
         },
     )

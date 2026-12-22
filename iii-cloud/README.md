@@ -162,7 +162,8 @@ the plan destroys something), it stops and asks the person: "Fix it anyway" or "
 with its own check and, for production, its pull request: only the person deploys it. The worktree of a fix refuses a
 `git push` to any branch an environment deploys. It is a guard against a mistake, not a wall: `--no-verify` passes it,
 and the machine's approvals are what hold the agent's terminal. `iii-cloud::project::status` says how each fix goes
-(`fixes`).
+(`fixes`), and in `cause` whether the agent saw the cause or only took a guess at it: the first turn answers that, and a
+later check corrects it (`cause_found`).
 
 ## The agent reads its own request
 

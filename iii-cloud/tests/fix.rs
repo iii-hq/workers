@@ -1085,6 +1085,37 @@ async fn it_is_ready_with_a_change_that_passed_and_its_pull_request() {
     assert_eq!(w.sent().len(), sent);
 }
 
+/// Whether the cause was seen or guessed is what the agent last said, and nothing when it said nothing.
+#[tokio::test]
+async fn a_fix_says_whether_its_cause_was_found() {
+    let w = world(&["boom"]).await;
+    let cause = || async { w.fixes().await[0].cause };
+    let got = w.ask(w.deploy_fix(FAILED)).await;
+    assert_eq!(cause().await, None);
+    let mut answer = no_risk();
+    answer["cause_found"] = json!(false);
+    w.ends(answer);
+    w.sends(2).await;
+    assert_eq!(cause().await, Some(FixCause::NotFound));
+    let check = |seen| CheckRequest {
+        handoff_id: Some(got.id.clone()),
+        cause_found: seen,
+        ..Default::default()
+    };
+    // The check itself has no plan to read here: what it says of the cause counts all the same.
+    let _ = iii_cloud::check::check(&w.h.ctx, check(Some(true))).await;
+    assert_eq!(cause().await, Some(FixCause::Found));
+    let _ = iii_cloud::check::check(&w.h.ctx, check(None)).await;
+    assert_eq!(cause().await, Some(FixCause::Found));
+
+    // An answer with no word of it is still an answer.
+    let w = world(&["boom"]).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    assert_eq!(w.fixes().await[0].cause, None);
+}
+
 fn push(ws: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new("git")
         .args(args)

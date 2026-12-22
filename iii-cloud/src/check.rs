@@ -1253,6 +1253,9 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let deadline = started + crate::run::call_wait(ctx);
     // A check pushes the fix branch: a hand-off the person only asked a question on makes none.
     crate::handoff::authorized(ctx, request.handoff_id.as_deref())?;
+    if let (Some(id), Some(seen)) = (&request.handoff_id, request.cause_found) {
+        crate::fix::saw_cause(ctx, id, Some(seen));
+    }
     if request
         .manifest
         .as_deref()

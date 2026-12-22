@@ -160,6 +160,13 @@
         ],
         "type": "object"
       },
+      "FixCause": {
+        "enum": [
+          "found",
+          "not_found"
+        ],
+        "type": "string"
+      },
       "FixState": {
         "oneOf": [
           {
@@ -200,6 +207,17 @@
             "default": "",
             "description": "What it is about: the deployment, the incident, `errors` or `unpublished`.",
             "type": "string"
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FixCause"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the agent saw the cause in what failed or in the code, or only took a guess at it. Absent: it did not say."
           },
           "check_id": {
             "default": null,
