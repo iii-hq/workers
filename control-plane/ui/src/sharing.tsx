@@ -44,7 +44,8 @@ import {
   grantsLine,
   isOffline,
   kindsSettled,
-  mask,
+  leavesRows,
+  NEVER_READS,
   needsDanger,
   pendingWords,
   onlyOffers,
@@ -63,7 +64,6 @@ import type { ActivitySummary, CloudConnection, Federation, FederationChange, Re
 type Sub = 'main' | 'accept' | 'budgets' | 'history'
 type Apply = (change: FederationChange) => Promise<string | null>
 
-const NEVER_LEAVES = ['Commands and arguments', 'URLs', 'Paths', 'Prompts', 'Code', 'Logs', "Senders' addresses and numbers"]
 const REQUEST_POLL_MS = 3000
 
 function Retry({ onClick }: { onClick: () => void }) {
@@ -100,12 +100,13 @@ function Boundary({ machine, line, cloud, side }: { machine: React.ReactNode; li
   )
 }
 
-function NeverLeaves() {
+/** What the person writes or an agent answers in iii cloud's chat does leave, encrypted: it is iii cloud that can't read it. */
+function NeverReads() {
   return (
     <div className="cp-sh-never">
-      <span className="cp-ui-meta">Never leaves</span>
+      <span className="cp-ui-meta">iii cloud never reads</span>
       <ul className="cp-sh-chips">
-        {NEVER_LEAVES.map((w) => (
+        {NEVER_READS.map((w) => (
           <li key={w} className="cp-ui-token">
             <Lock size={16} />
             {w}
@@ -238,29 +239,19 @@ function NotInstalled({ host }: { host: Host }) {
 // --- what leaves this machine ---------------------------------------------------
 
 function ReadableView({ view, f }: { view: SharedViewAnswer; f: Federation }) {
-  const machine = view.machine as { name?: string; health?: string }
   return (
     <dl className="cp-sh-readable">
-      <dt>Machine</dt>
-      <dd>{`${machine.name ?? f.machine_name}${machine.health ? ` · ${machine.health}` : ''}`}</dd>
-      <dt>Projects</dt>
-      <dd>{view.projects.map((p) => String((p as { name?: string }).name ?? '')).join(' · ') || 'None'}</dd>
-      <dt>Activities</dt>
-      <dd>
-        {view.activities.length === 0 && 'None running'}
-        {view.activities.map((a, i) => {
-          const x = a as { id?: string; label?: string; project?: string; observed_state?: string; health?: string }
-          return <div key={i}>{`${x.observed_state ?? ''} · ${x.health ?? ''} · ${x.project ?? ''} · ${x.label ?? ''} · id ${mask(x.id ?? '')}`}</div>
-        })}
-      </dd>
-      <dt>Needs you</dt>
-      <dd>{view.attention.length === 0 ? 'Nothing' : `${view.attention.length} ${view.attention.length === 1 ? 'item' : 'items'}`}</dd>
-      <dt>Names of the work</dt>
-      <dd>Sealed for your browsers</dd>
-      <dt>Messages</dt>
-      <dd>Who, text, context and brief, sealed for your browsers</dd>
-      <dt>Grants</dt>
-      <dd>{grantsLine(f)}</dd>
+      {leavesRows(view as Parameters<typeof leavesRows>[0], f).map((row) => (
+        <div key={row.term}>
+          <dt>{row.term}</dt>
+          <dd>
+            {row.lines.map((line, i) => (
+              <div key={i}>{line}</div>
+            ))}
+            {row.note && <div className="cp-ui-meta">{row.note}</div>}
+          </dd>
+        </div>
+      ))}
     </dl>
   )
 }
@@ -273,7 +264,7 @@ function LeavesDialog({ host, f, onClose }: { host: Host; f: Federation; onClose
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="cp-sh-dialog">
         <DialogTitle>What leaves this machine</DialogTitle>
-        <DialogDescription>Exactly what iii cloud receives. Names of the work go sealed; commands and arguments stay here.</DialogDescription>
+        <DialogDescription>Exactly what iii cloud receives. What goes encrypted opens only in your browsers: iii cloud can't read it.</DialogDescription>
         <SegmentedControl<'readable' | 'json'>
           aria-label="Format"
           variant="tabs"
@@ -303,18 +294,18 @@ function LeavesDialog({ host, f, onClose }: { host: Host; f: Federation; onClose
 function Crossing({ view, active }: { view: SharedViewAnswer | null; active: ActivitySummary[] }) {
   if (!view) return null
   const known = new Map(active.map((a) => [a.id, a]))
-  const rows = crossingRows(view.activities as { id?: string; label?: string; project?: string; observed_state?: string }[], 6)
+  const rows = crossingRows(view.activities as { id?: string; label?: string; project_id?: string; observed_state?: string }[], 6)
   if (rows.length === 0) return <p className="cp-ui-meta">Nothing shared is running. Names appear here as they cross.</p>
   return (
     <ul className="cp-sh-cross" aria-label="Each row crossing the line">
       {rows.map((a, i) => {
-        const x = a as { id?: string; label?: string; project?: string; observed_state?: string }
+        const x = a as { id?: string; label?: string; project_id?: string; observed_state?: string }
         const local = known.get(x.id ?? '')
         return (
           <li key={i} className="cp-sh-cross-row">
             <span className="cp-ui-trunc">{local?.name ?? x.label ?? 'Activity'}</span>
             <ChevronRight size={16} />
-            <span className="cp-ui-trunc cp-ui-meta">{crossingText(x)}</span>
+            <span className="cp-ui-trunc cp-ui-meta">{crossingText(x, view.projects)}</span>
           </li>
         )
       })}
@@ -454,7 +445,7 @@ function TurnOn({ f, apply }: { f: Federation; apply: Apply }) {
         <Input value={name} onChange={setName} aria-label="Machine name" />
       </label>
       <p className="cp-ui-meta">{`${chosen.size} ${chosen.size === 1 ? 'project' : 'projects'} · this is how the machine will look in iii cloud`}</p>
-      <NeverLeaves />
+      <NeverReads />
       {error && (
         <StatusPanel variant="alert" role="alert" headline="Couldn't turn on" detail={`${error} Sharing stays off. Nothing was sent.`} action={<Retry onClick={() => void go()} />} />
       )}
@@ -714,7 +705,7 @@ function SharingOn({ host, f, apply, active, onOpen }: { host: Host; f: Federati
                 </li>
               ))}
             </ul>
-            <NeverLeaves />
+            <NeverReads />
           </>
         }
         cloud={

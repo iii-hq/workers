@@ -9,7 +9,7 @@ import {
   canTurnOn,
   crossingRows,
   crossingText,
-  mask,
+  leavesRows,
   grantsLine,
   needsDanger,
   pendingWords,
@@ -136,10 +136,37 @@ describe('signing in', () => {
 })
 
 describe('words', () => {
-  it('writes limits and masks names', () => {
+  it('writes limits', () => {
     expect(budgetLimit('daily_cost_usd', 5)).toBe('$5.00 a day')
     expect(budgetLimit('max_concurrent_agents', 1)).toBe('1 agent at once')
-    expect(mask('Project A')).toBe('P' + '\u00b7'.repeat(8))
+  })
+})
+
+describe('what leaves', () => {
+  const view = {
+    machine: { name: 'Laptop' },
+    projects: [{ id: 'p1', name: 'Shop', cloud: ['c1', 'c2'] }, { id: 'p2', name: 'Docs' }],
+    activities: [{ label: 'Agent session', project_id: 'p1', observed_state: 'running', health: 'healthy' }],
+    attention: [{}],
+  }
+  const row = (term: string, over: Partial<Federation> = {}, v: Parameters<typeof leavesRows>[0] = view) => leavesRows(v, fed(over)).find((r) => r.term === term)
+
+  it('says each link by its id only, and what of the repository goes encrypted', () => {
+    expect(row('Projects in iii cloud')).toEqual({
+      term: 'Projects in iii cloud',
+      lines: ['Shop: c1, c2'],
+      note: 'Which iii cloud project each project is linked to (its id only). The repository, branch and commits go encrypted, only for your browsers.',
+    })
+  })
+  it('names the project of each activity', () => {
+    expect(row('Activities')?.lines).toEqual(['Agent session · Shop · running · healthy'])
+    expect(row('Activities', {}, { ...view, activities: [] })?.lines).toEqual(['None running'])
+    expect(row('Needs you')?.lines).toEqual(['1 item'])
+  })
+  it('follows the switches: the chat and the history', () => {
+    expect(row('Conversations', { chat: true })?.note).toContain('encrypted, only for that browser')
+    expect(row('Conversations', { chat: false })?.lines).toEqual(['Off'])
+    expect(row('History', { history_sync: false })?.lines).toEqual(['Off'])
   })
 })
 
@@ -165,8 +192,9 @@ describe('the log of what came from iii cloud', () => {
 
 describe('what crosses to iii cloud', () => {
   it('names a row without empty parts', () => {
-    expect(crossingText({ label: 'Browser session', project: '', observed_state: 'stopped' })).toBe('Browser session · stopped')
-    expect(crossingText({ label: 'Agent session', project: 'loja-api', observed_state: 'running' })).toBe('Agent session · loja-api · running')
+    const projects = [{ id: 'p1', name: 'loja-api' }]
+    expect(crossingText({ label: 'Browser session', project_id: null, observed_state: 'stopped' }, projects)).toBe('Browser session · stopped')
+    expect(crossingText({ label: 'Agent session', project_id: 'p1', observed_state: 'running' }, projects)).toBe('Agent session · loja-api · running')
   })
   it('shows running work before what ended', () => {
     const rows = [
