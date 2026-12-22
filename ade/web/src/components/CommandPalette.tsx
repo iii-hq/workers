@@ -718,14 +718,16 @@ export function CommandPalette({
       event.preventDefault()
       const step = event.shiftKey ? -1 : 1
       const index = FILTERS.findIndex((option) => option.id === filter)
+      const searchButton =
+        noticeRef.current?.querySelector<HTMLButtonElement>('button:enabled')
       if (
-        noticeRef.current?.querySelector('button:enabled') &&
+        searchButton &&
         ((index === 0 && step < 0) ||
           (index === FILTERS.length - 1 && step > 0))
       ) {
         setFilter('all')
         restart()
-        noticeRef.current?.querySelector('button:enabled')?.focus()
+        searchButton.focus()
         return
       }
       const next = (index + step + FILTERS.length) % FILTERS.length
