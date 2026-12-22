@@ -17,8 +17,9 @@ const { chromium } = createRequire(
   path.resolve(ui, '../../ade/web/package.json'),
 )('@playwright/test')
 
-/** What excalidraw's own fonts are read from (src/freeform/asset-path.ts). */
-const FONTS = 'https://unpkg.com/@excalidraw/excalidraw@'
+/** Where excalidraw's own fonts are read from: src/freeform/asset-path.ts,
+    then the address built into excalidraw. */
+const FONTS = /^https:\/\/(unpkg\.com|esm\.sh)\/@excalidraw\/excalidraw@/
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -159,7 +160,7 @@ export async function startBrowser() {
         (url) => url.protocol.startsWith('http') && url.origin !== origin,
         (route) => {
           const url = route.request().url()
-          if (url.startsWith(FONTS)) return route.abort()
+          if (FONTS.test(url)) return route.abort()
           asked.push(url)
           return route.fulfill({ contentType: 'image/png', body: PNG })
         },

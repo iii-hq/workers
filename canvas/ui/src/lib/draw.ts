@@ -1,12 +1,11 @@
 /**
- * Draw-on animation for a freshly rendered mermaid SVG — every stroke
- * sketches itself in (dashoffset sweep, staggered), text fades up after.
- * Shared by the page preview and the chat cards so a diagram "draws" the
- * same way everywhere it appears.
+ * A finished Mermaid diagram as a picture. The page shows it in an `<img>`,
+ * so nothing in it is part of the page.
  *
- * Inline dash styles are removed once the sweep lands: mermaid uses real
- * dasharray for dotted/dashed edges, and leaving the animation values
- * behind would repaint those as solid.
+ * It draws itself in, stroke by stroke with the text fading up after, by
+ * animations written into the SVG: they end at the diagram's own look, so a
+ * dotted edge gets its own dashes back. Shared by the page preview and the
+ * chat cards.
  */
 
 const MAX_ANIMATED_PATHS = 400
@@ -14,60 +13,57 @@ const STROKE_MS = 420
 const STAGGER_MS = 14
 const MAX_DELAY_MS = 900
 
-export function animateSvgDrawIn(container: HTMLElement): void {
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  const svg = container.querySelector('svg')
-  if (!svg) return
+const KEYFRAMES =
+  '@keyframes cv-stroke{from{stroke-dasharray:var(--cv-length);stroke-dashoffset:var(--cv-length)}' +
+  'to{stroke-dasharray:var(--cv-length);stroke-dashoffset:0}}@keyframes cv-fade{from{opacity:0}}'
 
-  const paths = Array.from(svg.querySelectorAll('path')).slice(
-    0,
-    MAX_ANIMATED_PATHS,
-  )
-  let lastDelay = 0
-  for (const [i, p] of paths.entries()) {
-    let len = 0
+/** Mermaid's output as a standalone SVG with a size of its own. */
+export function displaySvg(output: string): string {
+  // Read as HTML, which Mermaid's labels may be; written back as XML.
+  const svg = new DOMParser().parseFromString(output, 'text/html').querySelector('svg')
+  const box = (svg?.getAttribute('viewBox') ?? '')
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number)
+  if (!svg || box.length !== 4 || !(box[2] > 0 && box[3] > 0)) {
+    throw new Error('the diagram has no measurable size')
+  }
+  svg.setAttribute('width', String(box[2]))
+  svg.setAttribute('height', String(box[3]))
+  svg.style.removeProperty('max-width')
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    drawIn(svg)
+  }
+  return new XMLSerializer().serializeToString(svg)
+}
+
+function drawIn(svg: SVGSVGElement): void {
+  const paths = svg.querySelectorAll('path')
+  for (const [i, path] of [...paths].slice(0, MAX_ANIMATED_PATHS).entries()) {
+    // An edge the diagram itself animates keeps its own animation.
+    if (/edge-animation/.test(path.getAttribute('class') ?? '')) continue
+    let length = 0
     try {
-      len = p.getTotalLength()
+      length = path.getTotalLength()
     } catch {
       continue
     }
-    if (!Number.isFinite(len) || len <= 0) continue
+    if (!Number.isFinite(length) || length <= 0) continue
     const delay = Math.min(i * STAGGER_MS, MAX_DELAY_MS)
-    lastDelay = Math.max(lastDelay, delay)
-    p.style.transition = 'none'
-    p.style.strokeDasharray = `${len}`
-    p.style.strokeDashoffset = `${len}`
-    requestAnimationFrame(() => {
-      p.style.transition = `stroke-dashoffset ${STROKE_MS}ms ease ${delay}ms`
-      p.style.strokeDashoffset = '0'
-    })
+    path.style.setProperty('--cv-length', String(length))
+    path.style.animation = `cv-stroke ${STROKE_MS}ms ease ${delay}ms backwards`
   }
-
-  const labels = Array.from(
-    svg.querySelectorAll<SVGElement>('text, foreignObject, image'),
-  )
-  for (const [i, el] of labels.entries()) {
+  const labels = svg.querySelectorAll<SVGElement>('text, foreignObject, image')
+  for (const [i, label] of labels.entries()) {
     const delay = Math.min(160 + i * 10, MAX_DELAY_MS)
-    el.style.transition = 'none'
-    el.style.opacity = '0'
-    requestAnimationFrame(() => {
-      el.style.transition = `opacity 260ms ease ${delay}ms`
-      el.style.opacity = '1'
-    })
+    label.style.animation = `cv-fade 260ms ease ${delay}ms backwards`
   }
+  const style = svg.ownerDocument.createElementNS(svg.namespaceURI, 'style')
+  style.textContent = KEYFRAMES
+  svg.append(style)
+}
 
-  window.setTimeout(
-    () => {
-      for (const p of paths) {
-        p.style.removeProperty('transition')
-        p.style.removeProperty('stroke-dasharray')
-        p.style.removeProperty('stroke-dashoffset')
-      }
-      for (const el of labels) {
-        el.style.removeProperty('transition')
-        el.style.removeProperty('opacity')
-      }
-    },
-    lastDelay + STROKE_MS + 400,
-  )
+/** The address an `<img>` shows a standalone SVG from. */
+export function svgUrl(svg: string): string {
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`
 }

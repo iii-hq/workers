@@ -10,11 +10,10 @@
  * size checks). The vendor bundles are self-contained ES modules the page
  * lazily imports through src/lib/loaders.ts:
  *   - mermaid.js bundles ALL of mermaid (no externals — mermaid never touches
- *     React) and re-exports its API.
- *   - freeform.js bundles @excalidraw/excalidraw + the mermaid→excalidraw
- *     converter with ONLY the react family external (excalidraw must render in
- *     the console's React tree), plus the excalidraw stylesheet as a text
- *     export the runtime injects once.
+ *     React) + the mermaid→excalidraw converter, and re-exports their API.
+ *   - freeform.js bundles @excalidraw/excalidraw with ONLY the react family
+ *     external (excalidraw must render in the console's React tree), plus the
+ *     excalidraw stylesheet as a text export the runtime injects once.
  * Both default-export a no-op setup(): the console eagerly import()s every
  * `script` asset and calls its default export.
  *
@@ -26,6 +25,7 @@
 
 import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'
 import esbuild from 'esbuild'
 
@@ -116,6 +116,16 @@ const guardExcalidraw = {
   },
 }
 
+/** The board's Mermaid runs where the page's does (src/freeform/mermaid.ts). */
+const mermaidOutside = {
+  name: 'mermaid-outside',
+  setup(build) {
+    build.onResolve({ filter: /^@excalidraw\/mermaid-to-excalidraw$/ }, () => ({
+      path: fileURLToPath(new URL('src/freeform/mermaid.ts', import.meta.url)),
+    }))
+  },
+}
+
 const freeformOptions = {
   entryPoints: ['freeform-entry.ts'],
   outfile: 'dist/freeform.js',
@@ -157,7 +167,7 @@ const freeformOptions = {
     'process.env.NODE_ENV': '"production"',
     'process.env.IS_PREACT': '"false"',
   },
-  plugins: [stubExcalidrawLocales, guardExcalidraw],
+  plugins: [stubExcalidrawLocales, guardExcalidraw, mermaidOutside],
   inject: ['src/freeform/guard.tsx'],
   logLevel: 'info',
 }

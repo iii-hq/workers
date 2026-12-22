@@ -229,3 +229,64 @@ test('a picture whose bytes are in the scene is drawn', async () => {
   })
   assert.equal(drawn, true)
 })
+
+const DIAGRAMS = {
+  "a node's picture": `flowchart TD\n A@{ img: "${STRANGER}/a.png", label: "x", w: 60, h: 60 }`,
+  'labels as HTML': `%%{init: {"flowchart": {"htmlLabels": true}, "htmlLabels": true}}%%\nflowchart TD\n A["<img src='${STRANGER}/a.png'>"]`,
+  "an actor's icon": `sequenceDiagram\n participant A\n properties A: {"icon": "${STRANGER}/a.png"}\n A->>A: x`,
+  "a block's style": `block-beta\n a["x"]\n style a fill:url(${STRANGER}/a.png)`,
+}
+const FLOW = 'flowchart LR\n A[Order placed] --> B[Ship it]'
+
+for (const [part, source] of Object.entries(DIAGRAMS)) {
+  test(`a diagram asks nobody: ${part}`, async () => {
+    const { page, asked } = await browser.open()
+    for (const running of [false, true]) {
+      await page.evaluate(([s, r]) => window.showCall(s, r), [source, running])
+      await settle(page)
+    }
+    await page.evaluate((s) => window.openCanvas('mermaid', s), source)
+    await settle(page)
+    assert.deepEqual(asked, [])
+  })
+
+  test(`the same text pasted on a board asks nobody: ${part}`, async () => {
+    const { page, asked } = await openBoard('')
+    await page.mouse.click(600, 400)
+    await give(page, 'paste', { 'text/plain': source })
+    await settle(page)
+    assert.deepEqual(asked, [])
+  })
+}
+
+test('a diagram shows as a picture, in the chat card and on the page', async () => {
+  const { page } = await browser.open()
+  const drawn = async (picture) => {
+    await picture.waitFor()
+    assert.ok(await picture.evaluate((img) => img.decode().then(() => img.naturalWidth > 100)))
+    // Mermaid's own document is the only other place with a drawing in it.
+    assert.equal(await page.locator('svg[id^="cv-"], svg[id^="canvas-"]').count(), 0)
+  }
+  await page.evaluate((s) => window.showCall(s, false), FLOW)
+  await drawn(page.getByRole('img', { name: 'Order flow' }))
+  await page.evaluate((s) => window.openCanvas('mermaid', s), FLOW)
+  await drawn(page.getByRole('img', { name: 'Order flow' }))
+})
+
+test('a diagram exports, and pastes on a board as its shapes', async () => {
+  const { page } = await browser.open()
+  await page.evaluate((s) => window.openCanvas('mermaid', s), FLOW)
+  await page.getByRole('img', { name: 'Order flow' }).waitFor()
+  for (const format of ['svg', 'png']) {
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', { name: format, exact: true }).click()
+    await download
+  }
+  const board = await openBoard('')
+  await board.page.mouse.click(600, 400)
+  await give(board.page, 'paste', { 'text/plain': FLOW })
+  await board.page.waitForFunction(() => window.saved.length > 0)
+  const { elements } = JSON.parse(await board.page.evaluate(() => window.saved.at(-1)))
+  const texts = elements.filter(({ type }) => type === 'text').map(({ text }) => text)
+  assert.deepEqual(texts.sort(), ['Order placed', 'Ship it'])
+})

@@ -122,7 +122,9 @@ happen — no reload, no polling. Renders sketch themselves in with a stroke ani
 ships the hand-drawn look, and both panes export SVG and PNG with a
 background-or-transparent and light-or-dark choice independent of the
 console theme. In chat, a `canvas::*` call renders as the diagram it
-touched, not as JSON.
+touched, not as JSON. Mermaid draws in a document of its own, which loads
+nothing from another site, and a diagram is shown as a picture; Mermaid text
+pasted on a whiteboard goes the same way.
 
 A whiteboard loads nothing from another site by itself, wherever its
 elements came from (an agent, a paste, a dropped file, a library). A picture

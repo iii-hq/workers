@@ -18,13 +18,10 @@
 
 import type { Host } from '@iii-dev/console-ui'
 
+import { type MermaidBundle, openMermaidFrame } from './mermaid-frame'
+
 export const MERMAID_ASSET_PATH = 'canvas/mermaid.js'
 export const FREEFORM_ASSET_PATH = 'canvas/freeform.js'
-
-/** The named surface of the mermaid vendor bundle (see ../../mermaid-entry.ts). */
-export interface MermaidBundle {
-  mermaid: typeof import('mermaid').default
-}
 
 /** The named surface of the freeform vendor bundle (see ../../freeform-entry.ts). */
 export interface FreeformBundle {
@@ -97,10 +94,9 @@ function assetUrl(path: string): string {
 
 let mermaidLoad: Promise<MermaidBundle> | null = null
 
-/** Import the mermaid vendor bundle, once. */
-export function loadMermaid(_host: Host): Promise<MermaidBundle> {
-  mermaidLoad ??= import(/* @vite-ignore */ assetUrl(MERMAID_ASSET_PATH)).then(
-    (mod) => mod as unknown as MermaidBundle,
+/** Open the mermaid vendor bundle in its own document, once. */
+export function loadMermaid(): Promise<MermaidBundle> {
+  mermaidLoad ??= openMermaidFrame(assetUrl(MERMAID_ASSET_PATH)).catch(
     (err) => {
       mermaidLoad = null
       throw err
