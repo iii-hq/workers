@@ -205,12 +205,17 @@ export interface FlowLink {
  * Bytes the worker has, fetched by the app and never by the script
  * (catalogue 6): the app calls `fn`, a function of the app's own namespace,
  * with `payload` and `{offset, length}`, and reads `{data, size, mime}`,
- * `data` in base64. `key` names the bytes (a hash): with one, the app keeps
- * them on the device and doesn't ask again.
+ * `data` in base64.
  */
 export interface HostFile {
   fn: string
   payload?: JsonObject
+  /**
+   * A hash or a commit: the same `fn`, `payload` and `key` are the same bytes
+   * for ever, so the app keeps them on the device (7 days at most) and
+   * doesn't ask again. None for a picture that shows private things: without
+   * one nothing is kept.
+   */
   key?: string
 }
 

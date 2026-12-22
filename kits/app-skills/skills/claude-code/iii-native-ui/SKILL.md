@@ -387,8 +387,11 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
 - A screenshot, a recording or a published page the worker has goes as a **file** (`Image.file`, `Video.src`,
   `HtmlView.src`: `{ fn, payload, key }`), never as base64 through the script: the iii app calls `fn` with `payload`
   plus `{ offset, length }`, in any order, and reads `{ data, size, mime }` (`data` in base64, `size` the whole
-  file's). `payload` comes from a device: check that the path it names stays in its folder. `iii.mic` sends sound to a
-  function of the worker the same way, without the script seeing it.
+  file's). `payload` comes from a device: check that the path it names stays in its folder. With a `key` (a hash) the
+  app keeps the bytes for days, told by `fn`, `payload` and `key`: leave it out for a picture that shows private
+  things. `iii.mic` sends sound to a function of the worker the same way, without the script seeing it.
+- `region` (a picture) and `at` (a Video) set to the value they had go out again only when the app listens to
+  `onRegion` (`onTime`) and a signal of its own holds it: `createSignal(null, { equals: false })`.
 - No DOM, network, `fetch`, `URL`, `TextEncoder`, `Intl` or `eval`. Anything outside the screen goes through `iii`,
   and data comes from the worker's functions. Compute the strings a row shows in the worker or the script: the app
   formats nothing but times.

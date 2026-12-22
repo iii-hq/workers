@@ -444,14 +444,17 @@ namespace; register them `internal`, as nobody else should be offered them.
     its version in `payload` (a commit, an artifact's id).
   - `payload` comes from a device: look the file up by an id the worker
     gave, or resolve the path and check that it is still inside its folder.
-  - `key` promises that the bytes never change: a hash, or a commit and a
-    path. The app keeps them on the device and doesn't ask again.
-  - The limits are the app's: 8 MiB for a picture, 100 MiB for a file.
+  - `key` (a hash, a commit) promises that the same `fn`, `payload` and `key`
+    are the same bytes for ever: the app keeps them on the device for up to
+    7 days and doesn't ask again. Leave it out for a picture that shows
+    private things: then nothing is kept.
+  - The limits are the app's: 8 MiB for a picture, 100 MiB for a file,
+    2,000,000 characters for a page.
 - **Sound** (`iii.mic`) arrives at the function in `to`, with `args` filled
   in: 16-bit little endian mono PCM at 16,000 samples a second, in base64.
-  - One call at a time, in order, `$seq` from 0; what waited while the
-    network was slow comes joined, up to 2 s a call. A call that failed is
-    sent once more: drop a `$seq` already taken.
+  - One call at a time, in order, `$seq` from 0 numbering the calls; what
+    waited while the network was slow comes joined in one, up to 2 s. A call
+    that failed is sent once more: drop a `$seq` already taken.
   - `$last` is true in the last one, which may be empty. When a device goes
     away it never comes: drop a session that has been quiet for a while.
   - Answer when the chunk is stored or queued, not when it is transcribed.
