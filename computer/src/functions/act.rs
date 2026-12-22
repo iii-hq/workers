@@ -592,7 +592,7 @@ mod tests {
 
         /// The picture after `after`, once a person had time to see it.
         async fn next(&self, after: u64) -> u64 {
-            for _ in 0..1_000 {
+            for _ in 0..2_000 {
                 if self.newest() > after {
                     tokio::time::sleep(Duration::from_millis(350)).await;
                     return self.newest();
@@ -605,6 +605,12 @@ mod tests {
         /// One newer than any the worker has now: the newest may be on its way.
         async fn sure_next(&self) -> u64 {
             self.next(self.next(self.newest()).await).await
+        }
+
+        /// The newest one once a film has shown all it has since now, however
+        /// slow the machine is.
+        async fn whole_film(&self) -> u64 {
+            self.next(self.newest() + 8).await
         }
 
         /// Why it was refused, when it was.
@@ -678,21 +684,30 @@ mod tests {
     }
 
     /// The network held two taps up. The first one opens another page, with
-    /// another button in the same place.
+    /// another button in the same place. A clock that is set neither lets the
+    /// second one through nor holds it up.
     #[tokio::test]
     async fn two_taps_that_come_together_are_two_taps() {
-        let phone = Phone::new(&[BUTTON]).await;
-        let first = phone.next(0).await;
-        let (one, two, ()) = tokio::join!(phone.tap(400, first), phone.tap(400, first), async {
-            while phone.clicks() == 0 {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-            // It takes the page a while.
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            phone.show(&[BUTTON, DIALOG]);
-        });
-        assert_eq!((one, two), (Ok(()), Err(CHANGED.into())));
-        assert_eq!(phone.clicks(), 1);
+        for by in [0, -20_000, 40_000] {
+            crate::clock::step(by);
+            let phone = Phone::new(&[BUTTON]).await;
+            let first = phone.next(0).await;
+            let both = async {
+                tokio::join!(phone.tap(400, first), phone.tap(400, first), async {
+                    while phone.clicks() == 0 {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    // It takes the page a while.
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    phone.show(&[BUTTON, DIALOG]);
+                })
+            };
+            let (one, two, ()) = tokio::time::timeout(Duration::from_secs(10), both)
+                .await
+                .expect("held up");
+            assert_eq!((one, two), (Ok(()), Err(CHANGED.into())), "{by}");
+            assert_eq!(phone.clicks(), 1);
+        }
     }
 
     /// One that has had something in front of it that never rests for a while.
@@ -703,17 +718,22 @@ mod tests {
         phone
     }
 
+    /// Whatever the machine's clock is set to.
     #[tokio::test]
     async fn in_a_place_that_never_rests_the_next_tap_lands_once() {
-        let phone = at_a_film().await;
-        assert_eq!(phone.tap(400, phone.newest()).await, Err(MOVES.into()));
-        assert_eq!(phone.clicks(), 0);
-        let seen = phone.sure_next().await;
-        assert_eq!(phone.tap(400, seen).await, Ok(()));
-        // It passed once: the one after is held to the picture again.
-        let seen = phone.sure_next().await;
-        assert!(phone.tap(400, seen).await.is_err());
-        assert_eq!(phone.clicks(), 1);
+        for by in [0, -20_000, 40_000] {
+            crate::clock::step(by);
+            let phone = at_a_film().await;
+            let refused = phone.tap(400, phone.newest()).await;
+            assert_eq!(refused, Err(MOVES.into()), "{by}");
+            assert_eq!(phone.clicks(), 0);
+            let seen = phone.whole_film().await;
+            assert_eq!(phone.tap(400, seen).await, Ok(()), "{by}");
+            // It passed once: the one after is held to the picture again.
+            let seen = phone.whole_film().await;
+            assert!(phone.tap(400, seen).await.is_err(), "{by}");
+            assert_eq!(phone.clicks(), 1);
+        }
     }
 
     /// The app shows the same words once in 5 s, and other words at once. A yes
@@ -725,7 +745,7 @@ mod tests {
         let seen = phone.sure_next().await;
         let promised = std::time::Instant::now();
         assert_eq!(phone.tap(400, seen).await, Err(MOVES.into()));
-        let seen = phone.sure_next().await;
+        let seen = phone.whole_film().await;
         assert_eq!(phone.tap(400, seen).await, Ok(()));
         let seen = phone.sure_next().await;
         let said = phone.tap(400, seen).await.unwrap_err();

@@ -7,8 +7,9 @@
 //! Only the place is compared, not the screen: a clock or a film elsewhere
 //! never stands in the way of a button. In a place that keeps moving no picture
 //! is ever the one that was seen: the person is told so, and their next tap
-//! there lands, once, on what that place has shown them already. A page that
-//! took the spinner's place meanwhile is nothing they said yes to.
+//! there lands, once, on what that place showed from then on, or right before.
+//! A page that took the spinner's place meanwhile is nothing they said yes to,
+//! and neither is the one under the dialog that spun.
 //!
 //! No clock tells a double tap from two taps the network held up: what comes
 //! right after a tap is held to what the place shows as well.
@@ -32,6 +33,10 @@ const TOGETHER_MS: i64 = 60;
 const HUSHED_MS: i64 = 5_000;
 /// How long a refused tap is remembered (ms).
 const REFUSED_MS: i64 = 10_000;
+/// What a place showed this long before "This keeps moving" is what moves there
+/// (ms). What it showed earlier can be another page, which a dialog that closes
+/// uncovers again.
+const MOVED_MS: i64 = 2_000;
 /// How long the pictures a person may still have in front of them are kept
 /// (ms), and how many bytes of them.
 const KEEP_MS: i64 = 10_000;
@@ -234,9 +239,10 @@ impl Aim {
                 past.push(picture);
             }
         }
-        let anyway = again.is_some_and(|r| r.moving);
-        let had = self.shown.iter().rev();
-        let had = had.filter(|p| anyway && p.at <= tap.came - REACTION_MS);
+        let said = again.filter(|r| r.moving).map(|r| r.at);
+        let had = self.shown.iter().rev().filter(|p| {
+            said.is_some_and(|said| p.at >= said - MOVED_MS) && p.at <= tap.came - REACTION_MS
+        });
         Question {
             aimed: aimed.picture.shot.clone(),
             now,
@@ -245,7 +251,7 @@ impl Aim {
                 tap.came - last.came <= GESTURE_MS && near(last.point, tap.point, screen)
             }),
             again: again.is_some(),
-            anyway,
+            anyway: said.is_some(),
             past: past.into_iter().map(|p| p.shot.clone()).collect(),
             point: tap.point,
             screen,
@@ -262,7 +268,7 @@ pub struct Question {
     again: bool,
     /// They were told that this place keeps moving.
     anyway: bool,
-    /// What they had time to see since, the newest first.
+    /// What they had time to see since, and right before, the newest first.
     had: Vec<Arc<Shot>>,
     past: Vec<Arc<Shot>>,
     point: Point,
@@ -413,6 +419,8 @@ fn recoloured(a: &RgbImage, b: &RgbImage) -> bool {
 mod tests {
     use super::*;
     use crate::test_support::painted;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
 
     const SCREEN: Screen = Screen {
         width: 1280,
@@ -421,13 +429,14 @@ mod tests {
     const AT: Point = (400, 300);
     type Box = (u32, u32, u32, u32);
 
-    /// `seq` sent at `at`, blank but for the boxes.
+    /// `seq` sent at `at`, blank but for the boxes. Each is painted once: that
+    /// takes a while.
     fn shown(seq: u64, at: i64, boxes: &[Box]) -> Shown {
-        Shown {
-            seq,
-            at,
-            shot: Arc::new(painted(boxes)),
-        }
+        static PAINTED: Mutex<BTreeMap<Vec<Box>, Arc<Shot>>> = Mutex::new(BTreeMap::new());
+        let mut done = PAINTED.lock().unwrap();
+        let shot = done.entry(boxes.to_vec());
+        let shot = shot.or_insert_with(|| Arc::new(painted(boxes))).clone();
+        Shown { seq, at, shot }
     }
 
     fn tap(seen: u64, came: i64) -> Tap {
@@ -534,23 +543,76 @@ mod tests {
     #[test]
     fn a_place_that_never_rests_says_so_and_takes_the_next_tap_once() {
         let mut aim = Aim::default();
-        for second in 1..=5 {
-            aim.show(film(second, second as i64 * 1_000), true);
+        // Five pictures a second, which go round every seven.
+        let film = |seq: u64| film(seq, seq as i64 * 200);
+        for seq in 1..=27 {
+            aim.show(film(seq), true);
         }
-        assert_eq!(tried(&aim, 5, 5_500, &film(6, 5_500)), Verdict::Moving);
+        assert_eq!(tried(&aim, 27, 5_500, &film(28)), Verdict::Moving);
         aim.refused(AT, 5_500, true);
         // It is on their screen: a tap before they read it takes nothing back.
         assert!(aim.may_promise(AT, 5_700, SCREEN));
         assert!(!aim.may_promise((600, 300), 5_700, SCREEN));
         // The same tap again, before they could read it, or on that picture.
-        aim.show(film(6, 5_600), true);
-        assert_eq!(tried(&aim, 6, 5_700, &film(8, 5_700)), Verdict::Moving);
-        assert_eq!(tried(&aim, 5, 6_500, &film(8, 6_500)), Verdict::Moving);
-        assert_eq!(tried(&aim, 6, 6_500, &film(8, 6_500)), Verdict::Lands);
+        aim.show(film(28), true);
+        assert_eq!(tried(&aim, 28, 5_700, &film(29)), Verdict::Moving);
+        assert_eq!(tried(&aim, 27, 6_500, &film(30)), Verdict::Moving);
+        assert_eq!(tried(&aim, 28, 6_500, &film(30)), Verdict::Lands);
         // Once: the next one is held to what they saw again.
-        aim.clicked(tap(6, 6_500), 6_510);
-        aim.show(film(9, 7_000), true);
-        assert_ne!(tried(&aim, 9, 7_500, &film(10, 7_500)), Verdict::Lands);
+        aim.clicked(tap(28, 6_500), 6_510);
+        aim.show(film(35), true);
+        assert_ne!(tried(&aim, 35, 7_500, &film(37)), Verdict::Lands);
+    }
+
+    /// A dialog spins over a page. It closes by itself as the person goes for
+    /// "Tap again", and what they had seen of the page long before is under it.
+    #[test]
+    fn the_yes_to_a_place_that_moves_is_not_one_to_what_was_there_before() {
+        let dialog = (200, 200, 500, 300);
+        // Of a colour nothing in the dialog has.
+        let page = shown(0, 0, &[dialog, dialog, (340, 280, 120, 40)]);
+        let button = shown(0, 0, &[dialog, (380, 290, 60, 20)]);
+        let bar = |step: u32| shown(0, 0, &[dialog, (372 + 7 * step, 270, 7, 60)]);
+        // The page until then, the spinner until 4.8 s, and then a button.
+        let tapped = |until: i64| {
+            let mut aim = Aim::default();
+            for seq in 1..=30 {
+                let at = seq as i64 * 200;
+                let picture = match at {
+                    at if at <= until => page.clone(),
+                    at if at <= 4_800 => bar(seq as u32 % 8),
+                    _ => button.clone(),
+                };
+                aim.show(Shown { seq, at, ..picture }, true);
+                if at == 4_800 {
+                    aim.refused(AT, 4_850, true);
+                }
+            }
+            // On what stands there now it lands either way.
+            assert_eq!(tried(&aim, 30, 6_400, &button), Verdict::Lands);
+            tried(&aim, 30, 6_400, &page)
+        };
+        assert_eq!(tapped(2_800), Verdict::Changed);
+        // What comes and goes there is what moves.
+        assert_eq!(tapped(3_000), Verdict::Lands);
+    }
+
+    /// Each of them is a picture to open, while the person waits.
+    #[test]
+    fn a_tap_is_held_to_so_many_pictures_at_most() {
+        let mut aim = Aim::default();
+        for seq in 1..=400 {
+            aim.show(shown(seq, seq as i64 * 20, &[]), true);
+            if seq == 200 {
+                aim.refused(AT, 4_000, true);
+            }
+        }
+        let aimed = aim.aimed(400, 8_000).unwrap();
+        let now = aimed.seen.shot.clone();
+        let question = aim.question(&aimed, now, tap(400, 8_000), SCREEN);
+        assert!(question.anyway);
+        assert_eq!(question.had.len(), SHOWN_MOST);
+        assert!(question.past.len() <= 6);
     }
 
     /// They read "Tap again: it clicks" of a spinner, and the page
