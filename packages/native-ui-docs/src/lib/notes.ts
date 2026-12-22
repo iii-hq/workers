@@ -1,3 +1,5 @@
+import { catalog } from './catalog'
+
 /** What a component page says beyond its props: how the host treats it, and what trips apps up. Markdown. */
 export const NOTES: Record<string, string> = {
   Column: `
@@ -24,11 +26,12 @@ export const NOTES: Record<string, string> = {
 `,
   Image: `
 - Only a data URI (\`data:image/png|jpeg|webp;base64,…\`) of at most 512 KiB decoded: no URLs.
-- **A picture the worker has goes in \`file\`** (catalogue 6): \`{ fn, payload?, key? }\`, a function of your namespace that the app itself calls for the bytes, part by part (\`{ offset, length }\` in, \`{ data, size, mime }\` out, \`data\` in base64), up to 8 MiB. The script never holds them. With a \`key\` that names the bytes (a hash) the app keeps them on the device: it must change when they do. With \`src\` too, \`src\` is drawn until the file is there.
-- \`aspect\` (width over height) is the room it takes before its picture is there: without it the page jumps.
+- **A picture the worker has goes in \`file\`** (catalogue 6): \`{ fn, payload?, key? }\`, a function of your namespace that the app itself calls for the bytes, part by part (\`{ offset, length }\` in, \`{ data, size, mime }\` out, \`data\` in base64), up to 8 MiB. The script never holds them. With a \`key\` (a hash, a commit) the app keeps them on the device for up to ${catalog.limits.fileKeepDays} days: the same \`fn\`, \`payload\` and \`key\` must be the same bytes for ever. **No \`key\` for a picture that shows private things**: then nothing is kept. With \`src\` too, \`src\` is drawn until the file is there.
+- When \`file\` changes, the picture it has stays until the new one is there. For something else's picture draw a new Image (\`<Show keyed>\`), or the old one stands for it meanwhile.
+- \`aspect\` (width over height, always the whole picture's) is the room it takes before its picture is there: without it the page jumps.
 - \`region\` is a part of the picture, \`[x, y, w, h]\` in fractions of the whole from its top left; \`regionAround(x, y, w)\` makes one around a point and keeps it inside. \`point\` draws a pointer, in the same fractions.
 - \`onPress(x, y)\` is where in the picture it was pressed; a press on the bars beside it is nothing. In a List template the place comes after the item: use \`itemHandler\`.
-- \`zoom\` lets the person enlarge and move it, and \`onRegion\` says what is in view once it rests. Where they left it holds until \`region\` gets another value: the same one again moves nothing, and never feed it what \`onRegion\` says. Ignored in a widget and in a List template.
+- \`zoom\` lets the person enlarge and move it, and \`onRegion\` says what is in view once it rests. Where they left it holds until \`region\` is set again. To go back to the same place, listen to \`onRegion\` and keep the region in a signal of its own that speaks each time it is set: \`createSignal(null, { equals: false })\`. One that is computed goes out only when it changes, so a render never pulls the picture back; never feed it what \`onRegion\` says. Ignored in a widget and in a List template.
 `,
   Markdown: `
 - The host draws CommonMark and GFM (tables, task lists, strikethrough, autolinks). Raw HTML is shown as text.
@@ -39,11 +42,13 @@ export const NOTES: Record<string, string> = {
   CodeView: `
 - The host colours the code in the app's editor theme for the \`language\` given (unknown or null: plain), and draws \`diff\` itself.
 - \`select\` sends the line tapped, numbered from \`startLine\`.
+- \`numbers\` (catalogue 6, with \`lineNumbers\`) gives each line the number to show, or null for none: a pull request's patch then shows the file's own lines. \`select\` and \`highlight\` still count from \`startLine\`.
 - Past 200,000 characters the host cuts at a line end and says so.
 `,
   Timestamp: `
 - The VM has no \`Intl\` and no clock that ticks for the screen: the host formats the time in the person's locale and keeps it current (every second for \`elapsed\`, every minute for relative times).
 - \`at\` is milliseconds since the epoch; null draws nothing.
+- \`size\` (catalogue 6) makes \`elapsed\` a large clock that counts up: its digits' size, 16 to 120, shrunk to fit the width, as [Countdown](/countdown)'s. The other styles ignore it.
 `,
   Avatar: `
 - With no \`hue\`, the colour comes from the name: the same name is always the same colour, on every host.
@@ -97,7 +102,8 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`fit\` (catalogue 4) is for a [Widget](/widget)'s body: no scrolling; the host draws the rows that fit in the List's box, then one "+N more" line. Outside a Widget it is ignored.
 `,
   ListRow: `
-- 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle.
+- 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle; any other subtitle is cut at its end.
+- \`subtitleTone\` (catalogue 6) gives the subtitle a colour, for the reason under a name: "1 check failed" in danger. The words say it too, never the colour alone.
 - \`leading\` replaces the icon; \`trailing\` holds badges, buttons or a timestamp.
 `,
   Card: `
@@ -140,7 +146,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - A Page is a page as a card's root (or a ListDetail's detail): the top bar has the chevron on a pushed page, an X on a modal one, nothing at the root.
 - \`top\` and \`bottom\` stay put while the body scrolls: a search field, a composer.
 - Elsewhere a Page draws only its body.
-- \`shortcuts\` (catalogue 6) are keys for whoever has a keyboard: \`[{ id, keys, label }]\`, \`keys\` as \`j\`, \`shift+j\`, \`mod+enter\` (\`mod\` is Cmd on Apple's systems, Ctrl elsewhere), and \`onShortcut(id)\`. A key without \`mod\` or \`alt\` does nothing while a field has the focus. A phone shows nothing of them: never the only way to do something.
+- \`shortcuts\` (catalogue 6) are keys for whoever has a keyboard: \`[{ id, keys, label }]\`, \`keys\` as \`j\`, \`shift+j\`, \`mod+enter\` (\`mod\` is Cmd on Apple's systems, Ctrl elsewhere), and \`onShortcut(id)\`. A key is the character it writes in the person's layout, and one without \`mod\` or \`alt\` does nothing while a field has the focus. With a [ListDetail](/list-detail) side by side, those of the Page around it and of the detail's Page both work, the detail's first. A phone shows nothing of them: never the only way to do something.
 `,
   ListDetail: `
 - **Wide**: the list (360 wide) beside the detail, or \`emptyDetail\` while nothing is open. With \`listFill\` the list takes the whole width until a detail opens.
@@ -194,6 +200,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   RemoteScreen: `
 - Configured only from the script: frames and gestures go between the worker and the native view, never through the VM. \`wire\` names the functions (\`frames\` is the one the host observes); each must be in the app's namespace.
 - \`region\`, \`point\` and \`zoom\` (catalogue 6) are the [Image](/image)'s, on the device only: the remote notices nothing. A tap still goes to the place it touches.
+- With \`mode="view"\` and no \`zoom\` it takes no touch at all: a drag scrolls the page and a tap is its Card's press.
 - **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
 `,
   Slider: `
@@ -224,6 +231,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - A schedule too frequent to draw takes \`band: { every }\`, with only its failures as marks.
 - Times of day and days are the \`zone\`'s (an IANA name; none = the device's). **Don't work out a day's start in the script**: the VM has no time zones, so ask the worker, with \`iii.env.timeZone\`.
 - \`labelWidth\` lines the lanes up with a Chart under them.
+- \`muted: true\` on a track (catalogue 6) draws all of it in the muted ink, whatever its hue: a job that is switched off, a monitor that is silenced. Say so in its \`detail\` too: a screen reader doesn't.
 `,
   Dial: `
 - \`value\` is minutes from midnight (0 to 1439). Without it and with \`now\`, the hand is the clock's.
@@ -261,22 +269,23 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Button: `
 - \`onHold(phase)\` (catalogue 6) is for a button that works while it is held: \`start\` after 250 ms, \`out\` when the finger slides away (letting go now cancels), \`back\`, and at the end \`release\` or \`cancel\`, always one of them. A shorter press is \`onPress\`, as always; a held one sends neither \`onPress\` nor \`onLongPress\`.
 - With a keyboard, Enter or Space held does the same, and Escape cancels; a screen reader has Hold, then Let go and Cancel, as actions.
-- Don't take the button off the page while it is held: its end wouldn't come.
+- When the button leaves the page while it is held, or stops listening, the handler gets its \`cancel\` all the same.
 `,
   IconButton: `
 - \`onHold\` (catalogue 6) works as on [Button](/button#notes): a round button to hold and talk is an IconButton with a \`size\`.
 `,
   Video: `
 - \`src\` is a file of the worker, as [Image](/image#notes)'s \`file\`: \`{ fn, payload?, key? }\`, up to 100 MiB, asked for by the app in parts and in any order (a bar moved along skips ahead). MP4 with H.264 plays everywhere; WebM where the device does.
-- **Nothing is fetched before the person taps it**: give a \`poster\` (a data URI) and \`seconds\`, so they know what it is.
+- **Nothing is fetched before the person taps it**, or before \`at\` asks for a moment: give a \`poster\` (a data URI) and \`seconds\`, so they know what it is.
 - \`marks\` are the moments worth going to, ticks on the bar: \`{ at, label?, tone? }\`, in seconds.
-- \`at\` goes to a moment when it changes. Give it the mark somebody picked, **never what \`onTime\` says**: the bar would be pulled back while the person watches.
+- \`at\` goes to a moment, loading the recording if it never played. Give it the mark somebody picked, **never what \`onTime\` says**: the bar would be pulled back while the person watches. For the same mark twice, listen to \`onTime\` and keep it in a \`createSignal(null, { equals: false })\`.
 - One Video plays at a time, and none in the background. In a widget it is its poster. Not for a List template.
 `,
   HtmlView: `
 - **Sealed**: the page's own script and style run, and nothing else: no network, no cookies or storage, no camera, no files, no navigation, and no way to the iii app or its engine. What a page needs has to be in it (a data URI, an inline script).
 - \`onLink(href)\` is a link the person pressed, as the page wrote it; it goes nowhere by itself. Hand it to \`iii.openUrl\`, which asks first. A link to a place in the same page (\`#costs\`) scrolls there and says nothing.
-- \`html\` for a page the script has, \`src\` (a file of the worker) for one it doesn't need to read.
+- \`html\` for a page the script has, \`src\` (a file of the worker) for one it doesn't need to read: at most ${catalog.limits.maxHtmlChars.toLocaleString('en-US')} characters either way.
+- \`onError\` says \`stopped\` when the page doesn't answer and \`crashed\` when it died: the app goes on, with a Try again in the box.
 - It is told the app's light or dark (\`prefers-color-scheme\`) and is white until it draws. It is 400 dp high with neither \`height\` nor \`weight\`.
 - For text an agent wrote, [Markdown](/markdown) looks like the rest of the app and scrolls with it: keep this for pages with a script.
 `,

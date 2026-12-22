@@ -1,9 +1,10 @@
-/** The pages of what the person does: snap, words, marked rows, bars ahead, hold, keys, the Chat, the microphone. */
+/** The pages of what the person does: snap, words, a patch, marked rows, bars ahead, a clock, hold, keys, the Chat, the microphone. */
 import {
   Button,
   Card,
   Chart,
   Chip,
+  CodeView,
   Column,
   createList,
   createMemo,
@@ -29,6 +30,10 @@ import {
   Show,
   Text,
   TextField,
+  Timeline,
+  type TimelineTrack,
+  Timestamp,
+  type Tone,
   Waveform,
   Widget,
 } from '@iii-dev/native-ui'
@@ -183,6 +188,80 @@ export function WordsPage() {
   )
 }
 
+// ── CodeView, numbers ───────────────────────────────────────────────────────
+
+const PATCH = `@@ -12,7 +12,8 @@ export function total(lines: Line[]) {
+   let sum = 0
+   const seen = new Set<string>()
+   for (const line of lines) {
+-    if (line.coupon) sum -= line.coupon.value
++    if (line.coupon && !seen.has(line.coupon.id)) sum -= line.coupon.value
++    if (line.coupon) seen.add(line.coupon.id)
+     sum += line.price * line.count
+   }
+   return sum
+@@ -1038,5 +1039,5 @@ export function receipt(order: Order) {
+   const rows = order.lines.map(row)
+   rows.push(line('Coupon', order.coupon))
+-  rows.push(line('Total', order.total))
++  rows.push(line('Total', total(order.lines)))
+   return rows.join('\\n')
+ }`
+
+/** Each line's number in its own file: the old one's for what went, the new one's for the rest, none for a hunk's title. */
+function ownLines(patch: string): (number | null)[] {
+  let before = 0
+  let after = 0
+  return patch.split('\n').map((line) => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)
+    if (hunk) {
+      before = Number(hunk[1])
+      after = Number(hunk[2])
+      return null
+    }
+    if (line.startsWith('-')) return before++
+    if (!line.startsWith('+')) before++
+    return after++
+  })
+}
+
+export function PatchPage() {
+  const own = ownLines(PATCH)
+  const [last, setLast] = createSignal('none')
+  return (
+    <Sheet title="CodeView, a patch" tag="pt" last={last()}>
+      <Section title="THE FILE'S OWN LINES, THE SECOND HUNK'S TITLE MARKED">
+        <CodeView
+          testTag="pt-own"
+          language="diff"
+          lineNumbers
+          numbers={own}
+          highlight={[11]}
+          selectable
+          onSelect={(line) => setLast(`${line} shows ${own[line - 1] ?? 'nothing'}`)}
+        >
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="WRAPPED">
+        <CodeView testTag="pt-wrap" language="diff" lineNumbers numbers={own} wrap>
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="NUMBERS FOR THE FIRST HUNK ONLY">
+        <CodeView testTag="pt-short" language="diff" lineNumbers numbers={own.slice(0, 10)}>
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="COUNTED, AS BEFORE">
+        <CodeView testTag="pt-counted" language="diff" lineNumbers startLine={98}>
+          {PATCH}
+        </CodeView>
+      </Section>
+    </Sheet>
+  )
+}
+
 // ── DataGrid, checked ───────────────────────────────────────────────────────
 
 export function RowsPage() {
@@ -326,6 +405,65 @@ export function BarsPage() {
   )
 }
 
+// ── Timestamp, size; Timeline, muted ────────────────────────────────────────
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+export function TimePage() {
+  const now = useNow()
+  const [last, setLast] = createSignal('none')
+  const marks = [
+    { id: 'early', at: now - 4 * HOUR, for: 20 * MIN },
+    { id: 'failed', at: now - 2 * HOUR, for: 12 * MIN, state: 'failed' as const },
+    { id: 'next', at: now + 2 * HOUR, for: 20 * MIN },
+  ]
+  const tracks: TimelineTrack[] = [
+    { id: 'orders', label: 'Orders', detail: 'every 2 h', hue: 'teal', marks },
+    { id: 'digest', label: 'Digest', detail: 'switched off', hue: 'teal', muted: true, marks },
+    {
+      id: 'sync',
+      label: 'Sync',
+      detail: 'silenced until 18:00',
+      hue: 'blue',
+      muted: true,
+      band: { every: 5 * MIN },
+      marks: marks.slice(1, 2),
+    },
+    { id: 'invoices', label: 'Invoices', detail: 'every Monday', hue: 'amber', marks: [], note: 'Next Mon 08:00' },
+  ]
+  return (
+    <Sheet title="A clock, and a muted track" tag="tm" last={last()}>
+      <Section title="COUNTING UP, 72 DP">
+        <Timestamp testTag="tm-clock" at={now - 754_000} style="elapsed" size={72} />
+      </Section>
+      <Section title="PAST AN HOUR, 120 DP, IN 160 DP OF WIDTH">
+        <Timestamp testTag="tm-fits" at={now - 3_753_000} style="elapsed" size={120} width={160} tone="danger" />
+      </Section>
+      <Section title="4 DP IS 16; NO SIZE; A TIME OF DAY IGNORES IT">
+        <Row gap={16} align="center">
+          <Timestamp testTag="tm-least" at={now - 754_000} style="elapsed" size={4} />
+          <Timestamp testTag="tm-role" at={now - 754_000} style="elapsed" role="code" />
+          <Timestamp testTag="tm-time" at={now} style="time" size={72} />
+        </Row>
+      </Section>
+      <Section title="THE SAME MARKS, THE SECOND SWITCHED OFF">
+        <Timeline
+          testTag="tm-lanes"
+          from={now - 6 * HOUR}
+          to={now + 6 * HOUR}
+          now
+          tracks={tracks}
+          onSelect={(track, mark) => setLast(`${track} ${mark ?? 'off its marks'}`)}
+        />
+      </Section>
+      <Section title="NOW WHERE THE NOTE WOULD BE">
+        <Timeline testTag="tm-note" from={now - 11 * HOUR} to={now + HOUR} now tracks={tracks.slice(3)} />
+      </Section>
+    </Sheet>
+  )
+}
+
 // ── Hold ────────────────────────────────────────────────────────────────────
 
 const HELD: Record<HoldPhase, string> = {
@@ -385,6 +523,18 @@ export function HoldPage() {
 
 // ── Shortcuts ───────────────────────────────────────────────────────────────
 
+/** Why a pull request waits, in its tone; the longest is cut at its end, the path in its middle. */
+const REASONS: { says: string; tone?: Tone; mono?: boolean }[] = [
+  { says: 'Mira approved, 1 check failed', tone: 'danger' },
+  {
+    says: 'Asked for your review 2 h ago, after Client said that the total on the receipt was wrong',
+    tone: 'attention',
+  },
+  { says: 'packages/checkout/src/receipts/totals/count-a-coupon-once.test.ts', mono: true },
+  { says: 'Ready to merge', tone: 'success' },
+  { says: 'Draft' },
+]
+
 export function KeysPage() {
   const [last, setLast] = createSignal('none')
   const [at, setAt] = createSignal(0)
@@ -399,25 +549,26 @@ export function KeysPage() {
     if (id === 'open') setOpen(true)
   }
   return (
-    <ListDetail
-      listTitle="Keys"
-      showDetail={open()}
-      onDismiss={() => setOpen(false)}
-      list={
-        <Page
-          title="Keys"
-          shortcuts={[
-            { id: 'next', keys: 'j', label: 'Next one' },
-            { id: 'previous', keys: 'k', label: 'The one before' },
-            { id: 'open', keys: 'enter', label: 'Open it' },
-            { id: 'done', keys: 'mod+enter', label: 'Mark as done' },
-            { id: 'all', keys: 'shift+a', label: 'Pick all' },
-            { id: 'both', keys: 'shift+mod+arrowdown', label: 'To the last' },
-            { id: 'help', keys: '/', label: 'Find' },
-            { id: 'wrong', keys: 'ctrl+meta+z', label: 'Never: not keys of the catalogue' },
-          ]}
-          onShortcut={list}
-        >
+    <Page
+      title="Keys"
+      shortcuts={[
+        { id: 'next', keys: 'j', label: 'Next one' },
+        { id: 'previous', keys: 'k', label: 'The one before' },
+        { id: 'open', keys: 'enter', label: 'Open it' },
+        { id: 'done', keys: 'mod+enter', label: 'Mark as done' },
+        { id: 'all', keys: 'shift+a', label: 'Pick all' },
+        { id: 'both', keys: 'shift+mod+arrowdown', label: 'To the last' },
+        { id: 'help', keys: '/', label: 'Find' },
+        { id: 'wrong', keys: 'ctrl+meta+z', label: 'Never: not keys of the catalogue' },
+      ]}
+      onShortcut={list}
+    >
+      <ListDetail
+        weight={1}
+        listTitle="Keys"
+        showDetail={open()}
+        onDismiss={() => setOpen(false)}
+        list={
           <Scroll weight={1}>
             <Column>
               <Column padding={16} gap={12}>
@@ -433,6 +584,9 @@ export function KeysPage() {
                 <ListRow
                   testTag={`ky-row-${i}`}
                   title={`Pull request #${482 - i}`}
+                  subtitle={REASONS[i % REASONS.length].says}
+                  subtitleTone={REASONS[i % REASONS.length].tone ?? 'default'}
+                  subtitleMono={REASONS[i % REASONS.length].mono ?? false}
                   selected={at() === i}
                   onPress={() => {
                     setAt(i)
@@ -442,32 +596,32 @@ export function KeysPage() {
               ))}
             </Column>
           </Scroll>
-          <SheetOver open={sheet()} title="Over the page" onDismiss={() => setSheet(false)}>
+        }
+        detail={
+          <Page
+            title={`#${482 - at()}`}
+            shortcuts={[
+              { id: 'approve', keys: 'a', label: 'Approve' },
+              { id: 'next', keys: 'j', label: 'Next change' },
+              { id: 'back', keys: 'mod+arrowleft', label: 'Back to the list' },
+            ]}
+            onShortcut={(id) => {
+              setLast(`detail ${id}`)
+              if (id === 'back') setOpen(false)
+            }}
+          >
             <Column padding={16}>
-              <Text>The keys of the page wait.</Text>
+              <Text testTag="ky-detail">{`The detail has a, j and mod+arrowleft. Last: ${last()}`}</Text>
             </Column>
-          </SheetOver>
-        </Page>
-      }
-      detail={
-        <Page
-          title={`#${482 - at()}`}
-          shortcuts={[
-            { id: 'approve', keys: 'a', label: 'Approve' },
-            { id: 'next', keys: 'j', label: 'Next change' },
-            { id: 'back', keys: 'mod+arrowleft', label: 'Back to the list' },
-          ]}
-          onShortcut={(id) => {
-            setLast(`detail ${id}`)
-            if (id === 'back') setOpen(false)
-          }}
-        >
-          <Column padding={16}>
-            <Text testTag="ky-detail">{`The detail has a, j and mod+arrowleft. Last: ${last()}`}</Text>
-          </Column>
-        </Page>
-      }
-    />
+          </Page>
+        }
+      />
+      <SheetOver open={sheet()} title="Over the page" onDismiss={() => setSheet(false)}>
+        <Column padding={16}>
+          <Text>The keys of the page wait.</Text>
+        </Column>
+      </SheetOver>
+    </Page>
   )
 }
 
@@ -579,6 +733,8 @@ export function FeedPage() {
     items: Array.from({ length: 30 }, (_, i) => ({
       id: `f${i}`,
       title: i % 3 ? 'Clicked “Confirm receipt”' : 'Clicked the field under “Counted”',
+      detail: i % 3 ? 'The total went from 11 to 12' : 'Nothing changed in 4 s, so it pressed again',
+      tone: (i % 3 ? 'default' : 'warning') as Tone,
       time: now - i * 47_000,
       file: file(i % 2 ? 'delivery-done.jpg' : 'delivery.jpg', `delivery-${i % 2}`),
       region: i % 3 ? regionAround(CONFIRM.x, CONFIRM.y, 0.2, 0.18) : regionAround(0.582, 0.372, 0.2, 0.18),
@@ -604,6 +760,8 @@ export function FeedPage() {
               <ListRow
                 time={row.time}
                 title={row.title}
+                subtitle={row.detail}
+                subtitleTone={row.tone}
                 onPress={(item: { id: string }) => setLast(`row ${item.id}`)}
               />
               <Image

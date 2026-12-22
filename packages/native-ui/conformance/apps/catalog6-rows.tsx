@@ -1,6 +1,7 @@
-/** Catalogue 6, data: a Diff word by word, a DataGrid with marked rows, a Chart with what is ahead. */
+/** Catalogue 6, data: a Diff word by word, a DataGrid with marked rows, a Chart with what is ahead, a row's reason, a patch, a clock, a muted track. */
 import {
   Chart,
+  CodeView,
   Column,
   createList,
   createSignal,
@@ -8,9 +9,15 @@ import {
   Diff,
   defineApp,
   type GridColumn,
+  ListRow,
   Page,
   Text,
+  Timeline,
+  Timestamp,
 } from '@iii-dev/native-ui'
+
+const NOW = Date.UTC(2026, 11, 18, 14, 26)
+const HOUR = 3_600_000
 
 interface Letter {
   id: string
@@ -73,6 +80,39 @@ function Root() {
           onSelect={setBar}
         />
         <Text testTag="said">{`${checked().join(' ')} / ${bar() ?? 'none'}`}</Text>
+        <ListRow
+          testTag="reason"
+          title="Count a coupon once"
+          subtitle="Mira approved, 1 check failed"
+          subtitleTone={bar() === undefined ? 'danger' : 'default'}
+        />
+        <ListRow testTag="path" title="coupon.ts" subtitle="packages/checkout/src/coupon.ts" subtitleMono />
+        <CodeView
+          testTag="patch"
+          language="diff"
+          lineNumbers
+          numbers={[null, 12, 13, 13, null, 1039]}
+          onSelect={setBar}
+        >
+          {'@@ -12,2 +12,2 @@\n let sum = 0\n-sum -= coupon\n+sum -= once(coupon)\n@@ -1038 +1039 @@\n return sum'}
+        </CodeView>
+        <Timestamp testTag="clock" at={NOW - 754_000} style="elapsed" size={64} />
+        <Timeline
+          testTag="lanes"
+          from={NOW - 6 * HOUR}
+          to={NOW + 6 * HOUR}
+          now
+          tracks={[
+            {
+              id: 'digest',
+              label: 'digest',
+              detail: 'switched off',
+              hue: 'teal',
+              muted: true,
+              marks: [{ id: 'f1', at: NOW - 2 * HOUR, state: 'failed' }],
+            },
+          ]}
+        />
       </Column>
     </Page>
   )

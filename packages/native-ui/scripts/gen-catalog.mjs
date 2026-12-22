@@ -155,6 +155,9 @@ const ADDED = {
     'Scroll.onSelect',
     'Markdown.images',
     'Markdown.onOpen',
+    'ListRow.subtitleTone',
+    'CodeView.numbers',
+    'Timestamp.size',
     'DataGrid.checked',
     'DataGrid.onCheck',
     'Diff.role',
@@ -171,7 +174,7 @@ const ADDED = {
 const HAND_TYPED = {
   TextField: { value: 'string | null' },
   List: { keyField: null, kindField: null },
-  CodeView: { highlight: 'Prop<LineMarks>' },
+  CodeView: { highlight: 'Prop<LineMarks>', numbers: 'Prop<readonly (number | null)[]>' },
   Stat: { series: 'Prop<readonly (number | null)[]>' },
   Chart: {
     series: 'Prop<ChartSeries>',
@@ -323,9 +326,7 @@ function genCatalog(catalog) {
   const out = [HEADER]
   out.push(`export const CATALOG_VERSION = ${catalog.catalogVersion}\n`)
   out.push(...list('export const FEATURES = [', catalog.features.map(q), '] as const'), '')
-  out.push('export const LIMITS = {')
-  for (const [k, v] of Object.entries(catalog.limits)) out.push(`  ${k}: ${v},`)
-  out.push('} as const\n')
+  out.push("export * as LIMITS from './limits'\n")
   out.push(`export const BINDING_KEY = ${q(catalog.binding.key)}\n`)
   out.push('/** The Lucide icons every host of this catalogue bundles (icon props take these names). */')
   out.push(...list('export const ICONS = [', catalog.icons.names.map(q), '] as const'), '')
@@ -508,10 +509,17 @@ function genProps(catalog) {
   return `${out.join('\n').trimEnd()}\n`
 }
 
+/** A module of its own: read through `import * as LIMITS`, a bundle holds the numbers it uses and nothing else. */
+function genLimits(catalog) {
+  const limits = Object.entries(catalog.limits).map(([k, v]) => `export const ${k} = ${v}`)
+  return `${[HEADER, ...limits].join('\n')}\n`
+}
+
 export function generate(catalog = JSON.parse(readFileSync(join(root, 'catalog.json'), 'utf8'))) {
   return {
     'src/generated/catalog.ts': genCatalog(catalog),
     'src/generated/events.ts': genEvents(catalog),
+    'src/generated/limits.ts': genLimits(catalog),
     'src/generated/props.ts': genProps(catalog),
   }
 }

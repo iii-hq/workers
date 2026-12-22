@@ -82,6 +82,11 @@ export interface TimelineTrack {
   band?: { every: number; from?: number; to?: number }
   /** A few words in the lane when nothing is in view (`Next Mon 08:00`). */
   note?: string
+  /**
+   * Catalogue 6: all of it in the muted ink, whatever its hue: something silenced or switched off. Say so in `detail`
+   * too, as a screen reader doesn't.
+   */
+  muted?: boolean
 }
 
 /** A stretch marked down every lane of a Timeline (two starts together). */
@@ -205,12 +210,17 @@ export interface FlowLink {
  * Bytes the worker has, fetched by the app and never by the script
  * (catalogue 6): the app calls `fn`, a function of the app's own namespace,
  * with `payload` and `{offset, length}`, and reads `{data, size, mime}`,
- * `data` in base64. `key` names the bytes (a hash): with one, the app keeps
- * them on the device and doesn't ask again.
+ * `data` in base64.
  */
 export interface HostFile {
   fn: string
   payload?: JsonObject
+  /**
+   * A hash or a commit: the same `fn`, `payload` and `key` are the same bytes
+   * for ever, so the app keeps them on the device (7 days at most) and
+   * doesn't ask again. None for a picture that shows private things: without
+   * one nothing is kept.
+   */
   key?: string
 }
 
@@ -261,7 +271,7 @@ export interface PageShortcut {
   label: string
 }
 
-/** CodeView lines to mark, numbered as shown: `[12, [20, 24]]` marks 12 and 20 to 24. */
+/** CodeView lines to mark, counted from `startLine`: `[12, [20, 24]]` marks 12 and 20 to 24. */
 export type LineMarks = readonly (number | readonly [number, number])[]
 
 /** All sides, `[vertical, horizontal]` or `[top, end, bottom, start]`, in dp. */
