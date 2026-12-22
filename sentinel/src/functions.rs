@@ -705,8 +705,6 @@ async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
         deps.counters
             .set_pass(|pass| pass.groups_same_as_another = groups);
     }
-    let wait = !deps.counters.may_jobs_go();
-    deps.counters.set_pass(|pass| pass.failures_wait = wait);
     deps.counters
         .set_tick_backlog(deps.ingest.tick_backlog_len());
     deps.counters

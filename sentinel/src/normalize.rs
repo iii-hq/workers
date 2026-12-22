@@ -114,8 +114,25 @@ pub fn readable(title: &str) -> String {
     // One as long as that was cut, in the middle of a word or of a mark.
     let whole = shorten(title, TITLE_CHARS - 1);
     let said = whole.strip_prefix("Error: ").unwrap_or(&whole);
-    let said = mark_re().replace_all(said, "…");
+    let said = without_code(said);
+    let said = mark_re().replace_all(&said, "…");
     ellipses_re().replace_all(&said, "…").trim().to_string()
+}
+
+/// Numbers a message begins with are a code, and say nothing masked:
+/// `SmtpError: <n> <n>.<n> too many connections`. They stay where the words
+/// after them need them: `<n> of <n> failed`, `<n> ms without an answer`.
+fn without_code(title: &str) -> String {
+    const LEAN: [&str; 21] = [
+        "of", "is", "are", "was", "were", "has", "have", "had", "and", "or", "to", "in", "out",
+        "did", "does", "do", "can", "cannot", "s", "ms", "min",
+    ];
+    match code_re().captures(title) {
+        Some(at) if !LEAN.contains(&at[2].to_lowercase().as_str()) => {
+            format!("{}{}", &at[1], &title[at.get(2).unwrap().start()..])
+        }
+        _ => title.to_string(),
+    }
 }
 
 /// Cut at a word, with an ellipsis, when it is longer than `max` characters.
@@ -231,6 +248,14 @@ fn mark_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r"<(?:n|id|hex|path|str)>|\[redacted:[^\]\s]*\]").expect("mark pattern compiles")
+    })
+}
+
+fn code_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^((?:[^\s:]+(?:::[^\s:]+)*: )?)<n>(?:[\s.,:;/-]*<n>)*[\s.,:;/-]+(\p{L}+)")
+            .expect("code pattern compiles")
     })
 }
 
@@ -389,8 +414,16 @@ mod tests {
             ),
             (
                 "SmtpError: <n> <n>.<n> too many connections from <n>",
-                "SmtpError: … too many connections from …",
+                "SmtpError: too many connections from …",
             ),
+            ("Error: <n>: no such mailbox", "no such mailbox"),
+            ("shop::pay: <n> declined", "shop::pay: declined"),
+            ("<n> of <n> workers failed", "… of … workers failed"),
+            ("<n> ms without an answer", "… ms without an answer"),
+            ("PortError: <n> is taken", "PortError: … is taken"),
+            ("DiskError: <n>% used", "DiskError: …% used"),
+            ("HttpError: <n>", "HttpError: …"),
+            ("sent <n>, <n>-<n>. <n>: again", "sent …: again"),
             ("login of [redacted:email] failed", "login of … failed"),
             ("a <b> and [x]", "a <b> and [x]"),
         ] {

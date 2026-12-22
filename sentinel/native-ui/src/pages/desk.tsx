@@ -110,8 +110,9 @@ export function Desk(props: { found: readonly ProblemCard[] | null; asked: Asked
     // Another page came over it. A window out of sight is no pick.
     if (!onScreen()) hold()
     setOpen(iii.env.visible && onScreen())
-    onCleanup(() => setOpen(false))
   })
+  // Not in the effect: it would let go of the one shown before that is picked.
+  onCleanup(() => setOpen(false))
   const steady = useSteady(shownId, picked)
   const said = () => heroOfOne(subject.card() as ProblemCard, subject.news())
   return (

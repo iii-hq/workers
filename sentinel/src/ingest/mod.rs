@@ -399,6 +399,10 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             }
             let mut event = trace_adapter::event_for(leaf, &context, &redactor, &mut redactions);
             self.attribute(&mut event, config).await;
+            if config.ignore_services.contains(&event.service_name) {
+                self.count_exclusion(trace_adapter::Exclusion::IgnoredService);
+                continue;
+            }
             let identity = Identity::of(&event, &normalizer);
             failures.push((leaf, event, identity));
         }
@@ -508,6 +512,15 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         }
 
         let event = log_adapter::event_for(&log, session_id.clone(), &redactor, &mut redactions);
+        // By whose error it is, as for a span: the service that wrote the log
+        // may be another one, or have an alias.
+        if !config.ignore_services.is_empty() {
+            let owner = self.owner(&event, config).await;
+            if config.ignore_services.contains(&owner.worker) {
+                self.count_exclusion(trace_adapter::Exclusion::IgnoredService);
+                return Ok(report);
+            }
+        }
         let mut bundle = log_adapter::bundle_for(
             &log,
             &config.attribute_allowlist,
@@ -742,17 +755,19 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         Ok(())
     }
 
+    /// The worker whose error it is.
+    async fn owner(&self, event: &ErrorEvent, config: &WorkerConfig) -> crate::registry::Owner {
+        let service = config.resolve_service_alias(&event.service_name);
+        self.registry
+            .resolve(None, event.function_id.as_deref(), service)
+            .await
+    }
+
     /// Fill in the owning worker, its namespace and the version that was
     /// running. This is what keeps a failure filed under the worker whose
     /// code is wrong rather than the one whose span happened to carry it.
     async fn attribute(&self, event: &mut ErrorEvent, config: &WorkerConfig) {
-        let span_service = config
-            .resolve_service_alias(&event.service_name)
-            .to_string();
-        let owner = self
-            .registry
-            .resolve(None, event.function_id.as_deref(), &span_service)
-            .await;
+        let owner = self.owner(event, config).await;
 
         let mut version = owner.version.clone();
         if crate::registry::version_is_indistinct(version.as_deref()) {

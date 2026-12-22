@@ -98,10 +98,11 @@ describe('a reading that ranks another first', () => {
       w.groups.smtp.row.status = 'resolved'
       const host = await on('root', {}, w, WIDE)
       expect(read(host, 'desk-title')).toEqual(['warehouse-api sent no reply'])
-      await leave(host)
       const g = w.groups.stock
       g.times.push(...[3, 2, 1].map((s) => host.clock - s * SECOND))
       Object.assign(g.row, { status: 'regressed', regressed_at_ms: host.clock - 3000, last_seen_ms: host.clock - 1000 })
+      await changed(host, 'stock')
+      await leave(host)
       await changed(host, 'stock')
       await back(host)
       expect(tagged(host, 'pick:')[0].props?.testTag, why).toBe('pick:grp_stock')

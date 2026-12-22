@@ -321,6 +321,10 @@
               "null"
             ]
           },
+          "failures_wait": {
+            "description": "New failures wait in the queue until the groups are through, for ten minutes at most after a start.",
+            "type": "boolean"
+          },
           "finished_ms": {
             "description": "When a pass last ended well. Absent: none has since this worker started.",
             "format": "int64",

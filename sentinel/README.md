@@ -360,6 +360,7 @@ triage:
   delay_ms: 300000                      # wait this long after first seen; a restart registers what it was missing
   model: ""                             # as the judge names it; empty keeps the judge's default
   # provider: openai                    # the judge-<provider> to ask; unset keeps the judge worker's default
+ignore_services: []                     # workers whose errors are not recorded, from a trace or from a log
 projects:                               # where a worker's source lives on this machine (formerly `repositories`, still read)
   - id: workers
     path: /home/me/workspaces/workers
@@ -367,6 +368,10 @@ projects:                               # where a worker's source lives on this 
 service_aliases: {}                     # span service.name → registered worker name, when an SDK reports a binary name
 database: primary                       # a `database` worker connection, SQLite or Postgres
 ```
+
+`retention.evidence_mb_per_day` is not in the stored configuration until you
+set it: a sentinel from before it refuses a setting it does not know, and does
+not start. Take it out before you go back to such a version.
 
 There are deliberately **no turn, token or cost ceilings**: an investigation
 runs beside the group's page where you can watch it and stop it, and a ceiling
@@ -391,7 +396,8 @@ text over 64 KB is cut before this, after a whole word, and ends in `…`.
 What is already stored goes through the built-in set again after each start and
 once a day, so a shape that a new version knows reaches it too; a problem keeps
 its place and its history. The groups go first, and new failures wait for them
-in the queue, ten minutes at most; the rest goes while they come in. A pass
+in the queue, ten minutes at most (`status.stored.failures_wait`, and the pages
+say it); the rest goes while they come in. A pass
 that stops is tried again within minutes: `status.stored` counts its rows and
 says when one last ended, or why the last try did not. A pattern of your own in
 `redaction.patterns` holds for the failures captured after you write it, not

@@ -246,6 +246,11 @@ function readBrief(v: unknown): Brief | null {
   }
 }
 
+/** `SmtpError: <n> <n>.<n> too many connections`: numbers a message begins with are a code, and say nothing masked. */
+const CODE = /^((?:[^\s:]+(?:::[^\s:]+)*: )?)<n>(?:[\s.,:;/-]*<n>)*[\s.,:;/-]+(\p{L}+)/u
+/** After these the words need the number: `<n> of <n> failed`, `<n> ms without an answer`. */
+const LEAN = 'of is are was were has have had and or to in out did does do can cannot s ms min'.split(' ')
+
 /** The longest title the worker keeps: one as long as that was cut, in the middle of a word or of a mark. */
 const TITLE_CHARS = 120
 
@@ -259,6 +264,7 @@ export function titleText(title: string): string {
   const cut = [...title].length >= TITLE_CHARS
   const said = (cut ? title.replace(/\s+\S*$/, '…') : title)
     .replace(/^Error: /, '')
+    .replace(CODE, (all, type: string, word: string) => (LEAN.includes(word.toLowerCase()) ? all : type + word))
     .replace(/<(?:n|id|hex|path|str)>|\[redacted:[^\]\s]*\]/g, '…')
     .replace(/…(?:[\s.,:;/-]*…)+/g, '…')
   return said.trim() || 'An error without a message'

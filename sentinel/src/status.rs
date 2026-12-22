@@ -190,7 +190,10 @@ impl Counters {
     }
 
     pub fn pass(&self) -> StoredPassV1 {
-        self.pass.lock().expect("no one panics with it").clone()
+        StoredPassV1 {
+            failures_wait: !self.may_jobs_go(),
+            ..self.pass.lock().expect("no one panics with it").clone()
+        }
     }
 
     pub fn set_pass(&self, change: impl FnOnce(&mut StoredPassV1)) {
@@ -461,6 +464,14 @@ mod tests {
         counters.pause_until(31_000);
         assert_eq!(counters.paused_until(1_000), Some(31_000));
         assert_eq!(counters.paused_until(31_000), None, "the window is over");
+    }
+
+    #[test]
+    fn it_says_while_new_failures_wait_for_the_stored_groups() {
+        let counters = Counters::default();
+        assert!(counters.pass().failures_wait);
+        counters.let_jobs_go();
+        assert!(!counters.pass().failures_wait);
     }
 
     #[test]

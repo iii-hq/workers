@@ -298,7 +298,16 @@ describe('what comes from outside', () => {
     // As the worker's own test has them: a conversation is called what its page is.
     for (const [title, said] of [
       ['TypeError: <str> is not a function', 'TypeError: … is not a function'],
-      ['SmtpError: <n> <n>.<n> too many connections from <n>', 'SmtpError: … too many connections from …'],
+      ['SmtpError: <n> <n>.<n> too many connections from <n>', 'SmtpError: too many connections from …'],
+      ['Error: <n>: no such mailbox', 'no such mailbox'],
+      ['shop::pay: <n> declined', 'shop::pay: declined'],
+      ['<n> of <n> workers failed', '… of … workers failed'],
+      ['<n> ms without an answer', '… ms without an answer'],
+      ['PortError: <n> is taken', 'PortError: … is taken'],
+      ['DiskError: <n>% used', 'DiskError: …% used'],
+      ['HttpError: <n>', 'HttpError: …'],
+      ['x: <n>, <n>-<n>. <n>: again', 'x: again'],
+      ['sent <n>, <n>-<n>. <n>: again', 'sent …: again'],
       ['login of [redacted:email] failed', 'login of … failed'],
       ['a <b> and [x]', 'a <b> and [x]'],
       [`E: ${'word <id> '.repeat(20)}`.slice(0, 120), `E: ${'word … '.repeat(11)}word…`],

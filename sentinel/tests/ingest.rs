@@ -30,7 +30,7 @@ const SPAN_STORE_DISABLED: &str = "engine::traces::list: remote error \
      (memory_exporter_not_enabled): In-memory span storage is not available. \
      Set exporter: memory or both in config.";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct FakeEngineTelemetry {
     summaries: BTreeMap<String, TraceSummary>,
     trees: BTreeMap<String, Vec<Value>>,
@@ -615,6 +615,63 @@ async fn a_log_runs_on_its_own_when_the_engine_has_no_span_store() {
         .await,
         1
     );
+}
+
+/// Whoever wrote the log or carried the span: an error that is an ignored
+/// worker's is not recorded, by its name, its alias or its function.
+#[tokio::test]
+async fn an_ignored_worker_is_ignored_in_the_logs_as_in_the_traces() {
+    let occurrences = "SELECT COUNT(*) FROM sentinel_occurrences";
+    let log = |service: &str, function: Option<&str>| IngestJob::Log {
+        trace_id: "-".into(),
+        log: json!({
+            "timestamp_unix_nano": NOW_NANOS,
+            "severity_text": "ERROR",
+            "body": "redelivery exhausted",
+            "attributes": function.map_or(json!({}), |id| json!({ "function_id": id })),
+            "service_name": service,
+        }),
+    };
+    let (summary, tree) = cas_trace();
+    let id = summary.trace_id.clone();
+    let mut telemetry = FakeEngineTelemetry::default();
+    telemetry.trees.insert(id.clone(), tree);
+    telemetry.summaries.insert(id.clone(), summary);
+    for (what, job, ignored, kept) in [
+        ("its log", log("queue", None), "queue", 0),
+        ("its log, by an alias", log("queue-bin", None), "queue", 0),
+        (
+            "the engine's log about its function",
+            log("iii", Some("queue::deliver")),
+            "queue",
+            0,
+        ),
+        ("another one's log", log("state", None), "queue", 1),
+        (
+            "a trace of another one that fails in it",
+            IngestJob::Trace {
+                trace_id: id.clone(),
+            },
+            "state",
+            0,
+        ),
+        (
+            "a trace that has nothing of it",
+            IngestJob::Trace { trace_id: id },
+            "queue",
+            1,
+        ),
+    ] {
+        let mut harness = harness(telemetry.clone()).await;
+        let alias = ("queue-bin".to_string(), "queue".to_string());
+        harness.config.service_aliases = BTreeMap::from([alias]);
+        harness.config.ignore_services = vec![ignored.into()];
+        let done = harness.ingest.handle(job, &harness.config).await;
+        done.expect(what);
+        assert_eq!(count(&harness.store, occurrences).await, kept, "{what}");
+        let dropped = harness.counters.ingest_snapshot(0).dropped_ignored_service;
+        assert_eq!(dropped, u64::from(kept == 0), "{what}");
+    }
 }
 
 #[tokio::test]
