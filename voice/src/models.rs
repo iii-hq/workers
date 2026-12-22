@@ -93,30 +93,30 @@ impl ModelSpec {
 }
 
 #[cfg(test)]
-const ZIPFORMER_EN_20M_BASE: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/";
+const ZIPFORMER_EN_20M_BASE: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/";
 
 static ZIPFORMER_EN_20M_FILES: [ModelFile; 4] = [
     ModelFile {
         name: "encoder-epoch-99-avg-1.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/encoder-epoch-99-avg-1.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/encoder-epoch-99-avg-1.int8.onnx",
         sha256: "3810755ce7c3ab26b42a8bcf39d191308fa27fb0f53358823ba46141d03b7eb3",
         size_bytes: 42_845_182,
     },
     ModelFile {
         name: "decoder-epoch-99-avg-1.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/decoder-epoch-99-avg-1.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/decoder-epoch-99-avg-1.int8.onnx",
         sha256: "21e2a2acd961b3ac72f55be2f10f1a285e1b0b0ba010d7c0b6eab141411b163c",
         size_bytes: 539_499,
     },
     ModelFile {
         name: "joiner-epoch-99-avg-1.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/joiner-epoch-99-avg-1.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/joiner-epoch-99-avg-1.int8.onnx",
         sha256: "e085d73b593cf9b0707f370dbd656d58327d3fe36d80d849202ef81df02cb01e",
         size_bytes: 259_572,
     },
     ModelFile {
         name: "tokens.txt",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/tokens.txt",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/tokens.txt",
         sha256: "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
         size_bytes: 5_048,
     },
@@ -125,25 +125,25 @@ static ZIPFORMER_EN_20M_FILES: [ModelFile; 4] = [
 static ZIPFORMER_EN_LARGE_FILES: [ModelFile; 4] = [
     ModelFile {
         name: "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
         sha256: "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1",
         size_bytes: 71_083_163,
     },
     ModelFile {
         name: "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
         sha256: "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02",
         size_bytes: 1_307_236,
     },
     ModelFile {
         name: "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
         sha256: "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297",
         size_bytes: 259_335,
     },
     ModelFile {
         name: "tokens.txt",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/main/tokens.txt",
+        url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/tokens.txt",
         sha256: "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
         size_bytes: 5_048,
     },
@@ -377,31 +377,31 @@ static PIPER_FABER_FILES: [ModelFile; 3] = [
 // Sizes and SHA-256 digests from ggerganov/whisper.cpp's Hugging Face LFS metadata.
 static WHISPER_TINY: [ModelFile; 1] = [ModelFile {
     name: "ggml-tiny.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
     sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
     size_bytes: 77_691_713,
 }];
 static WHISPER_BASE: [ModelFile; 1] = [ModelFile {
     name: "ggml-base.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
     sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     size_bytes: 147_951_465,
 }];
 static WHISPER_SMALL: [ModelFile; 1] = [ModelFile {
     name: "ggml-small.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
     sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
     size_bytes: 487_601_967,
 }];
 static WHISPER_MEDIUM: [ModelFile; 1] = [ModelFile {
     name: "ggml-medium.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.bin",
     sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
     size_bytes: 1_533_763_059,
 }];
 static WHISPER_TURBO: [ModelFile; 1] = [ModelFile {
     name: "ggml-large-v3-turbo.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
     sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
     size_bytes: 1_624_555_275,
 }];
@@ -751,6 +751,26 @@ mod tests {
         remove(spec, dir.path()).await.unwrap();
         assert!(!spec.dir(dir.path()).exists());
         assert_eq!(std::fs::read(custom).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn every_file_comes_from_a_fixed_revision() {
+        for spec in catalog() {
+            for file in spec.files {
+                let revision = file
+                    .url
+                    .split_once("/resolve/")
+                    .and_then(|(_, rest)| rest.split('/').next())
+                    .unwrap_or_default();
+                assert!(
+                    revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "{} {} is not pinned: {}",
+                    spec.id,
+                    file.name,
+                    file.url
+                );
+            }
+        }
     }
 
     #[test]
