@@ -352,6 +352,11 @@ pub struct CutResponse {
     /// when there was nothing to cut.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
+    /// Nothing of the agent goes on in the side chat: a message sent now
+    /// starts a turn of its own. `false`: its turn did not stop in time, or
+    /// something in it waits for a tap; a message joins it, and is never
+    /// stopped by this cut.
+    pub stopped: bool,
 }
 
 pub async fn cut(state: &AppState, req: CutRequest) -> Result<CutResponse, String> {
@@ -359,8 +364,12 @@ pub async fn cut(state: &AppState, req: CutRequest) -> Result<CutResponse, Strin
         .calls
         .get(&req.call_id, &req.call_token)
         .map_err(refused)?;
-    let (state, heard) = call.cut(req.playing).await.map_err(refused)?;
-    Ok(CutResponse { state, heard })
+    let cut = call.cut(req.playing).await.map_err(refused)?;
+    Ok(CutResponse {
+        state: cut.state,
+        heard: cut.heard,
+        stopped: cut.stopped,
+    })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

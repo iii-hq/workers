@@ -58,8 +58,9 @@ pub struct SendError {
 pub trait World: Send + Sync + 'static {
     /// Send the person's words; answers the turn that takes them.
     async fn send(&self, text: &str, key: &str, heard: Option<&str>) -> Result<String, SendError>;
-    /// Stop a turn, or whatever runs, and wait until it has stopped.
-    async fn stop(&self, turn_id: Option<&str>);
+    /// Stop a turn, or whatever runs, and wait until it has stopped. `false`:
+    /// it still ran when the wait was over.
+    async fn stop(&self, turn_id: Option<&str>) -> bool;
     /// The turn that runs.
     async fn running(&self) -> Result<Option<String>, String>;
     /// What waits for the person.
@@ -80,7 +81,7 @@ enum Note {
     },
     Cut {
         playing: Option<Playing>,
-        answer: oneshot::Sender<(CallState, Option<String>)>,
+        answer: oneshot::Sender<Cut>,
     },
     End(EndReason),
     Sent {
@@ -99,10 +100,11 @@ enum Note {
         entry_id: String,
         waits: Option<Vec<Approval>>,
     },
-    /// What a cut stops has stopped.
+    /// What a cut stops has stopped, or nobody waits for it any more.
     CutDone {
         heard: Option<String>,
-        answer: oneshot::Sender<(CallState, Option<String>)>,
+        stopped: bool,
+        answer: oneshot::Sender<Cut>,
     },
     Sound {
         index: u64,
@@ -126,11 +128,33 @@ enum Note {
     },
 }
 
+/// How a cut went, for whoever asked for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cut {
+    pub state: CallState,
+    /// How far what was being said was heard.
+    pub heard: Option<String>,
+    /// Nothing of the agent goes on in the side chat.
+    pub stopped: bool,
+}
+
+/// The stops of one cut.
+#[derive(Default)]
+struct Stops {
+    /// The cut was answered without them: a message that came to the side chat
+    /// since then may have joined the turn, and must not be stopped with it.
+    given_up: AtomicBool,
+    /// A turn went on all the same.
+    failed: AtomicBool,
+}
+
 /// A send or a stop: one at a time, in order.
 enum Job {
-    Stop(String),
+    Stop(String, Arc<Stops>),
     /// Stop the turn that took send number so.
-    StopSend(u64),
+    StopSend(u64, Arc<Stops>),
+    /// Stop what the last cut left running.
+    StopLeft(Arc<Stops>),
     /// Say when everything before it is done.
     Tell(oneshot::Sender<()>),
     Send {
@@ -256,11 +280,8 @@ impl Call {
 
     /// Stop what is being said, and wait until the agent's turn has stopped, or
     /// for as long as somebody would: a message sent before that would join
-    /// the turn and stop with it. Answers how far it was heard.
-    pub async fn cut(
-        &self,
-        playing: Option<Playing>,
-    ) -> Result<(CallState, Option<String>), Refused> {
+    /// the turn and stop with it.
+    pub async fn cut(&self, playing: Option<Playing>) -> Result<Cut, Refused> {
         let (answer, answered) = oneshot::channel();
         let _ = self.notes.send(Note::Cut { playing, answer });
         self.answer(answered).await
@@ -514,8 +535,13 @@ async fn run(
                         });
                     }
                     Note::Undelivered { entry_id, waits } => machine.returned(&entry_id, waits),
-                    Note::CutDone { heard, answer } => {
-                        let _ = answer.send((machine.state(), heard));
+                    Note::CutDone { heard, stopped, answer } => {
+                        let _ = answer.send(Cut {
+                            state: machine.state(),
+                            heard,
+                            // What waits for the person stays answerable.
+                            stopped: stopped && !machine.waits(),
+                        });
                     }
                     Note::Sent { number, result: Err(error) } => {
                         machine.send_failed(number, error.message);
@@ -574,6 +600,10 @@ async fn run(
             event.timestamp_ms = now_ms();
             world.emit(event).await;
         }
+        let stops = Arc::<Stops>::default();
+        if cut.is_some() {
+            let _ = jobs.send(Job::StopLeft(stops.clone()));
+        }
         for effect in effects {
             match effect {
                 Effect::Send {
@@ -588,10 +618,10 @@ async fn run(
                     });
                 }
                 Effect::StopTurn(turn_id) => {
-                    let _ = jobs.send(Job::Stop(turn_id));
+                    let _ = jobs.send(Job::Stop(turn_id, stops.clone()));
                 }
                 Effect::StopSend(number) => {
-                    let _ = jobs.send(Job::StopSend(number));
+                    let _ = jobs.send(Job::StopSend(number, stops.clone()));
                 }
                 Effect::Speak { index, text } => {
                     let (world, notes) = (world.clone(), notes.clone());
@@ -620,8 +650,15 @@ async fn run(
             let _ = jobs.send(Job::Tell(tell));
             let notes = notes.clone();
             tasks.spawn(async move {
-                let _ = tokio::time::timeout(END_WAIT, told).await;
-                let _ = notes.send(Note::CutDone { heard, answer });
+                let told = tokio::time::timeout(END_WAIT, told).await;
+                let in_time = told.is_ok_and(|told| told.is_ok());
+                stops.given_up.store(!in_time, Ordering::SeqCst);
+                let stopped = in_time && !stops.failed.load(Ordering::SeqCst);
+                let _ = notes.send(Note::CutDone {
+                    heard,
+                    stopped,
+                    answer,
+                });
             });
         }
         if let Some(reason) = ended {
@@ -637,8 +674,8 @@ async fn run(
     closing.store(true, Ordering::Relaxed);
     drop(jobs);
     let working = machine.working();
-    let _ = chat.await;
-    if !working || chat_gone {
+    let left = chat.await.unwrap_or_default();
+    if !(working || left) || chat_gone {
         return;
     }
     // What waits for the person stays answerable: such a turn spends nothing.
@@ -652,28 +689,36 @@ async fn run(
 }
 
 /// The sends and stops of a call, in order. Once the call is `closing`
-/// nothing more is sent, and what was to stop still does.
+/// nothing more is sent, and what was to stop still does. Answers whether a
+/// cut left something running.
 async fn chat(
     world: Arc<dyn World>,
     mut todo: mpsc::UnboundedReceiver<Job>,
     notes: mpsc::UnboundedSender<Note>,
     closing: Arc<AtomicBool>,
     call_id: String,
-) {
+) -> bool {
     let mut last: Option<(u64, Result<String, SendError>)> = None;
+    // What a cut left running: a turn, or whatever runs.
+    let mut left: Option<Option<String>> = None;
     while let Some(job) = todo.recv().await {
-        match job {
-            Job::Stop(turn_id) => world.stop(Some(&turn_id)).await,
-            Job::StopSend(number) => match last.take_if(|(sent, _)| *sent == number) {
-                Some((_, Ok(turn_id))) => world.stop(Some(&turn_id)).await,
-                // It may have arrived all the same.
-                Some((_, Err(SendError { gone: false, .. }))) => world.stop(None).await,
-                _ => {}
-            },
+        let (stop, stops) = match job {
+            Job::Stop(turn_id, stops) => (Some(Some(turn_id)), stops),
+            Job::StopSend(number, stops) => {
+                let stop = match last.take_if(|(sent, _)| *sent == number) {
+                    Some((_, Ok(turn_id))) => Some(Some(turn_id)),
+                    // It may have arrived all the same.
+                    Some((_, Err(SendError { gone: false, .. }))) => Some(None),
+                    _ => None,
+                };
+                (stop, stops)
+            }
+            Job::StopLeft(stops) => (left.take(), stops),
             Job::Tell(done) => {
                 let _ = done.send(());
+                continue;
             }
-            Job::Send { .. } if closing.load(Ordering::Relaxed) => {}
+            Job::Send { .. } if closing.load(Ordering::Relaxed) => continue,
             Job::Send {
                 number,
                 text,
@@ -686,11 +731,21 @@ async fn chat(
                     let _ = notes.send(Note::Held { number, waits });
                     continue;
                 }
+                // It goes on with that turn, or after it.
+                left.take_if(|_| result.is_ok());
                 last = Some((number, result.clone()));
                 let _ = notes.send(Note::Sent { number, result });
+                continue;
             }
+        };
+        let Some(turn_id) = stop else { continue };
+        let given_up = stops.given_up.load(Ordering::SeqCst);
+        if given_up || !world.stop(turn_id.as_deref()).await {
+            stops.failed.store(true, Ordering::SeqCst);
+            left = Some(turn_id);
         }
     }
+    left.is_some()
 }
 
 /// Look at what runs and what waits, each time somebody asks.
@@ -778,24 +833,25 @@ impl World for Chat {
         })
     }
 
-    async fn stop(&self, turn_id: Option<&str>) {
+    async fn stop(&self, turn_id: Option<&str>) -> bool {
         let mut payload = json!({ "session_id": self.session_id });
         if let Some(turn_id) = turn_id {
             payload["turn_id"] = json!(turn_id);
         }
         match self.ask("harness::stop", payload).await {
-            Ok(answer) if answer["stopping"] == json!(false) => return,
+            Ok(answer) if answer["stopping"] == json!(false) => return true,
             Ok(_) => {}
             Err(error) => tracing::warn!(%error, "the turn of a call was not stopped"),
         }
         let until = Instant::now() + STOP_WAIT;
         while Instant::now() < until {
             match self.running().await {
-                Ok(None) => return,
-                Ok(Some(running)) if turn_id.is_some_and(|turn| turn != running) => return,
+                Ok(None) => return true,
+                Ok(Some(running)) if turn_id.is_some_and(|turn| turn != running) => return true,
                 _ => tokio::time::sleep(Duration::from_millis(100)).await,
             }
         }
+        false
     }
 
     async fn running(&self) -> Result<Option<String>, String> {
@@ -1038,6 +1094,8 @@ pub fn register(iii: &IIIClient, calls: Arc<Calls>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicU32;
+
     use super::*;
 
     /// A side chat whose agent is the test.
@@ -1048,6 +1106,8 @@ mod tests {
         waits: std::sync::Mutex<Vec<Approval>>,
         /// A send takes this long.
         send_takes: Duration,
+        /// So many stops change nothing.
+        deaf: AtomicU32,
         gone: bool,
     }
 
@@ -1087,9 +1147,12 @@ mod tests {
             }
             Ok(format!("t_{}", key.rsplit('-').next().unwrap()))
         }
-        async fn stop(&self, turn_id: Option<&str>) {
+        async fn stop(&self, turn_id: Option<&str>) -> bool {
             tokio::time::sleep(Duration::from_millis(50)).await;
             self.did(format!("stop {turn_id:?}"));
+            let deaf = |left: u32| left.checked_sub(1);
+            let order = Ordering::SeqCst;
+            self.deaf.fetch_update(order, order, deaf).is_err()
         }
         async fn running(&self) -> Result<Option<String>, String> {
             Err("not asked in these tests".into())
@@ -1173,7 +1236,20 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
-        async fn cut(&self) -> (CallState, Option<String>) {
+        /// The app goes on sending sound for so many seconds.
+        async fn listens(&self, secs: u64) {
+            for _ in 0..secs {
+                let (answer, _) = oneshot::channel();
+                let _ = self.notes.send(Note::Audio {
+                    audible: false,
+                    playing: None,
+                    answer,
+                });
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+
+        async fn cut(&self) -> Cut {
             let (answer, answered) = oneshot::channel();
             let playing = None;
             let _ = self.notes.send(Note::Cut { playing, answer });
@@ -1287,7 +1363,8 @@ mod tests {
         // The turn is told before the send answers, and it was fast.
         let _ = call.notes.send(Note::TurnStarted("t_1".into()));
         call.writes("t_1", "I will run it now. And", false).await;
-        assert_eq!(answered.await, Ok((CallState::Listening, None)));
+        let cut = answered.await.unwrap();
+        assert_eq!((cut.state, cut.stopped), (CallState::Listening, true));
         // What is typed from here on starts a turn of its own.
         assert_eq!(call.world.all().last().unwrap(), "stop Some(\"t_1\")");
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1308,6 +1385,54 @@ mod tests {
                 "stop None",
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_answered_without_its_stop_stops_nothing_later() {
+        let call = Running::new(Fake {
+            send_takes: Duration::from_secs(20),
+            ..Fake::default()
+        });
+        call.says("Run the sync.").await;
+        let asked = Instant::now();
+        let cut = call.cut().await;
+        assert_eq!(asked.elapsed(), END_WAIT);
+        assert_eq!((cut.state, cut.stopped), (CallState::Listening, false));
+        // Typed now: it joins the turn those words get, which goes on.
+        call.listens(12).await;
+        assert_eq!(call.world.all(), ["send c_1-1 Run the sync. None"]);
+        // Cut again, it does stop, and hanging up finds nothing.
+        assert!(call.cut().await.stopped);
+        let (world, _) = call.end(EndReason::Stopped).await;
+        assert_eq!(world.all()[1..], ["stop Some(\"t_1\")"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_does_not_stop_is_said_and_stopped_with_the_call() {
+        let call = Running::new(Fake {
+            deaf: AtomicU32::new(2),
+            ..Fake::default()
+        });
+        call.says("Run the sync.").await;
+        assert!(!call.cut().await.stopped);
+        assert!(!call.cut().await.stopped);
+        let (world, _) = call.end(EndReason::Stopped).await;
+        let stop = "stop Some(\"t_1\")";
+        assert_eq!(world.all()[1..], [stop, stop, "stop None"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_says_that_what_waits_for_a_tap_goes_on() {
+        let call = Running::new(Fake::default());
+        assert!(call.cut().await.stopped);
+        call.says("Run it.").await;
+        let _ = call.notes.send(Note::Looked {
+            asked: 0.0,
+            running: None,
+            waiting: Some(waits()),
+        });
+        let cut = call.cut().await;
+        assert_eq!((cut.state, cut.stopped), (CallState::NeedsApproval, false));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1386,7 +1511,7 @@ mod tests {
         });
         call.says("Run it.").await;
         let started = Instant::now();
-        assert_eq!(call.cut().await, (CallState::Listening, None));
+        assert!(!call.cut().await.stopped);
         assert_eq!(started.elapsed(), END_WAIT);
     }
 

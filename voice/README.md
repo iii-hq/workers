@@ -513,6 +513,9 @@ iii call voice::call::stop call_id=c_… call_token=…
   the words are said: a turn they have yet to start is stopped as it starts.
   The speaker stops with `discard`, at once; `cut` answers when the turn has
   stopped, so that a message typed right after it starts a turn of its own.
+  `stopped: false` says that it has not: it did not stop within 12 seconds, or
+  something in it waits for a tap. A message joins it then, and no stop asked
+  for by this `cut` follows; `cut` again tries again.
 - **An approval is never given by voice.** What waits for the person comes in
   `approval`, an item of `harness::needs-you::list`, and is answered by touch.
   Until then nothing said reaches the agent: the words come back without an
