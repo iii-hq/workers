@@ -1707,6 +1707,14 @@ async fn one_pass(
             isolated
         }
     };
+    // Local-only mode with nothing on this machine to call: every run closes
+    // unextracted, a saved or failed one too, whatever its turn was stamped.
+    // Left pending, it would be sent once the mode is off.
+    if held(deps, &cfg).await {
+        for (scope, ..) in &mut intervals {
+            *scope = None;
+        }
+    }
     let store = deps.store().await;
     let deleted_interval = intervals.iter().any(|(scope, _, _)| {
         scope
@@ -1819,6 +1827,16 @@ async fn one_pass(
         ext(deps, |s| s.set_pending_extraction(session_id, Value::Null)).await?;
     }
     Ok(asked || calls > 0)
+}
+
+/// Whether local-only mode holds extraction back now ([`NoModel::Held`]).
+async fn held(deps: &Deps, cfg: &WorkerConfig) -> bool {
+    cfg.local_only
+        && cfg.extraction_enabled
+        && matches!(
+            resolve_model(&deps.iii, cfg, 5_000).await,
+            Err(NoModel::Held(_))
+        )
 }
 
 /// Resolve source policy intervals before model runs, not queue arrival order.

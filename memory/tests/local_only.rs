@@ -82,6 +82,8 @@ struct Engine {
     down: Option<&'static str>,
     transcript: Vec<Value>,
     calls: Vec<(String, Value)>,
+    /// The session's extraction cursor.
+    cursor: Value,
     /// The provider behind each model call.
     reached: Vec<&'static str>,
 }
@@ -176,9 +178,20 @@ impl Engine {
             "session::get" => Ok(json!({ "meta": { "session_id": data["session_id"],
                 "metadata": { "memory_bank": BANK } } })),
             "session::list" => Ok(json!({ "sessions": [], "next_cursor": null })),
-            "session::messages" => Ok(json!({ "messages": self.transcript, "next_cursor": null })),
-            "state::get" => Ok(Value::Null),
-            "state::set" | "engine::queue::enqueue" => Ok(json!({ "ok": true })),
+            "session::messages" => {
+                let after = data["after_entry_id"].as_str();
+                let read = after.map_or(0, |id| {
+                    let at = |m: &Value| m["entry_id"] == id;
+                    self.transcript.iter().position(at).unwrap() + 1
+                });
+                Ok(json!({ "messages": self.transcript[read..], "next_cursor": null }))
+            }
+            "state::get" => Ok(self.cursor.clone()),
+            "state::set" => {
+                self.cursor = data["value"].clone();
+                Ok(json!({ "ok": true }))
+            }
+            "engine::queue::enqueue" => Ok(json!({ "ok": true })),
             "configuration::ensure" => Ok(json!({ "ok": true, "created": true })),
             _ => Err(("function_not_found", format!("{function} is not here"))),
         }
@@ -273,10 +286,12 @@ impl Stack {
     }
 
     async fn extract(&self) -> Result<(), String> {
-        let job: ExtractJobInput = serde_json::from_value(json!({
-            "session_id": "synthetic-session", "bank": BANK, "until": "end",
-        }))
-        .unwrap();
+        self.run(json!({ "bank": BANK, "until": "end" })).await
+    }
+
+    async fn run(&self, mut job: Value) -> Result<(), String> {
+        job["session_id"] = json!("synthetic-session");
+        let job: ExtractJobInput = serde_json::from_value(job).unwrap();
         tokio::time::timeout(
             Duration::from_secs(20),
             memory::extract::try_run(&self.deps, &job),
@@ -410,7 +425,8 @@ async fn local_only_without_a_local_provider_calls_nobody_and_recall_still_works
         assert_eq!(stack.reached(), [""; 0], "zero model calls");
         assert_eq!(recall["retrieval"], LEXICAL, "{recall}");
         assert_eq!(recall["memories"][0]["memory"]["text"], MEMORY, "{recall}");
-        assert!(extracted.unwrap_err().contains("local-only mode"));
+        extracted.expect("the turn is stepped past");
+        assert_eq!(stack.engine.lock().unwrap().cursor["last_entry_id"], "end");
         for name in ["extraction-model", "embeddings-available"] {
             let check = check(&doctor, name);
             assert_eq!(check["ok"], false, "{check}");
@@ -434,7 +450,10 @@ async fn local_only_trusts_no_router_that_does_not_report_where_providers_run() 
     let (recall, _, extracted) = stack.exercise().await;
     assert_eq!(stack.reached(), [""; 0], "zero model calls");
     assert_eq!(recall["retrieval"], LEXICAL);
-    assert!(extracted.unwrap_err().contains("update it"));
+    extracted.expect("the turn is stepped past");
+    let status = stack.call("memory::providers", json!({})).await;
+    let why = status["extraction"]["detail"].as_str().unwrap();
+    assert!(why.contains("update it"), "{why}");
 }
 
 #[tokio::test]
@@ -547,6 +566,64 @@ async fn a_local_provider_moved_to_a_remote_endpoint_mid_pass_gets_no_more_calls
     let error = stack.extract().await.unwrap_err();
     assert!(error.contains("is a remote provider"), "{error}");
     assert_eq!(stack.engine.lock().unwrap().reached, ["llamacpp"]);
+}
+
+/// One exchange whose step the hook stamped for extraction into [`BANK`].
+fn stamped_turn(turn: &str, request: &str) -> Vec<Value> {
+    let at = 1_760_443_200_000_u64;
+    vec![
+        json!({ "entry_id": format!("{turn}-user"), "message": { "role": "user",
+            "content": [{ "type": "text", "text": request }], "timestamp": at } }),
+        json!({ "entry_id": format!("{turn}-end"),
+            "message": { "role": "assistant",
+                "content": [{ "type": "text", "text": "Noted." }], "timestamp": at },
+            "origin": { "turn_id": turn, "memory_extraction": true, "memory_bank": BANK,
+                "memory_derived": false } }),
+    ]
+}
+
+#[tokio::test]
+async fn a_turn_held_by_local_only_is_never_sent_once_the_mode_is_off() {
+    let _alone = ALONE.lock().await;
+    let off = WorkerConfig {
+        embeddings_enabled: false,
+        ..WorkerConfig::default()
+    };
+    let on = WorkerConfig {
+        local_only: true,
+        ..off.clone()
+    };
+    // Ended by the job turn-end queues while held, or by the retry of one
+    // queued before the mode was turned on.
+    for skip in [true, false] {
+        let mut fixture = engine(&[OPENAI]);
+        fixture.transcript = stamped_turn("held", "The held ledger closes at noon on Fridays.");
+        let stack = Stack::new(fixture, on.clone()).await;
+        let job = |turn: &str, skip: bool| {
+            let mut job = json!({ "turn_id": turn, "until": format!("{turn}-end"), "skip": skip });
+            if !skip {
+                job["bank"] = json!(BANK);
+            }
+            job
+        };
+        stack.run(job("held", skip)).await.unwrap();
+        assert_eq!(stack.reached(), [""; 0]);
+
+        stack.configure(off.clone()).await;
+        let later = stamped_turn("later", "The later ledger closes at dusk on Mondays.");
+        stack.engine.lock().unwrap().transcript.extend(later);
+        stack.run(job("later", false)).await.unwrap();
+        let engine = stack.engine.lock().unwrap();
+        let sent: Vec<String> = engine
+            .calls
+            .iter()
+            .filter(|(id, _)| id == "router::complete")
+            .map(|(_, data)| data.to_string())
+            .collect();
+        assert_eq!(sent.len(), 1, "skip {skip}");
+        assert!(sent[0].contains("later ledger"), "skip {skip}");
+        assert!(!sent[0].contains("held ledger"), "skip {skip}");
+    }
 }
 
 #[tokio::test]

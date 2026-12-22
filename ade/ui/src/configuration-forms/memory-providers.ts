@@ -83,13 +83,13 @@ const FEATURE_FIELDS: Record<Feature, string[]> = {
 
 /**
  * What to say when a field of `feature` holds an environment template: only
- * the configuration worker can expand it, so the answer is about the saved
- * value and an edit to the template does not show.
+ * the configuration worker can expand it, so that field is read as saved and
+ * an edit to its template does not show.
  */
 export function templateNote(feature: Feature, value: JsonValue): string {
   const draft = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
   return FEATURE_FIELDS[feature].some((key) => text(draft[key]).includes('${'))
-    ? 'Uses an environment variable: this is where data goes now. Save to see the effect of an edit.'
+    ? 'Uses an environment variable: an edit to it shows here only after you save.'
     : ''
 }
 

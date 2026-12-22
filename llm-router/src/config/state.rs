@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::provider_scaffold::cache::RESOLVE_TTL;
+use crate::provider_scaffold::router_client::CALL_TIMEOUT;
 use crate::settings::{RouterSettings, parse_settings};
 
 /// How long a provider may keep calling the `api_url` it had before an edit:
-/// its cached resolve, plus one that was in flight.
-const REPLACED_URL_TTL: Duration = RESOLVE_TTL.saturating_add(Duration::from_secs(5));
+/// a resolve in flight at the edit can arrive as late as its timeout, and is
+/// cached from then on.
+const REPLACED_URL_TTL: Duration = RESOLVE_TTL.saturating_add(CALL_TIMEOUT);
 
 /// An `api_url` a provider's slice held before an edit; `None` for none.
 #[derive(Debug, Clone, PartialEq)]

@@ -13,7 +13,8 @@ import { type MemoryNotice, readNotice } from './memory-data'
 const SOURCES = [
   'harness::on-turn-completed',
   { function_id: 'memory::extract-job', capture: ['output', 'error'] },
-  'configuration::on-updated',
+  // Ends once a saved configuration is in use.
+  'memory::on-config-change',
   'router::provider::on-changed',
   'router::models::on-changed',
 ] as const

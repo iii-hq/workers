@@ -27,8 +27,9 @@ import { ConfigurationHostContext } from './model-catalog'
 
 const RPC_TIMEOUT_MS = 10_000
 const HANDLER_ID = 'console-ui::memory-providers-changed'
-/** A provider that comes, goes or changes its models changes the automatic choice. */
-const SOURCES = ['router::provider::on-changed', 'router::models::on-changed'] as const
+/** A provider that comes, goes or changes its models changes the automatic
+ * choice; Memory's own reload ends once a saved configuration is in use. */
+const SOURCES = ['memory::on-config-change', 'router::provider::on-changed', 'router::models::on-changed'] as const
 
 const FEATURES: { id: Feature; label: string; sends: string }[] = [
   {
