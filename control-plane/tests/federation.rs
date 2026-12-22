@@ -118,7 +118,7 @@ async fn world() -> Option<World> {
     })
     .command(move |request: CommandRequest| {
         let answer = match request.external_id.as_str() {
-            "busy" => CommandResponse::refused("agent_busy", SECRET_TEXT),
+            "busy" | "busy-elsewhere" => CommandResponse::refused("agent_busy", SECRET_TEXT),
             "over" => CommandResponse::refused("not_running", SECRET_TEXT),
             // An agent in the middle of a turn: told, and it ends later.
             "agent" => CommandResponse::accepted(),
@@ -1297,23 +1297,34 @@ async fn a_remote_stop_that_left_something_running_is_not_done() {
     let Some(w) = world().await else { return };
     w.share(json!({ "remote_commands": "respond_and_control" }))
         .await;
-    let under = |external: &str, parent: &str| {
-        let mut child = job(external, "p1", Running);
+    let under = |external: &str, project: &str, parent: &str| {
+        let mut child = job(external, project, Running);
         child.parent_id = Some(format!("default:shell:shell.job:{parent}"));
         child
     };
     for root in ["a", "c", "wordy", "agent"] {
         w.put(job(root, "p1", Running)).await;
     }
-    w.put(under("busy", "a")).await;
-    w.put(under("over", "c")).await;
-    w.arrived("shell.job", 6).await;
-    // One of the two goes on, and the only one, whose provider says why in words.
-    for (target, reason) in [("a", "agent_busy"), ("wordy", "failed")] {
+    w.put(under("busy", "p1", "a")).await;
+    w.put(under("busy-elsewhere", "p2", "a")).await;
+    w.put(under("over", "p1", "c")).await;
+    w.arrived("shell.job", 7).await;
+    // Two of the three go on, and the only one, whose provider says why in words. What went on is said by its id,
+    // as in a preview, and the browser opens its name: of what is in a project that isn't shared, only the count.
+    for (target, reason, count, went_on) in [
+        ("a", "agent_busy", 2, "busy"),
+        ("wordy", "failed", 1, "wordy"),
+    ] {
         let ran = w.run(&w.preview_stop(target).await).await;
+        let left = json!([{
+            "activity_id": format!("default:shell:shell.job:{went_on}"), "label": "Shell job", "why": reason,
+        }]);
         assert_eq!(
             ran,
-            json!({ "status": "failed", "reason": reason, "result": null })
+            json!({
+                "status": "failed", "reason": reason,
+                "result": { "counts": { "left": count }, "left": left },
+            })
         );
     }
     // One that had ended by the time it was told is stopped all the same.

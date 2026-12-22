@@ -399,33 +399,44 @@ fn leaving(
     });
     let mut room = LISTS_BYTES;
     for group in ["will_apply", "impacted", "kept_shared", "skipped"] {
-        let mut items: Vec<&Value> = (full[group].as_array().into_iter().flatten())
-            .filter(|i| (i["project_id"].as_str()).is_some_and(|p| shared.contains_key(p)))
-            .collect();
+        let mut items: Vec<&Value> = full[group].as_array().into_iter().flatten().collect();
         // What had already ended is no news to the person: it goes last.
         items.sort_by_key(|i| i["why"] == "terminal");
-        let mut list = Vec::new();
-        for item in items {
-            let kind = item["kind"].as_str().unwrap_or_default();
-            let mut left = json!({
-                "activity_id": item["activity_id"],
-                "label": labels.get(kind).map_or(kind, String::as_str),
-            });
-            for key in ["effect", "why"] {
-                if let Some(code) = item[key].as_str() {
-                    left[key] = json!(code);
-                }
-            }
-            let size = left.to_string().len() + 1;
-            if size > room {
-                break;
-            }
-            room -= size;
-            list.push(left);
-        }
-        out[group] = json!(list);
+        out[group] = json!(listed(items, shared, labels, &mut room));
     }
     out
+}
+
+/// The items of one list, as they leave: those of a shared project, while there is `room`.
+fn listed(
+    items: Vec<&Value>,
+    shared: &BTreeMap<String, SharedProject>,
+    labels: &HashMap<String, String>,
+    room: &mut usize,
+) -> Vec<Value> {
+    let mut list = Vec::new();
+    for item in items {
+        if !(item["project_id"].as_str()).is_some_and(|p| shared.contains_key(p)) {
+            continue;
+        }
+        let kind = item["kind"].as_str().unwrap_or_default();
+        let mut one = json!({
+            "activity_id": item["activity_id"],
+            "label": labels.get(kind).map_or(kind, String::as_str),
+        });
+        for key in ["effect", "why"] {
+            if let Some(code) = item[key].as_str() {
+                one[key] = json!(code);
+            }
+        }
+        let size = one.to_string().len() + 1;
+        if size > *room {
+            break;
+        }
+        *room -= size;
+        list.push(one);
+    }
+    list
 }
 
 async fn preview(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
@@ -446,20 +457,50 @@ async fn preview(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome 
     }
 }
 
-/// Why something a command was to reach goes on as it was, none when it is all done. A code: a provider that wrote
-/// words in its place may have named something, and iii cloud takes only a code.
-fn undone(command: &Value) -> Option<&str> {
+/// What a command was to reach and goes on as it was, with why; empty when it is all done. The why is a code: a
+/// provider that wrote words in its place may have named something, and iii cloud takes only a code.
+fn undone(command: &Value) -> Vec<(&str, &str)> {
     let code = |r: &&str| {
         (1..=64).contains(&r.len())
             && (r.bytes())
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
     };
-    let left = (command["results"].as_array().into_iter().flatten()).find(|r| {
-        !matches!(r["status"].as_str(), Some("completed" | "accepted"))
-            // It had ended by the time it was told: what a stop is for.
-            && !(command["action"] == "stop" && r["reason"] == "not_running")
-    })?;
-    Some(left["reason"].as_str().filter(code).unwrap_or("failed"))
+    (command["results"].as_array().into_iter().flatten())
+        .filter(|r| {
+            !matches!(r["status"].as_str(), Some("completed" | "accepted"))
+                // It had ended by the time it was told: what a stop is for.
+                && !(command["action"] == "stop" && r["reason"] == "not_running")
+        })
+        .map(|r| {
+            (
+                r["activity_id"].as_str().unwrap_or_default(),
+                r["reason"].as_str().filter(code).unwrap_or("failed"),
+            )
+        })
+        .collect()
+}
+
+/// `undone` as it leaves: how many, and each as an item of a preview is. The browser opens the name by the id.
+fn left(ctx: &Ctx, undone: &[(&str, &str)]) -> Value {
+    let kind_of = |id: &str| {
+        let sql = "SELECT kind FROM activities WHERE id = ?1";
+        (ctx.store
+            .with_conn(|c| c.query_row(sql, [id], |r| r.get::<_, String>(0))))
+        .ok()
+    };
+    let items: Vec<Value> = (undone.iter())
+        .map(|(id, why)| {
+            json!({ "activity_id": id, "kind": kind_of(id), "project_id": project_of(ctx, id), "why": why })
+        })
+        .collect();
+    let mut room = LISTS_BYTES;
+    let list = listed(
+        items.iter().collect(),
+        &shared(&ctx.store),
+        &view::labels(ctx),
+        &mut room,
+    );
+    json!({ "counts": { "left": undone.len() }, "left": list })
 }
 
 async fn run(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
@@ -509,12 +550,15 @@ async fn run(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
     match crate::commands::execute_as(ctx, request, by, None).await {
         // It would no longer do what the person saw: nothing ran, and iii cloud asks for another preview.
         Ok(done) if done["status"] == "preview_stale" => failed("preview_stale"),
-        Ok(done) => match undone(&done) {
-            // Never "done" with something still running: another preview says what is left.
-            Some(code) => failed(code),
+        Ok(done) => match undone(&done).as_slice() {
+            // Never "done" with something still running: it says what is, and another preview can try again.
+            some @ [(_, code), ..] => Outcome {
+                result: Some(left(ctx, some)),
+                ..failed(code)
+            },
             // The results by status and reason: the messages may name things. `accepted` is a provider that was told and
             // hasn't ended yet, as an agent in the middle of a turn: iii cloud keeps the reason, not the results.
-            None => Outcome {
+            [] => Outcome {
                 reason: (done["status"] == "accepted").then(|| "accepted".into()),
                 ..completed(json!({
                     "status": done["status"],
@@ -773,5 +817,14 @@ mod tests {
         let sent = leaving(&full, &shared, &labels);
         assert!(sent.to_string().len() <= 16 * 1024);
         assert!(sent["will_apply"].as_array().unwrap().len() > 50);
+        // What a stop left running is a list of the same kind, in the same room.
+        let went_on = many(900, json!({ "why": "agent_busy" }));
+        let list = listed(
+            went_on.iter().collect(),
+            &shared,
+            &labels,
+            &mut LISTS_BYTES.clone(),
+        );
+        assert!(list.len() > 50 && json!(list).to_string().len() <= 16 * 1024);
     }
 }

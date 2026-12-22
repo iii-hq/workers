@@ -485,6 +485,126 @@ async fn stopping_a_session_takes_its_own_schedule_along_and_no_saved_one() {
     assert_eq!(left[0]["id"], id("schedule", "backup"));
 }
 
+/// A browser as the `browser` worker is: a tab only closes, and any other word is refused. The tab
+/// `stuck` doesn't close.
+fn tabs(client: &iii_sdk::IIIClient, parents: &[(&str, &str)]) -> ProviderRuntime {
+    let tabs: Vec<ActivityRecord> = parents
+        .iter()
+        .map(|(tab, parent)| {
+            let mut r = ActivityRecord::new("default", "browser", "browser.session", tab, *tab);
+            r.capabilities = vec!["close".into()];
+            r.context.project_id = Some("p1".into());
+            r.parent_id = Some((*parent).to_owned());
+            r
+        })
+        .collect();
+    let slot: Arc<OnceLock<ProviderRuntime>> = Arc::default();
+    let (snap, cmd) = (tabs.clone(), (tabs, slot.clone()));
+    let manifest = ProviderManifest::new("browser", "1.0.0")
+        .kind(KindManifest::new("browser.session", "Browser session").capabilities(["close"]));
+    let handlers = Handlers::new(move |_req| {
+        let activities = snap.clone();
+        async move {
+            Ok(SnapshotPage {
+                activities,
+                attention: vec![],
+                cursor: None,
+            })
+        }
+    })
+    .command(move |req: CommandRequest| {
+        let (tabs, slot) = cmd.clone();
+        async move {
+            if req.action != "close" {
+                return Ok::<_, Error>(CommandResponse::refused(
+                    "unsupported_action",
+                    "a browser session can only be closed",
+                ));
+            }
+            if req.external_id == "stuck" {
+                return Ok(CommandResponse::refused("page_busy", "the page is busy"));
+            }
+            let tab = tabs.iter().find(|t| t.external_id == req.external_id);
+            if let (Some(tab), Some(runtime)) = (tab, slot.get()) {
+                let mut closed = tab.clone();
+                closed.observed_state = ObservedState::Stopped;
+                closed.capabilities.clear();
+                runtime.emit_upsert(closed).await;
+            }
+            Ok(CommandResponse::completed())
+        }
+    });
+    let runtime = ProviderRuntime::register(client, manifest, handlers);
+    let _ = slot.set(runtime.clone());
+    runtime
+}
+
+/// D-97: the preview counted the browser session in "will stop", the browser refused the word
+/// `stop`, and nothing said which one went on.
+#[tokio::test]
+async fn stopping_a_session_closes_its_browser_and_what_goes_on_is_named() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let session = |s: &str| iii_activity::activity_id("default", "ag", "agent.session", s);
+    let client = connect(&engine.url, "agents-worker").await;
+    let ag = agents(&client);
+    let browser = connect(&engine.url, "browser-worker").await;
+    let _tabs = tabs(
+        &browser,
+        &[("loja-api", &session("s1")), ("stuck", &session("s2"))],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    ag.add("agent.session", "s1", None, Some("s1")).await;
+    ag.add("agent.session", "s2", None, Some("s2")).await;
+    until(10, || async {
+        let held = list(&caller, "ag", "active").await.len()
+            + list(&caller, "browser", "active").await.len();
+        (held == 4).then_some(())
+    })
+    .await
+    .expect("indexed");
+    let stop = async |s: &str| {
+        let preview = call(
+            &caller,
+            "control-plane::commands::preview",
+            json!({ "action": "stop", "target": { "activity_id": session(s) } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview["counts"]["will_apply"], 2, "{preview}");
+        call(
+            &caller,
+            "control-plane::commands::execute",
+            json!({ "preview_id": preview["preview_id"], "idempotency_key": s }),
+        )
+        .await
+        .unwrap()
+    };
+    let done = stop("s1").await;
+    assert_eq!(done["status"], "completed", "{done}");
+    until(5, || async {
+        let open = list(&caller, "browser", "active").await;
+        (open.len() == 1 && open[0]["name"] == "stuck").then_some(())
+    })
+    .await
+    .expect("the browser closed with the session that opened it");
+
+    let done = stop("s2").await;
+    assert_eq!(done["status"], "partial", "{done}");
+    let went_on = done["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["status"] == "refused")
+        .unwrap();
+    assert_eq!(went_on["reason"], "page_busy", "{done}");
+    assert_eq!(went_on["name"], "stuck", "{done}");
+}
+
 #[tokio::test]
 async fn a_command_the_provider_does_not_carry_out_is_flagged_after_the_settle_time() {
     let Some(engine) = Engine::start() else {

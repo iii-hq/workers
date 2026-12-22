@@ -56,7 +56,8 @@ nothing.
   with its `preview_id`. Before you stop something, say what else the preview
   shows it affects; with more than one item in `will_apply`, say which ones, by
   name, before you execute. One that answers `completed` with the reason
-  `not_running` had nothing running: it is stopped, not a failure. A saved schedule (kind `schedule`, provider `cron`) takes
+  `not_running` had nothing running: it is stopped, not a failure. Of a result
+  that is `refused` or `failed`, say its `name` and why. A saved schedule (kind `schedule`, provider `cron`) takes
   `pause`, `resume`, `run` (once, now) and `stop`, which deletes it.
 - Change sharing: `control-plane::federation::set`; the channels:
   `control-plane::channels::set`. Its `cloud_links`

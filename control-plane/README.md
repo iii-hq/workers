@@ -100,12 +100,14 @@ activity carries it out.
 * **Preview** selects the activity and its tree (`activity_id`, `root_id`, `project_id`, or the
   selectors `unused` and `background`) and classifies it into `will_apply`, `kept_shared` (used by an
   active activity outside the set; left alone with its tree unless `include_shared`), `impacted` and
-  `skipped`. `plan_hash` covers action, arguments and the two lists; `memory_in_use_bytes` is null until
+  `skipped`. Only what can be done from here is in `will_apply`: what lacks the capability, or whose provider
+  is not connected (`provider_unavailable`), is skipped with its `why`. `plan_hash` covers action, arguments and the two lists; `memory_in_use_bytes` is null until
   usage is measured.
 * **Execute** repeats the plan; if the hash changed it answers `preview_stale` with a new preview and
   runs nothing. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
   checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
-  dispatch goes leaves first with `keep_external_ids` and the caller's authority. A process whose
+  dispatch goes leaves first with `keep_external_ids` and the caller's authority. A stop tells `close` to what
+  only closes (a browser session). Each result has the activity's `name`. A process whose
   provider is gone is stopped by `system::processes::stop {pid, start_time}`. What a stop finds that was not
   running (a chat between turns) is `completed` with the reason `not_running`. Nobody reports the end of that
   process, so the control plane records it: `stopped`, `reason = stopped_through_system`.
@@ -391,7 +393,8 @@ to 15 KiB, what had already ended (`why: terminal`) last. `impacted` stays empty
 (`kept_shared`), and iii cloud can't ask for `include_shared`. `commands.execute` runs only the preview the person
 saw: `failed` with `preview_expired` or `preview_stale` means nothing ran and another preview is due. `completed`
 means that everything stopped, or was told to and ends soon (`reason: accepted`, an agent in the middle of a turn);
-when something goes on, the answer is `failed` with the reason of the first one.
+when something goes on, the answer is `failed` with the reason of the first one and `result: {counts: {left}, left}`,
+where `left` lists what goes on as a preview lists an item, with `why`.
 
 **A fix asked for from iii cloud.** A machine whose `iii-cloud` worker can fix says `machine.fixes: true`. The sealed
 input of a work offer of `agent.session` then takes a `fix` beside the message: the iii cloud project, its

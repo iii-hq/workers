@@ -96,6 +96,16 @@ fn activity(store: &Store, id: &str) -> (String, Value) {
     }
 }
 
+/// "A", "A and B", "A, B and 3 more".
+fn some_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, more @ ..] => format!("{one}, {two} and {} more", more.len()),
+    }
+}
+
 /// `commands::execute`: stop, pause, resume, restart, close, start, message, delegate.
 pub fn executed(ctx: &Ctx, by: &Authority, out: &Result<Value, Error>) {
     let command = match out {
@@ -153,12 +163,13 @@ pub fn executed(ctx: &Ctx, by: &Authority, out: &Result<Value, Error>) {
         _ if done.len() > 1 => (true, format!("{verb} {} activities.", done.len())),
         _ => (true, format!("{verb} {name}.")),
     };
-    let left = results
+    let left: Vec<String> = results
         .iter()
         .filter(|r| !matches!(r["status"].as_str(), Some("completed" | "accepted")))
-        .count();
-    let text = if ok && left > 0 {
-        format!("{text} {left} could not be changed.")
+        .map(|r| activity(&ctx.store, r["activity_id"].as_str().unwrap_or_default()).0)
+        .collect();
+    let text = if ok && !left.is_empty() {
+        format!("{text} {} could not be changed.", some_of(&left))
     } else {
         text
     };
@@ -500,6 +511,22 @@ mod tests {
     }
 
     /// The shape iii cloud's chat reads (`ChatResult`), as the shared fixture has it.
+    #[test]
+    fn what_could_not_be_changed_is_named() {
+        let names = |n: usize| -> Vec<String> { (1..=n).map(|i| format!("w{i}")).collect() };
+        let said: Vec<String> = (0..=4).map(|n| some_of(&names(n))).collect();
+        assert_eq!(
+            said,
+            [
+                "",
+                "w1",
+                "w1 and w2",
+                "w1, w2 and 1 more",
+                "w1, w2 and 2 more"
+            ]
+        );
+    }
+
     #[test]
     fn a_result_has_the_keys_of_the_shared_fixture() {
         let fixture: Value =

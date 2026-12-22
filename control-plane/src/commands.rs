@@ -155,6 +155,23 @@ fn has_capability(action: &str, capabilities: &[String]) -> bool {
     }
 }
 
+/// The word its provider takes for `action`: what only closes, as a browser session, is closed by a
+/// stop.
+fn verb<'a>(action: &'a str, item: &Info) -> &'a str {
+    let has = |c: &str| item.capabilities.iter().any(|x| x == c);
+    if action == "stop" && !has("stop") && has("close") {
+        "close"
+    } else {
+        action
+    }
+}
+
+/// Whether its provider can't be told anything now: it is not connected.
+fn out_of_reach(conn: &Connection, item: &Info) -> rusqlite::Result<bool> {
+    Ok(rows::provider_get(conn, &item.namespace, &item.provider)?
+        .is_some_and(|p| p.status != "connected"))
+}
+
 /// The active activities that `use` or `depend_on` `id`, outside `set`.
 pub fn users_outside(
     conn: &Connection,
@@ -348,6 +365,11 @@ pub fn plan(
                     && !has_capability(&action, &found.capabilities)
                 {
                     skipped.push((found, "no_capability"));
+                } else if DESTRUCTIVE.contains(&action.as_str())
+                    && !via_system(&action, &found)
+                    && out_of_reach(conn, &found)?
+                {
+                    skipped.push((found, UNAVAILABLE));
                 } else {
                     candidates.push(found);
                 }
@@ -836,8 +858,12 @@ fn desired_for(action: &str) -> Option<&'static str> {
 }
 
 fn result(item: &Info, status: &str, reason: Option<&str>, message: Option<&str>) -> Value {
-    json!({ "activity_id": item.id, "status": status, "reason": reason, "message": message })
+    json!({ "activity_id": item.id, "name": item.name, "status": status, "reason": reason, "message": message })
 }
+
+/// Its provider is not connected, so nothing can be asked of it.
+const UNAVAILABLE: &str = "provider_unavailable";
+const UNAVAILABLE_TEXT: &str = "The provider of this activity is not connected.";
 
 async fn call(
     ctx: &Ctx,
@@ -1086,19 +1112,14 @@ async fn dispatch_one(
         return message(ctx, command_id, item, plan, authority).await;
     }
     let Some(function_id) = command_function(ctx, &item.namespace, &item.provider) else {
-        return result(
-            item,
-            "refused",
-            Some("provider_unavailable"),
-            Some("The provider of this activity is not connected."),
-        );
+        return result(item, "refused", Some(UNAVAILABLE), Some(UNAVAILABLE_TEXT));
     };
     let request = CommandRequest {
         command_id: command_id.to_owned(),
         activity_id: item.id.clone(),
         external_id: item.external_id.clone(),
         kind: item.kind.clone(),
-        action: plan.action.clone(),
+        action: verb(&plan.action, item).to_owned(),
         args: plan.args.clone(),
         keep_external_ids: keep,
         lease_id: None,
@@ -1235,7 +1256,10 @@ pub async fn run(ctx: &Arc<Ctx>, command_id: &str, plan: &Plan, authority: &Auth
         let results: Vec<Value> = plan
             .skipped
             .iter()
-            .map(|(item, why)| result(item, "refused", Some(why), None))
+            .map(|(item, why)| {
+                let text = (*why == UNAVAILABLE).then_some(UNAVAILABLE_TEXT);
+                result(item, "refused", Some(why), text)
+            })
             .collect();
         let status = overall(&results);
         save(ctx, command_id, status, &results);
@@ -1662,6 +1686,64 @@ mod tests {
             all.plan_hash, plan.plan_hash,
             "the plan hash follows the plan"
         );
+    }
+
+    /// The provider of `put`, `connected` or not.
+    fn provider(store: &Store, provider: &str, status: &str, manifest: Value) {
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT OR REPLACE INTO providers (namespace, provider, status, manifest) VALUES ('default', ?1, ?2, ?3)",
+                    params![provider, status, manifest.to_string()],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+    }
+
+    /// D-97: what nobody can be asked to stop was in "will stop".
+    #[test]
+    fn what_its_provider_is_not_there_to_stop_is_skipped_and_says_so() {
+        let store = Store::open_in_memory().unwrap();
+        put(
+            &store,
+            "job",
+            None,
+            r#"["stop"]"#,
+            "running",
+            "managed",
+            "p",
+        );
+        put(
+            &store,
+            "gone",
+            None,
+            r#"["stop"]"#,
+            "unknown",
+            "managed",
+            "p",
+        );
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE activities SET provider = 'away' WHERE id = 'gone'",
+                    [],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+        provider(&store, "shell", "connected", json!({}));
+        provider(&store, "away", "disconnected", json!({}));
+        let plan = plan(
+            &store,
+            &Authority::local_user(),
+            None,
+            &request("stop", json!({ "project_id": "p" })),
+        )
+        .unwrap();
+        assert_eq!(ids(&plan.will_apply), ["job"]);
+        let skipped: Vec<_> = plan.skipped.iter().map(|(i, why)| (&*i.id, *why)).collect();
+        assert_eq!(skipped, [("gone", "provider_unavailable")]);
     }
 
     /// D-37: the preview of a stop did not say a saved schedule is deleted,
