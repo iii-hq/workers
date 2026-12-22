@@ -158,6 +158,7 @@ describe('a row that closed by itself', () => {
     expect(closedWords(fix, { state: 'resolved', resolved_by: by('cloud_user', { origin: 'cloud' }) })).toEqual({ text: 'is on its way', chip: 'Deploying · iii cloud' })
     expect(closedWords(fix, { state: 'dismissed', resolved_by: by('user') })).toEqual({ text: 'was dismissed', chip: 'Dismissed' })
     expect(closedWords(fix, { state: 'resolved', resolved_by: { type: 'system', reason: 'no_longer_waits' } })).toBeNull()
+    expect(closedWords(fix, { state: 'open', resolved_by: by('user') })).toBeNull()
     expect(closedWords(fix, { state: 'resolved', resolved_by: { type: 'system', reason: 'live_again', deployment: 45 } })).toEqual({ text: 'is live again since #45', chip: 'Live' })
   })
   it('only a fix has its sentence under the row', () => {
