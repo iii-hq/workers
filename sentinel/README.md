@@ -104,6 +104,7 @@ async fn main() -> anyhow::Result<()> {
   "engine": { "trace_store": "memory", "logs": true },
   "sources": { "trace": true, "log": true },
   "ingest": { "processed_total": 0, "redactions": 0, "lost_before_capture": 0, "…": 0 },
+  "stored": { "rows_read": 0, "rows_rewritten": 0, "finished_ms": 1790000000000 },
   "groups": { "open": 0, "regressed": 0, "ignored": 0, "resolved": 0 },
   "repositories": [{ "id": "workers", "path": "/home/me/workspaces/workers", "exists": true, "workers": ["harness"] }]
 }
@@ -339,7 +340,7 @@ sources:
   trace: { enabled: true }              # traces that hold an error, queued from each span-activity tick
   log:   { enabled: true, join_window_ms: 2000 }   # an ERROR log waits this long for the span of its own trace
 redaction:
-  patterns: []                          # extra value shapes to redact on capture; the built-in set always runs
+  patterns: []                          # extra value shapes to redact on capture, from the next failure on; the built-in set always runs
 evidence:
   max_bytes: 1048576                    # ceiling for one frozen bundle
   settle_delay_ms: 5000                 # re-read the trace once, to catch ancestors still open at capture
@@ -380,9 +381,30 @@ value, so there most names lose only what is quoted or looks made up:
 does a password that is one plain word. The same goes for what follows a flag
 (`--password x7Rk29…`). It is a list, and what is not on it passes: a secret in
 a sentence, in a shape nobody knows, or under a name that says nothing. Add its
-pattern to `redaction.patterns`. `status.ingest.redactions` shows it working. An
-update that teaches it a shape does not touch what is already stored; retention
-removes that.
+pattern to `redaction.patterns`. `status.ingest.redactions` shows it working.
+
+What is already stored goes through the built-in set again after each start and
+once a day, so a shape that a new version knows reaches it too; a problem keeps
+its place and its history. The groups go first, and new failures wait for them
+in the queue, ten minutes at most; the rest goes while they come in. A pass
+that stops is tried again within minutes: `status.stored` counts its rows and
+says when one last ended, or why the last try did not. A pattern of your own in
+`redaction.patterns` holds for the failures captured after you write it, not
+for the ones already stored.
+
+Two groups that differed only in a secret read the same after that. Both stay,
+with their history: one goes on counting, and `sentinel::groups::get` of the
+other says which in `same_as`.
+
+Version 0.2.10 and older took only the beginning of some values
+(`[redacted:key_value] dXNlcjpw…`). The rest goes, once, when it is quoted or
+is one long made-up word (16 characters or more, with no `-`, `_`, `/` or `.`);
+a shorter one or a plain word stays until retention removes it, since nothing
+tells it from the sentence around it.
+
+A text that went is overwritten in the SQLite file. Pieces of some can stay in
+its free space until somebody compacts it (`VACUUM`, with the worker stopped),
+and in Postgres until its own vacuum has run. Backups keep what they had.
 
 What a failure says is somebody else's text, and an investigation reads it.
 The message it opens with begins with a sentence of Sentinel's and quotes the

@@ -83,9 +83,9 @@ pub const SIDE_CHAT_SUMMARIES: &str = "side_chat_summaries";
 /// only the side chat's own).
 pub const SIDE_CHAT_FORK_POINT: &str = "side_chat_fork_point";
 /// Session metadata of a chat that its opener says only reads (sentinel's
-/// investigations): the chat's own id, so that a fork, which copies it,
-/// doesn't say so. Clients show it beside the composer.
-const HELD_TO_READS: &str = "held_to_reads";
+/// investigations): the chat's own id. A fork copies it, and says so of itself
+/// from its first turn on. Clients show it beside the composer.
+pub(crate) const HELD_TO_READS: &str = "held_to_reads";
 /// Turn metadata (`options.metadata`) of a `summarize` turn.
 pub const SUMMARY_TURN_KEY: &str = "side_chat_summary";
 
@@ -877,8 +877,16 @@ async fn lazy_lock(
         crate::state::put_turn(&deps.iii, &seeded_record(&record, session_id), timeout).await?;
     }
     save_lock(deps, &lock).await?;
-    let display = MetaPatch::set(SIDE_CHAT_LOCK, lock.summary()).quiet();
-    if let Err(error) = deps.session().await.patch_meta(session_id, &display).await {
+    let session = deps.session().await;
+    let mut display = MetaPatch::set(SIDE_CHAT_LOCK, lock.summary()).quiet();
+    // It is held from here on as its conversation is, so it says so as well.
+    if record.options.keeps_to_folder()
+        && let Ok(Some((_, conversation))) = session.origin(parent).await
+        && conversation.get(HELD_TO_READS) == Some(&json!(parent))
+    {
+        display.set.insert(HELD_TO_READS.into(), json!(session_id));
+    }
+    if let Err(error) = session.patch_meta(session_id, &display).await {
         tracing::warn!(session_id, %error, "could not show the side chat's lock");
     }
     Ok(Some(lock))

@@ -68,6 +68,26 @@ pub struct FunctionPolicy {
     pub expose: ExposeMode,
 }
 
+/// What holds a session to its folder: the folder, and what it could call.
+/// The session's metadata says it too, which a copy of the session takes along.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hold {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// None: it could call nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<FunctionPolicy>,
+}
+
+impl Hold {
+    /// Whether a message may have the session go on in `root`: only further
+    /// inside its folder, since any other would be more to read.
+    pub fn may_move_to(&self, root: &str) -> bool {
+        let own = self.root.as_deref();
+        own.is_some_and(|own| crate::subagent::is_within(root, &[own]))
+    }
+}
+
 /// New-format, names-only skill context. The filter remains live against the
 /// harness catalog; the baseline is the immutable index admitted to the
 /// session's system-prompt prefix.
@@ -309,21 +329,35 @@ impl TurnOptions {
     /// with every message, which would otherwise undo both. A message may
     /// narrow, never widen.
     pub fn stay_held_as(&mut self, prior: &TurnOptions) {
-        if prior.keeps_to_folder() {
-            crate::policy::keep_within(&mut self.functions, prior.functions.as_ref());
+        if let Some(hold) = prior.hold() {
+            self.stay_held_by(&hold);
         }
-        self.keep_to_folder_as(prior);
+    }
+
+    /// The same, by what the session's metadata says holds it.
+    pub fn stay_held_by(&mut self, hold: &Hold) {
+        crate::policy::keep_within(&mut self.functions, hold.functions.as_ref());
+        self.keep_to_folder(hold.root.as_deref());
+    }
+
+    /// What holds this turn to its folder, when something does.
+    pub fn hold(&self) -> Option<Hold> {
+        self.keeps_to_folder().then(|| Hold {
+            root: self.filesystem_root().map(str::to_string),
+            functions: self.functions.clone(),
+        })
     }
 
     /// Hold this turn to a folder when `prior` was held to one: its own, or
     /// `prior`'s when it names none.
     pub fn keep_to_folder_as(&mut self, prior: &TurnOptions) -> bool {
-        if !prior.keeps_to_folder() {
-            return false;
-        }
+        prior.keeps_to_folder() && self.keep_to_folder(prior.filesystem_root())
+    }
+
+    fn keep_to_folder(&mut self, root: Option<&str>) -> bool {
         let was = self.metadata.clone();
         if self.filesystem_root().is_none()
-            && let Some(root) = prior.filesystem_root()
+            && let Some(root) = root
         {
             self.set_filesystem_root(root);
         }
@@ -347,13 +381,12 @@ impl TurnOptions {
 
     pub fn refresh_filesystem_root_from(&mut self, incoming: &TurnOptions) -> bool {
         let Some(root) = incoming.filesystem_root() else {
-            return self.keep_to_folder_as(incoming);
+            return false;
         };
         if self.filesystem_root() == Some(root) {
-            return self.keep_to_folder_as(incoming);
+            return false;
         }
         self.set_filesystem_root(root);
-        self.keep_to_folder_as(incoming);
         true
     }
 
@@ -1391,22 +1424,36 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_message_that_joins_a_running_turn_can_hold_it_and_never_let_it_go() {
-        let held = json!({ "root": "/repo", "boundary": "workspace" });
-        let mut running = scoped(json!({ "root": "/repo" }));
-        assert!(running.refresh_filesystem_root_from(&scoped(held.clone())));
-        assert!(running.keeps_to_folder());
-
+    fn a_held_turn_stays_held_where_a_message_moves_it() {
+        let mut running = scoped(json!({ "root": "/repo", "boundary": "workspace" }));
         assert!(!running.refresh_filesystem_root_from(&scoped(json!({ "root": "/repo" }))));
-        assert!(running.refresh_filesystem_root_from(&scoped(json!({ "root": "/other" }))));
-        assert_eq!(running.filesystem_root(), Some("/other"));
+        assert!(running.refresh_filesystem_root_from(&scoped(json!({ "root": "/repo/a" }))));
+        assert_eq!(running.filesystem_root(), Some("/repo/a"));
         assert!(running.keeps_to_folder());
+    }
 
-        // One that names no folder holds the turn to the one it has.
-        let mut running = scoped(json!({ "root": "/repo" }));
-        assert!(running.refresh_filesystem_root_from(&scoped(json!({ "boundary": "workspace" }))));
-        assert_eq!(running.filesystem_root(), Some("/repo"));
-        assert!(running.keeps_to_folder());
+    #[test]
+    fn a_held_turn_moves_only_inside_its_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).to_str().unwrap().to_string();
+        std::fs::create_dir_all(path("repo/a")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.path(), path("repo/up")).unwrap();
+        let hold = |scope: Value| scoped(scope).hold();
+        let held = hold(json!({ "root": path("repo"), "boundary": "workspace" })).unwrap();
+        for inside in ["repo", "repo/", "repo/a", "repo/new"] {
+            assert!(held.may_move_to(&path(inside)), "{inside}");
+        }
+        for outside in ["", "other", "repo-2", "repo/../other", "repo/up"] {
+            assert!(!held.may_move_to(&path(outside)), "{outside}");
+        }
+        assert!(!held.may_move_to("/"));
+        assert!(!held.may_move_to("a"));
+
+        // Held to no folder: any would be one more.
+        let nowhere = hold(json!({ "boundary": "workspace" })).unwrap();
+        assert!(!nowhere.may_move_to(&path("repo")));
+        assert_eq!(hold(json!({ "root": path("repo") })), None);
     }
 
     #[test]

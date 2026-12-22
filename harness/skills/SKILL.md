@@ -201,13 +201,17 @@ The `filesystem_boundary` config picks it: `auto` (the default) is
 `configured_roots` pins it. A send may ask for `workspace` for its own session
 with `options.metadata.fs_scope.boundary: "workspace"`, whatever the
 configuration is. That only narrows: any other value is ignored, and the
-session, its later turns, its sub-agents and its side chats keep it. It holds
+session, its later turns, its sub-agents, its side chats and a copy of it
+(`session::fork`) keep it. It holds
 the scoped calls named above; what a process started by `shell::exec` reaches is
 not among them, so allow no shell where that matters. Such a session also keeps
 the functions it was opened with: a later message's `options.functions` can
 take some away, never add one, so a client that sends `allow: ["*"]` with
 every message does not undo it. What it may not call is refused with "Open a
-new chat to change things". With no `root` there is no folder to hold it to:
+new chat to change things". A later message's `root` is taken when it lies
+inside the folder, and refused otherwise. A send that asks for the hold while a
+turn without it runs is refused too: send it when that turn has ended. With no
+`root` there is no folder to hold it to:
 open it with no function that reaches files.
 `harness::filesystem::info` reports the boundary in effect, and
 `session_boundary: true` when a send may ask. A sub-agent spawned in a turn into a new session starts with a
@@ -226,7 +230,8 @@ run in the new root, and session metadata gets `fs_scope { root, moved_from }`.
 Under `workspace` an approved `git worktree add` moves the boundary too, for
 sub-agents as well. A send that names a root still wins, so a client must
 adopt the mirrored root. A re-tasked sub-agent keeps its own root unless the
-spawn names one.
+spawn names one; one that a held session re-tasks is held there with it, and
+refused when that root lies outside the session's folder and grants.
 
 ## Attachments
 

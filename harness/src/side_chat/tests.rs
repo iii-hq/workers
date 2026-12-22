@@ -1063,6 +1063,42 @@ async fn keep_and_finish(fake: &Fake, session_id: &str) {
     .unwrap();
 }
 
+/// A side chat the ADE forked before the harness locked them, of a
+/// conversation that only reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_side_chat_of_a_held_conversation_says_that_it_only_reads() {
+    for held in [true, false] {
+        let fake = Fake::with_conversation().await;
+        let mut record = main_record();
+        let boundary = if held {
+            "workspace"
+        } else {
+            "configured_roots"
+        };
+        record.options.metadata =
+            Some(json!({ "fs_scope": { "root": "/w/web", "boundary": boundary } }));
+        fake.put_turn(&record).await;
+        let session = fake.deps.session().await;
+        let says = MetaPatch::set(HELD_TO_READS, json!(MAIN));
+        session.patch_meta(MAIN, &says).await.unwrap();
+        let old = json!({ SIDE_CHAT_OF: MAIN, SIDE_CHAT_FROM: "e_c4" });
+        let old = meta("s_old", "Side chat", old, 4);
+        fake.data
+            .lock()
+            .unwrap()
+            .sessions
+            .insert("s_old".into(), old);
+
+        fake.send("s_old", json!({ "message": "hello" }))
+            .await
+            .unwrap();
+        let turn = fake.turn("s_old").await.unwrap();
+        assert_eq!(turn.options.keeps_to_folder(), held);
+        let says = &fake.session("s_old")["metadata"][HELD_TO_READS];
+        assert_eq!(says, &json!(held.then_some("s_old")));
+    }
+}
+
 /// A side chat of an investigation read `~/.ssh`: its first turn had the
 /// conversation's folder without what held the conversation to it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
