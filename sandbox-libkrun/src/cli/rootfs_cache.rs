@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::cli::oci_ref::{canonical_cache_key, pinned_digest};
-use crate::cli::worker_manager::oci::{pull_and_extract_rootfs, rootfs_slug_for_image};
+use crate::cli::worker_manager::oci::{RegistryLimits, pull_rootfs_image, rootfs_slug_for_image};
 
 /// Canonical cache root. All new pulls land under here, keyed by
 /// `rootfs_slug_for_image(oci_ref)`.
@@ -270,7 +270,7 @@ pub async fn ensure_rootfs(oci_ref: &str, on_pull_start: impl FnOnce()) -> Resul
     // processes) would each `remove_dir_all` a directory the other was
     // extracting into, and the survivor would keep a rootfs with another
     // pull's files spliced through it.
-    let _lock = lock_for_image(oci_ref).await?;
+    let lock = lock_for_image(oci_ref).await?;
     // Re-check under the lock: whoever held it before us has very likely
     // just finished this exact pull, and re-pulling would throw away a
     // rootfs that is already complete.
@@ -280,24 +280,41 @@ pub async fn ensure_rootfs(oci_ref: &str, on_pull_start: impl FnOnce()) -> Resul
     on_pull_start();
     let dest = canonical_path(oci_ref);
     refuse_foreign(&dest)?;
+    // The disk work runs on blocking threads, which hold the lock: a caller that goes away does
+    // not stop them, and the next pull of the image must wait for them.
+    let (lock, dest) = tokio::task::spawn_blocking(move || {
+        clear_stale(&dest);
+        (lock, dest)
+    })
+    .await
+    .context("the rootfs cleanup task panicked")?;
+    let pulled = pull_rootfs_image(oci_ref, &RegistryLimits::DEFAULT).await?;
+    tokio::task::spawn_blocking(move || {
+        let _lock = lock;
+        let digests = pulled.extract(&dest)?;
+        finish_pull(&dest, &digests)
+            .map_err(|e| cache_error("could not set the modes of the pulled rootfs", &dest, e))?;
+        Ok(dest)
+    })
+    .await
+    .context("the rootfs extraction task panicked")?
+}
+
+/// Removes what an earlier pull left at `dest`.
+fn clear_stale(dest: &Path) {
     // Clean any partial-state stub from a prior failed attempt: a
     // dir-exists-but-empty rootfs can confound tar's overwrite logic
     // and fool `is_populated` on the next call.
     if dest.exists() {
-        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_dir_all(dest);
     }
     // Drop any stale sibling `<slug>.erofs` so the freshly extracted rootfs is
     // never paired with an overlay lower built from the previous contents.
     // (ensure_base_erofs also rebuilds on stale mtime; this is the
     // belt-and-suspenders explicit GC at the re-extract boundary.)
-    crate::cli::erofs::remove_base_erofs(&dest);
+    crate::cli::erofs::remove_base_erofs(dest);
     // A stale sidecar must never vouch for whatever this pull leaves.
-    let digest_file = digest_path(&dest);
-    let _ = std::fs::remove_file(&digest_file);
-    let digests = pull_and_extract_rootfs(oci_ref, &dest).await?;
-    finish_pull(&dest, &digests)
-        .map_err(|e| cache_error("could not set the modes of the pulled rootfs", &dest, e))?;
-    Ok(dest)
+    let _ = std::fs::remove_file(digest_path(dest));
 }
 
 /// A populated rootfs as a pull leaves it (Rev 3.6f), under any umask.

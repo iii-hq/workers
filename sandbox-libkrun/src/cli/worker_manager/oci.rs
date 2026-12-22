@@ -901,6 +901,21 @@ pub async fn pull_and_extract_rootfs_with(
     dest: &std::path::Path,
     limits: &RegistryLimits,
 ) -> Result<Vec<String>> {
+    let pulled = pull_rootfs_image(image, limits).await?;
+    let dest = dest.to_path_buf();
+    tokio::task::spawn_blocking(move || pulled.extract(&dest))
+        .await
+        .context("the rootfs extraction task panicked")?
+}
+
+/// A pulled image, in memory: [`PulledImage::extract`] writes it.
+pub struct PulledImage {
+    data: oci_client::client::ImageData,
+    digests: Vec<String>,
+}
+
+/// The network half of [`pull_and_extract_rootfs_with`].
+pub async fn pull_rootfs_image(image: &str, limits: &RegistryLimits) -> Result<PulledImage> {
     use oci_client::Reference;
     use oci_client::client::ClientProtocol;
     use oci_client::secrets::RegistryAuth;
@@ -1062,7 +1077,27 @@ pub async fn pull_and_extract_rootfs_with(
         image_data.layers.len(),
         total_layer_bytes as f64 / (1024.0 * 1024.0)
     );
+    Ok(PulledImage {
+        data: image_data,
+        digests: image_digests,
+    })
+}
 
+impl PulledImage {
+    /// Extracts the layers into `dest` and returns the digests of the pull. It blocks for as long
+    /// as the disk needs, minutes on a slow one, so call it on a blocking thread: the SDK runs
+    /// the handlers and the keepalive of the adapter on one thread, and the engine drops a worker
+    /// that sends nothing for 60 s.
+    pub fn extract(self, dest: &std::path::Path) -> Result<Vec<String>> {
+        extract_rootfs(self.data, self.digests, dest)
+    }
+}
+
+fn extract_rootfs(
+    image_data: oci_client::client::ImageData,
+    image_digests: Vec<String>,
+    dest: &std::path::Path,
+) -> Result<Vec<String>> {
     let layer_count = image_data.layers.len();
 
     // Set up the atomic-extract staging dir AFTER pull succeeds. Doing this
