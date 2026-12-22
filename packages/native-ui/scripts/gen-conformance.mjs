@@ -509,7 +509,7 @@ export const FLOWS = [
       await h.time('video', 3, false)
       await h.link('report', 'https://acme.test/482?a=1&b=2')
       await h.emit('report-file', 'ready')
-      await h.emit('report-file', 'error', ['failed: the page stopped answering'])
+      await h.emit('report-file', 'error', ['stopped: the page stopped answering'])
     },
   },
   {
