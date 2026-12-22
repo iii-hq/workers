@@ -397,7 +397,8 @@ export type ContextState = 'none' | 'loading' | 'unreadable' | 'ready'
 export function contextState(thread: Pick<ThreadAnswer, 'project' | 'context'> | null): ContextState {
   if (!thread?.project) return thread ? 'none' : 'loading'
   if (thread.context == null) return 'loading'
-  return (thread.context.unread?.length ?? 0) >= 3 ? 'unreadable' : 'ready'
+  // iii cloud is a source of its own: the project's work can be read without it.
+  return (thread.context.unread ?? []).filter((u) => u !== 'cloud').length >= 3 ? 'unreadable' : 'ready'
 }
 
 export type BriefState = 'preparing' | 'ready' | 'failed' | 'skipped' | 'none'

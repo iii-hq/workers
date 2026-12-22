@@ -202,6 +202,7 @@ describe('the context column', () => {
     expect(contextState(thread({ project: { id: 'p', name: 'P' }, context: null }))).toBe('loading')
     expect(contextState(thread({ project: { id: 'p', name: 'P' }, context: { unread: ['kanban', 'github', 'worktree'] } }))).toBe('unreadable')
     expect(contextState(thread({ project: { id: 'p', name: 'P' }, context: { unread: ['github'] } }))).toBe('ready')
+    expect(contextState(thread({ project: { id: 'p', name: 'P' }, context: { unread: ['kanban', 'github', 'cloud'] } }))).toBe('ready')
   })
   it('reads the brief state', () => {
     expect(briefState(thread({ brief_state: 'preparing' }))).toBe('preparing')
