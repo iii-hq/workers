@@ -174,19 +174,20 @@ export function shapeOf(q: Queue): string {
 /** Puts back the ones of many that make sense. */
 export function BackButton(props: { queue: Queue; aim: Accessor<Aim>; ask: (ask: Ask) => void; small?: boolean }) {
   const name = () => props.queue.name
+  const good = () => usable(name(), props.aim().letters).length
   return (
     <Button
       testTag={`back-${name()}`}
       kind="primary"
       small={props.small}
       weight={1}
-      enabled={iii.env.online && !isActing(name()) && props.aim().ready}
+      enabled={iii.env.online && !isActing(name()) && props.aim().ready && good() > 0}
       onPress={() => {
         const { letters, came, ready } = props.aim()
-        if (ready) props.ask({ queue: name(), letters, came })
+        if (ready && good()) props.ask({ queue: name(), letters, came })
       }}
     >
-      {`Put back ${grouped(usable(name(), props.aim().letters).length)}`}
+      {`Put back ${grouped(good())}`}
     </Button>
   )
 }

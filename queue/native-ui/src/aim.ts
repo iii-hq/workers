@@ -98,9 +98,10 @@ export function useAim(view: View): Accessor<Aim> {
   onCleanup(stop)
   return createMemo((): Aim => {
     const [all, had] = [view.letters(), seen()]
-    if (!had) return { letters: all, seen: NONE, came: 0, ready: false }
     const known = new Set(had)
     const letters = all.filter((l) => known.has(l.id))
+    // None of these was there a moment ago: they are said, and wait.
+    if (!had || (all.length && !letters.length)) return { letters: all, seen: had ?? NONE, came: 0, ready: false }
     return {
       letters: letters.length === all.length ? all : letters,
       seen: had,

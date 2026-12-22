@@ -308,6 +308,22 @@ describe('a view that changed by itself', () => {
     expect(sent()).toEqual(ids(STOCK))
   })
 
+  it('is not acted on when all of them were swapped for others', async () => {
+    const w = only(['inventory.sync'])
+    host = await app(w)
+    await host.tick(2000)
+    const others = STOCK.map((l, i) => ({ ...l, id: `n-${i}` }))
+    w.dead['inventory.sync'] = others
+    Object.assign(w.queues[0], { dlq_depth: STOCK.length, failed: Number(w.queues[0].failed) + STOCK.length })
+    await reread()
+    // Not "Put back 0" either: it says how many there are, and waits.
+    expect(host.prop('back-inventory.sync', 'text')).toBe(`Put back ${STOCK.length}`)
+    expect(host.prop('back-inventory.sync', 'enabled')).toBe(false)
+    await tap('back-inventory.sync')
+    await host.tick(8000)
+    expect(idsOf(host, REDRIVE)).toEqual([])
+  })
+
   it('is waited for where the first one gives up long after the page was opened', async () => {
     const w = only(['inventory.sync'])
     w.dead['inventory.sync'] = []
