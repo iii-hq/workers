@@ -93,4 +93,39 @@ describe('startTraceActivityFeed', () => {
     ).toHaveBeenCalledTimes(1)
     expect(disposeObserver).toHaveBeenCalledTimes(1)
   })
+
+  it('shares one handler and one observer between subscribers', () => {
+    const { client, on, observers, fire, offHandlers, disposeObserver } =
+      fakeClient()
+    const a = vi.fn()
+    const b = vi.fn()
+    const c = vi.fn()
+    const stopA = startTraceActivityFeed(client, a)
+    const stopB = startTraceActivityFeed(client, b)
+    const stopC = startTraceActivityFeed(client, c)
+    expect(on).toHaveBeenCalledTimes(1)
+    expect(observers).toHaveLength(1)
+
+    fire('iii::console::trace_activity', { trace_ids: ['t-1'] })
+    for (const fn of [a, b, c]) expect(fn).toHaveBeenCalledTimes(1)
+
+    stopA()
+    stopB()
+    stopB()
+    expect(disposeObserver).not.toHaveBeenCalled()
+    fire('iii::console::trace_activity', { trace_ids: ['t-2'] })
+    expect(a).toHaveBeenCalledTimes(1)
+    expect(c).toHaveBeenCalledTimes(2)
+
+    stopC()
+    expect(disposeObserver).toHaveBeenCalledTimes(1)
+    expect(
+      offHandlers.get('iii::console::trace_activity'),
+    ).toHaveBeenCalledTimes(1)
+
+    // A later subscriber opens a fresh feed.
+    startTraceActivityFeed(client, a)
+    expect(on).toHaveBeenCalledTimes(2)
+    expect(observers).toHaveLength(2)
+  })
 })
