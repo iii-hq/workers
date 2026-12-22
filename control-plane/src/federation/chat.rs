@@ -1161,7 +1161,8 @@ async fn link(asked: &Asked<'_>) -> Done {
         Err(Error::Remote { code, .. }) => {
             let code = match code.as_str() {
                 "invalid_request" => "invalid_input",
-                known @ ("not_found" | "signed_out" | "unreachable" | "worker_missing") => known,
+                known @ ("not_found" | "signed_out" | "unreachable" | "cloud_error"
+                | "worker_missing" | "worker_silent") => known,
                 _ => "failed",
             };
             Done::refused(target, code)

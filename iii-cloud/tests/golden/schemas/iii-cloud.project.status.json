@@ -48,6 +48,13 @@
             "type": "string"
           },
           {
+            "description": "iii cloud answered with an error: `projects` are the ones of `read_at`.",
+            "enum": [
+              "error"
+            ],
+            "type": "string"
+          },
+          {
             "description": "Signed in with an API key, which reads one environment: no folder is linked.",
             "enum": [
               "api_key"

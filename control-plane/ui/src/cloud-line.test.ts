@@ -95,6 +95,7 @@ describe('a project with no link', () => {
     expect(inviteOf('no_github')).toMatchObject({ reason: 'No GitHub remote yet', action: null, choose: true })
     expect(inviteOf('signed_out')).toMatchObject({ action: { label: 'Sign in' }, choose: false })
     expect(inviteOf('unreachable')).toMatchObject({ title: "iii cloud didn't answer", action: null, choose: false })
+    expect(inviteOf('error')).toMatchObject({ title: 'iii cloud answered with an error', action: null, choose: false })
     expect(inviteOf(null)).toMatchObject({ title: 'Not linked to iii cloud', reason: '' })
   })
 

@@ -83,7 +83,8 @@ const GIVE_UP_AFTER: u32 = 8;
 impl Ctx {
     /// Read `path` (with `query`) until `on_event` says stop, the cloud refuses
     /// it, or it cannot be reached. Returns why it ended:
-    /// `stream_ended`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.
+    /// `stream_ended`, `not_connected`, `not_allowed`, `not_found`, `error` (another refusal, which
+    /// asking again does not change) or `unreachable`.
     pub async fn follow_sse(
         &self,
         path: &str,
@@ -146,8 +147,12 @@ impl Ctx {
                 Ok(response) => match response.status().as_u16() {
                     401 | 403 => return "not_allowed",
                     404 => return "not_found",
-                    status => {
+                    status @ (408 | 425 | 429 | 500..) => {
                         tracing::debug!(status, path = %cut(path, 120), "stream refused, trying again")
+                    }
+                    status => {
+                        tracing::warn!(status, path = %cut(path, 120), "stream refused");
+                        return "error";
                     }
                 },
                 Err(e) => {

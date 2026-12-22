@@ -241,6 +241,8 @@ export function inviteOf(why: string | null | undefined): CloudInvite {
       return { title: 'See what is live', reason: "An API key can't link projects", action: SIGN_IN, choose: false }
     case 'unreachable':
       return { title: "iii cloud didn't answer", reason: 'It is asked again every minute', action: null, choose: false }
+    case 'error':
+      return { title: 'iii cloud answered with an error', reason: 'It is asked again every minute', action: null, choose: false }
   }
   const reason = why ? NOT_YET[why] : undefined
   // Git was slow, or the person took every link out: it says so without a reason.

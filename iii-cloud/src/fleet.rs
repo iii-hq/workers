@@ -771,6 +771,7 @@ async fn run_stream(ctx: Arc<Ctx>, id: String) {
         "not_connected" => Fail::SignedOut,
         "not_found" => Fail::Removed,
         "unreachable" => Fail::Offline,
+        "error" => Fail::Other("iii cloud refused the commands stream.".into()),
         "not_allowed" => {
             // 401 and 403 look alike on a stream: ask a route that tells them apart.
             match http(&ctx, Method::GET, machine_path(&id), None, None).await {

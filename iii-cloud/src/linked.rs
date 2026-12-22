@@ -140,11 +140,27 @@ pub async fn find(ctx: &Arc<Ctx>, id: &str) -> Res<Found> {
             found = Some((p.clone(), read.projects));
             break;
         }
-        if account != AccountState::Connected {
-            return Err(CloudError::new(
-                "CLOUD_UNREACHABLE",
-                "The projects of iii cloud could not be read from this machine.",
-            ));
+        match account {
+            AccountState::Connected => {}
+            AccountState::SignedOut => return Err(CloudError::not_connected()),
+            AccountState::ApiKey => {
+                return Err(CloudError::new(
+                    "NEEDS_BROWSER_SIGN_IN",
+                    "An API key reads one environment. Sign in to iii cloud with the browser on this machine.",
+                ));
+            }
+            AccountState::Unreachable => {
+                return Err(CloudError::new(
+                    "CLOUD_UNREACHABLE",
+                    "iii cloud is unreachable: its projects could not be read from this machine.",
+                ));
+            }
+            AccountState::Error => {
+                return Err(CloudError::new(
+                    "CLOUD_ERROR",
+                    "iii cloud answered with an error when its projects were read. Try again in a moment.",
+                ));
+            }
         }
     }
     let (p, all) = found.ok_or_else(|| {
@@ -237,11 +253,14 @@ async fn read_cloud(ctx: &Arc<Ctx>) -> (AccountState, Read) {
         }
         Err(error) => {
             *lock(&ctx.linked.fresh) = None;
-            tracing::debug!(code = %error.code, "the projects of iii cloud were not read");
-            let account = if ctx.conn().await.status == ConnStatus::Connected {
+            let account = if ctx.conn().await.status != ConnStatus::Connected {
+                AccountState::SignedOut
+            } else if error.no_answer() {
+                tracing::debug!(code = %error.code, "the projects of iii cloud were not read");
                 AccountState::Unreachable
             } else {
-                AccountState::SignedOut
+                tracing::warn!(status = error.status, message = %error.message, "iii cloud refused to say its projects");
+                AccountState::Error
             };
             (account, kept.unwrap_or_default())
         }

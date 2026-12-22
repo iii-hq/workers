@@ -58,7 +58,7 @@ const SETTLED_MS: i64 = 2 * 60_000;
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Status {
-    /// `connected`, `signed_out`, `unreachable` or `api_key`.
+    /// `connected`, `signed_out`, `unreachable`, `error` (iii cloud answered with one) or `api_key`.
     pub account: String,
     /// When iii cloud last answered.
     pub read_at: Option<String>,
@@ -258,7 +258,7 @@ pub(super) async fn fixes_now(ctx: &Ctx) -> Result<Vec<fixes::Told>, &'static st
     match ask(ctx, &[], &[], LINK_TIMEOUT_MS).await {
         Ok(status) => status.fixes.ok_or("worker_missing"),
         Err(Fail::Missing) => Err("worker_missing"),
-        Err(Fail::Quiet) => Err("unreachable"),
+        Err(Fail::Quiet) => Err("worker_silent"),
     }
 }
 
@@ -841,7 +841,7 @@ async fn readable(ctx: &Ctx, ids: Vec<String>) -> Result<(), Error> {
                     "The iii-cloud worker of this machine is missing or too old to link a project.",
                 ),
                 Fail::Quiet => remote(
-                    "unreachable",
+                    "worker_silent",
                     "The iii-cloud worker did not answer. Try again in a moment.",
                 ),
             })?;
@@ -851,6 +851,12 @@ async fn readable(ctx: &Ctx, ids: Vec<String>) -> Result<(), Error> {
                 return Err(remote(
                     "unreachable",
                     "iii cloud did not answer. Try again in a moment.",
+                ));
+            }
+            "error" => {
+                return Err(remote(
+                    "cloud_error",
+                    "iii cloud answered with an error. Try again in a moment.",
                 ));
             }
             _ => {

@@ -2819,7 +2819,7 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
     assert_eq!(quiet["machine"]["fixes"], true);
     assert_eq!(told(&quiet).unwrap()[0]["state"], "ready");
     let (_, answer) = deploy().await;
-    assert_eq!(reason(&answer), "unreachable");
+    assert_eq!(reason(&answer), "worker_silent");
     *linked.account.lock().unwrap() = "connected";
 
     // The check grew old since the last read.

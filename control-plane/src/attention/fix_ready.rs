@@ -160,11 +160,16 @@ fn refusal(code: &str) -> String {
         }
         "deploy_busy" => "Another deployment is on its way. Try again when it ends.".into(),
         "signed_out" => "This machine is signed out of iii cloud. Sign in, then try again.".into(),
-        "worker_missing" | "unreachable" => {
-            "iii cloud didn't answer. Nothing changed: try again.".into()
+        "worker_missing" => {
+            "The iii-cloud worker isn't running on this machine. Nothing changed: start it, then try again.".into()
+        }
+        "worker_silent" => {
+            "The iii-cloud worker on this machine didn't answer. Nothing changed: try again.".into()
         }
         // It may have gone: asked again, the worker answers with the same deployment.
-        "no_answer" => "iii cloud didn't say if it took it. It's safe to try again.".into(),
+        "no_answer" | "cloud_unreachable" => {
+            "iii cloud didn't say if it took it. It's safe to try again.".into()
+        }
         code => format!("iii cloud didn't take it ({code}). Open the chat to see what it needs."),
     }
 }
@@ -396,6 +401,18 @@ pub(crate) async fn put_live(
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    /// What a refusal says is what happened: only iii cloud's silence is iii cloud's.
+    #[test]
+    fn a_refusal_says_who_did_not_answer() {
+        for code in ["worker_missing", "worker_silent"] {
+            let said = refusal(code);
+            assert!(said.starts_with("The iii-cloud worker"), "{code}: {said}");
+            assert!(said.contains("Nothing changed"), "{code}: {said}");
+        }
+        // Too long to answer may be after it took it.
+        assert_eq!(refusal("cloud_unreachable"), refusal("no_answer"));
+    }
 
     const FAILED: &str = "d42";
 

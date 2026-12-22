@@ -703,6 +703,55 @@ async fn iii_cloud_is_read_once_a_minute_and_again_after_an_event() {
     assert_eq!(ids(&after.folders[0]), ids(&before.folders[0]));
 }
 
+/// "iii cloud didn't answer" is for silence: an answer that is an error, and nobody signed in, are
+/// told as what they are, here and to who asks for one project.
+#[tokio::test]
+async fn an_error_of_iii_cloud_is_not_told_as_silence() {
+    let r = repo();
+    let server = MockServer::start().await;
+    let h = signed_in(&server);
+    let find = || async {
+        let found = iii_cloud::linked::find(&h.ctx, SHOP).await;
+        found.err().expect("no project is read").code
+    };
+    let page = ResponseTemplate::new(200).set_body_string("<html>");
+    for (answer, account, code) in [
+        (
+            ResponseTemplate::new(503),
+            "unreachable",
+            "CLOUD_UNREACHABLE",
+        ),
+        (ResponseTemplate::new(404), "error", "CLOUD_ERROR"),
+        (ResponseTemplate::new(422), "error", "CLOUD_ERROR"),
+        (page, "error", "CLOUD_ERROR"),
+    ] {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+        assert_eq!(json!(got.account), account);
+        assert_eq!(got.folders[0].why, None, "no reason is made up");
+        assert_eq!(find().await, code);
+    }
+    for (status, method, code) in [
+        (
+            ConnStatus::Connected,
+            Some(Method::ApiKey),
+            "NEEDS_BROWSER_SIGN_IN",
+        ),
+        (ConnStatus::SignedOut, None, "NOT_CONNECTED"),
+    ] {
+        h.ctx.set_connection(Connection {
+            status,
+            method,
+            ..Connection::signed_out(&server.uri())
+        });
+        assert_eq!(find().await, code);
+    }
+}
+
 #[tokio::test]
 async fn signed_out_or_with_an_api_key_there_is_no_project_and_no_reason_is_made_up() {
     let r = repo();

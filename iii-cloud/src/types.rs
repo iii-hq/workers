@@ -175,6 +175,8 @@ pub enum AccountState {
     SignedOut,
     /// iii cloud did not answer: `projects` are the ones of `read_at`.
     Unreachable,
+    /// iii cloud answered with an error: `projects` are the ones of `read_at`.
+    Error,
     /// Signed in with an API key, which reads one environment: no folder is linked.
     ApiKey,
 }
@@ -3128,7 +3130,8 @@ pub struct LogEvent {
     /// On `gap`: how many lines were dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missed: Option<u64>,
-    /// On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found` or `unreachable`.
+    /// On `end`: `stream_ended`, `time_limit`, `not_connected`, `not_allowed`, `not_found`, `error` (iii cloud
+    /// answered with another error) or `unreachable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

@@ -103,7 +103,7 @@ fn code_of(code: &str) -> String {
     match code {
         "function_not_found" => "worker_missing".into(),
         "INVALID_REQUEST" => "invalid_input".into(),
-        "NOT_CONNECTED" => "signed_out".into(),
+        "NOT_CONNECTED" | "NEEDS_BROWSER_SIGN_IN" => "signed_out".into(),
         code => code
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_')

@@ -502,13 +502,13 @@ export interface ProjectSummary extends SummaryCounts {
   cloud?: ProjectCloud | null
   /**
    * With `cloud` null: `no_folder`, `no_git`, `no_commits`, `no_github` or `not_in_iii_cloud`, else the account's
-   * `signed_out`, `api_key` or `unreachable`; null when it isn't known.
+   * `signed_out`, `api_key`, `unreachable` or `error`; null when it isn't known.
    */
   cloud_why?: string | null
 }
 
 export interface ProjectCloud {
-  /** `connected`; `unreachable` when iii cloud didn't answer, and this is what `read_at` knew. */
+  /** `connected`; `unreachable` when iii cloud didn't answer, `error` when it answered with one: this is what `read_at` knew. */
   account: string
   read_at: string | null
   /** The iii cloud projects it is linked to, the ones the person chose first. Never empty. */
