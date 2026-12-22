@@ -5363,7 +5363,8 @@ mod after_a_stop {
         for voice in [None, Some(json!({}))] {
             let stack = running().await;
             if voice.is_some() {
-                let side_chat = json!({"side_chat_question": "original/q"});
+                let of = crate::side_chat::SIDE_CHAT_OF;
+                let side_chat = json!({of: "main", "title_manual": true});
                 stack.data.lock().unwrap().metadata = side_chat;
             }
             stop(&stack).await;
