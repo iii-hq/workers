@@ -793,16 +793,13 @@ function TodayView() {
       hueOf,
     }),
   )
-  /** What is silenced is one lane: it is there to be seen beside the others, not to be read one by one. */
+  /** What is silenced is one lane, in no worker's colour: it is there to be seen beside the others, not one by one. */
   const tracks = createMemo((): TimelineTrack[] => {
     const quiet = new Set(view().silenced.map((c) => c.problem.id))
     const all = lanes().tracks
     const heard = all.filter((t) => !quiet.has(t.id))
     const marks = all.filter((t) => quiet.has(t.id)).flatMap((t) => t.marks)
-    const hue = view().silenced[0] && hueOf(view().silenced[0].problem.worker)
-    const last = marks.length
-      ? [{ id: 'silenced', label: 'Silenced', hue, marks: marks.sort((a, b) => a.at - b.at) }]
-      : []
+    const last = marks.length ? [{ id: 'silenced', label: 'Silenced', marks: marks.sort((a, b) => a.at - b.at) }] : []
     return [...heard.slice(0, room() - last.length), ...last]
   })
   const room = () => Math.max(1, Math.floor((w.box().h - (w.size() === 'M' ? 0 : WORDS)) / LANE))

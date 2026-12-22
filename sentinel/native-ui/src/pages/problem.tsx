@@ -714,6 +714,8 @@ export function Actions(props: {
   const first = () => all()[0]
   const acts = createMemo(() => {
     if (props.see?.first) return all().filter((a) => a !== 'fix')
+    // Beside the lanes there is room for two and the way to its page, which has them all.
+    if (props.see) return all().slice(0, 2)
     if (props.inline) return all()
     // The one that shuts it for good asks for room of its own: alone, or before the first.
     return first() === 'until' ? ['until' as const] : all().slice(0, 2).reverse()
