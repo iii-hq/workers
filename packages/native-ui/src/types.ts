@@ -201,6 +201,66 @@ export interface FlowLink {
   hue?: Hue
 }
 
+/**
+ * Bytes the worker has, fetched by the app and never by the script
+ * (catalogue 6): the app calls `fn`, a function of the app's own namespace,
+ * with `payload` and `{offset, length}`, and reads `{data, size, mime}`,
+ * `data` in base64. `key` names the bytes (a hash): with one, the app keeps
+ * them on the device and doesn't ask again.
+ */
+export interface HostFile {
+  fn: string
+  payload?: JsonObject
+  key?: string
+}
+
+/** A part of a picture, in fractions 0..1 of the whole, from its top left (catalogue 6). `regionAround` makes one. */
+export type PictureRegion = readonly [x: number, y: number, w: number, h: number]
+
+/** A pointer on a picture, in fractions 0..1 of the whole (catalogue 6). */
+export interface PicturePoint {
+  x: number
+  y: number
+  /** The ring's; default attention. */
+  tone?: Tone
+  /** Instead of the tone. */
+  hue?: Hue
+}
+
+/** A picture of a Markdown text (catalogue 6): one of `src` and `file`; with neither it is still loading. */
+export interface MarkdownImage {
+  /** A data URI, as Image's `src`. */
+  src?: string
+  file?: HostFile
+  /** Its size in px, for its shape before it is there. */
+  w?: number
+  h?: number
+  /** Instead of the text's own. */
+  alt?: string
+  /** A video's still: a play mark over it. */
+  play?: boolean
+}
+
+/** The pictures of a Markdown text by their address as written in it. */
+export type MarkdownImages = { readonly [address: string]: MarkdownImage }
+
+/** A moment of a Video worth going to (catalogue 6). */
+export interface VideoMark {
+  /** Seconds. */
+  at: number
+  label?: string
+  /** Default the text's color. */
+  tone?: Tone
+}
+
+/** Keys that do something in a Page (catalogue 6): `j`, `shift+j`, `mod+enter` (`mod`: Cmd on Apple, Ctrl elsewhere). */
+export interface PageShortcut {
+  id: string
+  keys: string
+  /** What it does, for the app's command palette. */
+  label: string
+}
+
 /** CodeView lines to mark, numbered as shown: `[12, [20, 24]]` marks 12 and 20 to 24. */
 export type LineMarks = readonly (number | readonly [number, number])[]
 

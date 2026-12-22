@@ -27,6 +27,7 @@ import type {
   FlowProps,
   GaugeProps,
   HeatGridProps,
+  HtmlViewProps,
   IconButtonProps,
   IconProps,
   ImageProps,
@@ -58,6 +59,7 @@ import type {
   TimestampProps,
   TreemapProps,
   ValueViewProps,
+  VideoProps,
   WaveformProps,
   WidgetProps,
 } from './generated/props'
@@ -236,6 +238,13 @@ export const StatusDot = /* @__PURE__ */ make<StatusDotProps>('StatusDot')
 export const Spinner = /* @__PURE__ */ make<SpinnerProps>('Spinner')
 export const Progress = /* @__PURE__ */ make<ProgressProps>('Progress')
 export const EmptyState = /* @__PURE__ */ make<EmptyStateProps>('EmptyState')
+
+/**
+ * A picture: `src`, a small data URI, or `file`, one the worker has and the
+ * app fetches by itself (catalogue 6). `region` shows a part of it, `point`
+ * draws a pointer on it, `zoom` lets the person enlarge it; `onPress(x, y)`
+ * says where, in fractions of the whole picture.
+ */
 export const Image = /* @__PURE__ */ make<ImageProps>('Image')
 export const StatusPanel = /* @__PURE__ */ make<StatusPanelProps>('StatusPanel')
 
@@ -476,8 +485,21 @@ export function ValueView(props: ValueViewProps): JSX.Element {
   return node as unknown as JSX.Element
 }
 
-/** What changed between two JSON values, worked out by the host (catalogue 5): in one line each, or old over new. */
-export const Diff = /* @__PURE__ */ make<DiffProps>('Diff')
+/**
+ * What changed between two JSON values, worked out by the host (catalogue
+ * 5): in one line each, or old over new. `kind="words"` (catalogue 6) is for
+ * two texts: one paragraph with what went struck through and what came marked.
+ */
+export function Diff(props: DiffProps): JSX.Element {
+  const node = createNode('Diff')
+  applyProps(node, props as AnyProps)
+  if ('kind' in props) {
+    createRenderEffect(() => {
+      if (props.kind === 'words') checkSince('Diff kind="words"', 6)
+    })
+  }
+  return node as unknown as JSX.Element
+}
 
 /** Shares of a whole as tiles (catalogue 5): `onSelect(id)` on a tap, `onOpen(id)` to go inside. */
 export const Treemap = /* @__PURE__ */ make<TreemapProps>('Treemap')
@@ -499,3 +521,17 @@ export const ListDetail = /* @__PURE__ */ make<ListDetailProps>('ListDetail')
 export const Widget = /* @__PURE__ */ make<WidgetProps>('Widget')
 export const Sheet = /* @__PURE__ */ make<SheetProps>('Sheet')
 export const RemoteScreen = /* @__PURE__ */ make<RemoteScreenProps>('RemoteScreen')
+
+/**
+ * A recording the worker has (catalogue 6), played in the page: nothing is
+ * fetched until the person taps it. `marks` are moments on its bar, `at`
+ * goes to one, `onTime(seconds, playing)` follows it.
+ */
+export const Video = /* @__PURE__ */ make<VideoProps>('Video')
+
+/**
+ * A page of HTML somebody published (catalogue 6), with its own script, in a
+ * sealed box: no network, nothing kept, no way to the app or to `iii`.
+ * `onLink(href)` gets the link pressed; the page itself goes nowhere.
+ */
+export const HtmlView = /* @__PURE__ */ make<HtmlViewProps>('HtmlView')

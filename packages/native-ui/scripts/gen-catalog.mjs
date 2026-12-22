@@ -34,6 +34,7 @@ const EVENT_ARGS = {
     TimePicker: 'value: string',
     Dial: 'minute: number',
   },
+  press: { Image: 'x: number, y: number' },
   submit: { '*': 'text: string' },
   select: {
     CodeView: 'line: number',
@@ -59,8 +60,16 @@ const EVENT_ARGS = {
   edit: { '*': 'path: ValuePath, value: JsonValue' },
   sort: { '*': 'column: string' },
   filter: { '*': 'column: string, value: JsonValue' },
-  open: { '*': 'id: string' },
+  open: { Markdown: 'href: string', '*': 'id: string' },
+  hold: { '*': 'phase: HoldPhase' },
+  shortcut: { '*': 'id: string' },
+  region: { '*': 'x: number, y: number, w: number, h: number' },
+  check: { '*': 'keys: (string | number)[]' },
+  time: { '*': 'seconds: number, playing: boolean' },
 }
+
+/** Enums only an event names. */
+const EVENT_ENUMS = ['holdPhase']
 
 /**
  * What each catalogue version added (catalog.json keeps no history): a type,
@@ -126,6 +135,36 @@ const ADDED = {
     'Meter.selected',
     'Meter.onSelect',
   ],
+  6: [
+    'Video',
+    'HtmlView',
+    'Image.file',
+    'Image.aspect',
+    'Image.region',
+    'Image.point',
+    'Image.zoom',
+    'Image.onPress',
+    'Image.onRegion',
+    'Image.onError',
+    'RemoteScreen.zoom',
+    'RemoteScreen.region',
+    'RemoteScreen.point',
+    'RemoteScreen.onRegion',
+    'Scroll.snap',
+    'Scroll.at',
+    'Scroll.onSelect',
+    'Markdown.images',
+    'Markdown.onOpen',
+    'DataGrid.checked',
+    'DataGrid.onCheck',
+    'Diff.role',
+    'Chart.ahead',
+    'Waveform.source',
+    'Button.onHold',
+    'IconButton.onHold',
+    'Page.shortcuts',
+    'Page.onShortcut',
+  ],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
@@ -140,6 +179,7 @@ const HAND_TYPED = {
     thresholds: 'Prop<readonly ChartThreshold[]>',
     tones: 'Prop<ChartTones>',
     live: 'Prop<ChartLive>',
+    ahead: 'Prop<ChartSeries>',
   },
   Gauge: { thresholds: 'Prop<readonly number[]>' },
   Meter: { values: 'Prop<readonly number[]>', hues: 'Prop<readonly Hue[]>' },
@@ -147,7 +187,7 @@ const HAND_TYPED = {
   Waveform: { peaks: 'Prop<readonly number[]>', markers: 'Prop<readonly number[]>' },
   Slider: { marks: 'Prop<readonly number[]>' },
   Sentence: { parts: 'Prop<readonly SentencePart[]>' },
-  DataGrid: { columns: null, sort: 'Prop<GridSort>', selected: 'Prop<string | number>' },
+  DataGrid: { columns: null, sort: 'Prop<GridSort>', selected: 'Prop<string | number>', checked: 'Prop<readonly (string | number)[]>' },
   Timeline: {
     tracks: 'Prop<readonly TimelineTrack[]>',
     highlights: 'Prop<readonly TimelineHighlight[]>',
@@ -158,6 +198,12 @@ const HAND_TYPED = {
   Diff: { path: 'Prop<ValuePath>' },
   Treemap: { items: 'Prop<readonly TreemapItem[]>' },
   Flow: { columns: 'Prop<readonly (readonly FlowNode[])[]>', links: 'Prop<readonly FlowLink[]>' },
+  Image: { file: 'Prop<HostFile>', region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
+  RemoteScreen: { region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
+  Markdown: { images: 'Prop<MarkdownImages>' },
+  Video: { src: 'Prop<HostFile>', marks: 'Prop<readonly VideoMark[]>' },
+  HtmlView: { src: 'Prop<HostFile>' },
+  Page: { shortcuts: 'Prop<readonly PageShortcut[]>' },
 }
 
 /** The types of ../types the hand-typed props name. */
@@ -171,7 +217,12 @@ const HAND_IMPORTS = [
   'FlowNode',
   'GridSort',
   'HeatCell',
+  'HostFile',
   'LineMarks',
+  'MarkdownImages',
+  'PageShortcut',
+  'PicturePoint',
+  'PictureRegion',
   'SentencePart',
   'StepItem',
   'TimelineHighlight',
@@ -180,6 +231,7 @@ const HAND_IMPORTS = [
   'ValueHint',
   'ValuePath',
   'ValueProp',
+  'VideoMark',
 ]
 
 /** Types whose component has props of its own over the generated ones (list.ts): they are generated as `<Type>BaseProps`. */
@@ -384,6 +436,7 @@ function genProps(catalog) {
   const used = new Set(
     [...catalog.commonProps, ...catalog.types.flatMap((t) => t.props)].map((p) => p.enum).filter(Boolean),
   )
+  for (const name of EVENT_ENUMS) used.add(name)
   const enums = Object.keys(catalog.enums)
     .filter((name) => used.has(name))
     .map(pascal)

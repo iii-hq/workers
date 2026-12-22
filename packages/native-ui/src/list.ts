@@ -9,6 +9,7 @@
 import { createRenderEffect, createSignal, type JSX, onCleanup, untrack } from 'solid-js'
 import { applyProps, applySlots } from './components'
 import { ENUMS, type EnumName, LIMITS, OP, type ValueKind } from './generated/catalog'
+import { EVENTS } from './generated/events'
 import type { DataGridBaseProps, ListBaseProps } from './generated/props'
 import { insert } from './renderer'
 import { diffItems, sameJson } from './runtime/diff'
@@ -20,6 +21,7 @@ import {
   isBinding,
   nodeById,
   propSpecOf,
+  resendProp,
   ROW_BINDING,
   setNamedProp,
   slotContainer,
@@ -374,7 +376,9 @@ const GRID_OWN = new Set(['source', 'columns'])
  * spread in a wide window, cards in a compact one. The rows come from a
  * `createList` source, so a change sends only the rows that changed;
  * `onSort(column)` and `onFilter(column, value)` ask, and the script sorts
- * and filters the source.
+ * and filters the source. With `checked` (catalogue 6) each row has a box:
+ * keep the keys in a signal that `onCheck(keys)` updates, or the boxes go
+ * back to it.
  */
 export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element {
   const node = createNode('DataGrid')
@@ -418,8 +422,19 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
     const items = source[RAW]()
     if (items.length) push([OP.listSplice, node.id, 0, 0, wireOf(node, items)])
   }
+  const checked = node.spec.props.checked[0]
+  node.afterEvent = (event, [keys]) => {
+    if (event === EVENTS.check && !sameKeys(node.props.get(checked), keys)) resendProp(node, checked)
+  }
   source[VIEWS].add(node)
   onCleanup(() => source[VIEWS].delete(node))
   applySlots(node, props as unknown as Record<string, unknown>)
   return node as unknown as JSX.Element
+}
+
+/** The same keys, in any order. */
+function sameKeys(a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  const has = new Set(a)
+  return b.every((key) => has.has(key))
 }

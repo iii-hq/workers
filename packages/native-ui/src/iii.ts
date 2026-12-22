@@ -7,7 +7,7 @@
 
 import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
-import { ENUMS, IN, LIMITS, METHOD } from './generated/catalog'
+import { ENUMS, IN, LIMITS, METHOD, type MicEnd } from './generated/catalog'
 import { checkSince } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
 import type { JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
@@ -126,6 +126,64 @@ export interface ShareFile {
   filename: string
 }
 
+/** The app's Chat (catalogue 6). */
+export interface Chat {
+  /**
+   * Opens a new conversation with `text` in its field, for the person to
+   * read, change and send: nothing is sent by itself. Resolves false when
+   * this environment has no Chat.
+   */
+  start(text: string): Promise<boolean>
+  /** Opens a conversation by its session id; false when there is none. */
+  open(session: string): Promise<boolean>
+}
+
+/** Where a recording goes: a function of the app's own namespace, called with `args` for each piece of sound. */
+export interface MicTarget {
+  fn: string
+  /**
+   * Its input. A string equal to `$seq` becomes the piece's number (from 0),
+   * `$pcm` its sound (base64 of 16-bit mono PCM at 16,000 Hz) and `$last`
+   * true in the last one: `{ id, seq: '$seq', pcm16_base64: '$pcm' }`.
+   */
+  args: JsonObject
+}
+
+export interface MicOptions {
+  /** Known already? Else give it later with `sendTo`: the app keeps the first 10 s. */
+  to?: MicTarget
+  /** Ends by itself after this; default 120, at most 600. */
+  seconds?: number
+  /** How much sound each call carries; default 200, 100 to 2,000. */
+  chunkMs?: number
+}
+
+export interface MicEnded {
+  reason: MicEnd
+  seconds: number
+  message?: string
+}
+
+export interface MicRecording {
+  /** Samples a second: 16,000. */
+  readonly rate: number
+  sendTo(target: MicTarget): Promise<void>
+  /** Resolves once the last piece was answered. */
+  stop(): Promise<void>
+  /** However it ended: this `stop`, the app's own Stop, the limit, the page left, a call, a failure. */
+  readonly done: Promise<MicEnded>
+}
+
+/** The microphone (catalogue 6). The sound never reaches the script: `Waveform source="mic"` draws it. */
+export interface Mic {
+  /**
+   * Starts a recording, within 5 s of a touch of the person (an `onPress`,
+   * an `onHold`). Fails with `denied` (no permission), `busy` (one runs
+   * already), `forbidden` (nobody touched the app) or `unsupported`.
+   */
+  start(opts?: MicOptions): Promise<MicRecording>
+}
+
 /** Key/value on the device, per (environment, worker). Key up to 128 characters; value JSON up to 64 KiB; 256 KiB in all. */
 export interface KvStorage {
   get<T extends JsonValue = JsonValue>(key: string): Promise<T | null>
@@ -161,6 +219,8 @@ export interface Iii {
   /** Saves into Downloads/iii (Android) and resolves with the path shown to the person. */
   saveFile(file: ShareFile): Promise<{ path: string }>
   readonly storage: KvStorage
+  readonly chat: Chat
+  readonly mic: Mic
   /** Not fatal: the log (and a toast in a debug build of the app). Fatal: the failure screen with Restart. */
   reportError(error: unknown, opts?: { fatal?: boolean }): void
 }
@@ -372,6 +432,57 @@ const storage: KvStorage = {
   },
 }
 
+const chat: Chat = {
+  start(text) {
+    checkSince('iii.chat', 6)
+    const said = typeof text === 'string' ? text : ''
+    if (!said.trim() || said.length > LIMITS.maxChatTextChars) {
+      return Promise.reject(
+        new IiiError('invalid', `iii.chat.start needs a text of 1 to ${LIMITS.maxChatTextChars} characters`),
+      )
+    }
+    return request(METHOD.chatStart, { text: said }).then((v) => field<boolean>('opened', false)(v) === true)
+  },
+  open(session) {
+    checkSince('iii.chat', 6)
+    if (typeof session !== 'string' || !session) {
+      return Promise.reject(new IiiError('invalid', 'iii.chat.open needs a session id'))
+    }
+    return request(METHOD.chatOpen, { session }).then((v) => field<boolean>('opened', false)(v) === true)
+  },
+}
+
+const mic: Mic = {
+  async start(opts) {
+    checkSince('iii.mic', 6)
+    if (opts?.to) checkOwn('call', opts.to.fn)
+    const { id, rate } = (await request(METHOD.micStart, args({ seconds: opts?.seconds, chunkMs: opts?.chunkMs }))) as {
+      id: number
+      rate: number
+    }
+    const recording: MicRecording = {
+      rate,
+      async sendTo(target) {
+        checkOwn('call', target.fn)
+        await request(METHOD.micSend, { id, to: { fn: target.fn, args: target.args } })
+      },
+      stop: () => request(METHOD.micStop, { id }).then(() => undefined),
+      done: request(METHOD.micDone, { id }) as unknown as Promise<MicEnded>,
+    }
+    // A recording that ends while nobody waits for `done` is no error of the app.
+    recording.done.catch(() => {})
+    if (opts?.to) {
+      try {
+        await recording.sendTo(opts.to)
+      } catch (err) {
+        recording.stop().catch(() => {})
+        throw err
+      }
+    }
+    return recording
+  },
+}
+
 const URL_SCHEMES = /^(https?|mailto):/i
 
 export const iii: Iii = {
@@ -410,6 +521,8 @@ export const iii: Iii = {
     }
   },
   ui,
+  chat,
+  mic,
   clipboard: {
     writeText(text) {
       return request(METHOD.clipboardWrite, { text: String(text) }).then(() => undefined)

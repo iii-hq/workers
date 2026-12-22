@@ -12,11 +12,16 @@ import type {
   FlowNode,
   GridSort,
   HeatCell,
+  HostFile,
   IconName,
   JsonValue,
   LineMarks,
+  MarkdownImages,
   NodeRef,
   Padding,
+  PageShortcut,
+  PicturePoint,
+  PictureRegion,
   Prop,
   SentencePart,
   StepItem,
@@ -26,6 +31,7 @@ import type {
   ValueHint,
   ValuePath,
   ValueProp,
+  VideoMark,
 } from '../types'
 import type {
   AvatarShape,
@@ -42,6 +48,7 @@ import type {
   DiffKind,
   DotTone,
   GaugeKind,
+  HoldPhase,
   Hue,
   ImageFit,
   ImeAction,
@@ -51,12 +58,14 @@ import type {
   Overflow,
   PickerKind,
   RemoteMode,
+  SnapAlign,
   StatChart,
   StatusVariant,
   TextAlign,
   TextRole,
   TimeStyle,
   Tone,
+  WaveSource,
 } from './catalog'
 
 /** The props every component takes. */
@@ -110,7 +119,12 @@ export interface ScrollProps extends CommonProps {
   gap?: Prop<number>
   axis?: Prop<Axis>
   refreshing?: Prop<boolean>
+  /** Catalogue 6: where a drag or a fling comes to rest. none: anywhere. start: with a child's start edge at the Scroll's own (after its padding). center: with a child's middle at the Scroll's middle. The last children, which can't reach it, rest at the end of the content. A fling may pass several. On a computer, with the pointer over a horizontal Scroll that snaps, a round 32 dp button at each side that has more goes one child back or on. Ignored in a widget and in a Scroll inside another on the same axis (a plain stack there). */
+  snap?: Prop<SnapAlign>
+  /** Catalogue 6, with snap: the child to be at, from 0. A new value moves there in 250 ms (at once with reduced motion); the same value again, or null, moves nothing, so the person's own drag stays until the script asks for another. Past the last = the last. */
+  at?: Prop<number>
   onRefresh?: (item?: any) => void
+  onSelect?: (index: number) => void
   children?: JSX.Element
 }
 
@@ -200,10 +214,23 @@ export interface EmptyStateProps extends CommonProps {
 
 /** Image (17). */
 export interface ImageProps extends CommonProps {
-  /** A data URI (data:image/png|jpeg|webp;base64,...), at most limits.maxImageBytes decoded. Nothing else: no URLs. */
+  /** A data URI (data:image/png|jpeg|webp;base64,...), at most limits.maxImageBytes decoded. Nothing else: no URLs. A larger one, or one the script has no other use for: file (catalogue 6). */
   src?: Prop<string>
   fit?: Prop<ImageFit>
   radius?: Prop<number>
+  /** Catalogue 6: a picture the worker has, fetched by the host (media.file): PNG, JPEG, WebP or GIF (its first frame), at most limits.maxPictureBytes and 8,192 px a side, decoded no larger than what is on screen needs. With src too, src is drawn until the file is there (a small one first, then the sharp one). While it loads with no src: a faint still box. */
+  file?: Prop<HostFile>
+  /** Catalogue 6: width over height, for the room the Image takes before its picture is there. null = none until then, the picture's own after. The picture's own always wins once known. */
+  aspect?: Prop<number>
+  /** Catalogue 6: the part of the picture to show (media.region). With no height given nor from the parent, the Image is as tall as the region's shape asks for its width; with zoom, as the whole picture's. */
+  region?: Prop<PictureRegion>
+  /** Catalogue 6: a pointer on the picture (media.point). */
+  point?: Prop<PicturePoint>
+  /** Catalogue 6: the person can enlarge the picture and move it (media.zoom). Ignored in a widget and in a List template. */
+  zoom?: Prop<boolean>
+  onPress?: (x: number, y: number) => void
+  onRegion?: (x: number, y: number, w: number, h: number) => void
+  onError?: (message: string) => void
 }
 
 /** StatusPanel (18). */
@@ -224,7 +251,10 @@ export interface MarkdownProps extends CommonProps {
   selectable?: Prop<boolean>
   /** The small type of a comment or a card; false = body. */
   dense?: Prop<boolean>
+  /** Catalogue 6: the pictures of the text, by their address as written in it: {<address>: {src? | file?, w?, h?, alt?, play?}}, at most limits.maxMarkdownImages. src a data URI as Image.src, file as Image.file; w and h its size, for its shape before it is there; alt instead of the text's own; play: true draws a play mark over it (a video's still). Alone in its paragraph: as wide as the text at most, never enlarged past w (1 px = 1 dp), 420 dp tall at most (560 in a wide window), keeping its shape, corners 8 dp, a hairline around it; several with nothing but spaces between them stand side by side and wrap. In a table's cell: as wide as the cell, 240 dp tall at most. Among words: as tall as the line. An address images doesn't have, or whose picture fails, shows as its alt text, as before; one with neither src nor file shows an empty box of its shape (still loading). With open subscribed each picture is a button, its alt what a screen reader says. */
+  images?: Prop<MarkdownImages>
   onLink?: (href: string) => void
+  onOpen?: (href: string) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
   children?: JSX.Element | Binding
 }
@@ -240,6 +270,7 @@ export interface ButtonProps extends CommonProps {
   loading?: Prop<boolean>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
+  onHold?: (phase: HoldPhase) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
   children?: JSX.Element | Binding
 }
@@ -255,6 +286,7 @@ export interface IconButtonProps extends CommonProps {
   size?: Prop<number>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
+  onHold?: (phase: HoldPhase) => void
 }
 
 /** TextField (22). */
@@ -461,10 +493,13 @@ export interface DataGridBaseProps extends CommonProps {
   sort?: Prop<GridSort>
   /** The key of the row picked (a string or a number): the app's selected fill. null or no such row = none. Nothing is optimistic. */
   selected?: Prop<string | number>
+  /** Catalogue 6: the keys of the rows marked, an array; null = the grid has no boxes. With an array: a box at the start of each row, before the first column and staying with it, 44 pt / 48 dp wide to the touch; in a wide window one in the header too, empty, full, or with a dash when only some of the rows are marked: it marks every row the grid has now, or, all of them marked, none. A tap on the box marks; anywhere else on the row is select, as before. A shift click marks every row from the last one marked. Keys: Space marks the row picked, shift with an arrow marks while it moves. The box changes at once; check says the new keys, and the host goes back to checked when the script keeps another. */
+  checked?: Prop<readonly (string | number)[]>
   onSelect?: (key: string | number) => void
   onEndReached?: (item?: any) => void
   onSort?: (column: string) => void
   onFilter?: (column: string, value: JsonValue) => void
+  onCheck?: (keys: (string | number)[]) => void
   /** Shown in the rows' place while there are none (the header stays, so a filter can be taken off). */
   empty?: JSX.Element
   /** After the last row, scrolling with the rows (a Spinner while older rows load). */
@@ -579,6 +614,8 @@ export interface ChartProps extends CommonProps {
   stack?: Prop<BarStack>
   /** Catalogue 5, bars only: {at, every}: the points are counts per stretch of time, and time goes on without the script. at: when the last point's stretch began, epoch ms; every: how long each stretch is, ms (both > 0, else ignored). With n points and k = floor((now - at) / every) when that is above 0: the host drops the first k points and puts as many empty ones (0) after the last, so there are always n slots and the last one is the stretch now is in. With one series that last bar is drawn in the ink (unless it has a tone). The bars slide one slot in 250 ms when a stretch begins, and as many when a new series comes with a later at; with reduced motion they jump. So the script sends series and at only when something happened, and no timer. tones and selected stay with their points. select gives the index in series as it was sent: a stretch the host added has n, n + 1, …; the stretch of index i began at at + (i - n + 1) * every. labels are ignored: the readout's title is the time the stretch began, and axes writes that time under the first slot and now (the word) under the last. */
   live?: Prop<ChartLive>
+  /** Catalogue 6, bars only: the points still to come, as series (number[] with one series, number[][] with one array per series, all the same length), at most limits.maxChartPoints with series'. Their slots follow the last point's, on the same scale: the bars hollow, a 1.5 dp outline in the series' hue (a bar under 4 dp wide: the hue at 35 %), and between the last point and the first of them a line down the whole plot, 1.5 dp, in the ink: now. With live, time takes them too: with n points, m ahead and k as in live, the bars are points k to k + n + m of series followed by ahead, the ones up to n - 1 + k solid and the others hollow (empty past the end), so one turns solid by itself when its stretch begins, and the line stays where it is. select gives their index after series' (n, n + 1, …); labels go on through them; tones do not reach them. */
+  ahead?: Prop<ChartSeries>
   onSelect?: (index: number) => void
 }
 
@@ -638,6 +675,8 @@ export interface WaveformProps extends CommonProps {
   hue?: Prop<Hue>
   /** Fractions 0..1: ticks over the bars (comments, chapters). */
   markers?: Prop<readonly number[]>
+  /** Catalogue 6. peaks: as before. mic: the sound of the recording that runs now (media.mic), drawn by the host with nothing from the script: a bar per 50 ms, 3 dp wide and 2 dp apart, as tall as it is loud, the newest at the end edge and the older ones moving to the start; with no recording, a row of dots. peaks, progress, markers and select are ignored. */
+  source?: Prop<WaveSource>
   onSelect?: (fraction: number) => void
 }
 
@@ -740,12 +779,14 @@ export interface DiffProps extends CommonProps {
   before?: ValueProp
   /** Not set: there is nothing now (deleted). With neither set nothing is drawn and it takes no space; with equal values, No change, muted, in env.locale. */
   after?: ValueProp
-  /** Both in the small code face, one line per entry, cut at its end (first the old value, down to 8 characters, then the new, then the path in its middle). inline: the path and a colon in the ink, the old value struck through and muted, a muted arrow, the new one in the ink; added: a plus in the success tone, the path, a colon, the new; removed: a minus in the danger tone, the path, a colon, the old struck through. block: a line in the danger tone's ink (a minus, the path, a colon and the old value) on a faint danger fill, then one in the success tone's ink (a plus, the path, a colon and the new one) on a faint success fill; only the one that applies when added or removed; the lines of one Diff in one box with 8 dp corners. The whole value's own change (path []) has no path and no colon. A screen reader says: path, from old to new; path, added, new; path, removed, old. */
+  /** Both in the small code face, one line per entry, cut at its end (first the old value, down to 8 characters, then the new, then the path in its middle). inline: the path and a colon in the ink, the old value struck through and muted, a muted arrow, the new one in the ink; added: a plus in the success tone, the path, a colon, the new; removed: a minus in the danger tone, the path, a colon, the old struck through. block: a line in the danger tone's ink (a minus, the path, a colon and the old value) on a faint danger fill, then one in the success tone's ink (a plus, the path, a colon and the new one) on a faint success fill; only the one that applies when added or removed; the lines of one Diff in one box with 8 dp corners. The whole value's own change (path []) has no path and no colon. A screen reader says: path, from old to new; path, added, new; path, removed, old. words (Catalogue 6): for texts that people wrote. Two strings: one paragraph in role, wrapped, line breaks kept, with what stayed in the ink, what went struck through in the danger tone on a faint danger fill, and what came in the success tone on a faint success fill, found word by word (media.words). Any other change in it (an object's field) is its path and a colon on a line, muted, then its paragraph; a value that is no string is written in one line first. max counts changes, not words. A screen reader says the new text, then what went and what came. */
   kind?: Prop<DiffKind>
   /** timeAndData.path: only what is at this path is compared, on both sides (nothing there = not set); the paths written stay whole. null = all of it. */
   path?: Prop<ValuePath>
   /** How many changes are drawn; then one muted line says how many more there are. 0, or more than limits.maxDiffLines = that limit. */
   max?: Prop<number>
+  /** Catalogue 6: with words, the text's size and weight. inline and block keep the small code face. */
+  role?: Prop<TextRole>
 }
 
 /** Treemap (86). Catalogue 5: a box split into tiles, each as large as its share. It takes the size its parent gives; with no height of its own or its parent's, 240 dp. The layout is squarified (Bruls, Huizing, van Wijk), the same on every host: the items with a value above 0, largest first (equal ones in the given order), their areas scaled to fill the box; each row lies along the shorter side of what is left (along the height, at the start, when they are equal) and takes the next item as long as that does not make the worst ratio of its tiles worse; then the next row begins in the rest. Every tile then gives up 2 dp on each side (4 dp between two), corners 8 dp. Right to left mirrors it. A new set of items moves in 250 ms, growing out of the tile that was opened when there is one; with reduced motion it just changes. A screen reader gets a list, largest first: the label, the detail, its share in percent, selected or not, and the action to open it; the items too small to draw are in it, those of 0 at its end. */
@@ -779,6 +820,9 @@ export interface PageProps extends CommonProps {
   subtitle?: Prop<string>
   subtitleMono?: Prop<boolean>
   topBar?: Prop<boolean>
+  /** Catalogue 6: keys that do something in this page: [{id, keys, label}], at most limits.maxPageShortcuts (media.shortcuts). shortcut says which. */
+  shortcuts?: Prop<readonly PageShortcut[]>
+  onShortcut?: (id: string) => void
   body?: JSX.Element
   actions?: JSX.Element
   top?: JSX.Element
@@ -840,9 +884,52 @@ export interface RemoteScreenProps extends CommonProps {
   keyboard?: Prop<boolean>
   placeholder?: Prop<string>
   maxScale?: Prop<number>
+  /** Catalogue 6: the person can enlarge the picture and move it on the device (media.zoom); the remote notices nothing. A tap still goes to the place it touches. While enlarged, one finger's drag moves the picture instead of scrolling the remote, and two fingers' drag scrolls the remote, at the place between them; with a mouse the drag moves the picture and the wheel scrolls the remote. At the whole picture one finger scrolls, as before. A double tap is two taps, never a zoom. */
+  zoom?: Prop<boolean>
+  /** Catalogue 6: the part of the picture to show (media.region), with or without zoom. */
+  region?: Prop<PictureRegion>
+  /** Catalogue 6: a pointer on the picture (media.point): where the last press was. */
+  point?: Prop<PicturePoint>
   onLongPress?: (x: number, y: number) => void
   onFrame?: (width: number, height: number, modeChanged: boolean) => void
   onError?: (message: string) => void
   onKeyboard?: (open: boolean) => void
+  onReady?: (item?: any) => void
+  onRegion?: (x: number, y: number, w: number, h: number) => void
+}
+
+/** Video (65). Catalogue 6: a recording the worker has, played in the page. Nothing is fetched until the person taps it: before that it is poster (or a dark box), a round play button in the middle and, at the bottom end, how long it is when seconds says so. A tap plays it in place, with the app's own player: play and pause, a bar to move along with the time played and the whole, the sound on or off when it has any, full screen (where the bar, the marks and Back work too). While it loads, a ring on the play button with how much has come. It plays as soon as enough is there. One Video plays at a time in the app. It pauses when it leaves the screen or the app goes to the background, and never plays in the background or in picture in picture. The device's silent switch counts. As wide as its box, tall as the recording's shape (then black bars never show unless the height is given). In a widget: the poster and the play mark, nothing plays. Not for a List template. A screen reader: label, how long, then the player's own controls; the marks as a list of buttons. */
+export interface VideoProps extends CommonProps {
+  /** The recording (media.file): MP4 with H.264, or WebM where the device plays it; what the device can't play is an error (media.failure). */
+  src?: Prop<HostFile>
+  /** Its still, a data URI as Image.src. */
+  poster?: Prop<string>
+  /** Required: what it shows, for a screen reader and the full screen's title. */
+  label?: Prop<string>
+  /** How long it is, for the poster; the recording's own wins once known. */
+  seconds?: Prop<number>
+  /** Width over height, for the room it takes; null = the poster's own shape, or 16:9. The recording's own wins once known. */
+  aspect?: Prop<number>
+  /** Moments worth going to: [{at, label?, tone?}], at in seconds, at most limits.maxVideoMarks: a 3 dp tick on the bar in the tone (missing = the ink). The label shows over the bar for the 1.5 s after the moment passes and while the bar is held near it. A press of the bar within 12 dp of a mark goes to the mark. */
+  marks?: Prop<readonly VideoMark[]>
+  /** A moment to go to, in seconds: a new value goes there, playing on if it plays; if it never played, it loads and stays at that frame. The same value again, or null, does nothing. */
+  at?: Prop<number>
+  /** Starts again at its end. */
+  loop?: Prop<boolean>
+  onTime?: (seconds: number, playing: boolean) => void
+  onError?: (message: string) => void
+  onReady?: (item?: any) => void
+}
+
+/** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed). It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. */
+export interface HtmlViewProps extends CommonProps {
+  /** The page, whole, at most limits.maxHtmlChars. A new value loads it again. */
+  html?: Prop<string>
+  /** The same as a file (media.file), UTF-8, instead of html: for a page the script doesn't read. html wins when both are set. */
+  src?: Prop<HostFile>
+  /** Required: what it is, for a screen reader. */
+  label?: Prop<string>
+  onLink?: (href: string) => void
+  onError?: (message: string) => void
   onReady?: (item?: any) => void
 }
