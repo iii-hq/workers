@@ -35,6 +35,7 @@ import {
   DAYS,
   journal,
   lastDays,
+  learntOn,
   memories,
   memoriesOf,
   moment,
@@ -239,7 +240,7 @@ function BookRow(props: { id: string; opened: ReturnType<typeof useOpened> }) {
         const toggle = () => props.opened.toggle(m())
         const isNew = () => {
           const today = journal()?.days.slice(-1)[0]?.start ?? Number.POSITIVE_INFINITY
-          return m().said === 1 && m().first >= today
+          return m().said === 1 && learntOn(m()) >= today
         }
         return (
           <Column testTag={`row:${m().key}`}>

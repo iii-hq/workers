@@ -106,7 +106,13 @@ const shared = createRoot(() => {
   })
   const memories = createMemo(() => Object.values(byBank()).flat())
   const index = createMemo(() => new Map(memories().map((m) => [m.key, m])))
-  return { places: createMemo(() => placed().places), memories, index }
+  const learnt = createMemo(
+    () =>
+      new Map(
+        (journal()?.entries ?? []).filter((e) => e.kind === 'learnt').map((e) => [keyOf(e.bank, e.id), e.at] as const),
+      ),
+  )
+  return { learnt, places: createMemo(() => placed().places), memories, index }
 })
 
 /** The places there are: the person first, then repositories and agents, the largest first. */
@@ -146,6 +152,9 @@ export function whereabouts(key: string): string {
   }
   return at
 }
+
+/** Learnt in the days read, not only given other words then, as the week counts it. */
+export const learntOn = (m: Memory): number => shared.learnt().get(m.key) ?? 0
 
 /** The memory that has this key now, or null: it is not told any more, or was never here. */
 export const memory = (key: string): Memory | null => shared.index().get(whereabouts(key)) ?? null

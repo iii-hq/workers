@@ -17,9 +17,10 @@ export const LOOKS: readonly { id: Look; text: string }[] = [
 /** Days without a word of it: long ago. */
 const LONG = 14
 
-export function fits(m: Memory, show: string, at: Moment): boolean {
+/** `learnt` is when it was, 0 when that was before the days read. */
+export function fits(m: Memory, show: string, at: Moment, learnt: number): boolean {
   if (show === 'all') return true
-  if (show === 'new') return daysAway(at.clock, m.first, at.now) > -7
+  if (show === 'new') return daysAway(at.clock, learnt, at.now) > -7
   if (show === 'note') return m.note
   if (show === 'once') return m.said === 1 && !m.agent && at.now - m.last > LONG * DAY
   if (show === 'ending') return m.until !== null && m.until > at.now

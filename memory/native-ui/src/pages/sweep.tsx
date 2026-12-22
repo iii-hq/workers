@@ -33,7 +33,7 @@ import { has } from '../model/find'
 import { fits, LOOKS, rowOf, type Sort, type SweepRow, sorted, turned } from '../model/sweep'
 import { clockTime, count, daysAway } from '../model/time'
 import { day, ends, heard, subject } from '../model/words'
-import { clock, memories, memory, moment, place, places, ready, rulesOf, useGone } from '../store'
+import { clock, learntOn, memories, memory, moment, place, places, ready, rulesOf, useGone } from '../store'
 import { useQuestions } from '../tidying'
 import { Busy, Heading, Open, type Opened, openPage, useOpened } from '../ui'
 import { AlsoAbout, How, UsedToSay } from './memory'
@@ -55,7 +55,7 @@ const look = (to: string): void => {
 
 /** Shows one memory here, wherever it is asked from. */
 export function reveal(m: Memory): void {
-  if (!fits(m, untrack(show), moment())) look('all')
+  if (!fits(m, untrack(show), moment(), learntOn(m))) look('all')
   setQuery('')
   setTimes(null)
   setPicked(m.key)
@@ -73,7 +73,7 @@ export function useSweep() {
     const all =
       show() === 'gone'
         ? (gone() ?? []).filter((m) => !memory(m.key))
-        : memories().filter((m) => fits(m, show(), moment()))
+        : memories().filter((m) => fits(m, show(), moment(), learntOn(m)))
     return query().trim() ? all.filter((m) => has(words(m), query())) : all
   })
   const rows = createMemo(() => {
@@ -171,7 +171,7 @@ const side = () => [
   ...LOOKS.map((l) => ({
     id: l.id as string,
     text: l.text,
-    n: l.id === 'gone' ? null : memories().filter((m) => fits(m, l.id, moment())).length,
+    n: l.id === 'gone' ? null : memories().filter((m) => fits(m, l.id, moment(), learntOn(m))).length,
     hue: 'none' as const,
     group: 1,
   })),
@@ -250,7 +250,7 @@ function Table(props: { sweep: Sweeping }) {
         sortable: false,
         summary: {
           kind: 'text',
-          text: gone() ? 'Kept, in case you want one back' : `${today((m) => m.first)} new today`,
+          text: gone() ? 'Kept, in case you want one back' : `${today(learntOn)} new today`,
         },
       },
       {
