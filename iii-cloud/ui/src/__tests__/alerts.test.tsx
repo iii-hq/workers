@@ -309,27 +309,27 @@ describe('an outage that lasts (D-96)', () => {
   // The timers are faked: the read settles in microtasks alone.
   const settle = () => act(async () => void (await Promise.resolve()))
 
-  it.each([false, true])(
-    'is said once, then folds by itself and leaves the screen to the chat (phone: %s)',
-    async (p) => {
-      phone = p
-      const h = mount([crashloop])
-      await settle()
-      expect(card()?.textContent).toContain('api keeps restarting on dev')
-      await pass(10_000)
-      expect(card()).toBeNull()
-      expect(tab()?.getAttribute('aria-label')).toBe('Show api keeps restarting on dev')
-      // Folded is not dismissed: the outage goes on, and one press brings it back until the person hides it.
-      expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss')).toBe(false)
-      await click(tab())
-      await pass(60_000)
-      expect(card()?.textContent).toContain('api keeps restarting on dev')
-      expect(document.activeElement).toBe(card())
-      await click(button('Hide'))
-      expect(card()).toBeNull()
-      expect(document.activeElement).toBe(tab())
-    },
-  )
+  it.each([
+    false,
+    true,
+  ])('is said once, then folds by itself and leaves the screen to the chat (phone: %s)', async (p) => {
+    phone = p
+    const h = mount([crashloop])
+    await settle()
+    expect(card()?.textContent).toContain('api keeps restarting on dev')
+    await pass(10_000)
+    expect(card()).toBeNull()
+    expect(tab()?.getAttribute('aria-label')).toBe('Show api keeps restarting on dev')
+    // Folded is not dismissed: the outage goes on, and one press brings it back until the person hides it.
+    expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss')).toBe(false)
+    await click(tab())
+    await pass(60_000)
+    expect(card()?.textContent).toContain('api keeps restarting on dev')
+    expect(document.activeElement).toBe(card())
+    await click(button('Hide'))
+    expect(card()).toBeNull()
+    expect(document.activeElement).toBe(tab())
+  })
 
   it('stays while the person is on it, and Esc dismisses nothing they cannot see', async () => {
     const h = mount([crashloop])
