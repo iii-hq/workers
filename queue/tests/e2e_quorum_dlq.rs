@@ -11,7 +11,9 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,10 +23,7 @@ use iii_queue::adapters::rabbitmq::RabbitMQAdapter;
 use iii_queue::subscriber_config::SubscriberQueueConfig;
 use iii_queue::subscribers::{Invoker, Subscriber};
 use lapin::message::Delivery;
-use lapin::options::{
-    BasicConsumeOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
-    ConfirmSelectOptions,
-};
+use lapin::options::{BasicConsumeOptions, BasicNackOptions, BasicQosOptions};
 use lapin::types::FieldTable;
 use lapin::{Channel, Connection, ConnectionProperties};
 use serde_json::{Value, json};
@@ -67,15 +66,39 @@ impl Invoker for FailingInvoker {
     }
 }
 
+/// Fails every job until it is `well`, and then counts what each one ran.
+#[derive(Default)]
+struct Recovering {
+    well: AtomicBool,
+    ran: Mutex<BTreeMap<String, BTreeSet<u64>>>,
+}
+
+#[async_trait]
+impl Invoker for Recovering {
+    async fn call(&self, subscriber: &str, payload: Value) -> Result<Option<Value>, String> {
+        if !self.well.load(Ordering::SeqCst) {
+            return Err("boom".to_string());
+        }
+        let mut ran = self.ran.lock().unwrap();
+        let jobs = ran.entry(subscriber.to_string()).or_default();
+        jobs.insert(payload["n"].as_u64().unwrap());
+        Ok(None)
+    }
+}
+
 async fn adapter(container: &RabbitMqContainer) -> RabbitMQAdapter {
+    adapter_with(container, Arc::new(FailingInvoker)).await
+}
+
+async fn adapter_with(container: &RabbitMqContainer, invoker: Arc<dyn Invoker>) -> RabbitMQAdapter {
     let config = json!({"amqp_url": container.amqp_url(), "max_attempts": 1});
-    RabbitMQAdapter::from_config(Some(&config), Arc::new(FailingInvoker))
+    RabbitMQAdapter::from_config(Some(&config), invoker)
         .await
         .expect("rabbitmq adapter should connect")
 }
 
 async fn until_dead(adapter: &RabbitMQAdapter, topic: &str, count: usize) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let now = adapter.dlq_count(topic).await.unwrap_or(0) as usize;
         if now == count {
@@ -122,6 +145,21 @@ async fn dead_function_queue(adapter: &RabbitMQAdapter) -> (String, mpsc::Receiv
     }
     until_dead(adapter, &queue, DEAD).await;
     (queue, line)
+}
+
+/// A topic whose five messages gave up at its one subscriber.
+async fn dead_topic(adapter: &RabbitMQAdapter) -> String {
+    let topic = format!("look-{}", Uuid::new_v4());
+    let config: SubscriberQueueConfig = serde_json::from_value(json!({})).unwrap();
+    adapter
+        .subscribe(&topic, "sub", Subscriber::new("f"), Some(config))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for n in 0..5 {
+        adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+    }
+    until_dead(adapter, &topic, 5).await;
+    topic
 }
 
 fn dlq_of(queue: &str) -> String {
@@ -305,16 +343,7 @@ async fn looks_leave_every_message_of_a_topic() {
     for version in versions() {
         let broker = broker(&version, Some(3)).await;
         let adapter = adapter(&broker).await;
-        let topic = format!("look-{}", Uuid::new_v4());
-        let config: SubscriberQueueConfig = serde_json::from_value(json!({})).unwrap();
-        adapter
-            .subscribe(&topic, "sub", Subscriber::new("f"), Some(config))
-            .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        for n in 0..5 {
-            adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
-        }
-        until_dead(&adapter, &topic, 5).await;
+        let topic = dead_topic(&adapter).await;
         let by_id = |mut seen: Vec<Value>| {
             seen.sort_by_key(|dead| dead["id"].to_string());
             seen
@@ -359,54 +388,70 @@ async fn looks_that_were_cut_do_not_add_up() {
     }
 }
 
-/// The worker dies after it wrote a message again and before it took the old
-/// one away: there are two, and only one of them runs.
+/// It fails, is put back and fails again, all in one second. Nothing tells the
+/// two dead letters apart then, and it still runs each time it is put back.
 #[tokio::test]
 #[serial]
-async fn a_message_there_twice_runs_once() {
+async fn a_message_that_fails_again_at_once_is_put_back_again() {
     for version in versions() {
-        for one_by_one in [true, false] {
-            let broker = broker(&version, None).await;
-            let adapter = adapter(&broker).await;
-            let (queue, mut line) = dead_function_queue(&adapter).await;
-            let (connection, _channel, held) = hold(&broker, &dlq_of(&queue)).await;
-            let channel = connection.create_channel().await.unwrap();
-            let confirm = ConfirmSelectOptions::default();
-            channel.confirm_select(confirm).await.unwrap();
-            let confirmed = channel
-                .basic_publish(
-                    "",
-                    &dlq_of(&queue),
-                    BasicPublishOptions::default(),
-                    &held[7].data,
-                    held[7].properties.clone(),
-                )
-                .await
-                .unwrap()
-                .await
-                .unwrap();
-            assert!(confirmed.is_ack());
-            connection.close(200, "cut").await.unwrap();
-            until_dead(&adapter, &queue, DEAD + 1).await;
-
-            if one_by_one {
-                assert!(adapter.redrive_dlq_message(&queue, "m-07").await.unwrap());
-                assert!(adapter.redrive_dlq_message(&queue, "m-07").await.unwrap());
-                until_dead(&adapter, &queue, DEAD - 1).await;
-            } else {
-                assert_eq!(adapter.redrive_dlq(&queue).await.unwrap(), DEAD as u64);
-                until_dead(&adapter, &queue, 0).await;
-            }
-            let mut ran = 0;
-            while let Ok(Some(message)) =
-                tokio::time::timeout(Duration::from_secs(1), line.recv()).await
-            {
-                ran += usize::from(message.data == json!({"n": 7}));
-                let ack = adapter.ack_function_queue(&queue, message.delivery_id);
-                ack.await.unwrap();
-            }
-            assert_eq!(ran, 1, "{version}, one by one: {one_by_one}");
-            adapter.shutdown().await;
+        let broker = broker(&version, None).await;
+        let adapter = adapter(&broker).await;
+        let (queue, mut line) = dead_function_queue(&adapter).await;
+        for n in 1..=8 {
+            assert!(adapter.redrive_dlq_message(&queue, "m-07").await.unwrap());
+            let again = tokio::time::timeout(Duration::from_secs(5), line.recv()).await;
+            let again = again.unwrap_or_else(|_| panic!("{version}: time {n} did not run"));
+            let failed = adapter.nack_function_queue(&queue, again.unwrap().delivery_id, 0, 0);
+            failed.await.unwrap();
+            until_dead(&adapter, &queue, DEAD).await;
         }
+
+        let topic = dead_topic(&adapter).await;
+        for _ in 0..8 {
+            assert_eq!(adapter.redrive_dlq(&topic).await.unwrap(), 5);
+            until_dead(&adapter, &topic, 5).await;
+        }
+        adapter.shutdown().await;
+    }
+}
+
+/// Two subscribers of a topic that fail in the same millisecond leave two dead
+/// letters that say the same: each is put back for its own subscriber.
+#[tokio::test]
+#[serial]
+async fn a_redrive_runs_every_job_at_every_subscriber() {
+    const JOBS: usize = 200;
+    for version in versions() {
+        let broker = broker(&version, None).await;
+        let invoker = Arc::new(Recovering::default());
+        let adapter = adapter_with(&broker, invoker.clone()).await;
+        let topic = format!("look-{}", Uuid::new_v4());
+        let subscribers = ["a", "b", "c", "d"];
+        for name in subscribers {
+            let config: SubscriberQueueConfig = serde_json::from_value(json!({})).unwrap();
+            adapter
+                .subscribe(&topic, name, Subscriber::new(name), Some(config))
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for n in 0..JOBS {
+            adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+        }
+        let dead = JOBS * subscribers.len();
+        until_dead(&adapter, &topic, dead).await;
+
+        invoker.well.store(true, Ordering::SeqCst);
+        assert_eq!(adapter.redrive_dlq(&topic).await.unwrap(), dead as u64);
+        until_dead(&adapter, &topic, 0).await;
+        let ran = || -> Vec<usize> {
+            let ran = invoker.ran.lock().unwrap();
+            ran.values().map(BTreeSet::len).collect()
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while ran().iter().sum::<usize>() < dead && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(ran(), [JOBS; 4], "{version}");
+        adapter.shutdown().await;
     }
 }

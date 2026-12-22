@@ -372,8 +372,8 @@ has the new one, so the count starts anew. What is left:
   returns what it held, on every version. So many cut looks in a row as the
   limit allows still delete.
 - A worker killed between the two steps leaves up to 30 messages in the DLQ
-  twice. When both copies of one are put back in line, the worker runs one,
-  drops the other and logs a warning, unless it restarted in between.
+  twice, and both run when both are put back in line: delivery is
+  at-least-once here too.
 - In a DLQ with more messages than one page, what was looked at goes behind the
   others, so pages by `offset` can skip some.
 

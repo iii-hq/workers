@@ -7,16 +7,12 @@
 //! a message that was returned before is not returned again: it is written to
 //! the queue once more, which starts its count anew, and only then is the old
 //! one taken away. A worker that dies in between leaves the message there
-//! twice, and [`PutBack`] keeps it from running twice.
+//! twice. Nothing tells the copies from two messages that say the same, so
+//! nobody drops one: put back, both run.
 
 #![cfg(feature = "rabbitmq")]
 
-use std::{
-    collections::HashMap,
-    hash::{DefaultHasher, Hash, Hasher},
-    sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use lapin::{
     BasicProperties, Channel,
@@ -212,41 +208,4 @@ fn as_it_was(properties: &BasicProperties) -> BasicProperties {
     let mut kept = headers.inner().clone();
     kept.retain(|name, _| !LEFT_OUT.contains(&name.as_str()));
     properties.clone().with_headers(kept.into())
-}
-
-/// How many dead letters [`PutBack`] knows.
-const KNOWN: usize = 100_000;
-
-/// The dead letters this worker put back in line: what each was, by its id.
-/// One that gave up again since is another one, by its time or its deaths.
-#[derive(Default)]
-pub struct PutBack(Mutex<HashMap<String, u64>>);
-
-impl PutBack {
-    pub fn add(&self, id: String, delivery: &Delivery) {
-        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if known.len() >= KNOWN {
-            known.clear();
-        }
-        known.insert(id, what_it_is(delivery));
-    }
-
-    /// Whether this is a second copy of one that is back in line already.
-    pub fn has(&self, id: &str, delivery: &Delivery) -> bool {
-        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        known.get(id) == Some(&what_it_is(delivery))
-    }
-}
-
-/// The same for two copies of one dead letter, however often each was given.
-fn what_it_is(delivery: &Delivery) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    delivery.data.hash(&mut hasher);
-    let headers = delivery.properties.headers().iter();
-    for (name, value) in headers.flat_map(|headers| headers.inner()) {
-        if !LEFT_OUT.contains(&name.as_str()) {
-            format!("{name}={value:?}").hash(&mut hasher);
-        }
-    }
-    hasher.finish()
 }

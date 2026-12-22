@@ -68,7 +68,7 @@ use crate::store::TopicStats;
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 
-use super::look::{Look, PutBack};
+use super::look::Look;
 use super::naming::{FnQueueNames, RabbitNames};
 use super::publisher::Publisher;
 use super::retry::RetryHandler;
@@ -110,7 +110,6 @@ pub struct RabbitMQAdapter {
     function_consumer_counter: AtomicU64,
     function_consumer_tasks: RwLock<Vec<FunctionConsumerHandle>>,
     function_queue_configs: RwLock<HashMap<String, FunctionQueueConfig>>,
-    put_back: PutBack,
     /// How long `shutdown` lets in-flight topic jobs finish.
     shutdown_drain: std::time::Duration,
 }
@@ -395,9 +394,7 @@ impl RabbitMQAdapter {
         Ok(results)
     }
 
-    /// Puts a dead letter back in line, its attempts counted anew. `false` for
-    /// one that this worker put back already: a second copy, left by a worker
-    /// that died after it wrote the message again (see [`Look`]).
+    /// Puts a dead letter back in line, its attempts counted anew.
     async fn put_in_line(
         &self,
         channel: &Channel,
@@ -405,14 +402,7 @@ impl RabbitMQAdapter {
         delivery: &Delivery,
         is_fn_queue: bool,
         sub_id: Option<&str>,
-    ) -> anyhow::Result<bool> {
-        let id = own_id(delivery, is_fn_queue);
-        if let Some(id) = &id
-            && self.put_back.has(id, delivery)
-        {
-            tracing::warn!(topic = %topic, %id, "This dead letter is back in line already: its second copy is dropped");
-            return Ok(false);
-        }
+    ) -> anyhow::Result<()> {
         if is_fn_queue {
             // Raw data payload, with its headers and its id.
             let queue_name = topic.strip_prefix("__fn_queue::").unwrap_or(topic);
@@ -453,10 +443,7 @@ impl RabbitMQAdapter {
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to republish message: {}", e))?;
         }
-        if let Some(id) = id {
-            self.put_back.add(id, delivery);
-        }
-        Ok(true)
+        Ok(())
     }
 
     async fn passive_queue_count(&self, queue_name: &str) -> u64 {
@@ -525,10 +512,10 @@ impl RabbitMQAdapter {
                         self.put_in_line(channel, topic, &delivery, is_fn_queue, sub_id.as_deref())
                             .await
                     }
-                    false => Ok(true),
+                    false => Ok(()),
                 };
                 let taken = match done {
-                    Ok(_) => delivery.ack(BasicAckOptions::default()).await.map(|_| true),
+                    Ok(()) => delivery.ack(BasicAckOptions::default()).await.map(|_| true),
                     Err(_) => look.leave(&delivery).await.map(|()| true),
                 };
                 look.end().await;
@@ -606,7 +593,6 @@ impl RabbitMQAdapter {
             function_consumer_counter: AtomicU64::new(1),
             function_consumer_tasks: RwLock::new(Vec::new()),
             function_queue_configs: RwLock::new(HashMap::new()),
-            put_back: PutBack::default(),
             shutdown_drain: SHUTDOWN_DRAIN,
         })
     }
@@ -629,17 +615,6 @@ impl RabbitMQAdapter {
         let config = RabbitMQConfig::from_value(config);
         Self::new(config, invoker).await
     }
-}
-
-/// The id a dead letter has of its own. A body's hash is none: two messages
-/// may say the same.
-fn own_id(delivery: &Delivery, is_fn_queue: bool) -> Option<String> {
-    if is_fn_queue {
-        let id = delivery.properties.message_id().as_ref()?.to_string();
-        return Some(id).filter(|id| !id.is_empty());
-    }
-    let payload: Value = serde_json::from_slice(&delivery.data).ok()?;
-    Some(payload.get("job")?.get("id")?.as_str()?.to_string())
 }
 
 /// Extracts a stable message ID from a DLQ delivery. Tries the AMQP
@@ -892,18 +867,16 @@ impl QueueAdapter for RabbitMQAdapter {
                 let put = self
                     .put_in_line(channel, topic, &delivery, is_fn_queue, sub_id.as_deref())
                     .await;
-                match put {
-                    Ok(put) => count += u64::from(put),
-                    Err(e) => {
-                        look.leave(&delivery).await?;
-                        look.end().await;
-                        return Err(e);
-                    }
+                if let Err(e) = put {
+                    look.leave(&delivery).await?;
+                    look.end().await;
+                    return Err(e);
                 }
                 delivery
                     .ack(BasicAckOptions { multiple: false })
                     .await
                     .map_err(|e| anyhow::anyhow!("Failed to ack message: {}", e))?;
+                count += 1;
             }
             look.end().await;
         }
