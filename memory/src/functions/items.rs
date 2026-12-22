@@ -744,6 +744,11 @@ pub struct DeleteRequest {
     #[serde(default)]
     pub bank: Option<String>,
     pub id: String,
+    /// The memory as the caller saw it, as in `memory::update`: refused when
+    /// it changed since, one deleted meanwhile included. Omitted: deletes
+    /// what is there, and one deleted before is answered as it is.
+    #[serde(default)]
+    pub expected_memory: Option<serde_json::Value>,
 }
 
 pub async fn delete(deps: &Deps, req: DeleteRequest) -> Result<MemoryResponse, MemoryError> {
@@ -777,6 +782,14 @@ async fn delete_once(
     if layer && !crate::scope::layer_keeps(&bank_name, &deps.config().await.default_bank, &memory) {
         return Err(crate::scope::not_from_a_turn(format_args!(
             "deleting memory `{}` of bank `{bank_name}`, which this turn does not read",
+            memory.id
+        )));
+    }
+    if let Some(snapshot) = &req.expected_memory
+        && !crate::store::snapshot_matches(&memory, snapshot)?
+    {
+        return Err(MemoryError::InvalidInput(format!(
+            "memory `{}` changed since expected snapshot",
             memory.id
         )));
     }
@@ -1775,6 +1788,7 @@ mod tests {
         DeleteRequest {
             bank: bank.map(str::to_string),
             id: id.into(),
+            expected_memory: None,
         }
     }
 
@@ -2555,6 +2569,40 @@ mod tests {
         let refused = retired(turn("retired-save", save(&deps, note(None, &a.text))).await);
         assert!(refused.contains("save a new note"), "{refused}");
         assert_eq!(live_ids(&deps).await, [b.id]);
+    }
+
+    /// A person's Forget of what they saw: not of what someone else changed
+    /// or forgot meanwhile, which would look like theirs to take back.
+    #[tokio::test]
+    async fn a_delete_with_a_stale_expected_memory_is_refused_and_a_matching_one_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let read = saved(&deps, "The cat is called Miso.").await;
+        let seen = |m: &Memory| DeleteRequest {
+            expected_memory: Some(serde_json::json!({ "revision": m.revision })),
+            ..forget(Some("blog"), &m.id)
+        };
+        let again = UpdateRequest {
+            again: true,
+            ..edit(Some("blog"), &read.id)
+        };
+        let said = update(&deps, again).await.unwrap().memory;
+        let stale = async |m: &Memory| match delete(&deps, seen(m)).await {
+            Err(MemoryError::InvalidInput(m)) => {
+                assert!(m.contains("changed since expected snapshot"), "{m}")
+            }
+            other => panic!("expected a stale refusal, got {other:?}"),
+        };
+        stale(&read).await;
+        assert_eq!(live_ids(&deps).await, std::slice::from_ref(&read.id));
+        let gone = delete(&deps, seen(&said)).await.unwrap().memory;
+        assert!(!gone.is_live());
+
+        // Forgotten already: refused with what was seen before, and answered
+        // as it is without, as ever.
+        stale(&said).await;
+        let same = delete(&deps, forget(Some("blog"), &read.id)).await.unwrap();
+        assert_eq!(same.memory, gone);
     }
 
     #[tokio::test]

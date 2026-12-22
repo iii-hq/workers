@@ -80,6 +80,9 @@ pub struct BankListResponse {
     /// Whether recall also goes by meaning: an embedding model answered
     /// since this worker started. False: by words and labels alone.
     pub semantic: bool,
+    /// Whether conversations teach it by themselves (`extraction_enabled`).
+    /// False: it keeps only what is saved into it.
+    pub learns: bool,
 }
 
 pub async fn list(deps: &Deps, _req: BankListRequest) -> Result<BankListResponse, MemoryError> {
@@ -98,6 +101,7 @@ pub async fn list(deps: &Deps, _req: BankListRequest) -> Result<BankListResponse
         pinned_limit: cfg.pinned_limit,
         semantic: cfg.embeddings_enabled
             && crate::embed_client::current_model(&cfg.embedding_model).is_some(),
+        learns: cfg.extraction_enabled,
     })
 }
 

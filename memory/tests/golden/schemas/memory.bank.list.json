@@ -90,6 +90,10 @@
         "description": "The bank read under every repository's: what is about the user.",
         "type": "string"
       },
+      "learns": {
+        "description": "Whether conversations teach it by themselves (`extraction_enabled`). False: it keeps only what is saved into it.",
+        "type": "boolean"
+      },
       "pinned_limit": {
         "description": "Pinned memories a chat is told first, at most.",
         "format": "uint",
@@ -104,6 +108,7 @@
     "required": [
       "banks",
       "default_bank",
+      "learns",
       "pinned_limit",
       "semantic"
     ],
