@@ -483,7 +483,7 @@ async fn the_brief_comes_from_a_session_that_can_only_read_and_a_new_message_red
         turn,
         json!({ "project_id": "p1", "wants": "Bob asks about the deploy.", "matters": "It is running.",
                 "reply": "Not yet.", "facts": [{ "kind": "ticket", "ref": "KAN-1", "label": "Fix login" }],
-                "risk": { "kind": "destructive", "reason": "It deletes.", "quotes": ["Is my-app", "rm -rf"] } }),
+                "risk": { "kinds": ["destructive"], "reason": "It deletes.", "quotes": ["Is my-app", "rm -rf"] } }),
     )
     .await;
     let ready = w.brief_state(&id, "ready").await;

@@ -450,7 +450,8 @@ message redoes it, one at a time. The brief is `{lang, wants, matters, reply, fa
 last message received (two letters, or null), what the sender wants
 (without it the brief failed), what the project has now that changes the answer, a suggested reply, and `risk`
 (`{kind, reason, quotes}`; `prompt_injection`, `asks_for_secrets` or `destructive`) when the message gives
-orders to the agent, asks for access data or for something that deletes or exposes data. A quote that is in no
+orders to the agent, asks for access data or for something that deletes or exposes data. Of a message that is more
+than one, `kind` is the first in that order. A quote that is in no
 received message is dropped. The kind is also on the item in `attention::list` (`risk`). A `reply` that repeats an answer already sent
 is dropped; a draft that does is asked for again once, and if it repeats again it waits for the person to
 send it, also when they asked the agent to answer. A risk only warns: it
