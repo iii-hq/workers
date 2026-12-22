@@ -65,7 +65,8 @@ pub struct LoadKey {
     pub num_threads: usize,
     pub rule1: f32,
     pub rule2: f32,
-    pub rule3: f32,
+    /// Longest a sentence may be, in seconds from its first word.
+    pub max_utterance: f32,
 }
 
 impl LoadKey {
@@ -75,7 +76,7 @@ impl LoadKey {
             num_threads: cfg.stt.num_threads,
             rule1: cfg.stt.silence_without_speech_secs as f32,
             rule2: cfg.stt.silence_after_speech_secs as f32,
-            rule3: cfg.stt.max_utterance_secs as f32,
+            max_utterance: cfg.stt.max_utterance_secs as f32,
         }
     }
 }
@@ -115,6 +116,7 @@ impl Loaded {
             segment: 0,
             last_partial: String::new(),
             fed: PREROLL_SAMPLES,
+            length: Length::new(self.key.max_utterance),
         }
     }
 
@@ -327,6 +329,36 @@ pub struct Step {
     pub finals: Vec<Segment>,
 }
 
+/// The recognizer's own limit on a sentence, out of reach: it counts the
+/// silence before the first word too, so a sentence that came after a long
+/// one was cut at that word. [`Length`] counts from the word.
+const NO_LIMIT_SECS: f32 = 1.0e9;
+
+/// How long the sentence in progress is, from its first word on.
+struct Length {
+    limit: usize,
+    /// Samples fed when the first word was written.
+    since: Option<usize>,
+}
+
+impl Length {
+    fn new(limit_secs: f32) -> Self {
+        Self {
+            limit: (limit_secs * TARGET_SAMPLE_RATE as f32) as usize,
+            since: None,
+        }
+    }
+
+    /// Whether the sentence must close now, `fed` samples into the stream.
+    fn reached(&mut self, fed: usize, has_words: bool) -> bool {
+        if !has_words {
+            self.since = None;
+            return false;
+        }
+        fed - *self.since.get_or_insert(fed) >= self.limit
+    }
+}
+
 /// One decoding stream over a loaded streaming recognizer.
 pub struct Stream {
     loaded: Arc<Loaded>,
@@ -334,6 +366,7 @@ pub struct Stream {
     segment: u32,
     last_partial: String,
     fed: usize,
+    length: Length,
 }
 
 impl Stream {
@@ -363,6 +396,7 @@ impl Stream {
     pub fn forget(&mut self) {
         self.loaded.recognizer.reset(&self.inner);
         self.last_partial.clear();
+        self.length.since = None;
     }
 
     /// Flush the stream: decode the tail and commit whatever is pending.
@@ -389,7 +423,9 @@ impl Stream {
         }
         let mut step = Step::default();
         let (text, start, end) = self.current();
-        if recognizer.is_endpoint(&self.inner) && !text.trim().is_empty() {
+        let has_words = !text.trim().is_empty();
+        let too_long = self.length.reached(self.fed, has_words);
+        if has_words && (too_long || recognizer.is_endpoint(&self.inner)) {
             let seg = self.commit(text, start, end);
             recognizer.reset(&self.inner);
             step.finals.push(seg);
@@ -432,6 +468,7 @@ impl Stream {
         };
         self.segment += 1;
         self.last_partial.clear();
+        self.length.since = None;
         seg
     }
 }
@@ -686,7 +723,7 @@ impl Engine {
                 enable_endpoint: true,
                 rule1_min_trailing_silence: load_key.rule1,
                 rule2_min_trailing_silence: load_key.rule2,
-                rule3_min_utterance_length: load_key.rule3,
+                rule3_min_utterance_length: NO_LIMIT_SECS,
                 ..Default::default()
             };
             let recognizer = OnlineRecognizer::create(&config).ok_or_else(|| {
@@ -1034,6 +1071,20 @@ mod tests {
         assert_eq!(sound.len(), 2 + TAIL_SAMPLES);
         assert_eq!(sound[..2], [0.5, -0.5]);
         assert!(sound[2..].iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn the_limit_of_a_sentence_counts_from_its_first_word() {
+        let at = |secs: f32| (secs * TARGET_SAMPLE_RATE as f32) as usize;
+        let mut length = Length::new(20.0);
+        // The agent spoke for half a minute.
+        assert!(!length.reached(at(30.0), false));
+        assert!(!length.reached(at(30.1), true), "cut at its first word");
+        assert!(!length.reached(at(50.0), true));
+        assert!(length.reached(at(50.2), true), "somebody never pauses");
+        // The next one, after another silence.
+        assert!(!length.reached(at(80.0), false));
+        assert!(!length.reached(at(80.1), true));
     }
 
     #[test]

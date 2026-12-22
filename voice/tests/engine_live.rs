@@ -194,3 +194,54 @@ async fn embedded_whisper_transcribes_portuguese_without_cli() {
         }
     }
 }
+
+/// "Why five tries and not more?", made by Piper.
+fn sentence() -> Vec<f32> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/why-five-tries.wav"
+    );
+    hound::WavReader::open(path)
+        .unwrap()
+        .into_samples::<i16>()
+        .map(|sample| f32::from(sample.unwrap()) / 32_768.0)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sentence_after_a_long_silence_is_not_cut_at_its_first_word() {
+    let Some(dir) = models_dir() else {
+        eprintln!("skipping: set VOICE_TEST_MODELS_DIR or VOICE_TEST_DOWNLOAD=1");
+        return;
+    };
+    let cfg = WorkerConfig {
+        models_dir: dir.to_string_lossy().into_owned(),
+        ..WorkerConfig::default()
+    };
+    let loaded = Engine::new().ensure_loaded(&cfg, None).await.unwrap();
+    // 25 s is more than a sentence may take (max_utterance_secs, 20).
+    let silence = vec![0.0; 25 * 16_000];
+    let mut audio = silence.clone();
+    for _ in 0..2 {
+        audio.extend(sentence());
+        audio.extend(&silence);
+    }
+    let texts: Vec<_> = loaded
+        .transcribe(&audio)
+        .segments
+        .into_iter()
+        .map(|segment| segment.text)
+        .collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(
+        texts.iter().all(|text| text.contains("five tries")),
+        "{texts:?}"
+    );
+
+    // Somebody who never pauses is still cut at the limit.
+    let long: Vec<f32> = (0..14)
+        .flat_map(|_| sentence()[3_200..32_000].to_vec())
+        .collect();
+    let segments = loaded.transcribe(&long).segments;
+    assert!(segments.len() >= 2, "{segments:?}");
+}

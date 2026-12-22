@@ -435,6 +435,11 @@ also calls `voice::on-transcript` with each event, so any observer receives
 them; filter on `input.session_id` to follow one session.
 Sessions idle for `session_idle_secs` are closed by the worker.
 
+`seq` counts the chunks, one by one. Chunks that overtake each other on the way
+are put back in order, so a caller need not wait for one push before the next;
+one that comes more than 250 ms after its place is refused. A sentence whose
+second pass hears nothing is dropped, whatever the live words were.
+
 `language` names what is spoken, as a BCP-47 tag (`en`, `pt-BR`). The live
 model writes English only, so in any other language `live_words` answers
 `false`: the volume closes each sentence after `stt.silence_after_speech_secs`
@@ -472,15 +477,18 @@ push audio ──▶ words ──▶ harness::send ──▶ the reply, as it is
 
 ```bash
 iii call voice::call::start session_id=s_… output_function_id=my::call language=en
-iii call voice::call::push call_id=c_… seq=1 pcm16_base64=…
-iii call voice::call::stop call_id=c_…
+iii call voice::call::push call_id=c_… call_token=… seq=1 pcm16_base64=…
+iii call voice::call::stop call_id=c_… call_token=…
 ```
 
 - `start` checks everything that would fail later: the side chat, the harness,
   a model that writes the language and a voice that speaks it. Its refusals are
   JSON objects with a `code`: `not_a_side_chat`, `harness_missing`,
-  `voice_unavailable`, and the ones of dictation. A side chat has one call; a
-  second `start` ends the first.
+  `voice_unavailable`, `too_many_calls` (`max_sessions` at a time), and the ones
+  of dictation. A side chat has one call; a second `start` ends the first.
+- `start` answers a `call_token`, and `push`, `cut` and `stop` ask for it:
+  observers of `voice::on-call` learn the `call_id`, and only the app that
+  started the call may use it.
 - `push` carries a chunk of audio, `playing: { sentence, ms }` while the
   speaker plays, and `done: true` to close the person's sentence at once. A
   muted microphone pushes an empty chunk every 5 seconds or less.
@@ -494,11 +502,12 @@ iii call voice::call::stop call_id=c_…
   `discard`: the rest is thrown away, the turn is stopped, and the next message
   tells the agent how far it was heard. A function that is running is left
   alone, and the words join its turn. `voice::call::cut` does the same from a
-  button.
+  button, and stops a running function's turn too. It counts from the moment
+  the words are said: a turn they have yet to start is stopped as it starts.
 - **An approval is never given by voice.** What waits for the person comes in
   `approval`, an item of `harness::needs-you::list`, and is answered by touch.
   Until then nothing said reaches the agent: the words come back without an
-  `entry_id`. No `voice::*` function answers an approval or a question. The call
+  `entry_id`, also those that were on their way when it began to wait. No `voice::*` function answers an approval or a question. The call
   says so aloud, once an approval: "This one needs a tap on the screen.", in the
   call's language (English, Portuguese, Spanish, French, German, Italian and
   Dutch; in another one the state alone says it).
@@ -520,9 +529,28 @@ the same events without it.
 ## What leaves the machine
 
 With the local backends, nothing: recognition and Piper run here. Audio pushed
-to a dictation or a call stays in memory and is never written to disk or to a
-log; local synthesis and an external Whisper command use a private temporary
-file that is deleted at once.
+to a dictation or a call stays in memory and is never written to disk, to a log
+or to a trace; local synthesis and an external Whisper command use a private
+temporary file that is deleted at once.
+
+iii's workers record what their functions get and answer on their trace spans,
+which the engine keeps on disk (30 days unless `iii-observability` says
+otherwise). This worker never does, whatever `III_DISABLE_TRACE_PAYLOADS` says,
+so neither the sound nor the words of a dictation are there; `voice::doctor`
+says so in `keeps: { sound: false, words: false }`, as the process runs. Others
+still do:
+
+- **The function that gets the events** is somebody else's. A worker on an iii
+  SDK that receives `voice::call::*` events records their `audio_base64`, and
+  one that observes `voice::on-transcript` or `voice::on-call` the words, unless
+  it sets `III_DISABLE_TRACE_PAYLOADS=1`.
+- **A call's words** are messages of a conversation: the harness and
+  session-manager keep them, in the conversation and in their traces, as they
+  keep what is typed. The harness also labels every span of a turn, in this
+  worker too, with the first 30 characters of its message and the title of its
+  conversation.
+- **With the `router` backends** the sound goes through llm-router and the
+  provider's worker, and stays in their traces.
 
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
@@ -547,7 +575,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.num_threads` | `2` | Decoder threads. |
 | `stt.silence_after_speech_secs` | `0.8` | Trailing silence that commits an utterance. |
 | `stt.silence_without_speech_secs` | `2.4` | Trailing silence that ends an empty segment. |
-| `stt.max_utterance_secs` | `20` | Longest utterance before a forced commit. |
+| `stt.max_utterance_secs` | `20` | Longest utterance, from its first word, before a forced commit. |
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
 | `stt.cleanup.enabled` | `true` | Rewrite a finished dictation through a chat model (`router::complete`) before `voice::dictation::stop` returns it: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the recognizer's text. |
@@ -568,7 +596,7 @@ endpointing change reloads the recognizer on next use.
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
 | `tts.router.model`, `voice`, `format` | empty, empty, `mp3` | Router model, voice id or name, and container for `voice::speak`. |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
-| `max_sessions` | `8` | Open dictation sessions across all callers. |
+| `max_sessions` | `8` | Open dictation sessions across all callers, and open calls. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
 
 A local whisper server (whisper.cpp `server`, speaches, and similar) works as

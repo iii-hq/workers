@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::AppState;
 use crate::audio::TARGET_SAMPLE_RATE;
@@ -65,6 +65,9 @@ pub struct StartRequest {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StartResponse {
     pub call_id: String,
+    /// What `push`, `cut` and `stop` ask for. Everybody who observes
+    /// `voice::on-call` learns the id, nobody but the caller learns this.
+    pub call_token: String,
     pub session_id: String,
     /// The models that write what the person says.
     pub model: String,
@@ -96,6 +99,10 @@ fn refused(call_id: &str, refused: Refused) -> String {
             "call_not_found",
             format!("no call `{call_id}`; start one with voice::call::start"),
         ),
+        Refused::Stranger => refusal(
+            "wrong_call_token",
+            "call_token is the one voice::call::start answered, and only its app has it",
+        ),
         Refused::Ended(reason, duration_secs) => json!({
             "code": "call_ended",
             "message": "the call has ended; voice::call::stop returns its turns",
@@ -107,21 +114,61 @@ fn refused(call_id: &str, refused: Refused) -> String {
     }
 }
 
+/// Whether the request schema of `harness::send` knows `options.voice`. A
+/// harness without it takes spoken words for typed ones, which answer a
+/// question of the agent.
+fn takes_voice(send: &Value) -> bool {
+    fn within<'a>(schema: &'a Value, root: &'a Value) -> Vec<&'a Value> {
+        let named = schema["$ref"]
+            .as_str()
+            .and_then(|path| root.pointer(path.strip_prefix('#')?));
+        let one_of = ["anyOf", "oneOf", "allOf"]
+            .iter()
+            .filter_map(|key| schema[*key].as_array())
+            .flatten();
+        let mut all = vec![schema];
+        all.extend(
+            named
+                .into_iter()
+                .chain(one_of)
+                .flat_map(|s| within(s, root)),
+        );
+        all
+    }
+    within(&send["properties"]["options"], send)
+        .iter()
+        .any(|options| options["properties"]["voice"].is_object())
+}
+
 /// The side chat exists and is one, and this harness can say what waits for
-/// the person: without that, words would go to the agent over an approval.
+/// the person and tell spoken words from typed ones: without that, words
+/// would go to the agent over an approval.
 async fn check_side_chat(state: &AppState, session_id: &str) -> Result<(), String> {
+    let too_old = || {
+        refusal(
+            "harness_missing",
+            "a call needs the harness and session-manager workers, up to date",
+        )
+    };
     let missing = |error: &str| {
         // iii has no such function: the worker is not there, or is too old.
-        error
-            .to_lowercase()
-            .contains("function_not_found")
-            .then(|| {
-                refusal(
-                    "harness_missing",
-                    "a call needs the harness and session-manager workers, up to date",
-                )
-            })
+        let error = error.to_lowercase();
+        ["function_not_found", "is not registered"]
+            .iter()
+            .any(|sign| error.contains(sign))
+            .then(too_old)
     };
+    let send = ask(
+        &state.iii,
+        "engine::functions::info",
+        json!({ "function_id": "harness::send" }),
+        5_000,
+    )
+    .await
+    .map_err(|error| missing(&error).unwrap_or(error))?;
+    if !takes_voice(&send["request_schema"]) {
+        return Err(too_old());
+    }
     let session = ask(
         &state.iii,
         "session::get",
@@ -224,6 +271,7 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     let session = session.lock().await;
     Ok(StartResponse {
         call_id: call.id.clone(),
+        call_token: call.token.clone(),
         session_id: call.session_id.clone(),
         model: session.model.clone(),
         sample_rate: TARGET_SAMPLE_RATE,
@@ -239,8 +287,11 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PushRequest {
     pub call_id: String,
-    /// Rising per-call counter; a chunk not after the last accepted one is
-    /// rejected.
+    /// The one `voice::call::start` answered.
+    #[serde(default)]
+    pub call_token: String,
+    /// Counts the chunks, one by one: those that overtake each other are put
+    /// back in order, and one that comes more than 250 ms late is rejected.
     pub seq: u64,
     /// Little-endian signed 16-bit PCM, 16 kHz mono, base64. Empty while the
     /// microphone is muted.
@@ -267,7 +318,10 @@ pub struct PushResponse {
 
 pub async fn push(state: &AppState, req: PushRequest) -> Result<PushResponse, String> {
     let refused = |error| refused(&req.call_id, error);
-    let call = state.calls.get(&req.call_id).map_err(refused)?;
+    let call = state
+        .calls
+        .get(&req.call_id, &req.call_token)
+        .map_err(refused)?;
     let pushed = call
         .push(state, req.seq, &req.pcm16_base64, req.playing, req.done)
         .await
@@ -283,6 +337,9 @@ pub async fn push(state: &AppState, req: PushRequest) -> Result<PushResponse, St
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CutRequest {
     pub call_id: String,
+    /// The one `voice::call::start` answered.
+    #[serde(default)]
+    pub call_token: String,
     /// The sentence that was playing and how far into it.
     #[serde(default)]
     pub playing: Option<Playing>,
@@ -299,7 +356,10 @@ pub struct CutResponse {
 
 pub async fn cut(state: &AppState, req: CutRequest) -> Result<CutResponse, String> {
     let refused = |error| refused(&req.call_id, error);
-    let call = state.calls.get(&req.call_id).map_err(refused)?;
+    let call = state
+        .calls
+        .get(&req.call_id, &req.call_token)
+        .map_err(refused)?;
     let (state, heard) = call.cut(req.playing).await.map_err(refused)?;
     Ok(CutResponse { state, heard })
 }
@@ -307,6 +367,9 @@ pub async fn cut(state: &AppState, req: CutRequest) -> Result<CutResponse, Strin
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StopRequest {
     pub call_id: String,
+    /// The one `voice::call::start` answered.
+    #[serde(default)]
+    pub call_token: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -324,7 +387,7 @@ pub struct StopResponse {
 pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, String> {
     let call = state
         .calls
-        .get(&req.call_id)
+        .get(&req.call_id, &req.call_token)
         .map_err(|error| refused(&req.call_id, error))?;
     let summary = call.end(EndReason::Stopped).await;
     Ok(StopResponse {
@@ -334,4 +397,44 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         duration_secs: (summary.duration_secs * 10.0).round() / 10.0,
         turns: summary.turns,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_harness_that_takes_spoken_words_for_typed_ones_is_too_old() {
+        let schema = |options: Value| {
+            json!({
+                "properties": {
+                    "message": { "description": "not options.voice" },
+                    "options": {
+                        "anyOf": [{ "$ref": "#/definitions/SendOptions" }, { "type": "null" }],
+                    },
+                },
+                "definitions": { "SendOptions": { "properties": options } },
+            })
+        };
+        assert!(takes_voice(&schema(
+            json!({ "voice": { "type": "object" }, "metadata": {} })
+        )));
+        assert!(!takes_voice(&schema(
+            json!({ "metadata": { "description": "voice" } })
+        )));
+        assert!(!takes_voice(&Value::Null));
+        let inline = json!({ "properties": { "options": { "properties": { "voice": {} } } } });
+        assert!(takes_voice(&inline));
+    }
+
+    #[test]
+    fn who_only_heard_of_a_call_is_refused() {
+        let refusal: Value = serde_json::from_str(&refused("c_1", Refused::Stranger)).unwrap();
+        assert_eq!(refusal["code"], "wrong_call_token");
+        // An app from before the token learns the same.
+        let old: PushRequest =
+            serde_json::from_value(json!({ "call_id": "c_1", "seq": 1, "pcm16_base64": "" }))
+                .unwrap();
+        assert_eq!(old.call_token, "");
+    }
 }

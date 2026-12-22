@@ -45,6 +45,8 @@ pub enum Effect {
     },
     /// Stop a turn, and only then go on with the next `Send`.
     StopTurn(String),
+    /// Stop the turn that takes `Send` number so, once it is known.
+    StopSend(u64),
     /// Make the sound of a sentence.
     Speak { index: u64, text: String },
     /// Read the whole reply of a turn that ended.
@@ -137,7 +139,10 @@ pub struct Machine {
     hearing: Option<f64>,
     last_audible: f64,
     sent: u64,
-    sending: u32,
+    /// The last send that was answered: they are, one after the other.
+    answered: u64,
+    /// The last send whose turn must not run: the person cut it.
+    stopped: u64,
     /// What was heard of a speech cut with no words after it yet.
     cut_at: Option<String>,
 
@@ -188,7 +193,8 @@ impl Machine {
             hearing: None,
             last_audible: 0.0,
             sent: 0,
-            sending: 0,
+            answered: 0,
+            stopped: 0,
             cut_at: None,
             turn: None,
             turn_news: 0.0,
@@ -263,7 +269,18 @@ impl Machine {
 
     /// Whether the call has a turn to stop, as far as it knows.
     pub fn working(&self) -> bool {
-        self.sending > 0 || self.turn.is_some()
+        self.sending() || self.turn.is_some()
+    }
+
+    /// Words are on their way to the agent.
+    fn sending(&self) -> bool {
+        self.sent > self.answered.max(self.stopped)
+    }
+
+    /// Words that were cut are on their way to the agent: the turn that takes
+    /// them is not known yet, and is stopped when it is.
+    fn stopping(&self) -> bool {
+        self.stopped > self.answered
     }
 
     // -- the person ------------------------------------------------------
@@ -385,7 +402,6 @@ impl Machine {
             self.effects.push(Effect::StopTurn(turn));
         }
         self.sent += 1;
-        self.sending += 1;
         self.reply_from = self.said.len();
         self.effects.push(Effect::Send {
             number: self.sent,
@@ -450,7 +466,14 @@ impl Machine {
             self.effects.push(Effect::StopTurn(turn.clone()));
             self.end_tools();
         }
-        if discard || turn.is_some() {
+        let sending = self.sending() && self.waiting.is_empty();
+        if sending {
+            self.stopped = self.sent;
+            self.effects.push(Effect::StopSend(self.sent));
+            // Nothing of the reply was heard, unless one before it was cut.
+            self.cut_at.get_or_insert_default();
+        }
+        if discard || turn.is_some() || sending {
             self.push(CallEvent {
                 discard,
                 ..CallEvent::default()
@@ -463,28 +486,75 @@ impl Machine {
 
     // -- the agent -------------------------------------------------------
 
-    pub fn sent(&mut self, turn_id: String) {
-        self.sending = self.sending.saturating_sub(1);
-        self.turn_started(turn_id);
+    /// Send `number` was taken into a turn.
+    pub fn sent(&mut self, number: u64, turn_id: String) {
+        self.answered = number;
+        if number <= self.stopped {
+            self.mute(turn_id);
+        } else {
+            // Words said after a cut are answered, even in a turn that did
+            // not stop in time.
+            self.muted.remove(&turn_id);
+            self.turn_started(turn_id);
+        }
+    }
+
+    /// Nothing more of this turn is said.
+    fn mute(&mut self, turn_id: String) {
+        if self.turn.take_if(|turn| *turn == turn_id).is_some() {
+            self.end_tools();
+        }
+        self.muted.insert(turn_id);
     }
 
     pub fn send_failed(&mut self, number: u64, error: String) {
-        self.sending = self.sending.saturating_sub(1);
+        self.unsent(number);
+        self.error(format!("Your words did not reach the agent: {error}"));
+    }
+
+    /// Something began to wait for the person while words were on their way:
+    /// they were held back, and come back as said while it waits.
+    pub fn held(&mut self, number: u64, text: String, heard: Option<String>, waits: Vec<Approval>) {
+        self.unsent(number);
+        self.waiting(waits);
+        if self.ended.is_some() || number <= self.stopped {
+            return;
+        }
+        if heard.is_some() {
+            self.cut_at = heard;
+        }
+        self.push(CallEvent {
+            words: Some(Words {
+                text,
+                is_final: true,
+                entry_id: None,
+            }),
+            ..CallEvent::default()
+        });
+    }
+
+    fn unsent(&mut self, number: u64) {
+        self.answered = number;
         let entry = entry_id(&self.call_id, number);
         for turn in &mut self.turns {
             turn.entry_id.take_if(|id| *id == entry);
         }
-        self.error(format!("Your words did not reach the agent: {error}"));
     }
 
     pub fn turn_started(&mut self, turn_id: String) {
         if self.ended_turns.contains(&turn_id) || self.muted.contains(&turn_id) {
             return;
         }
+        if self.stopping() {
+            // The turn of the words that were cut, told before its send
+            // answered.
+            self.mute(turn_id);
+            return;
+        }
         if self.turn.as_ref() != Some(&turn_id) {
             self.end_tools();
             // A reply to words typed in the side chat.
-            if self.sending == 0 && !self.outstanding() {
+            if !self.sending() && !self.outstanding() {
                 self.reply_from = self.said.len();
             }
         }
@@ -513,8 +583,8 @@ impl Machine {
     pub fn running(&mut self, turn_id: Option<String>, asked: f64) {
         match (turn_id, self.turn.clone()) {
             (Some(running), Some(known)) if running == known => self.turn_news = self.now,
-            (Some(running), _) if self.sending == 0 => self.turn_started(running),
-            (None, Some(known)) if self.sending == 0 && self.turn_news <= asked => {
+            (Some(running), _) if !self.sending() => self.turn_started(running),
+            (None, Some(known)) if !self.sending() && self.turn_news <= asked => {
                 self.turn_ended(&known, None);
             }
             _ => {}
@@ -530,7 +600,8 @@ impl Machine {
         let ours = message.fresh
             || self.readers.contains_key(&message.entry_id)
             || (message.turn_id.is_some() && message.turn_id == self.turn);
-        if muted || !ours || self.ended.is_some() {
+        let cut = self.stopping() && message.turn_id != self.turn;
+        if muted || cut || !ours || self.ended.is_some() {
             return;
         }
         if message.turn_id == self.turn {
@@ -621,6 +692,7 @@ impl Machine {
         }
         if begins || news || items.is_empty() {
             self.last_activity = self.now;
+            self.turn_news = self.now;
         }
         self.waiting = items;
         if self.waiting.is_empty() {
@@ -921,7 +993,10 @@ impl Machine {
                 sentence: next.sentence,
             });
         }
-        if self.turn.is_some() && self.now - self.turn_news >= CHECK_SECS {
+        // A lost event would leave the call waiting for a turn that ended, or
+        // for an approval somebody answered.
+        let watches = self.turn.is_some() || !self.waiting.is_empty();
+        if watches && self.now - self.turn_news >= CHECK_SECS {
             self.turn_news = self.now;
             self.effects.push(Effect::Check);
         }
@@ -1023,7 +1098,10 @@ mod tests {
 
         /// The harness takes send `number` into `turn`.
         fn accepted(&mut self, at: f64, turn: &str) {
-            self.step(at, |m| m.sent(turn.into()));
+            self.step(at, |m| {
+                let number = m.answered + 1;
+                m.sent(number, turn.into());
+            });
         }
 
         /// The agent's message as it stands.
@@ -1446,6 +1524,23 @@ mod tests {
         assert_eq!(call.machine.ended(), None);
         call.step(250.0 + SILENCE_SECS, |_| {});
         assert_eq!(call.machine.ended(), Some(EndReason::Silence));
+    }
+
+    #[test]
+    fn an_answer_nobody_told_the_call_of_is_asked_for() {
+        // The agent's turn is over, or never was the call's.
+        let mut call = Call::new();
+        call.step(10.0, |m| m.waiting(vec![approval("ny_1")]));
+        let (_, effects) = call.step(10.0 + CHECK_SECS - 0.1, |_| {});
+        assert!(effects.is_empty());
+        for at in [10.0 + CHECK_SECS, 10.0 + 2.0 * CHECK_SECS] {
+            let (_, effects) = call.step(at, |_| {});
+            assert_eq!(effects, [Effect::Check]);
+        }
+        call.step(31.0, |m| m.waiting(Vec::new()));
+        assert_eq!(call.machine.state(), CallState::Listening);
+        let (_, effects) = call.step(60.0, |_| {});
+        assert!(effects.is_empty(), "nothing is waited for");
     }
 
     #[test]

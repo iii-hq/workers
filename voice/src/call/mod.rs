@@ -158,8 +158,17 @@ pub struct CallTurn {
 pub struct Playing {
     /// `index` of the sentence that plays.
     pub sentence: u64,
-    /// How far into it, in milliseconds.
+    /// How far into it, in milliseconds. A fraction is fine.
+    #[serde(deserialize_with = "whole")]
+    #[schemars(with = "f64")]
     pub ms: u64,
+}
+
+/// A clock seldom counts whole milliseconds, and the sound that comes with it
+/// must not be lost over that.
+fn whole<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    // Before the start is the start.
+    f64::deserialize(deserializer).map(|ms| ms.round() as u64)
 }
 
 /// `voice::on-call`: one step of a call.
@@ -213,5 +222,19 @@ impl CallEvent {
             sentence.audio_base64 = None;
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_speaker_may_count_in_fractions() {
+        for (ms, whole) in [("1200.5", 1_201), ("1200", 1_200), ("-3.2", 0)] {
+            let playing: Playing =
+                serde_json::from_str(&format!("{{\"sentence\":2,\"ms\":{ms}}}")).unwrap();
+            assert_eq!((playing.sentence, playing.ms), (2, whole));
+        }
     }
 }

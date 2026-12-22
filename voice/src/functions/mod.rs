@@ -117,7 +117,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
 }
 
 macro_rules! register {
-    ($iii:expr, $state:expr, $id:expr, $desc:expr, $handler:path) => {{
+    ($iii:expr, $state:expr, $id:expr, $desc:expr, $handler:path $(, $metadata:expr)?) => {{
         let state = $state.clone();
         $iii.register_function(
             $id,
@@ -125,9 +125,16 @@ macro_rules! register {
                 let state = state.clone();
                 async move { $handler(&state, req).await.map_err(Error::Handler) }
             })
-            .description($desc),
+            .description($desc)
+            $(.metadata($metadata))?,
         );
     }};
+}
+
+/// Metadata of a function called for every chunk of sound: a trace page starts
+/// without its spans (`docs/sops/trace-hidden-functions.md`).
+fn ten_a_second() -> serde_json::Value {
+    serde_json::json!({ "trace_hidden": true })
 }
 
 /// Register every public function.
@@ -144,7 +151,8 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         state,
         dictation::PUSH_ID,
         dictation::PUSH_DESC,
-        dictation::push
+        dictation::push,
+        ten_a_second()
     );
     register!(
         iii,
@@ -161,7 +169,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         dictation::list
     );
     register!(iii, state, call::START_ID, call::START_DESC, call::start);
-    register!(iii, state, call::PUSH_ID, call::PUSH_DESC, call::push);
+    register!(
+        iii,
+        state,
+        call::PUSH_ID,
+        call::PUSH_DESC,
+        call::push,
+        ten_a_second()
+    );
     register!(iii, state, call::CUT_ID, call::CUT_DESC, call::cut);
     register!(iii, state, call::STOP_ID, call::STOP_DESC, call::stop);
     register!(

@@ -5,6 +5,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,7 +32,8 @@ struct Engine {
     /// Frames for the worker's bus connection.
     to_worker: mpsc::UnboundedSender<Value>,
     answers: Mutex<Vec<Value>>,
-    registered: Mutex<Vec<String>>,
+    /// What each registered function says about itself.
+    registered: Mutex<HashMap<String, Value>>,
 }
 
 impl Engine {
@@ -108,11 +110,11 @@ impl Engine {
                 continue;
             };
             match frame["type"].as_str() {
-                Some("registerfunction") => self
-                    .registered
-                    .lock()
-                    .unwrap()
-                    .push(frame["id"].as_str().unwrap().to_string()),
+                Some("registerfunction") => {
+                    let id = frame["id"].as_str().unwrap().to_string();
+                    let mut registered = self.registered.lock().unwrap();
+                    registered.insert(id, frame["metadata"].clone());
+                }
                 Some("invocationresult") => self.answers.lock().unwrap().push(frame),
                 Some("invokefunction") if frame["invocation_id"].is_string() => {
                     let answer = json!({
@@ -231,6 +233,10 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             "voice::dictation::push",
             json!({ "session_id": "d_0", "seq": 1, "pcm16_base64": base64(&microphone) }),
         ),
+        (
+            "voice::call::push",
+            json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": base64(&microphone) }),
+        ),
         ("voice::speak", json!({ "text": WORDS })),
         ("voice::doctor", json!({})),
     ];
@@ -238,12 +244,21 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         engine
             .until(function_id, |engine| {
                 let registered = engine.registered.lock().unwrap();
-                registered.iter().any(|id| id == function_id).then_some(())
+                registered.contains_key(*function_id).then_some(())
             })
             .await;
     }
 
-    let mut answers = std::collections::HashMap::new();
+    {
+        // Ten spans a second would bury the rest of a trace page.
+        let registered = engine.registered.lock().unwrap();
+        for push in ["voice::call::push", "voice::dictation::push"] {
+            assert_eq!(registered[push]["trace_hidden"], true, "{push}");
+        }
+        assert_ne!(registered["voice::speak"]["trace_hidden"], true);
+    }
+
+    let mut answers = HashMap::new();
     for (number, (function_id, data)) in (1..).zip(&calls) {
         let answer = engine.call(number, function_id, data.clone()).await;
         answers.insert(*function_id, answer);

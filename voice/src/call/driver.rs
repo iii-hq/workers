@@ -20,7 +20,8 @@ use super::{Approval, CallEvent, CallState, CallTurn, EndReason, Playing};
 use crate::events::{EventKind, TranscriptEvent, TranscriptKind};
 use crate::functions::AppState;
 use crate::functions::speak;
-use crate::session::{Output, Session, now_ms};
+use crate::line::Line;
+use crate::session::{self, Output, Session, Sessions, now_ms};
 use crate::speech_text::TextFormat;
 
 /// The observers of a call call it. Only their activations count.
@@ -31,8 +32,8 @@ const TICK: Duration = Duration::from_millis(250);
 const REMEMBERED: Duration = Duration::from_secs(600);
 /// Longest wait for a turn to stop.
 const STOP_WAIT: Duration = Duration::from_secs(5);
-/// Longest wait for the sends of a call that ended.
-const SENDS_WAIT: Duration = Duration::from_secs(12);
+/// Longest wait for the end of a call: what is left of it goes on by itself.
+const END_WAIT: Duration = Duration::from_secs(12);
 const OBSERVE_WAIT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT_MS: u64 = 5_000;
 const SEND_TIMEOUT_MS: u64 = 30_000;
@@ -84,6 +85,13 @@ enum Note {
         number: u64,
         result: Result<String, SendError>,
     },
+    /// Words that were not sent: something waits for the person.
+    Held {
+        number: u64,
+        text: String,
+        heard: Option<String>,
+        waits: Vec<Approval>,
+    },
     Sound {
         index: u64,
         result: Result<Sound, String>,
@@ -109,6 +117,8 @@ enum Note {
 /// A send or a stop: one at a time, in order.
 enum Job {
     Stop(String),
+    /// Stop the turn that took send number so.
+    StopSend(u64),
     Send {
         number: u64,
         text: String,
@@ -124,17 +134,16 @@ pub struct Summary {
     pub turns: Vec<CallTurn>,
 }
 
-/// The person's side: the dictation session that hears them.
-struct Ear {
-    session: Arc<Mutex<Session>>,
-    last_seq: Option<u64>,
-}
-
 pub struct Call {
     pub id: String,
+    /// What its app proves to be its app with: `voice::on-call` tells
+    /// everybody the id.
+    pub token: String,
     pub session_id: String,
     language: Option<String>,
-    ear: Mutex<Ear>,
+    /// The dictation session that hears the person, until the call ends.
+    ear: Mutex<Option<Arc<Mutex<Session>>>>,
+    line: Line,
     words: mpsc::UnboundedSender<TranscriptEvent>,
     notes: mpsc::UnboundedSender<Note>,
     observers: Vec<ObserverHandle>,
@@ -154,6 +163,8 @@ pub struct Pushed {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refused {
     NotFound,
+    /// The token is not the call's.
+    Stranger,
     Ended(EndReason, f64),
     Other(String),
 }
@@ -166,15 +177,14 @@ impl Call {
             .map(|summary| Refused::Ended(summary.reason, summary.duration_secs))
     }
 
-    async fn answer<T>(&self, note: Note, answer: oneshot::Receiver<T>) -> Result<T, Refused> {
-        let _ = self.notes.send(note);
-        match answer.await {
-            Ok(answer) => Ok(answer),
-            // The task is gone, or about to be: it has said why.
-            Err(_) => Err(self
-                .ended()
-                .unwrap_or(Refused::Ended(EndReason::Shutdown, 0.0))),
-        }
+    async fn answer<T>(&self, answer: oneshot::Receiver<T>) -> Result<T, Refused> {
+        answer.await.map_err(|_| self.gone())
+    }
+
+    /// The task is gone, or about to be: it has said why.
+    fn gone(&self) -> Refused {
+        self.ended()
+            .unwrap_or(Refused::Ended(EndReason::Shutdown, 0.0))
     }
 
     /// Feed a chunk of audio. `done` closes the sentence of the person now,
@@ -190,28 +200,26 @@ impl Call {
         if let Some(ended) = self.ended() {
             return Err(ended);
         }
+        let samples = session::decode(pcm16_base64).map_err(Refused::Other)?;
+        let turn = self.line.turn(seq).await.map_err(Refused::Other)?;
         let mut ear = self.ear.lock().await;
-        if let Some(last) = ear.last_seq
-            && seq <= last
-        {
-            return Err(Refused::Other(format!(
-                "chunk seq {seq} is not after the last accepted seq {last}"
-            )));
-        }
+        let Some(session) = ear.as_mut() else {
+            return Err(self.gone());
+        };
+        let muted = samples.is_empty();
         let heard = state
             .sessions
-            .feed(&ear.session, seq, pcm16_base64)
+            .feed(session, seq, samples)
             .await
             .map_err(Refused::Other)?;
-        ear.last_seq = Some(seq);
-        let closes = done || (pcm16_base64.is_empty() && heard.speaking);
+        let closes = done || (muted && heard.unwritten);
         if closes {
             let next = state
                 .sessions
                 .open(Output::Reader(self.words.clone()), self.language.clone())
                 .await
                 .map_err(Refused::Other)?;
-            let said = std::mem::replace(&mut ear.session, next);
+            let said = std::mem::replace(session, next);
             let sessions = state.sessions.clone();
             // Its last event tells the call that nothing more comes.
             tokio::spawn(async move { sessions.close(&said, false, "done").await });
@@ -223,9 +231,12 @@ impl Call {
             playing,
             answer,
         };
+        let _ = self.notes.send(note);
+        // The next chunk is told after this one.
+        drop(turn);
         Ok(Pushed {
             queued_ms: heard.queued_ms,
-            state: self.answer(note, answered).await?,
+            state: self.answer(answered).await?,
         })
     }
 
@@ -235,18 +246,33 @@ impl Call {
         playing: Option<Playing>,
     ) -> Result<(CallState, Option<String>), Refused> {
         let (answer, answered) = oneshot::channel();
-        self.answer(Note::Cut { playing, answer }, answered).await
+        let _ = self.notes.send(Note::Cut { playing, answer });
+        self.answer(answered).await
     }
 
-    /// End the call, if it has not ended, and wait until its turn has too.
+    /// End the call, if it has not ended, and wait until its turn has too, or
+    /// for as long as somebody would wait for the answer.
     pub async fn end(&self, reason: EndReason) -> Summary {
-        let _ = self.notes.send(Note::End(reason));
-        let _ = self.done.clone().wait_for(|done| *done).await;
+        let _ = tokio::time::timeout(END_WAIT, self.finish(reason)).await;
         self.over.borrow().clone().unwrap_or(Summary {
             reason,
             duration_secs: 0.0,
             turns: Vec::new(),
         })
+    }
+
+    /// End the call and wait until nothing of it runs.
+    async fn finish(&self, reason: EndReason) {
+        let _ = self.notes.send(Note::End(reason));
+        let _ = self.done.clone().wait_for(|done| *done).await;
+    }
+
+    /// Let go of the recogniser: the call is remembered for minutes, and
+    /// what hears it is not small.
+    async fn deafen(&self, sessions: &Sessions) {
+        if let Some(ear) = self.ear.lock().await.take() {
+            sessions.close(&ear, true, "call ended").await;
+        }
     }
 
     fn observed_by(&self, observer_id: &str) -> bool {
@@ -277,8 +303,13 @@ pub struct Start {
 }
 
 impl Calls {
-    pub fn get(&self, id: &str) -> Result<Arc<Call>, Refused> {
-        self.lock().get(id).cloned().ok_or(Refused::NotFound)
+    /// The call `id`, for its own app alone.
+    pub fn get(&self, id: &str, token: &str) -> Result<Arc<Call>, Refused> {
+        let call = self.lock().get(id).cloned().ok_or(Refused::NotFound)?;
+        if call.token != token {
+            return Err(Refused::Stranger);
+        }
+        Ok(call)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Call>>> {
@@ -299,6 +330,8 @@ impl Calls {
         state: &Arc<AppState>,
         start: Start,
     ) -> Result<(Arc<Call>, Arc<Mutex<Session>>), String> {
+        // What costs nothing first: opening one may load the model.
+        self.room(&start)?;
         let (words, heard) = mpsc::unbounded_channel();
         let session = state
             .sessions
@@ -307,27 +340,22 @@ impl Calls {
         let _starting = self.starting.lock().await;
         for call in self.open_calls() {
             if call.session_id == start.session_id {
-                call.end(EndReason::Replaced).await;
+                // To the last: its end must not stop a turn of the new one.
+                call.finish(EndReason::Replaced).await;
             }
         }
-        if self.open_calls().len() >= start.most {
-            return Err(format!(
-                "{} calls are already open (max_sessions); stop one first",
-                start.most
-            ));
-        }
+        self.room(&start)?;
         let id = format!("c_{}", uuid::Uuid::new_v4().simple());
         let (notes, inbox) = mpsc::unbounded_channel();
         let (over_tx, over) = watch::channel(None);
         let (done_tx, done) = watch::channel(false);
         let call = Arc::new(Call {
             id: id.clone(),
+            token: uuid::Uuid::new_v4().simple().to_string(),
             session_id: start.session_id.clone(),
             language: start.language.clone(),
-            ear: Mutex::new(Ear {
-                session: session.clone(),
-                last_seq: None,
-            }),
+            ear: Mutex::new(Some(session.clone())),
+            line: Line::default(),
             words,
             notes: notes.clone(),
             observers: observe(&state.iii, &start.session_id),
@@ -356,8 +384,7 @@ impl Calls {
             let machine =
                 Machine::new(id.clone(), start.session_id).saying(start.tap.map(str::to_string));
             run(world, machine, notes, inbox, heard, over_tx).await;
-            let ear = run_call.ear.lock().await.session.clone();
-            state.sessions.close(&ear, true, "call ended").await;
+            run_call.deafen(&state.sessions).await;
             dispose(&run_call.observers).await;
             let _ = done_tx.send(true);
             tokio::time::sleep(REMEMBERED).await;
@@ -366,6 +393,24 @@ impl Calls {
             }
         });
         Ok((call, session))
+    }
+
+    /// Whether one more call fits, besides the one it would replace.
+    fn room(&self, start: &Start) -> Result<(), String> {
+        let open = self.open_calls();
+        let others = open.iter().filter(|c| c.session_id != start.session_id);
+        if others.count() < start.most {
+            return Ok(());
+        }
+        Err(json!({
+            "code": "too_many_calls",
+            "message": format!(
+                "{} calls are already open (max_sessions); stop one first",
+                start.most
+            ),
+            "most": start.most,
+        })
+        .to_string())
     }
 
     /// End every call: the worker is stopping.
@@ -443,7 +488,10 @@ async fn run(
                         cut = Some((answer, machine.cut(playing)));
                     }
                     Note::End(reason) => machine.end(reason),
-                    Note::Sent { result: Ok(turn_id), .. } => machine.sent(turn_id),
+                    Note::Sent { number, result: Ok(turn_id) } => machine.sent(number, turn_id),
+                    Note::Held { number, text, heard, waits } => {
+                        machine.held(number, text, heard, waits);
+                    }
                     Note::Sent { number, result: Err(error) } => {
                         machine.send_failed(number, error.message);
                         if error.gone {
@@ -517,6 +565,9 @@ async fn run(
                 Effect::StopTurn(turn_id) => {
                     let _ = jobs.send(Job::Stop(turn_id));
                 }
+                Effect::StopSend(number) => {
+                    let _ = jobs.send(Job::StopSend(number));
+                }
                 Effect::Speak { index, text } => {
                     let (world, notes) = (world.clone(), notes.clone());
                     tasks.spawn(async move {
@@ -556,11 +607,9 @@ async fn run(
     // No words are sent any more, and the turn of those that were ends.
     closing.store(true, Ordering::Relaxed);
     drop(jobs);
-    let sending = machine.working();
-    if tokio::time::timeout(SENDS_WAIT, chat).await.is_err() {
-        tracing::warn!(call_id = %call_id, "a send of an ended call did not answer");
-    }
-    if !sending || chat_gone {
+    let working = machine.working();
+    let _ = chat.await;
+    if !working || chat_gone {
         return;
     }
     // What waits for the person stays answerable: such a turn spends nothing.
@@ -573,7 +622,8 @@ async fn run(
     }
 }
 
-/// The sends and stops of a call, in order.
+/// The sends and stops of a call, in order. Once the call is `closing`
+/// nothing more is sent, and what was to stop still does.
 async fn chat(
     world: Arc<dyn World>,
     mut todo: mpsc::UnboundedReceiver<Job>,
@@ -581,19 +631,38 @@ async fn chat(
     closing: Arc<AtomicBool>,
     call_id: String,
 ) {
+    let mut last: Option<(u64, Result<String, SendError>)> = None;
     while let Some(job) = todo.recv().await {
-        if closing.load(Ordering::Relaxed) {
-            continue;
-        }
         match job {
             Job::Stop(turn_id) => world.stop(Some(&turn_id)).await,
+            Job::StopSend(number) => match last.take_if(|(sent, _)| *sent == number) {
+                Some((_, Ok(turn_id))) => world.stop(Some(&turn_id)).await,
+                // It may have arrived all the same.
+                Some((_, Err(SendError { gone: false, .. }))) => world.stop(None).await,
+                _ => {}
+            },
+            Job::Send { .. } if closing.load(Ordering::Relaxed) => {}
             Job::Send {
                 number,
                 text,
                 heard,
             } => {
+                // The call learns of an approval a moment after it began to
+                // wait: words said by then must not go past it.
+                if let Ok(waits) = world.waiting().await
+                    && !waits.is_empty()
+                {
+                    let _ = notes.send(Note::Held {
+                        number,
+                        text,
+                        heard,
+                        waits,
+                    });
+                    continue;
+                }
                 let key = idempotency_key(&call_id, number);
                 let result = world.send(&text, &key, heard.as_deref()).await;
+                last = Some((number, result.clone()));
                 let _ = notes.send(Note::Sent { number, result });
             }
         }
@@ -1066,6 +1135,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
+        async fn cut(&self) -> (CallState, Option<String>) {
+            let (answer, answered) = oneshot::channel();
+            let playing = None;
+            let _ = self.notes.send(Note::Cut { playing, answer });
+            answered.await.unwrap()
+        }
+
         async fn end(self, reason: EndReason) -> (Arc<Fake>, Summary) {
             let _ = self.notes.send(Note::End(reason));
             self.task.await.unwrap();
@@ -1158,6 +1234,184 @@ mod tests {
         call.says("Run it.").await;
         let (world, _) = call.end(EndReason::Stopped).await;
         assert_eq!(world.all(), ["send c_1-1 Run it. None", "stop None"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_while_the_words_are_on_their_way_stops_the_turn_they_start() {
+        let call = Running::new(Fake {
+            send_takes: Duration::from_secs(1),
+            ..Fake::default()
+        });
+        call.says("Run the sync.").await;
+        assert_eq!(call.cut().await, (CallState::Listening, None));
+        // The turn is told before the send answers, and it was fast.
+        let _ = call.notes.send(Note::TurnStarted("t_1".into()));
+        call.writes("t_1", "I will run it now. And", false).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        call.writes("t_1", "I will run it now. And then I. So", false)
+            .await;
+        // What is said next is answered as ever.
+        call.says("What did I say?").await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        call.writes("t_2", "To run the sync. It", false).await;
+        let (world, _) = call.end(EndReason::Stopped).await;
+        assert_eq!(
+            world.all(),
+            [
+                "send c_1-1 Run the sync. None",
+                "stop Some(\"t_1\")",
+                "send c_1-2 What did I say? Some(\"\")",
+                "speak To run the sync.",
+                "stop None",
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hanging_up_right_after_a_cut_still_stops_the_turn() {
+        let call = Running::new(Fake::default());
+        call.says("Why five tries?").await;
+        call.writes("t_1", "The wait doubles. So", false).await;
+        let (answer, _) = oneshot::channel();
+        let playing = None;
+        let _ = call.notes.send(Note::Cut { playing, answer });
+        let (world, _) = call.end(EndReason::Stopped).await;
+        assert_eq!(world.all().last().unwrap(), "stop Some(\"t_1\")");
+
+        // The same with the words still on their way.
+        let call = Running::new(Fake {
+            send_takes: Duration::from_secs(1),
+            ..Fake::default()
+        });
+        call.says("Run it.").await;
+        let (answer, _) = oneshot::channel();
+        let _ = call.notes.send(Note::Cut { playing, answer });
+        let (world, _) = call.end(EndReason::Stopped).await;
+        assert_eq!(
+            world.all(),
+            ["send c_1-1 Run it. None", "stop Some(\"t_1\")"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_do_not_go_past_an_approval_the_call_has_not_heard_of() {
+        let call = Running::new(Fake::default());
+        call.settle().await;
+        *call.world.waits.lock().unwrap() = waits();
+        call.says("Yes, go ahead.").await;
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert!(world.all().is_empty(), "{:?}", world.all());
+        assert_eq!(summary.turns[0].entry_id, None);
+        let events = world.events.lock().unwrap();
+        let back = events.iter().rfind(|event| event.words.is_some()).unwrap();
+        assert_eq!(back.state, CallState::NeedsApproval);
+        let words = back.words.clone().unwrap();
+        assert_eq!(words.text, "Yes, go ahead.");
+        assert!(words.is_final && words.entry_id.is_none());
+    }
+
+    /// A call as the worker keeps it, with nothing running behind it.
+    struct Kept {
+        call: Arc<Call>,
+        over: watch::Sender<Option<Summary>>,
+        _done: watch::Sender<bool>,
+        _inbox: mpsc::UnboundedReceiver<Note>,
+    }
+
+    fn kept(id: &str, ear: Option<Arc<Mutex<Session>>>) -> Kept {
+        let (words, _) = mpsc::unbounded_channel();
+        let (notes, _inbox) = mpsc::unbounded_channel();
+        let (over_tx, over) = watch::channel(None);
+        let (_done, done) = watch::channel(false);
+        let call = Arc::new(Call {
+            id: id.into(),
+            token: format!("token of {id}"),
+            session_id: format!("side chat of {id}"),
+            language: None,
+            ear: Mutex::new(ear),
+            line: Line::default(),
+            words,
+            notes,
+            observers: Vec::new(),
+            over,
+            done,
+        });
+        Kept {
+            call,
+            over: over_tx,
+            _done,
+            _inbox,
+        }
+    }
+
+    #[test]
+    fn only_the_app_of_a_call_uses_it() {
+        let calls = Calls::default();
+        let mine = kept("c_1", None);
+        calls.lock().insert("c_1".into(), mine.call.clone());
+        let refused = |id, token| calls.get(id, token).err();
+        assert_eq!(refused("c_1", "token of c_1"), None);
+        assert_eq!(refused("c_1", ""), Some(Refused::Stranger));
+        assert_eq!(refused("c_1", "c_1"), Some(Refused::Stranger));
+        assert_eq!(refused("c_2", "token of c_1"), Some(Refused::NotFound));
+    }
+
+    #[test]
+    fn one_call_too_many_is_refused_with_a_code() {
+        let calls = Calls::default();
+        let start = |session_id: &str| Start {
+            session_id: session_id.into(),
+            output_function_id: "app::call".into(),
+            language: None,
+            voice: None,
+            tap: None,
+            most: 2,
+        };
+        let open: Vec<_> = ["c_1", "c_2"].map(|id| kept(id, None)).into();
+        for kept in &open {
+            calls.lock().insert(kept.call.id.clone(), kept.call.clone());
+        }
+        let refusal = calls.room(&start("another")).unwrap_err();
+        let refusal: Value = serde_json::from_str(&refusal).unwrap();
+        assert_eq!(refusal["code"], "too_many_calls");
+        assert_eq!(refusal["most"], 2);
+        // It would take the place of an open one, or one has ended.
+        assert_eq!(calls.room(&start("side chat of c_1")), Ok(()));
+        let _ = open[1].over.send(Some(Summary {
+            reason: EndReason::Stopped,
+            duration_secs: 1.0,
+            turns: Vec::new(),
+        }));
+        assert_eq!(calls.room(&start("another")), Ok(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_answers_in_time_whatever_still_runs() {
+        let kept = kept("c_1", None);
+        let started = Instant::now();
+        kept.call.end(EndReason::Stopped).await;
+        assert_eq!(started.elapsed(), END_WAIT);
+        assert!(END_WAIT < Duration::from_secs(15), "the contract says so");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ended_call_lets_its_recogniser_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = crate::session::tests::portuguese(dir.path(), "model.bin");
+        let (words, _heard) = mpsc::unbounded_channel();
+        let ear = sessions
+            .open(Output::Reader(words), Some("pt-BR".into()))
+            .await
+            .unwrap();
+        let held = Arc::downgrade(&ear);
+        let kept = kept("c_1", Some(ear));
+        assert!(held.upgrade().is_some());
+        kept.call.deafen(&sessions).await;
+        assert!(
+            held.upgrade().is_none(),
+            "the call is remembered without it"
+        );
     }
 
     #[tokio::test(start_paused = true)]

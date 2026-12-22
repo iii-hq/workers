@@ -8,6 +8,7 @@ pub mod events;
 pub mod functions;
 pub mod hotkey;
 pub mod language_choice;
+pub mod line;
 pub mod manifest;
 pub mod models;
 mod piper_catalog;
