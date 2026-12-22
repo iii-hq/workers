@@ -35,6 +35,8 @@ struct Data {
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// A function that fails for as long as it is named here.
+    down: Option<&'static str>,
     /// The conversation each fork was copied from.
     forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
@@ -77,6 +79,9 @@ impl Data {
         self.calls.push((function.into(), p.clone()));
         if let Some((_, happens)) = self.meanwhile.take_if(|(id, _)| *id == function) {
             happens(self);
+        }
+        if self.down == Some(function) {
+            return Err(format!("{function} unavailable"));
         }
         if action["type"] == "enqueue" {
             if self.fail_enqueues > 0 {
@@ -5077,7 +5082,10 @@ mod after_a_stop {
                 stack.reset("s", TurnStatus::Completed).await;
             }
             let at = stack.deps.cancels.tick(None);
+            // The chat may not be there yet either.
+            stack.data.lock().unwrap().gone = new;
             assert!(!stop(&stack).await);
+            stack.data.lock().unwrap().gone = false;
             let sent = arrives_late(&stack, "What is left?", at).await;
             assert!(turn(&stack).await.abort);
             assert_stopped(&stack, &sent.turn_id).await;
@@ -5140,25 +5148,57 @@ mod after_a_stop {
     }
 
     /// But a stop that ended the compaction after a turn ended nothing else:
-    /// what waited for it gets its turn.
+    /// what waited for it gets its turn. Any other stop is about that too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_of_the_compaction_leaves_what_waited_for_it() {
-        let stack = running().await;
-        let mut record = turn(&stack).await;
-        record.status = TurnStatus::Completed;
-        record.continues = true;
-        record.compaction_stopped = true;
-        record.written_at = Some(stack.deps.cancels.tick(None));
-        crate::state::put_turn(&stack.deps.iii, &record, 1000)
-            .await
-            .unwrap();
-        let asked_at = stack.deps.cancels.tick(None);
-        stack.deps.cancels.note_stop("s", asked_at);
-        step(&stack, FIRST).await;
-        let next = turn(&stack).await;
-        assert_eq!(started(&stack), [next.turn_id.as_str()]);
-        assert!(!next.abort);
-        assert!(!stack.deps.cancels.is_fired(&next.turn_id));
+        for compaction_stopped in [true, false] {
+            let stack = running().await;
+            let mut record = turn(&stack).await;
+            record.status = TurnStatus::Completed;
+            record.continues = true;
+            record.compaction_stopped = compaction_stopped;
+            record.written_at = Some(stack.deps.cancels.tick(None));
+            crate::state::put_turn(&stack.deps.iii, &record, 1000)
+                .await
+                .unwrap();
+            let asked_at = stack.deps.cancels.tick(None);
+            stack.deps.cancels.note_stop("s", asked_at);
+            step(&stack, FIRST).await;
+            let next = turn(&stack).await;
+            assert_eq!(started(&stack), [next.turn_id.as_str()]);
+            assert_eq!(next.abort, !compaction_stopped);
+            let fired = stack.deps.cancels.is_fired(&next.turn_id);
+            assert_eq!(fired, !compaction_stopped);
+        }
+    }
+
+    /// A stop that was refused stopped nothing: the turn goes on, and so does
+    /// what came before the stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_stop_leaves_what_came_before_it() {
+        // Its sub-agents can't be read, or they can and its turn can't.
+        for down in ["session::list", "state::get"] {
+            let stack = Stack::new().await;
+            stack.reset("s", TurnStatus::Completed).await;
+            let at = stack.deps.cancels.tick(None);
+            // One before it was not refused, and still counts.
+            let earlier = stack.deps.cancels.tick(None);
+            stack.deps.cancels.note_stop("s", earlier);
+            let after = stack.deps.cancels.tick(None);
+            let fails = move |data: &mut Data| data.down = Some(down);
+            stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
+            let req = StopRequest {
+                session_id: "s".into(),
+                ..Default::default()
+            };
+            let refused = Box::pin(stop::handle(&stack.deps, req)).await;
+            assert!(refused.is_err(), "{down}");
+            stack.data.lock().unwrap().down = None;
+            let counts = stack.deps.cancels.stopped_since("s", Some(at));
+            assert_eq!(counts, Some(earlier), "{down}");
+            arrives_late(&stack, "What is left?", after).await;
+            assert!(!turn(&stack).await.abort, "{down}");
+        }
     }
 
     /// It comes when the turn is being written, and finds the one before.

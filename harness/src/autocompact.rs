@@ -747,6 +747,10 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
     // A Stop abandoned it: that Stop stopped the compaction only. The turn
     // completes and keeps its continuation (written with the terminal record).
     record.compaction_stopped = outcome.status == crate::compaction::Status::Cancelled;
+    if record.compaction_stopped {
+        deps.cancels
+            .spend_stops(&record.session_id, &record.turn_id);
+    }
     if outcome.status == crate::compaction::Status::Ok {
         match crate::context_snapshot::get(&deps.iii, &record.session_id, cfg.session_timeout_ms)
             .await

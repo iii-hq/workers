@@ -1002,6 +1002,8 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
         async move { stack.run(S, 3).await }
     });
     stack.held("context::compact").await;
+    // A message that is on its way to the session by now.
+    let written_at = stack.deps.cancels.tick(None);
     let stopping = tokio::spawn({
         let stack = stack.clone();
         async move {
@@ -1018,6 +1020,12 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
         .unwrap();
     let stopped = stopping.await.unwrap().expect("the stop is accepted");
     assert!(stopped.stopping);
+    let cancels = &stack.deps.cancels;
+    assert_eq!(
+        cancels.stopped_since(S, Some(written_at)),
+        None,
+        "the message gets its turn"
+    );
     let done = stack.completions(1).await;
     stack.turn_completed().await;
     stack.release();

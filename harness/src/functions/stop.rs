@@ -47,12 +47,15 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         return Ok(StopResponse { stopping: false });
     }
     deps.cancels.note_stop(&req.session_id, asked_at);
-    let tree = super::session_tree::collect(deps, &req.session_id).await?;
-    if !tree.complete && !tree.sessions.is_empty() {
-        return Err(HarnessError::InvalidRequest(
-            "incomplete cancellation tree".into(),
-        ));
-    }
+    let tree = match super::session_tree::collect(deps, &req.session_id).await {
+        Ok(tree) if tree.complete || tree.sessions.is_empty() => tree,
+        refused => {
+            // The turn goes on, and so does what waits for its end.
+            deps.cancels.forget_stop(&req.session_id, asked_at);
+            let incomplete = || HarnessError::InvalidRequest("incomplete cancellation tree".into());
+            return Err(refused.err().unwrap_or_else(incomplete));
+        }
+    };
     // A stopped tree waits on no child report. Drop them before any child is signalled:
     // a child that completes during the stop must find none, and a parked node must not
     // wait on a child that is itself parked. Lock-free, as a running turn holds its lock.
@@ -69,9 +72,11 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     for node in &tree.sessions {
         let mut asked_at = asked_at;
         deps.cancels.note_stop(&node.session_id, asked_at);
-        match crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
-            .await
-        {
+        let read =
+            crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
+                .await;
+        let found = read.is_ok();
+        match read {
             Ok(Some(record)) => {
                 asked_at = deps.cancels.later_than(asked_at, record.written_at);
                 if !record.status.is_terminal() && !record.began_after(asked_at) {
@@ -84,10 +89,11 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             Ok(None) => {}
             Err(error) => errors.push(error.to_string()),
         }
-        asked.push(asked_at);
+        asked.push((asked_at, found));
     }
     let session_ids: Vec<String> = tree.sessions.iter().map(|n| n.session_id.clone()).collect();
-    for (node, asked_at) in tree.sessions.into_iter().zip(asked) {
+    let noted_at = asked_at;
+    for (node, (asked_at, found)) in tree.sessions.into_iter().zip(asked) {
         // A sub-agent another harness runs (chat-harnesses H32): its worker
         // cancels the agent, and the Stop deadline ends the turn.
         if node.session_id != req.session_id {
@@ -126,7 +132,13 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                     tracing::warn!(session_id = %node.session_id, %reason, "stop not confirmed");
                 }
             }
-            Err(error) => errors.push(error.to_string()),
+            Err(error) => {
+                // Its turn could not be read at all: nothing was stopped.
+                if !found {
+                    deps.cancels.forget_stop(&node.session_id, noted_at);
+                }
+                errors.push(error.to_string());
+            }
         }
     }
     for (session_id, reports) in &dropped {

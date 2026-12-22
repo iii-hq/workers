@@ -8,7 +8,7 @@
 //! an engine-level compare-and-set on the turn record; the fail-safe is the
 //! deterministic entry id, which keeps duplicate deliveries idempotent.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::OwnedMutexGuard;
@@ -86,8 +86,8 @@ pub struct TurnCancels {
     map: Arc<Mutex<HashMap<String, Cancel>>>,
     /// The last [`Self::tick`].
     last: Arc<Mutex<i64>>,
-    /// When each session was last asked to stop. See [`Self::note_stop`].
-    asked: Arc<Mutex<HashMap<String, i64>>>,
+    /// When each session was asked to stop. See [`Self::note_stop`].
+    asked: Arc<Mutex<HashMap<String, BTreeSet<i64>>>>,
 }
 
 /// How long [`TurnCancels::note_stop`] is kept: far longer than a send takes to
@@ -150,16 +150,39 @@ impl TurnCancels {
     /// starts finds the stop in [`Self::stopped_since`].
     pub fn note_stop(&self, session_id: &str, asked_at: i64) {
         let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
-        asked.retain(|_, at| *at > asked_at - STOP_KEPT_MS);
-        let last = asked.entry(session_id.to_string()).or_insert(asked_at);
-        *last = asked_at.max(*last);
+        asked.retain(|_, stops| {
+            stops.retain(|at| *at > asked_at - STOP_KEPT_MS);
+            !stops.is_empty()
+        });
+        let stops = asked.entry(session_id.to_string()).or_default();
+        stops.insert(asked_at);
+    }
+
+    /// Take back the stop of `session_id` noted at `asked_at`: it was refused.
+    pub fn forget_stop(&self, session_id: &str, asked_at: i64) {
+        let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(stops) = asked.get_mut(session_id) {
+            stops.remove(&asked_at);
+        }
+    }
+
+    /// The stops of `turn_id` only ended the compaction after its answer: they
+    /// are not about the messages that came before them.
+    pub fn spend_stops(&self, session_id: &str, turn_id: &str) {
+        let Some(last) = self.stopped_at(turn_id) else {
+            return;
+        };
+        let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(stops) = asked.get_mut(session_id) {
+            stops.retain(|at| *at > last);
+        }
     }
 
     /// When `session_id` was last asked to stop, if that came after a message
     /// with the stamp `written_at`.
     pub fn stopped_since(&self, session_id: &str, written_at: Option<i64>) -> Option<i64> {
         let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
-        let asked_at = asked.get(session_id).copied();
+        let asked_at = asked.get(session_id)?.last().copied();
         asked_at.filter(|at| written_at.is_some_and(|written_at| written_at < *at))
     }
 
@@ -234,6 +257,22 @@ mod tests {
         // Two can be noted out of order.
         cancels.note_stop("s", 8);
         assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
+        // One was refused: the other still counts.
+        cancels.forget_stop("s", 10);
+        assert_eq!(cancels.stopped_since("s", Some(9)), None);
+        assert_eq!(cancels.stopped_since("s", Some(7)), Some(8));
+        cancels.note_stop("s", 10);
+        // They ended a compaction, and one more came since.
+        cancels.spend_stops("s", "t");
+        assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
+        cancels.stop("t", 10);
+        cancels.note_stop("s", 12);
+        cancels.spend_stops("s", "t");
+        assert_eq!(cancels.stopped_since("s", Some(9)), Some(12));
+        cancels.stop("t", 12);
+        cancels.spend_stops("s", "t");
+        assert_eq!(cancels.stopped_since("s", Some(7)), None);
+        cancels.note_stop("s", 10);
         // One of another session long after lets it go.
         cancels.note_stop("other", 10 + STOP_KEPT_MS);
         assert_eq!(cancels.stopped_since("s", Some(9)), None);
