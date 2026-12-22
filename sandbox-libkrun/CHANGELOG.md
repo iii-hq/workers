@@ -274,6 +274,11 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
     so a host program gets "database is locked" and cannot corrupt it. A
     start whose database is in use is S501 and names the file. Only a file
     that is an SQLite database is locked.
+    A read-only grant locks it too: a worker that only reads stops the commits
+    of the host while it lives.
+  - A read-write exact file that the host deleted or replaced during the
+    start, before the locks, refuses it (S501) and is named. SQLite deletes
+    its journal at a commit, and the guest would undo that commit.
 
 ### Security
 

@@ -61,7 +61,10 @@ fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
 }
 /// `exact_file::lock_databases`, off the executor (it reads every file). A
-/// database that cannot be locked refuses the start.
+/// database that cannot be locked refuses the start. So does a writable file
+/// that lost its name since its pin: SQLite deletes its journal at a commit,
+/// and the guest would undo that commit from the pinned one. The check is
+/// after the locks: from then on, no host SQLite commits.
 #[cfg(any(target_os = "linux", sealed_hvf))]
 async fn lock_databases(
     files: Vec<(File, iii_filesystem::GrantMode)>,
@@ -76,26 +79,59 @@ async fn lock_databases(
 > {
     use crate::sealed::exact_file::{in_use, lock_databases};
     let guests: Vec<_> = slots.iter().map(|s| s.guest_path.clone()).collect();
-    let (files, guests, locks) = tokio::task::spawn_blocking(move || {
-        let locks = lock_databases(&files, &guests);
-        (files, guests, locks)
+    let hosts: Vec<_> = guests
+        .iter()
+        .map(|guest| {
+            let mount = mounts.iter().find(|m| m.guest_path == *guest);
+            mount.map_or(guest, |m| &m.host_path).clone()
+        })
+        .collect();
+    let refused = SandboxError::SourceRejected;
+    tokio::task::spawn_blocking(move || {
+        let locks = lock_databases(&files, &guests).map_err(|(i, e)| {
+            let path = &hosts[i];
+            refused(if in_use(&e) {
+                format!(
+                    "exact file {path} is an SQLite database in use on the host, by another \
+                     program or another sealed worker: close it there, then start this worker again"
+                )
+            } else {
+                format!("exact file {path}: cannot read it or take SQLite's lock on it: {e}")
+            })
+        })?;
+        for ((file, mode), path) in files.iter().zip(&hosts) {
+            if *mode == iii_filesystem::GrantMode::ReadOnly {
+                continue;
+            }
+            match names(Path::new(path), file) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(refused(format!(
+                        "exact file {path} was deleted or replaced on the host during this start: \
+                         close the program that uses it, make sure that the file exists, then \
+                         start this worker again"
+                    )));
+                }
+                Err(e) => return Err(refused(format!("exact file {path}: cannot check it: {e}"))),
+            }
+        }
+        Ok((files, locks))
     })
     .await
-    .map_err(boot_error)?;
-    let locks = locks.map_err(|(i, e)| {
-        let guest = &guests[i];
-        let host = mounts.iter().find(|m| m.guest_path == *guest);
-        let path = host.map_or(guest, |m| &m.host_path);
-        SandboxError::SourceRejected(if in_use(&e) {
-            format!(
-                "exact file {path} is an SQLite database in use on the host, by another program \
-                 or another sealed worker: close it there, then start this worker again"
-            )
-        } else {
-            format!("exact file {path}: cannot read it or take SQLite's lock on it: {e}")
-        })
-    })?;
-    Ok((files, locks))
+    .map_err(boot_error)?
+}
+
+/// Whether `path` is still a name of the pinned file. The pin keeps its
+/// identity from a second use, also when the file has no name left.
+#[cfg(any(target_os = "linux", sealed_hvf))]
+fn names(path: &Path, pin: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let pin = pin.metadata()?;
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok((m.dev(), m.ino()) == (pin.dev(), pin.ino())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 /// The jail's own refusal of a raw file grant keeps the manager's S305; a
 /// failed group drop gets the preflight's S300 text; every other backend

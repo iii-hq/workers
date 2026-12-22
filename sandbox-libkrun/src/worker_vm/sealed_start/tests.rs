@@ -703,6 +703,76 @@ async fn exact_files_on_the_managed_route_reach_the_boot_child() {
     }
 }
 
+/// The host changes a file after its pin and before the locks: a file with a
+/// write grant that lost its name refuses the start and is named. SQLite
+/// deletes its journal at a commit; the guest would undo that commit from it.
+#[tokio::test]
+async fn a_writable_exact_file_that_lost_its_name_refuses_the_start() {
+    use tokio::sync::oneshot;
+    if !isolated("a_writable_exact_file_that_lost_its_name_refuses_the_start") {
+        return;
+    }
+    const NO_CHILD: &str = "no boot child in this test";
+    let f = Fixture::new();
+    let vms = f.manager();
+    let names = ["orders.db", "orders.db-journal", "notes"];
+    let path = |name: &str| f.root.join(name);
+    let delete = |name: &str| std::fs::remove_file(path(name)).unwrap();
+    let replace = |name: &str| {
+        std::fs::write(path("new"), b"another file").unwrap();
+        std::fs::rename(path("new"), path(name)).unwrap();
+    };
+    let write = |name: &str| std::fs::write(path(name), b"in place").unwrap();
+    type Change<'a> = &'a dyn Fn(&str);
+    let cases: [(Change, bool, bool); 5] = [
+        (&delete, false, true),
+        (&replace, false, true),
+        (&write, false, false),
+        (&delete, true, false),
+        (&replace, true, false),
+    ];
+    let mut n = 0;
+    for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
+        for (case, (change, read_only, refused)) in cases.into_iter().enumerate() {
+            for name in names {
+                std::fs::write(path("orders.db"), b"SQLite format 3\0 and pages").unwrap();
+                std::fs::write(path("orders.db-journal"), b"").unwrap();
+                std::fs::write(path("notes"), b"not a database").unwrap();
+                n += 1;
+                let mut req = f.req(&format!("change{n}"), None, false);
+                req.seal.mounts = names
+                    .map(|name| SealMount {
+                        host_path: path(name).to_str().unwrap().into(),
+                        guest_path: format!("/data/{name}"),
+                        kind: SealMountKind::File,
+                        read_only,
+                    })
+                    .into();
+                let (entered, staging) = oneshot::channel();
+                let (finish, resume) = oneshot::channel();
+                let (process, start) = vms.tracked_start(
+                    req,
+                    move || Ok(boundary),
+                    |_| Err(io::Error::other(NO_CHILD)),
+                );
+                *process.staging_gate.lock().unwrap() = Some((entered, resume));
+                staging.await.unwrap();
+                change(name);
+                finish.send(()).unwrap();
+                let error = start.await.unwrap_err();
+                let text = error.to_string();
+                if refused {
+                    assert!(matches!(error, SandboxError::SourceRejected(_)), "{text}");
+                    let named = format!("exact file {} was deleted", path(name).display());
+                    assert!(text.contains(&named), "{case} {name}: {text}");
+                } else {
+                    assert!(text.contains(NO_CHILD), "{case} {name}: {text}");
+                }
+            }
+        }
+    }
+}
+
 /// The jail's gate: any set of regular files, in either mode (Linux only),
 /// and never a directory (the file-grant check refuses those first).
 #[test]

@@ -307,13 +307,21 @@ process starts.
 - **The host lock of a database.** File locks do not cross between the guest
   and the host. So the adapter holds SQLite's own lock on the host file for
   the life of the grant. Read-write: every other SQLite program gets "database
-  is locked", for reads too. Read-only: the others can read; a commit gets
-  "database is locked", except in a WAL database. A database in use refuses
-  the start (S501): for a read-write grant, any open transaction or WAL
-  connection; for a read-only one, a commit or a live read-write grant. A
-  file is a database when it starts with SQLite's header, or is empty and has
-  its `-journal` granted read-write. No other file is locked. A program that
-  ignores file locks is not stopped.
+  is locked", for reads too. **Read-only: a worker that only reads also stops
+  the host.** The other programs can read, but each commit gets "database is
+  locked" until the worker ends, except in a WAL database. Without this lock,
+  the worker reads wrong rows with no error while a host program writes. A
+  database in use refuses the start (S501): for a read-write grant, any open
+  transaction or WAL connection; for a read-only one, a commit or a live
+  read-write grant. A file is a database when it starts with SQLite's header,
+  or is empty and has its `-journal` granted read-write. No other file is
+  locked. A program that ignores file locks is not stopped.
+- **A writable exact file keeps its name during the start.** The adapter opens
+  the file early in the start and never opens it again by name. When the host
+  deletes the file, or replaces it by a rename, before the locks are taken,
+  the start is refused (S501) and the error names the file. A host SQLite does
+  this to the `-journal` at each commit. After the locks, a rename or a delete
+  is not seen: the worker keeps the file that it has.
 - **Reads of a live database.** With a read-only grant they can still be
   wrong, with no error: after a host writer crashed, its uncommitted rows,
   until a host process recovers the file; and in a WAL database, which opens
