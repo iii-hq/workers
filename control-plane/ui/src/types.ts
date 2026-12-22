@@ -443,6 +443,8 @@ export interface FederationChange {
   history_sync?: boolean
   chat?: boolean
   chat_key?: { id: string; blocked: boolean }
+  /** By project of the machine: the ids of iii cloud projects to link it to, or to take out. */
+  cloud_links?: Record<string, { add?: string[]; remove?: string[] }>
 }
 
 /** One row of `commands::list {origin: 'cloud'}`: what came from iii cloud, newest first. */
@@ -476,6 +478,7 @@ export interface CloudConnection {
   status: string
   device?: DeviceCode | null
   error?: { message?: string } | null
+  teams?: { id: string; name: string; slug: string }[]
 }
 
 // --- the company view ---------------------------------------------------------------
@@ -495,6 +498,50 @@ export interface SummaryCounts {
 export interface ProjectSummary extends SummaryCounts {
   project_id: string
   name: string
+  /** What iii cloud runs of it. Absent without the `iii-cloud` worker; null when it is linked to nothing. */
+  cloud?: ProjectCloud | null
+  /**
+   * With `cloud` null: `no_folder`, `no_git`, `no_commits`, `no_github` or `not_in_iii_cloud`, else the account's
+   * `signed_out`, `api_key` or `unreachable`; null when it isn't known.
+   */
+  cloud_why?: string | null
+}
+
+export interface ProjectCloud {
+  /** `connected`; `unreachable` when iii cloud didn't answer, and this is what `read_at` knew. */
+  account: string
+  read_at: string | null
+  /** The iii cloud projects it is linked to, the ones the person chose first. Never empty. */
+  projects: CloudProject[]
+}
+
+export interface CloudProject {
+  id: string
+  name: string
+  team_slug: string
+  slug: string
+  /** chosen | used | repository */
+  how: string
+  /** Its production; null when it has none. */
+  environment: CloudEnvironment | null
+}
+
+export interface CloudEnvironment {
+  id: string
+  name: string
+  branch: string | null
+  url: string | null
+  /** active | stopped | deleting */
+  status: string
+  /** healthy | degraded | down | stopped */
+  health: string | null
+  /** deployment_waits | deployment_failed | start_failed | crash_loop | included_use_spent */
+  needs: { kind: string; count: number }[]
+  live: { number: number; at: string | null } | null
+  /** The newest deployment, when it isn't the one that is live. */
+  latest: { number: number; status: string; stage: string | null } | null
+  /** The commits of this machine it doesn't serve; null when they couldn't be counted. */
+  not_live: { count: number; on_github: number } | null
 }
 
 export interface OtherMachines {

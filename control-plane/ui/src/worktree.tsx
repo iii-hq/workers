@@ -98,6 +98,10 @@ export interface TreeCtx {
   projectName: (id: string | null) => string | null
   /** The machine's own count of a project's running work (`null` is what has no project): one number everywhere. */
   running: (projectId: string | null) => number | null
+  /** What iii cloud runs of a project, under its name; null without the `iii-cloud` worker. */
+  cloud: (projectId: string | null) => ReactNode
+  /** Opens the correction of what a project is linked to in iii cloud; null where there is nothing to correct. */
+  onLinks: (projectId: string | null) => (() => void) | null
 }
 
 const START_ICON = { you: User, chat: MessageSquare, slack: Hash, telegram: Send, whatsapp: MessageCircle, email: Mail, ticket: Ticket, schedule: Calendar, cloud: Cloud, terminal: Terminal, parent: Bot, seen: Eye, iii: Server, outside: CircleDashed, docker: Container } as const
@@ -592,6 +596,35 @@ function toggled(set: ReadonlySet<string>, id: string): Set<string> {
 }
 
 /** One Panel per project: header, treegrid, then the Finished fold. */
+/** The chosen project where its panel isn't: nothing of it runs, or the rows are sorted. Its name and its line. */
+export function ProjectHead({ id, title, ctx }: { id: string; title: string; ctx: TreeCtx }) {
+  const onLinks = ctx.onLinks(id)
+  return (
+    <section className="cp-wk-panel" aria-label={title}>
+      <div className="cp-wk-ph is-still">
+        <span className="cp-wk-mark" aria-hidden="true">
+          {projectLetter(title)}
+        </span>
+        <span className="cp-wk-pname">{title}</span>
+        <span className="cp-ui-sp" />
+        {onLinks && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton label={`More actions for ${title}`} size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
+                <Ellipsis size={16} />
+              </IconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={onLinks}>Projects in iii cloud…</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+      {ctx.cloud(id)}
+    </section>
+  )
+}
+
 export function ProjectPanel({
   group,
   ctx,
@@ -618,6 +651,7 @@ export function ProjectPanel({
   const isOpen = open || forceOpen
   const h = ctx.handlers
   const running = ctx.running(group.projectId) ?? group.running
+  const onLinks = ctx.onLinks(group.projectId)
   // With a filter on, the Finished fold keeps only the rows that match.
   const finished = useMemo(() => (visibleIds ? group.finished.filter((a) => visibleIds.has(a.id)) : group.finished), [group.finished, visibleIds])
   const lastEnded = finished[0]?.finished_at
@@ -657,10 +691,12 @@ export function ProjectPanel({
                 <DropdownMenuSeparator />
               </>
             )}
+            {onLinks && <DropdownMenuItem onSelect={onLinks}>Projects in iii cloud…</DropdownMenuItem>}
             <DropdownMenuItem onSelect={() => setOpen(!isOpen)}>{isOpen ? 'Collapse' : 'Expand'}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {ctx.cloud(group.projectId)}
       {isOpen && (
         <Grid role="treegrid" label={group.title} columns={columns} tight={ctx.tight} narrow={ctx.narrow} carets={items.some((it) => it.type === 'row' && !it.leaf)}>
           {items.map((it) => {

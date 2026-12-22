@@ -16,13 +16,16 @@ import {
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, MessageSquare, Pause, Plus, RefreshCw, Sparkles, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchFederation, type WorkSnapshot } from './api'
+import { fetchFederation, openedEnvironments, type WorkSnapshot } from './api'
 import { fetchChannels, fetchOrigin, firstInstruction, markSeen } from './api-company'
 import { activityCommands, AskBar, focusAskBar, openConversationOf, useActivityChat } from './askbar'
 import type { HistoryFilters } from './board-data'
 import { Briefing } from './briefing'
 import { setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
+import { cloudPageContext } from './cloud-line'
+import { CloudLinksDialog } from './cloud-links-view'
+import type { CloudHandlers } from './cloud-row'
 import { contextOf, isTicket } from './company'
 import { DoneLine, useQuestion } from './confirm-view'
 import { ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
@@ -248,6 +251,21 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         host.panels?.open({ pageId: link.page_id, context: (link.context ?? {}) as never })
     },
     [host, onOpen],
+  )
+
+  const [linksOf, setLinksOf] = useState<string | null>(null)
+  const linksProject = linksOf ? seen?.projects.find((p) => p.project_id === linksOf) : null
+  const cloudHandlers = useMemo<CloudHandlers>(
+    () => ({
+      url: link?.url ?? null,
+      onOpenPage: (environment, context) => {
+        const open = (at: Record<string, unknown>) => host.panels?.open({ pageId: 'iii-cloud', context: at as never })
+        if (context || !environment) open(context ?? cloudPageContext(null, []))
+        else void openedEnvironments(host.iii).catch(() => []).then((known) => open(cloudPageContext(environment, known)))
+      },
+      onLinks: setLinksOf,
+    }),
+    [host, link?.url],
   )
 
   const openPane = useCallback(
@@ -560,6 +578,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           beside={sideOpen ? (question.panel ? 'preview' : 'detail') : null}
           marks={question.marks}
           line={rowLine}
+          cloudHandlers={cloudHandlers}
           phone={small}
           result={
             question.done ?? (outsideNote ? (
@@ -786,6 +805,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       </PageBody>
       {!(view === 'work' && wide) && question.panel && previewIn('dialog')}
       {newWorkView}
+      {linksProject && <CloudLinksDialog host={host} project={linksProject} onChanged={summary.refresh} onClose={() => setLinksOf(null)} />}
     </PageShell>
   )
 }

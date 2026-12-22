@@ -11,6 +11,8 @@ import { EmptyState, Skeleton, StatusDot } from '@iii-dev/console-ui'
 import { Activity, SearchX } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import type { WorkSnapshot } from './api'
+import { cloudView } from './cloud-line'
+import { type CloudHandlers, CloudRow } from './cloud-row'
 import { FilterBar } from './filters'
 import { machineCores } from './cores'
 import { countLine, countsOf } from './first'
@@ -35,7 +37,7 @@ import {
 import { NeedsYouPanel } from './needsyou'
 import { type scheduleCounts as countSchedules, scheduleWords } from './schedules-model'
 import type { ActivitySummary, Heavy, ResourcesSummary, SummaryResponse } from './types'
-import { FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
+import { FlatPanel, OutsidePanel, ProjectHead, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
 
 export type { Filters }
 export { NO_FILTERS }
@@ -91,6 +93,8 @@ export interface WorkViewProps {
   outsideProblem?: 'cant_list' | null
   /** Docker is installed and not answering. */
   dockerDown?: boolean
+  /** Where the line of iii cloud leads. */
+  cloudHandlers?: CloudHandlers | null
 }
 
 // --- the keyboard: one treegrid widget, no document listeners ------------------------------
@@ -217,7 +221,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, marks = null, line = null, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, marks = null, line = null, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false, cloudHandlers = null }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -267,6 +271,18 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     [summary],
   )
 
+  const project = filters.project !== 'all' ? filters.project : null
+  const cloudOf = (projectId: string | null, inside: boolean) => (projectId && cloudHandlers ? cloudView(summary?.projects.find((p) => p.project_id === projectId), inside) : null)
+  // The invitation of a project with no link is only for who is looking at that project.
+  const cloud = (projectId: string | null) => {
+    const view = cloudOf(projectId, projectId === project)
+    return view && projectId && cloudHandlers ? <CloudRow projectId={projectId} view={view} handlers={cloudHandlers} /> : null
+  }
+  const onLinks = (projectId: string | null) => {
+    const view = cloudOf(projectId, true)
+    return view && projectId && cloudHandlers && (view.kind === 'lines' || view.invite.choose) ? () => cloudHandlers.onLinks(projectId) : null
+  }
+
   const ctx: TreeCtx = {
     byId,
     all: active,
@@ -284,9 +300,10 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     onSelect,
     projectName,
     running,
+    cloud,
+    onLinks,
   }
 
-  const project = filters.project !== 'all' ? filters.project : null
   const counts = useMemo(() => {
     if (summary) return countsOf(summary, project)
     const rows = active.filter((a) => countsAsRunning(a) && (!project || a.project_id === project))
@@ -314,6 +331,8 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const schedulesOnly = filters.show === 'schedules'
   const lens = filters.show !== 'all'
   const outsideOnly = filters.startedBy === 'outside'
+  // A chosen project has its line though it has no panel here: nothing of it runs, or the rows are sorted.
+  const alone = !lens && project && cloudOf(project, true) && (sorted || !shownGroups.some((g) => g.projectId === project)) ? project : null
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
@@ -352,6 +371,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
         />
       )}
       {schedulesOnly && schedules}
+      {alone && <ProjectHead id={alone} title={projectName(alone) ?? alone} ctx={ctx} />}
       {lens ? null : idle && !filtering ? (
         <>
           <section className="cp-wk-panel">

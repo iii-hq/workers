@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest'
+import { cloudHref, cloudPageContext, cloudView, inviteOf, lineOf, type Station } from './cloud-line'
+import type { CloudEnvironment, CloudProject } from './types'
+
+const environment = (o: Partial<CloudEnvironment> = {}): CloudEnvironment => ({
+  id: 'e1',
+  name: 'production',
+  branch: 'main',
+  url: 'https://app.example',
+  status: 'active',
+  health: 'healthy',
+  needs: [],
+  live: { number: 41, at: '2026-12-22T09:00:00Z' },
+  latest: null,
+  not_live: null,
+  ...o,
+})
+const project = (o: Partial<CloudEnvironment> | null = {}): CloudProject => ({ id: 'p1', name: 'storefront', team_slug: 'team', slug: 'storefront', how: 'repository', environment: o && environment(o) })
+const line = (o: Partial<CloudEnvironment> | null = {}) => lineOf(project(o))
+/** Each place as the person reads it: the open one with its words, in brackets. */
+const read = (stations: Station[]) => stations.map((s) => (s.loud ? `[${s.title} / ${s.detail}]` : s.title)).join(` `)
+
+describe('the line of a project', () => {
+  it('folds to what is live while nothing asks for the person', () => {
+    const l = line()
+    expect(read(l.stations)).toBe('#41 live')
+    expect(l.stations[0]).toMatchObject({ at: 'live', tone: 'ok', loud: false })
+    expect(l.say).toBe('#41 is live.')
+    expect(l.since).toBe(Date.parse('2026-12-22T09:00:00Z'))
+  })
+
+  it.each<[string, Partial<CloudEnvironment> | null, string, string]>([
+    ['commits only here', { not_live: { count: 3, on_github: 0 } }, '[3 commits not live / On this machine] #41', '3 commits on this machine are not live. #41 is live.'],
+    ['one on GitHub', { not_live: { count: 1, on_github: 1 } }, '[1 commit not live / On GitHub, main] #41', '1 commit of main is not live. #41 is live.'],
+    ['some here and some on GitHub', { not_live: { count: 5, on_github: 2 } }, '3 commits [2 commits not live / On GitHub, main] #41', '3 commits on this machine are not live. 2 commits of main are not live. #41 is live.'],
+    ['deploying', { latest: { number: 42, status: 'in_progress', stage: 'build' } }, '[Deploying #42 / Build] #41', 'Deploying #42, at Build. #41 is live.'],
+    ['queued', { latest: { number: 42, status: 'queued', stage: null } }, '[Deploying #42 / Queued] #41', 'Deploying #42, queued. #41 is live.'],
+    ['failed', { latest: { number: 42, status: 'failed', stage: 'build' } }, '[#42 failed at Build / #41 keeps serving] #41', '#42 failed at Build. #41 keeps serving.'],
+    ['a plan waits', { latest: { number: 42, status: 'needs_action', stage: null } }, '[#42 needs you / Nothing changes until you approve] #41', '#42 needs you. #41 is live.'],
+    ['a crash loop', { needs: [{ kind: 'crash_loop', count: 1 }] }, '[A worker is in a crash loop / #41 is live]', 'A worker is in a crash loop. #41 is live.'],
+    ['down', { health: 'down' }, '[#41 is down / In production]', '#41 is down in production.'],
+    ['degraded', { health: 'degraded' }, '[#41 is degraded / In production]', '#41 is degraded in production.'],
+    ["didn't start", { status: 'stopped', needs: [{ kind: 'start_failed', count: 1 }] }, "[production didn't start / #41 was live]", "production didn't start. #41 was live."],
+    ['stopped', { status: 'stopped', health: 'stopped' }, '[Stopped / #41 starts again]', 'Stopped. #41 starts again.'],
+    ['stopped by its use', { status: 'stopped', needs: [{ kind: 'included_use_spent', count: 1 }] }, '[Stopped / The included use is spent]', 'Stopped. The included use is spent.'],
+    ['the first deployment failed', { live: null, latest: { number: 1, status: 'failed', stage: 'workers' } }, '[#1 failed at Workers / Nothing is live yet] Nothing live', '#1 failed at Workers. Nothing is live yet.'],
+    ['no production', null, 'Nothing live', 'Nothing is live yet.'],
+  ])('says %s', (_, o, words, say) => {
+    const l = line(o)
+    expect(read(l.stations)).toBe(words)
+    expect(l.say).toBe(say)
+  })
+
+  it('opens one place at most, the worst: sick, failed, a plan, deploying, GitHub, then this machine', () => {
+    const behind = { not_live: { count: 4, on_github: 0 } }
+    const failed = { latest: { number: 42, status: 'failed', stage: 'build' } }
+    const sick = line({ ...behind, ...failed, health: 'down' })
+    expect(read(sick.stations)).toBe('4 commits #42 [#41 is down / In production]')
+    expect(read(line({ ...behind, ...failed }).stations)).toBe('4 commits [#42 failed at Build / #41 keeps serving] #41')
+    for (const l of [sick, line(), line(behind)]) expect(l.stations.filter((s) => s.loud).length).toBeLessThanOrEqual(1)
+  })
+
+  it('draws the six steps of a deployment by the one it is at', () => {
+    const steps = (o: Partial<CloudEnvironment>) => line(o).stations[0]?.ring
+    expect(steps({ latest: { number: 42, status: 'failed', stage: 'resources' } })).toEqual(['ok', 'ok', 'stuck', 'none', 'none', 'none'])
+    expect(steps({ latest: { number: 42, status: 'in_progress', stage: 'validation' } })).toEqual(['run', 'none', 'none', 'none', 'none', 'none'])
+    // A step this page doesn't know is said by its name, and the ring is whole.
+    const other = line({ latest: { number: 42, status: 'in_progress', stage: 'warm_up' } }).stations[0]
+    expect(other).toMatchObject({ detail: 'warm_up', ring: ['run'] })
+  })
+
+  it('says nothing of commits nobody could count', () => {
+    expect(line({ not_live: null }).stations).toHaveLength(1)
+  })
+})
+
+describe('the two links', () => {
+  it('goes to the page of the environment, or of the project without one', () => {
+    expect(cloudHref('https://cloud.example/', project())).toBe('https://cloud.example/team/storefront/production')
+    expect(cloudHref('https://cloud.example', project(null))).toBe('https://cloud.example/team/storefront')
+    expect(cloudHref(null, project())).toBeNull()
+    expect(cloudHref('https://cloud.example', { ...project(), slug: '' })).toBeNull()
+  })
+
+  it("opens the worker's page on the environment only when that page has its project open", () => {
+    expect(cloudPageContext('e1', ['e1', 'e2'])).toEqual({ at: 'env', env: 'e1' })
+    expect(cloudPageContext('e1', ['e9'])).toEqual({ at: 'start' })
+    expect(cloudPageContext(null, [])).toEqual({ at: 'start' })
+  })
+})
+
+describe('a project with no link', () => {
+  it('says why, and what to do about it', () => {
+    expect(inviteOf('not_in_iii_cloud')).toMatchObject({ title: 'Not in iii cloud yet', action: { label: 'Put it online' }, choose: true })
+    expect(inviteOf('no_github')).toMatchObject({ reason: 'No GitHub remote yet', action: null, choose: true })
+    expect(inviteOf('signed_out')).toMatchObject({ action: { label: 'Sign in' }, choose: false })
+    expect(inviteOf('unreachable')).toMatchObject({ title: "iii cloud didn't answer", action: null, choose: false })
+    expect(inviteOf(null)).toMatchObject({ title: 'Not linked to iii cloud', reason: '' })
+  })
+
+  it('invites only inside the project', () => {
+    expect(cloudView({ cloud: null, cloud_why: 'no_git' }, false)).toBeNull()
+    expect(cloudView({ cloud: null, cloud_why: 'no_git' }, true)).toMatchObject({ kind: 'invite' })
+  })
+})
+
+describe('what a project shows', () => {
+  it('is nothing without the iii-cloud worker', () => {
+    expect(cloudView({}, true)).toBeNull()
+    expect(cloudView(null, true)).toBeNull()
+  })
+
+  it('is a line per linked project, with when it is from while iii cloud does not answer', () => {
+    const read_at = '2026-12-22T10:00:00Z'
+    const cloud = { account: 'connected', read_at, projects: [project(), { ...project(), id: 'p2' }] }
+    expect(cloudView({ cloud }, false)).toMatchObject({ kind: 'lines', asOf: null, projects: [{ line: { id: 'p1' } }, { line: { id: 'p2' } }] })
+    expect(cloudView({ cloud: { ...cloud, account: 'unreachable' } }, false)).toMatchObject({ asOf: Date.parse(read_at) })
+  })
+})

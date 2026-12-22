@@ -1,6 +1,7 @@
 /** The calls the page makes to `control-plane::*`, each typed by ARCHITECTURE §4.2. */
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
+import type { CloudChoice } from './cloud-links'
 import type {
   ActivitySummary,
   AttentionItem,
@@ -233,6 +234,32 @@ export function connectCloud(iii: ExtensionIii): Promise<CloudConnection> {
 
 export function cloudConnection(iii: ExtensionIii): Promise<CloudConnection> {
   return iii.call<{ connection: CloudConnection }>('iii-cloud::status', {}).then((s) => s.connection)
+}
+
+/** The environments of the project the `iii-cloud` page has open. */
+export function openedEnvironments(iii: ExtensionIii): Promise<string[]> {
+  return iii.call<{ project?: { environments?: { id: string }[] } | null }>('iii-cloud::status', {}).then((s) => (s.project?.environments ?? []).map((e) => e.id))
+}
+
+/** The projects of the person's teams in iii cloud, read as the person. */
+export async function fetchCloudChoices(iii: ExtensionIii): Promise<CloudChoice[]> {
+  const connection = await cloudConnection(iii)
+  if (connection.status !== 'connected') throw new Error('Sign in to iii cloud to choose a project.')
+  const teams = await Promise.all(
+    (connection.teams ?? []).map(async ({ id, name, slug }) => {
+      const answer = await iii.call<{ status: number; body: { projects?: CloudProjectRow[] } }>('iii-cloud::api', { method: 'GET', path: `/teams/${id}/projects` })
+      if (answer.status >= 400) throw new Error("iii cloud didn't answer. Try again in a moment.")
+      return (answer.body.projects ?? []).filter((p) => !p.delete_after).map((p) => ({ id: p.id, name: p.name, team: { id, name, slug }, repository: p.repository?.full_name ?? null }))
+    }),
+  )
+  return teams.flat()
+}
+
+interface CloudProjectRow {
+  id: string
+  name: string
+  repository?: { full_name: string } | null
+  delete_after?: string | null
 }
 
 // --- messages (A24, A26, A30) ------------------------------------------------------
