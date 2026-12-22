@@ -9,6 +9,7 @@ mod client;
 mod end;
 mod export;
 mod host;
+mod sqlite;
 
 pub(crate) use client::Client;
 #[cfg(sealed_hvf)]
@@ -17,6 +18,7 @@ pub(crate) use client::require_idle;
 pub(crate) use end::prove as prove_end;
 #[cfg_attr(sealed_hvf, allow(unused_imports))] // R8: the macOS manager lands with D.
 pub(crate) use host::Owner;
+pub(crate) use sqlite::{Admitted, Paths, admit};
 
 /// Raise this process's soft `RLIMIT_NOFILE` to its hard limit before the
 /// pins of `files` exact files. The manager holds a pin and an owner copy of

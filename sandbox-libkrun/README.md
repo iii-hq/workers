@@ -141,7 +141,9 @@ Hypervisor.framework, with no jail and no cgroup: without it,
   `EROFS` in a jail. Grant the folder to keep data on the host, or use
   `/workspace` or `/tmp` for data of one run.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
-  is refused at setup.
+  is refused at setup. A host name with no address, such as
+  `metadata.google.internal` outside Google Cloud, stays closed and does not
+  stop the start.
 - **A killed adapter.** A run's write claim
   (`~/.iii/sandbox/workers/.sealed-write-claims-v1/<vm_id>`) normally ends
   with the run. When the adapter dies first (`kill -9`), the claim and the
@@ -241,6 +243,13 @@ process starts.
   (for example dirty pages of a shared mapping) when a run stops is lost.
   A file the worker unlinks or renames over stays usable through the
   descriptors it holds, when it has no other link.
+- **A database in a writable folder.** Do not grant a folder read-write when
+  a host program opens an SQLite database in it. The worker can write a
+  journal beside the database that names any file of the host user, and SQLite
+  on the host (before 3.54) deletes that file at its next read of the
+  database, also after the worker ended. Nothing in the folder grant stops
+  this, and there is no host lock. Grant the database and its `-journal` as
+  exact files: there the adapter refuses such a journal.
 - **Folder admission.** A writable folder must not be, or hold, another
   folder or an exact file of the run (a read-only folder may hold others),
   and must not hold iii state outside a `.iii` folder. Some file systems are
@@ -284,32 +293,108 @@ process starts.
   semantics on both boundaries. In the jail, the guest filter answers EPERM
   first to every system call not on its list, among them `fallocate` and
   the vector positional calls (`preadv`, `pwritev`, `preadv2`, `pwritev2`).
-  A read-write file allows positional reads and writes only: no truncate,
-  mode or time change, or shared writable `mmap`. An open with `O_TRUNC`,
+  A read-write file allows positional reads and writes, `truncate` and
+  `ftruncate`: no mode or time change, or shared writable `mmap`. A read-only
+  file refuses each change (EROFS). An open with `O_TRUNC`,
   `O_APPEND`, `O_SYNC`, `O_DSYNC` or `O_DIRECT` is refused; `O_NOFOLLOW` and
   `O_NONBLOCK` have no effect on a regular file and are accepted. The
   `fallocate` system call is refused (EOPNOTSUPP in the VM, EPERM
   in the jail). After EOPNOTSUPP, glibc's `posix_fallocate` falls back to
   positional writes, which the grant allows, so in the VM it can succeed and
-  grow the file. **`fsync` on an exact file is not durable on the host, on
-  either boundary:** it succeeds, but the mediator never syncs the host
-  file.
-- **A live database as an exact file.** File locks do not cross between the
-  guest and the host. **Do not grant a live database read-write:** when a
-  guest and a host process write it at the same time, they corrupt it.
-  Nothing stops the guest's write: SQLite's default journal fails (it needs
-  a new file beside the database), but `journal_mode=MEMORY` or `OFF` needs
-  none. Reads of a live database can also be wrong, with no error: a part of
-  a host process's write; after a host writer crashed, its uncommitted rows,
-  until a host process recovers the file; and in a WAL database, which opens
-  only with `immutable=1`, no row that is still in the `-wal` file.
+  grow the file. `fsync` and `fdatasync` sync the host file and return its
+  error. One mediator serves all exact files of a worker, one request at a
+  time: during a sync, its other exact-file calls wait.
+- **An SQLite database as an exact file.** To write, a worker needs two
+  read-write files that exist before the start: the database and its
+  `<database>-journal`, with such paths on the host and in the worker. It must
+  set `journal_mode=PERSIST` or `TRUNCATE` on each connection: the default
+  (`DELETE`) and `WAL` fail, because they delete or make files. After a crash,
+  the first connection must set `locking_mode=EXCLUSIVE` before its first
+  read, or the recovery fails. A host program that uses the database between
+  two starts deletes the journal. Make an empty one only if it is missing:
+  after a crash, the journal that is there has the only copy of the old rows.
+  With `journal_mode=MEMORY` or `OFF` no journal is needed, and a crash can
+  corrupt the database.
+- **What the start checks.** It is refused (S501), and the error names the
+  file, when a database has a transaction that did not end and the worker
+  cannot roll it back: its journal is not granted read-write with it, or the
+  transaction was of more than one database. Open the database with SQLite on
+  the host first; after a transaction of more than one database, with SQLite
+  3.54 or later, because an older version deletes any file that a journal
+  names. A database and a journal that belong together on one side only (the
+  host, or the worker) are refused too: SQLite finds a journal only by the
+  path of its database, so a rollback would miss it. A read-write `-journal`,
+  `-wal` or `-shm` file without its read-write database is refused too,
+  because SQLite on the host writes from it into the database. This check
+  knows a database by SQLite's header, so such a file of an encrypted database
+  is accepted alone.
+- **What a worker can write in a journal.** A journal can name a
+  super-journal, and SQLite on the host deletes the file of that name when it
+  plays the journal: any file of the host user. So in a read-write exact file
+  with a name that ends in `-journal`, a write or a truncate fails (EIO) when
+  the file would then hold a record of such a name, at any place, also one
+  that is not complete, or when a full disk or a kill of the adapter could cut
+  the write so that such a record is there. SQLite in the worker needs one only
+  for a transaction over two attached databases, which fails here. Limits:
+  - A row that itself holds a record can be written, but then each change of
+    its page fails (EIO). A row that holds only the first 8 bytes of a journal
+    is a normal row, unless a small number stands just before them.
+  - A power cut, or a kill of a host program, can leave a part of one write
+    beside old bytes. The adapter does not search the whole file for such a
+    mix.
+  - Do not set a `journal_size_limit` that is not a multiple of 512 in a host
+    program that uses the database.
+  - SQLite 3.54 and later on the host delete only a file that has the name
+    pattern of a super-journal. Use such a version when you can.
+- **The host lock of a database.** File locks do not cross between the guest
+  and the host. So the adapter holds SQLite's own lock on the host file for
+  the life of the grant. Read-write: every other SQLite program gets "database
+  is locked", for reads too. **Read-only: a worker that only reads also stops
+  the host.** The other programs can read, but each commit gets "database is
+  locked" until the worker ends, except in a WAL database. Without this lock,
+  the worker reads wrong rows with no error while a host program writes. A
+  database in use refuses the start (S501): for a read-write grant, any open
+  transaction or WAL connection; for a read-only one, a commit or a live
+  read-write grant. A file is a database when it starts with SQLite's header,
+  or when its `-journal` is granted read-write with it. So an encrypted
+  database, which has no such header, is locked only with its journal, and
+  never by a read-only grant. No other file is locked. A program that ignores
+  file locks is not stopped.
+- **A writable exact file keeps its name during the start.** The adapter opens
+  the file early in the start and never opens it again by name. When the host
+  deletes the file, or replaces it by a rename, before the locks are taken,
+  the start is refused (S501) and the error names the file. A host SQLite does
+  this to the `-journal` at each commit. After the locks, a rename or a delete
+  is not seen: the worker keeps the file that it has.
+- **Reads of a live database.** With a read-only grant they can still be
+  wrong, with no error, when the database is not locked (it is encrypted) or
+  is in WAL mode: it then opens only with `immutable=1`, and the worker can
+  read a part of a checkpoint, and no row that is still in the `-wal` file.
 
-The current sealed network supports unicast IPv4 peers. A trusted resolver pins
-one address per declared name at setup; an unsupported or unresolved peer fails
-setup rather than widening access. Guest DNS is answered locally. An unknown name
-gets NXDOMAIN; a DNS lookup alone is not a refused TCP or UDP connection. The
-bounded refusal journal belongs to one network instance and is not persistent
-engine breach state.
+The current sealed network supports unicast IPv4 peers. At setup the host's
+resolver pins one address per declared name:
+
+| The host's resolver says | The start | The name in the run |
+|---|---|---|
+| a unicast IPv4 address | goes on | pinned to the first IPv4 address |
+| no such name, or no address, and a name server of the host says so too | goes on; one warning in the worker's console log names the host | closed: NXDOMAIN at once, for the life of the run |
+| a temporary or other failure, or no answer in 10 s for all the names | refused (S300); the error names the host and the reason | - |
+| a loopback address, an address that is not unicast, or only IPv6 | refused (S300); the error names the host and the reason | - |
+
+The next start looks up every name again. Limits of the lookup:
+
+- The name server must say it for the name in each search domain of the host
+  too. A failure there refuses the start.
+- A `.local` name (mDNS) is not in DNS: no name server is asked for it.
+- A resolver can report a missing name of one label (`db`) as a temporary
+  failure, as systemd-resolved does. Such a name refuses the start.
+- On macOS only the global DNS servers are asked the second time. When the
+  server of a scoped resolver (a VPN) is down and a global one does not know
+  the name, the name is closed.
+
+Guest DNS is answered locally. An unknown name gets NXDOMAIN; a DNS lookup alone
+is not a refused TCP or UDP connection. The bounded refusal journal belongs to
+one network instance and is not persistent engine breach state.
 
 ## Configuration
 
@@ -1011,7 +1096,8 @@ Sealed exact files:
 
 - `fcntl(F_SETFL, O_APPEND)` on an open file succeeds; a write then goes to
   the end that the guest last saw, over what a host process appended since.
-- `pwritev2(RWF_DSYNC)` succeeds in the VM and is not durable, as `fsync`.
+- `pwritev2(RWF_DSYNC)` succeeds in the VM but does not sync the host file:
+  use `fsync` or `fdatasync`.
 
 Sealed workers on macOS (the guest is the Linux one; the VMM's confinement
 on the host is weaker):

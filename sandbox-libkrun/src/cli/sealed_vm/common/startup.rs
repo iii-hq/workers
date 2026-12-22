@@ -210,16 +210,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_root_step_refusal_is_not_replaced_by_a_stage() {
-        let refused = observe_install(async {
-            attempting(VmStage::Image);
-            Err::<(), _>(StartupFailure::RootStep(RootStepReason::Absent))
-        })
-        .await;
-        assert_eq!(
-            refused.err(),
-            Some(StartupFailure::RootStep(RootStepReason::Absent))
-        );
+    async fn a_typed_refusal_is_not_replaced_by_a_stage() {
+        for typed in [
+            StartupFailure::RootStep(RootStepReason::Absent),
+            StartupFailure::Destination {
+                index: 1,
+                fault: iii_network::seal::DestinationFault::Temporary,
+            },
+        ] {
+            let refused = observe_install(async {
+                attempting(VmStage::SealedNetwork);
+                Err::<(), _>(typed)
+            })
+            .await;
+            assert_eq!(refused.err(), Some(typed));
+        }
         let other = observe_install(async {
             attempting(VmStage::Image);
             Err::<(), _>(StartupFailure::Preparation)

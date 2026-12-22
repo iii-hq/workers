@@ -244,13 +244,16 @@ pub(crate) fn test_seal() -> (Arc<SealedNetwork>, Arc<crate::seal::SealJournal>)
         "vm_id": "transport", "instance": 1, "seal_id": "00000000000000000000000000000001"
     }))
     .unwrap();
-    let grant: SealDestination = serde_json::from_value(serde_json::json!({
-        "host": "echo.test", "port": 43210
-    }))
+    let grants: Vec<SealDestination> = serde_json::from_value(serde_json::json!([
+        { "host": "echo.test", "port": 43210 }, { "host": "gone.test", "port": 80 }
+    ]))
     .unwrap();
     // TEST-NET-3: never dialled by these tests, and never host loopback.
-    let policy = SealPolicy::compile(&[grant], |_| {
-        Ok(std::net::Ipv4Addr::new(203, 0, 113, 9).into())
+    let policy = SealPolicy::compile(&grants, |name| {
+        Ok(match name {
+            "echo.test" => vec![std::net::Ipv4Addr::new(203, 0, 113, 9).into()],
+            _ => vec![],
+        })
     })
     .unwrap();
     let journal = Arc::new(SealJournal::new(run, 4).unwrap());

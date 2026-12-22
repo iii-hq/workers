@@ -39,7 +39,7 @@ fn classify(e: &supervisor::Error) -> StartCode {
             // The same cause and code as the manager's refusal before launch.
             F::ExactFilesNeedVm | F::GroupsDrop => StartCode::BoundarySelection,
             F::GuestCommandLine => StartCode::VmmSetup,
-            F::Network => StartCode::NetworkSetup,
+            F::Network | F::Destination { .. } => StartCode::NetworkSetup,
             // An adapter fault is no host setup: the door was not started.
             F::RootStep(reason) if reason.is_adapter_fault() => StartCode::ProcessSpawn,
             F::RootStep(_) => StartCode::NamespaceSetup,

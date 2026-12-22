@@ -252,16 +252,42 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   (`nodev,nosuid,noexec`, and `ro` for a read-only file). No host file
   descriptor reaches the jail; the direct bind of a pinned file is gone. The
   export caches nothing (direct IO, zero entry and attribute timeouts). A
-  read-write file has the VM's semantics: positional reads and writes only
-  (no truncate, `O_TRUNC`, `O_APPEND`, `fallocate`, mode or time change, or
-  shared writable `mmap`); a write clears set-user-ID on the host file, and
-  set-group-ID when it is group-executable, and can grow the file.
-  **`fsync` is not durable on the host, on either boundary:** it succeeds,
-  and the host-side mediator never syncs the host file. The same
+  read-write file has the VM's semantics: positional reads and writes,
+  `ftruncate` and `fsync` (no `O_TRUNC`, `O_APPEND`, `fallocate`, mode or
+  time change, or shared writable `mmap`); a write or a truncate clears
+  set-user-ID on the host file, and set-group-ID when it is
+  group-executable, and can grow the file. The same
   confinement applies, with a wait on the held lanes in
   place of the issuer socket. A stop revokes the files only after the
   launcher's unmount receipt, and the end of the lanes after the boot
   owner's drain proof is no provider loss.
+
+- **SQLite can write through exact files.** On both boundaries, a worker with
+  its database and the `-journal` beside it as read-write exact files can
+  write, roll back and recover, with `journal_mode=PERSIST` or `TRUNCATE`
+  (README, "An SQLite database as an exact file"):
+  - `truncate` and `ftruncate` change the size of a read-write file; before,
+    they failed. A read-only file refuses them (EROFS).
+  - `fsync` and `fdatasync` sync the host file and return its error; before,
+    they succeeded and did nothing.
+  - The adapter holds SQLite's lock on the host file for the life of a grant,
+    so a host program gets "database is locked" and cannot corrupt it. A
+    start whose database is in use is S501 and names the file. Only a file
+    that is an SQLite database is locked.
+    A read-only grant locks it too: a worker that only reads stops the commits
+    of the host while it lives.
+  - A read-write exact file that the host deleted or replaced during the
+    start, before the locks, refuses it (S501) and is named. SQLite deletes
+    its journal at a commit, and the guest would undo that commit.
+  - A database whose transaction did not end, and that the worker cannot roll
+    back, refuses the start (S501). So does a read-write `-journal`, `-wal`
+    or `-shm` file without its read-write database: SQLite on the host writes
+    from it into the database. A database and a journal whose names do not
+    match on the host and in the worker are refused too.
+  - A write or a truncate that would leave the name of a super-journal in a
+    granted `-journal` fails (EIO): SQLite on the host would delete the file
+    of that name. A writable folder has no such check (README, "A database in a
+    writable folder").
 
 ### Security
 
@@ -382,6 +408,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   a start only when one of its write grants is at or above that path (S505,
   naming the VM and the folder). A VM's own record is still trusted only
   when it verifies.
+- **A declared name with no address does not stop a sealed start.** One name
+  that does not exist on this host (`metadata.google.internal` outside Google
+  Cloud) refused the whole start. Now that name stays closed for the run, the
+  guest gets NXDOMAIN for it at once, and one warning in the worker's console
+  log names the host. The aliases of the other names do not change. A failure
+  of the resolver, a loopback or non-unicast address, or only IPv6 still
+  refuses the start (S300), and the error now names the host and the reason in
+  place of `sealed VM installation unconfirmed: SealedNetwork`. The jail has
+  the same 10 s limit for the lookups as the VM.
 - **A failed sealed start names its first cause.** When a sealed start
   failed and the stop after it failed too, the stop's text (for example
   `sealed-stop/filtered-witness`) replaced the start's error. The error is
@@ -687,10 +722,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   and both are now accepted. `O_APPEND`, `O_TRUNC`, `O_SYNC`, `O_DSYNC`,
   `O_DIRECT` and every other flag that reaches the mediator stay refused. A
   SQLite write with the default journal, and a read of a database in WAL
-  mode, still fail: they need new files beside the database. With
-  `journal_mode=MEMORY` or `OFF` a write succeeds. File locks do not cross
-  to the host, so do not grant a live database read-write (README, "A live
-  database as an exact file").
+  mode, still fail: they need new files beside the database.
 
 ## 0.5.3
 

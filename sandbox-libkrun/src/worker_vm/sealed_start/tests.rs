@@ -703,6 +703,76 @@ async fn exact_files_on_the_managed_route_reach_the_boot_child() {
     }
 }
 
+/// The host changes a file after its pin and before the locks: a file with a
+/// write grant that lost its name refuses the start and is named. SQLite
+/// deletes its journal at a commit; the guest would undo that commit from it.
+#[tokio::test]
+async fn a_writable_exact_file_that_lost_its_name_refuses_the_start() {
+    use tokio::sync::oneshot;
+    if !isolated("a_writable_exact_file_that_lost_its_name_refuses_the_start") {
+        return;
+    }
+    const NO_CHILD: &str = "no boot child in this test";
+    let f = Fixture::new();
+    let vms = f.manager();
+    let names = ["orders.db", "orders.db-journal", "notes"];
+    let path = |name: &str| f.root.join(name);
+    let delete = |name: &str| std::fs::remove_file(path(name)).unwrap();
+    let replace = |name: &str| {
+        std::fs::write(path("new"), b"another file").unwrap();
+        std::fs::rename(path("new"), path(name)).unwrap();
+    };
+    let write = |name: &str| std::fs::write(path(name), b"in place").unwrap();
+    type Change<'a> = &'a dyn Fn(&str);
+    let cases: [(Change, bool, bool); 5] = [
+        (&delete, false, true),
+        (&replace, false, true),
+        (&write, false, false),
+        (&delete, true, false),
+        (&replace, true, false),
+    ];
+    let mut n = 0;
+    for boundary in [SealBoundary::Vm, SealBoundary::Jail] {
+        for (case, (change, read_only, refused)) in cases.into_iter().enumerate() {
+            for name in names {
+                std::fs::write(path("orders.db"), b"SQLite format 3\0 and pages").unwrap();
+                std::fs::write(path("orders.db-journal"), b"").unwrap();
+                std::fs::write(path("notes"), b"not a database").unwrap();
+                n += 1;
+                let mut req = f.req(&format!("change{n}"), None, false);
+                req.seal.mounts = names
+                    .map(|name| SealMount {
+                        host_path: path(name).to_str().unwrap().into(),
+                        guest_path: format!("/data/{name}"),
+                        kind: SealMountKind::File,
+                        read_only,
+                    })
+                    .into();
+                let (entered, staging) = oneshot::channel();
+                let (finish, resume) = oneshot::channel();
+                let (process, start) = vms.tracked_start(
+                    req,
+                    move || Ok(boundary),
+                    |_| Err(io::Error::other(NO_CHILD)),
+                );
+                *process.staging_gate.lock().unwrap() = Some((entered, resume));
+                staging.await.unwrap();
+                change(name);
+                finish.send(()).unwrap();
+                let error = start.await.unwrap_err();
+                let text = error.to_string();
+                if refused {
+                    assert!(matches!(error, SandboxError::SourceRejected(_)), "{text}");
+                    let named = format!("exact file {} was deleted", path(name).display());
+                    assert!(text.contains(&named), "{case} {name}: {text}");
+                } else {
+                    assert!(text.contains(NO_CHILD), "{case} {name}: {text}");
+                }
+            }
+        }
+    }
+}
+
 /// The jail's gate: any set of regular files, in either mode (Linux only),
 /// and never a directory (the file-grant check refuses those first).
 #[test]
@@ -730,13 +800,13 @@ fn the_jail_refusal_of_exact_files_is_the_managers_s305() {
     use crate::sandbox_daemon::errors::SandboxErrorCode;
     use crate::sealed::{control, supervisor};
     let failure = |f| supervisor::Error::Control(control::Error::Startup(f));
-    let refused = start_error(failure(control::StartupFailure::ExactFilesNeedVm));
+    let refused = start_error(failure(control::StartupFailure::ExactFilesNeedVm), &[]);
     assert!(
         matches!(&refused, SandboxError::BoundaryUnavailable(r) if r == EXACT_FILES_NEED_VM),
         "{refused}"
     );
     assert_eq!(refused.code(), SandboxErrorCode::S305);
-    let other = start_error(failure(control::StartupFailure::JailUnsupported));
+    let other = start_error(failure(control::StartupFailure::JailUnsupported), &[]);
     assert!(matches!(other, SandboxError::BootFailed(_)), "{other}");
 }
 
@@ -782,9 +852,46 @@ fn a_failed_start_forgets_the_jail_probe() {
         control::StartupFailure::RootStep(control::RootStepReason::Absent),
     ] {
         let before = forgotten();
-        let _ = start_error(supervisor::Error::Control(control::Error::Startup(failure)));
+        let _ = start_error(
+            supervisor::Error::Control(control::Error::Startup(failure)),
+            &[],
+        );
         assert_eq!(forgotten(), before + 1, "{failure:?}");
     }
+}
+
+/// The boot owner sends only the place of the destination: the text has the
+/// host of the request, and the reason.
+#[test]
+fn a_refused_destination_names_its_host_and_reason() {
+    use crate::sandbox_daemon::errors::SandboxErrorCode;
+    use crate::sealed::{control, supervisor};
+    use iii_network::seal::DestinationFault;
+    let network: Vec<crate::wire::SealDestination> = serde_json::from_value(serde_json::json!([
+        { "host": "a.test", "port": 80 }, { "host": "b.test", "port": 443 }
+    ]))
+    .unwrap();
+    let text = |index, fault| {
+        let failure = control::StartupFailure::Destination { index, fault };
+        let e = supervisor::Error::Control(control::Error::Startup(failure));
+        let refused = start_error(e, &network);
+        assert_eq!(refused.code(), SandboxErrorCode::S300);
+        refused.to_string()
+    };
+    for (fault, why) in [
+        (DestinationFault::Temporary, "temporary failure"),
+        (DestinationFault::Resolver, "resolver failed"),
+        (DestinationFault::Timeout, "did not answer in time"),
+        (DestinationFault::Loopback, "loopback address"),
+        (DestinationFault::NotUnicast, "not a unicast address"),
+        (DestinationFault::OnlyIpv6, "only IPv6"),
+    ] {
+        let text = text(1, fault);
+        assert!(text.contains(" b.test: ") && text.contains(why), "{text}");
+        assert!(!text.contains("a.test"), "{text}");
+    }
+    // A place that the request does not have still gives the reason.
+    assert!(text(2, DestinationFault::Loopback).contains("destination 2 refused: its address is"));
 }
 
 /// A group drop that failed at launch is S300 with the preflight's text.
@@ -793,9 +900,10 @@ fn a_failed_group_drop_is_the_preflights_s300() {
     use crate::cli::sealed_jail::groups::{DROP_REMEDY, REMEDY};
     use crate::sandbox_daemon::errors::SandboxErrorCode;
     use crate::sealed::{control, supervisor};
-    let failed = start_error(supervisor::Error::Control(control::Error::Startup(
-        control::StartupFailure::GroupsDrop,
-    )));
+    let failed = start_error(
+        supervisor::Error::Control(control::Error::Startup(control::StartupFailure::GroupsDrop)),
+        &[],
+    );
     assert_eq!(failed.code(), SandboxErrorCode::S300);
     assert!(
         matches!(&failed, SandboxError::BootFailed(m)

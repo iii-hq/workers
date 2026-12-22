@@ -113,20 +113,23 @@ static void file_reply(int sock, const char *path) {
     need(fd >= 0); getbytes(fd, value, sizeof(value)); need(close(fd) == 0);
     putbytes(sock, value, sizeof(value));
 }
-/* A call outside the mediated contract (positional reads and writes only).
+/* A call outside the mediated contract (positional reads and writes, and a size).
  * The mediator, the kernel or the jail's own filter refuses it. */
 static int beyond(int e) {
     return e == ENOSYS || e == EOPNOTSUPP || e == EPERM || e == EACCES || e == EROFS || e == ENODEV;
 }
-/* Read-write B on the jail: no truncate, append, mode or time change,
- * allocation or shared mapping reaches the granted file. The verifier also
- * checks its bytes and mode. */
+/* Read-write B on the jail: its size can change, and goes back here. No
+ * O_TRUNC open, append, mode or time change, allocation or shared mapping
+ * reaches the granted file. The verifier also checks its bytes and mode. */
 static void contract_b(void) {
     step = OPEN_RW_B; int fd = open("/data/b", O_RDWR | O_CLOEXEC); need(fd >= 0);
     step = REFUSE_TRUNCATE_B;
     int truncating = open("/data/b", O_RDWR | O_TRUNC | O_CLOEXEC); need(truncating == -1 && beyond(errno));
-    need(truncate("/data/b", 0) == -1 && beyond(errno));
-    need(ftruncate(fd, 0) == -1 && beyond(errno));
+    struct stat b, now; need(fstat(fd, &b) == 0 && b.st_size > 0);
+    need(truncate("/data/b", b.st_size + 1) == 0);
+    need(fstat(fd, &now) == 0 && now.st_size == b.st_size + 1);
+    need(ftruncate(fd, b.st_size) == 0);
+    need(fstat(fd, &now) == 0 && now.st_size == b.st_size);
     step = REFUSE_APPEND_B;
     int appending = open("/data/b", O_WRONLY | O_APPEND | O_CLOEXEC); need(appending == -1 && beyond(errno));
     step = REFUSE_CHMOD_B; need(chmod("/data/b", 0644) == -1 && beyond(errno));

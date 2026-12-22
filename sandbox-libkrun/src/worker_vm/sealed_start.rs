@@ -60,12 +60,47 @@ use crate::sealed::control::EXACT_FILES_NEED_VM;
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
 }
+/// `exact_file::admit`, off the executor (it reads every file). Its refusal
+/// names the file.
+#[cfg(any(target_os = "linux", sealed_hvf))]
+async fn admit_exact(
+    files: Vec<(File, iii_filesystem::GrantMode)>,
+    slots: &[crate::sealed::boot_plan::ExactSlot],
+    mounts: &[crate::wire::SealMount],
+) -> Result<
+    (
+        Vec<(File, iii_filesystem::GrantMode)>,
+        crate::sealed::exact_file::Admitted,
+    ),
+    SandboxError,
+> {
+    let paths: Vec<_> = slots
+        .iter()
+        .map(|slot| {
+            let guest = slot.guest_path.clone();
+            let mount = mounts.iter().find(|m| m.guest_path == guest);
+            let host = mount.map_or(&guest, |m| &m.host_path).clone();
+            crate::sealed::exact_file::Paths { host, guest }
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let admitted = crate::sealed::exact_file::admit(&files, &paths)
+            .map_err(SandboxError::SourceRejected)?;
+        Ok((files, admitted))
+    })
+    .await
+    .map_err(boot_error)?
+}
 /// The jail's own refusal of a raw file grant keeps the manager's S305; a
-/// failed group drop gets the preflight's S300 text; every other backend
+/// failed group drop gets the preflight's S300 text; a refused destination
+/// gets its host from `network`, the request's list; every other backend
 /// failure is a boot failure. Any failure drops the signed door's cached
 /// readiness and the jail's cached probe: a boot owner's door refusal is
 /// seen by the next readiness and the next `adapter::info`.
-fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
+fn start_error(
+    e: crate::sealed::supervisor::Error,
+    network: &[crate::wire::SealDestination],
+) -> SandboxError {
     use crate::sealed::control::{Error, StartupFailure};
     #[cfg(target_os = "linux")]
     crate::sealed::door::forget_readiness();
@@ -81,6 +116,15 @@ fn start_error(e: crate::sealed::supervisor::Error) -> SandboxError {
         crate::sealed::supervisor::Error::Control(Error::Startup(
             StartupFailure::GuestCommandLine,
         )) => SandboxError::BoundaryUnavailable(crate::sealed::control::GUEST_COMMAND_LINE.into()),
+        crate::sealed::supervisor::Error::Control(Error::Startup(
+            failure @ StartupFailure::Destination { index, fault },
+        )) => match network.get(usize::from(index)) {
+            Some(d) => boot_error(format!(
+                "the sealed network cannot use the declared host {}: {fault}",
+                d.host.as_str()
+            )),
+            None => boot_error(failure),
+        },
         e => boot_error(e),
     }
 }
@@ -981,8 +1025,15 @@ impl WorkerVms {
                     .map(|(_, mode, fd)| Ok((fd.try_clone()?, mode)))
                     .collect::<io::Result<Vec<_>>>()
                     .map_err(boot_error)?;
-                let (owner, channels) =
-                    crate::sealed::exact_file::Owner::new(generation, files).map_err(boot_error)?;
+                let (files, admitted) = admit_exact(files, &plan.mediated_files, mounts).await?;
+                process.check_start()?;
+                let (owner, channels) = crate::sealed::exact_file::Owner::with_journals(
+                    generation,
+                    files,
+                    admitted.journals,
+                )
+                .map_err(boot_error)?;
+                owner.hold(admitted.locks);
                 let ordered = waiter.order_exact(&owner, &plan.workload.scratch, &run)?;
                 grants.exact = Some(Arc::new(owner));
                 process.watch_exact(grants.exact.as_ref().unwrap(), ordered)?;
@@ -1071,7 +1122,7 @@ impl WorkerVms {
         let supervisor_error = |e| {
             #[cfg(target_os = "linux")]
             process.record_supervisor_error(&e);
-            start_error(e)
+            start_error(e, &req.seal.network)
         };
         let ready = Supervisor::start(
             io,
