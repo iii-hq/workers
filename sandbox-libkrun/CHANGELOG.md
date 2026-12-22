@@ -317,6 +317,32 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   ignored), else the checked copy in `~/.iii/lib`, else one in `/usr/lib` or
   `/usr/local/lib` (and `/opt/homebrew/opt/libkrun/lib` on macOS). With none,
   the boot fails with the reason and no host path.
+- **`network::set` fails when the network is not watched.** When the network
+  stack of a sandbox could not make its event record (a full disk, no free
+  descriptor), `network::set` still answered with the policy, but the stack
+  refused nothing and recorded nothing. The stack now enforces the policy
+  with or without a record, and holds a lock on the events file while the
+  record is whole. Without that lock `network::set` fails with S216 and the
+  policy does not change, and `network::events` fails with S216, where it
+  could give an incomplete record with `dropped` at 0. That covers a VM or
+  jail process that ended, and a count of dropped events that cannot be
+  saved or read. When the record ends while `network::set` writes, the error
+  says that the new policy can be in force already. The stack tries again each
+  second, so a later call works. A policy file that is not there now refuses,
+  where it opened the network; so a sandbox on a full disk has no network
+  until the stack can make the file. The files are not protected from the
+  user who runs the adapter.
+- **`network::events` counts the DNS queries it does not record.** In a burst
+  the stack dropped queries (of 2,000, 144 were recorded) with `dropped` at 0.
+  Each query that is not recorded now counts as dropped, and so does a
+  datagram to port 53 that is no DNS query. On a host with no
+  `/etc/resolv.conf` no query was answered or recorded; now `observe` works
+  as on any host, and in `allow` a lookup fails and is recorded.
+- **A dropped event does not move `next` of `network::events`.** `next` is now
+  the number of the last kept event, and `dropped` counts every event that was
+  not kept, whatever `after` is. Before, `next` counted the dropped events too,
+  and `dropped` only those after `after`; an event kept after a dropped one
+  would be skipped by the next read. The fields do not change.
 
 ### Fixed
 
