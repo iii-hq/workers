@@ -749,8 +749,8 @@ impl World for Chat {
                 // Prose already.
                 text_format: TextFormat::Plain,
                 voice: self.voice.clone(),
-                rate_wpm: None,
                 language: self.language.clone(),
+                ..speak::Request::default()
             },
         )
         .await?;

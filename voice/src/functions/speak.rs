@@ -20,7 +20,7 @@ pub const STOP_ID: &str = "voice::speak::stop";
 pub const STOP_DESC: &str = "Legacy server-playback stop (returns stopped=0). Audio is now returned \
                             to the caller; stop its local audio element to stop browser playback.";
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct Request {
     /// What to say. Markdown is converted to prose before tts.max_speak_chars is applied.
     pub text: String,
