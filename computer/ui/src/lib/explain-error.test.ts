@@ -27,10 +27,10 @@ test('a refused connection names the address and the next step', () => {
   assert.match(out.detail ?? '', /guest executor is running/)
 })
 
-test('a click while somebody has the wheel says who has it, not what an agent does about it', () => {
+test('a click while the wheel is taken says so, not what an agent does about it', () => {
   const out = explainError(
     'a person has the wheel of this computer; wait until `hold` is gone from computer::sessions::list, then read the screen again: they may have changed it',
   )
-  assert.equal(out.headline, 'Somebody has the wheel of this computer')
+  assert.equal(out.headline, 'The wheel of this computer is taken')
   assert.doesNotMatch(out.detail ?? '', /computer::/)
 })

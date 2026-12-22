@@ -47,8 +47,9 @@ export function explainError(message: string): ExplainedError {
   }
   if (/a person has the wheel of this computer/i.test(message)) {
     return {
-      headline: 'Somebody has the wheel of this computer',
-      detail: 'They took it in the iii app, so nothing was done. It works here again once they give it back.',
+      headline: 'The wheel of this computer is taken',
+      detail:
+        'Something took it, the iii app or another program, so nothing was done. It works here again once it is given back; only the iii app and `iii call` can take it over.',
     }
   }
   // A long log line: lead with its first sentence, keep the rest as detail.

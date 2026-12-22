@@ -18,7 +18,7 @@ async function open(page: string, params: Record<string, unknown>, world = acme(
   await host.tick(500)
   return world
 }
-/** The sandbox, in the hands of somebody else for two minutes, who goes on with it. */
+/** The sandbox, whose wheel something else has had for two minutes, and goes on with. */
 const theirs = (): World => {
   const world = acme()
   world.sessions = [{ ...SANDBOX, ...held(world, 'c2', NOW - 120_000, 'another phone', 600) }]
@@ -105,7 +105,7 @@ describe('at the wheel', () => {
     )
     await host.env({ online: true })
     await host.tick(25_000)
-    expect(host.prop('lost-text', 'text')).toBe('Somebody else has the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
     expect(world.words?.c2).toBe('another phone')
   })
 
@@ -123,8 +123,57 @@ describe('at the wheel', () => {
     )
     world.broken = {}
     await host.tick(10_000)
-    expect(host.prop('lost-text', 'text')).toBe('Somebody else has the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
     expect(world.words?.c2).toBe('another phone')
+  })
+
+  it('the word is kept on the device: an app that is opened again still has its own wheel', async () => {
+    const world = await open('wheel', { session: 'c2' })
+    const word = holds()[0].holder
+    expect(host.storage.get('holder')).toBe(word)
+    const storage = Object.fromEntries(host.storage)
+    // It was closed at the wheel, and gave nothing back.
+    const { sessions, words } = world
+    host.dispose()
+    await open('wheel', { session: 'c2' }, acme({ sessions, words }), { storage })
+    expect(read(host)[0]).toBe('You have the wheel')
+    expect(holds().map((h) => h.holder)).toEqual([word])
+  })
+
+  it('counts by the worker’s clock, wherever the phone’s is', async () => {
+    for (const ahead of [-5 * 60_000, 5 * 60_000]) {
+      await open('wheel', { session: 'c2' }, acme({ ahead }))
+      expect(read(host)[1]).toBe('Sandbox, 0:00. No agent can click')
+      await host.tick(10_000)
+      expect(read(host)[1]).toBe('Sandbox, 0:10. No agent can click')
+      host.dispose()
+    }
+  })
+
+  it('one renewal nobody answered loses nothing: the next one goes on with it', async () => {
+    const world = await open('wheel', { session: 'c2' })
+    world.broken['computer::sessions::hold'] = new HostError('timeout', 'no answer')
+    await host.tick(10_000)
+    expect(holds()).toHaveLength(2)
+    expect(read(host)[0]).toBe('You have the wheel')
+    expect(host.prop('wheel-screen', 'mode')).toBe('interact')
+    expect(host.toasts).toEqual([])
+    world.broken = {}
+    await host.tick(30_000)
+    expect(holds().at(-1)).toMatchObject({ renew: true })
+    expect(read(host)[0]).toBe('You have the wheel')
+  })
+
+  it('what goes wrong again and again is said once in five seconds', async () => {
+    await open('wheel', { session: 'c2' })
+    const fails = () => host.emit('wheel-screen', 'error', ['The connection was lost'])
+    await fails()
+    await host.tick(1_000)
+    await fails()
+    expect(host.toasts).toHaveLength(1)
+    await host.tick(4_500)
+    await fails()
+    expect(host.toasts).toHaveLength(2)
   })
 
   it('a page under another one doesn’t ask for it too', async () => {
@@ -245,12 +294,12 @@ describe('at the wheel', () => {
   })
 })
 
-describe('somebody else has the wheel', () => {
+describe('something else has the wheel', () => {
   it('nothing is taken from them until the person says so', async () => {
     await open('wheel', { session: 'c2' }, theirs())
     await host.tick(30_000)
     expect(holds()).toEqual([])
-    expect(host.prop('lost-text', 'text')).toBe('Somebody else has the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
     expect(host.prop('wheel-screen', 'mode')).toBe('view')
     expect(host.prop('key-esc', 'enabled')).toBe(false)
     await host.press('take-again')
@@ -271,7 +320,7 @@ describe('somebody else has the wheel', () => {
     await open('root', {}, theirs(), { ui })
     await host.press('wheel')
     expect(asked).toEqual([
-      'They have had it for 2 min. Their clicks stop reaching it, and their page says that it was taken.',
+      'Something else has had it for 2 min: another phone or window, or a program. Its clicks stop reaching the computer.',
     ])
     expect(host.deck).toHaveLength(1)
     yes = true
@@ -281,13 +330,30 @@ describe('somebody else has the wheel', () => {
     expect(read(host)[0]).toBe('You have the wheel')
   })
 
+  it('the yes is about the one who had it, not about one who took it since', async () => {
+    const world = theirs()
+    const ui = {
+      confirm: () => {
+        world.sessions = [{ ...SANDBOX, ...held(world, 'c2', NOW, 'a third phone', 600) }]
+        return true
+      },
+    }
+    await open('root', {}, world, { ui })
+    await host.press('wheel')
+    await host.tick(500)
+    expect(host.deck.at(-1)?.name).toBe('wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
+    expect(holds()).toEqual([])
+    expect(world.words?.c2).toBe('a third phone')
+  })
+
   it('they take it: this page stops asking, and says it when they leave', async () => {
     const world = await open('wheel', { session: 'c2' })
     await changes(host, world, 'c2', held(world, 'c2', NOW + 200, 'another phone', 600))
     const asked = holds().length
     await host.tick(30_000)
     expect(holds()).toHaveLength(asked)
-    expect(host.prop('lost-text', 'text')).toBe('Somebody else has the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
     expect(host.prop('how', 'text')).toBe('Only watching, nothing is sent')
     await changes(host, world, 'c2', { hold: undefined })
     expect(host.prop('lost-text', 'text')).toBe('Nobody has the wheel now')

@@ -131,8 +131,9 @@ export async function openChat(act: Act): Promise<void> {
 
 let asking = false
 /**
- * Whether the person means it, when somebody else has the wheel: it goes from
- * them. The worker lets no agent hold it, so that somebody is a person.
+ * Whether the person means it, when something else has the wheel: it goes from
+ * it. The worker lets no conversation hold it, but can't tell another phone
+ * from a program on the machine: the page doesn't say that it is somebody.
  */
 export async function mayTake(s: Session): Promise<boolean> {
   if (!holds(s) || iHold(s)) return true
@@ -141,8 +142,8 @@ export async function mayTake(s: Session): Promise<boolean> {
   asking = true
   return iii.ui
     .confirm({
-      title: `Take the wheel of ${nameOf(s)} from somebody else?`,
-      message: `They have had it for ${span(now() - (s.hold?.since ?? now()))}. Their clicks stop reaching it, and their page says that it was taken.`,
+      title: `Take the wheel of ${nameOf(s)}?`,
+      message: `Something else has had it for ${span(now() - (s.hold?.since ?? now()))}: another phone or window, or a program. Its clicks stop reaching the computer.`,
       confirm: 'Take the wheel',
     })
     .finally(() => {

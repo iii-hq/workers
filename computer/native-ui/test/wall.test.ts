@@ -36,6 +36,24 @@ describe('the wall at 14:26:08', () => {
     expect(looks()).toHaveLength(3)
   })
 
+  it('asks for no picture while another page lies over it', async () => {
+    await wall()
+    const looks = () => called(host, 'computer::look').length
+    await host.press('did')
+    await host.tick(10)
+    const before = looks()
+    await host.tick(2 * 60_000)
+    expect(looks()).toBe(before)
+    await host.back()
+    await host.tick(10)
+    expect(looks()).toBeGreaterThan(before)
+  })
+
+  it('goes by the worker’s clock, wherever the phone’s is', async () => {
+    await wall(acme({ ahead: 5 * 60_000 }))
+    expect(host.prop('main-state', 'text')).toBe('Quiet for 5 min')
+  })
+
   it('says how many need the person, and opens them', async () => {
     await wall()
     expect(host.prop('notice-text', 'text')).toBe('2 computers need you')
@@ -123,7 +141,7 @@ describe('what happens while it is open', () => {
   it('somebody takes the wheel, and gives it back', async () => {
     const world = await wall()
     await changes(host, world, 'c2', held(world, 'c2', NOW))
-    expect(host.prop('main-state', 'text')).toBe('Somebody else has the wheel')
+    expect(host.prop('main-state', 'text')).toBe('Something else has the wheel')
     await changes(host, world, 'c2', { hold: undefined })
     expect(host.prop('main-state', 'text')).toMatch(/^An agent clicked/)
   })

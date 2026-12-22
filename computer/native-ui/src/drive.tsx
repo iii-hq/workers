@@ -41,7 +41,7 @@ export const inWords = (s: Session): string =>
 
 export interface Wheel {
   mine: Accessor<boolean>
-  /** Somebody else has it: they took it, or had it first. Nothing is taken from them until the person says so. */
+  /** Something else has it: it took it, or had it first. Nothing is taken from it until the person says so. */
   lost: Accessor<boolean>
   /** From whoever has it. */
   take: () => void
@@ -357,10 +357,10 @@ export const NotYours = (props: { of: Session; wheel: Wheel }) => (
   <Show when={props.wheel.lost()}>
     <Row gap={12} align="center" testTag="lost">
       <Text weight={1} tone="attention" testTag="lost-text">
-        {holds(props.of) ? 'Somebody else has the wheel' : 'Nobody has the wheel now'}
+        {holds(props.of) ? 'Something else took the wheel' : 'Nobody has the wheel now'}
       </Text>
       <Button testTag="take-again" small onPress={() => props.wheel.take()}>
-        {holds(props.of) ? 'Take it from them' : 'Take it'}
+        {holds(props.of) ? 'Take it over' : 'Take it'}
       </Button>
     </Row>
   </Show>
