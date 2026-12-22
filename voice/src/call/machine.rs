@@ -234,6 +234,18 @@ impl Machine {
         self
     }
 
+    /// One that panics when its functions end, at the next turn or with the
+    /// call: one of them is of a turn that is not there.
+    #[cfg(test)]
+    pub fn with_a_lost_tool(mut self) -> Self {
+        self.tools.push(Tool {
+            call_id: "f_1".into(),
+            function_id: "shell::exec".into(),
+            turn: usize::MAX,
+        });
+        self
+    }
+
     /// Everything after this happens `now` seconds into the call.
     pub fn at(&mut self, now: f64) -> &mut Self {
         self.now = self.now.max(now);

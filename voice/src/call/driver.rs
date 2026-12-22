@@ -3,7 +3,7 @@
 //! what the machine decides is sent, stopped and read aloud here.
 
 use std::collections::HashMap;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -515,13 +515,31 @@ async fn run(
         &jobs,
         &over,
     );
+    let mut broke = false;
     let chat_gone = match AssertUnwindSafe(followed).catch_unwind().await {
         Ok(chat_gone) => chat_gone,
         // Whatever broke, the talk so far is the person's, and the agent stops.
         Err(_) => {
+            broke = true;
             tracing::error!(%call_id, "a call broke");
-            machine.end(EndReason::Failed);
-            tell(&world, &mut machine, &over).await;
+            let turns = catch_unwind(AssertUnwindSafe(|| machine.turns()));
+            let ending = async {
+                machine.end(EndReason::Failed);
+                tell(&world, &mut machine, &over).await;
+            };
+            if AssertUnwindSafe(ending).catch_unwind().await.is_err() {
+                tracing::error!(%call_id, "the end of a call broke too");
+            }
+            // Whoever waits for the end gets one, whatever broke on the way.
+            over.send_if_modified(|told| {
+                let missing = told.is_none();
+                told.get_or_insert_with(|| Summary {
+                    reason: EndReason::Failed,
+                    duration_secs: machine.secs(),
+                    turns: turns.unwrap_or_default(),
+                });
+                missing
+            });
             false
         }
     };
@@ -532,8 +550,9 @@ async fn run(
     // No words are sent any more, and the turn of those that were ends.
     closing.store(true, Ordering::Relaxed);
     drop(jobs);
-    let working = machine.working();
-    let left = chat.await.unwrap_or_default();
+    // What broke does not know what it left running.
+    let working = broke || machine.working();
+    let left = chat.await.unwrap_or(true);
     if !(working || left) || chat_gone {
         return;
     }
@@ -569,7 +588,8 @@ async fn tell(
     effects
 }
 
-/// Follow a call until it ends. Answers whether its side chat is gone.
+/// Follow a call until it ends. Answers whether its side chat is gone. A
+/// panic in what works for the call is the call's: nobody else would tell it.
 async fn follow(
     world: &Arc<dyn World>,
     machine: &mut Machine,
@@ -740,7 +760,17 @@ async fn follow(
         if ended {
             return chat_gone;
         }
-        while tasks.try_join_next().is_some() {}
+        while let Some(done) = tasks.try_join_next() {
+            if let Err(error) = done
+                && error.is_panic()
+            {
+                resume_unwind(error.into_panic());
+            }
+        }
+        // Only a panic ends `chat` before the call.
+        if jobs.is_closed() {
+            resume_unwind(Box::new("the sends of a call broke"));
+        }
     }
 }
 
@@ -1183,8 +1213,8 @@ mod tests {
         /// So many stops change nothing.
         deaf: AtomicU32,
         gone: bool,
-        /// The app cannot be told of a sentence: the call breaks there.
-        breaks: bool,
+        /// What panics: "send", "speak", telling of a "sentence" or the "end".
+        breaks: &'static [&'static str],
     }
 
     impl Fake {
@@ -1194,6 +1224,10 @@ mod tests {
 
         fn all(&self) -> Vec<String> {
             self.did.lock().unwrap().clone()
+        }
+
+        fn may_break(&self, at: &str) {
+            assert!(!self.breaks.contains(&at), "it breaks");
         }
     }
 
@@ -1206,6 +1240,7 @@ mod tests {
             heard: Option<&str>,
         ) -> Result<String, SendError> {
             tokio::time::sleep(self.send_takes).await;
+            self.may_break("send");
             if !self.waits.lock().unwrap().is_empty() {
                 return Err(SendError {
                     message: "waits_for_person".into(),
@@ -1241,6 +1276,7 @@ mod tests {
         }
         async fn speak(&self, text: &str) -> Result<Sound, String> {
             self.did(format!("speak {text}"));
+            self.may_break("speak");
             Ok(Sound {
                 mime: Some("audio/wav".into()),
                 audio_base64: Some("UklG".into()),
@@ -1248,7 +1284,12 @@ mod tests {
             })
         }
         async fn emit(&self, event: CallEvent) {
-            assert!(!self.breaks || event.sentence.is_none(), "it breaks");
+            if event.sentence.is_some() {
+                self.may_break("sentence");
+            }
+            if event.state == CallState::Ended {
+                self.may_break("end");
+            }
             self.events.lock().unwrap().push(event);
         }
     }
@@ -1263,13 +1304,17 @@ mod tests {
 
     impl Running {
         fn new(world: Fake) -> Self {
+            Self::with(world, machine())
+        }
+
+        fn with(world: Fake, machine: Machine) -> Self {
             let world = Arc::new(world);
             let (notes, inbox) = mpsc::unbounded_channel();
             let (words, heard) = mpsc::unbounded_channel();
             let (over_tx, over) = watch::channel(None);
             let task = tokio::spawn(run(
                 world.clone(),
-                Machine::new("c_1".into(), "s_side".into()),
+                machine,
                 notes.clone(),
                 inbox,
                 heard,
@@ -1526,18 +1571,46 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_call_that_breaks_says_so_and_keeps_the_talk() {
-        let call = Running::new(Fake {
-            breaks: true,
+    /// A call in which so much breaks, until it is over.
+    async fn broken(breaks: &'static [&'static str], machine: Machine) -> (Arc<Fake>, Summary) {
+        let fake = Fake {
+            breaks,
             ..Fake::default()
-        });
+        };
+        let mut call = Running::with(fake, machine);
         call.says("Why five tries?").await;
         call.writes("t_1", "The wait doubles. So", false).await;
-        let (world, summary) = call.end(EndReason::Stopped).await;
+        // By itself: nobody hangs up.
+        let over = tokio::time::timeout(Duration::from_secs(5), &mut call.task);
+        over.await.expect("the call hangs").unwrap();
+        let summary = call.over.borrow().clone().unwrap();
         assert_eq!(summary.reason, EndReason::Failed);
         assert_eq!(summary.turns[0].text, "Why five tries?");
-        assert_eq!(world.all().last().unwrap(), "stop None");
+        assert_eq!(call.world.all().last().unwrap(), "stop None");
+        (call.world, summary)
+    }
+
+    fn machine() -> Machine {
+        Machine::new("c_1".into(), "s_side".into())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_breaks_in_its_clean_up_too_keeps_the_talk() {
+        broken(&["sentence", "end"], machine()).await;
+        broken(&["send"], machine().with_a_lost_tool()).await;
+        // Halfway through learning which turn takes the words.
+        broken(&[], machine().with_a_lost_tool()).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_breaks_says_so_and_keeps_the_talk() {
+        for breaks in [&["sentence"], &["speak"], &["send"]] {
+            let (world, summary) = broken(breaks, machine()).await;
+            says_it_failed(&world, &summary);
+        }
+    }
+
+    fn says_it_failed(world: &Fake, summary: &Summary) {
         let events = world.events.lock().unwrap();
         let last = events.last().unwrap();
         assert_eq!(last.state, CallState::Ended);
