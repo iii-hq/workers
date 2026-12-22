@@ -507,6 +507,15 @@ export function fails(host: TestHost, w: World, id: string): void {
   g.row.last_seen_ms = host.clock
 }
 
+/** An error the worker reads now and that happened at `when`, as those of a backlog. */
+export function failedAt(w: World, id: string, when: number): void {
+  const g = w.groups[id]
+  g.times = [...g.times, when].sort((a, b) => a - b)
+  g.row.occurrence_count = Number(g.row.occurrence_count) + 1
+  g.row.first_seen_ms = Math.min(Number(g.row.first_seen_ms), when)
+  g.row.last_seen_ms = Math.max(Number(g.row.last_seen_ms), when)
+}
+
 /** Every text on screen, in order: what a person reads. */
 export function read(host: TestHost, target?: string): string[] {
   const out: string[] = []

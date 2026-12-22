@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { MINUTE, SECOND } from '../src/model/time'
 import { big } from './big'
 import { NOW, STATUS } from './data'
-import { called, changed, fails, read, slow, type World, world } from './fake'
+import { called, changed, failedAt, fails, read, slow, type World, world } from './fake'
 import { home, on, shown } from './kit'
 
 const LIST = 'sentinel::groups::list'
@@ -190,6 +190,36 @@ describe('a worker that stops to answer', () => {
     dead(w)
     await host.tick(2 * MINUTE)
     expect(read(host, 'widget-quiet')).toContain('Not reading since 14:26')
+  })
+})
+
+describe('a backlog that is read after a while', () => {
+  it('counts each error where it happened, opens nothing that was closed, and ends', async () => {
+    const w = world()
+    const smtp = w.groups.smtp
+    // Closed ten minutes ago; what failed before that is still being read.
+    Object.assign(smtp.row, { status: 'resolved', resolved_at_ms: NOW - 10 * MINUTE })
+    const behind = (left: number) => {
+      w.status = { ...STATUS, ingest: { ...(STATUS.ingest as object), queued: left } }
+    }
+    behind(900)
+    const host = await on('root', {}, w)
+    const page = await on('problem', { id: 'grp_smtp' }, w)
+    expect(read(host, 'notice')).toContain('900 still to read')
+    const before = Number(smtp.row.occurrence_count)
+    for (let left = 600; left >= 0; left -= 300) {
+      behind(left)
+      for (let n = 0; n < 5; n++) failedAt(w, 'smtp', NOW - (40 - n) * MINUTE)
+      for (const h of [host, page]) {
+        await changed(h, 'smtp')
+        await h.tick(61 * SECOND)
+      }
+    }
+    expect(smtp.row.occurrence_count).toBe(before + 15)
+    expect(shown(host, 'notice')).toBe(false)
+    expect(shown(host, 'need:grp_smtp')).toBe(false)
+    expect(read(page, 'problem-hero')[0]).toBe('Closed')
+    expect(text(page)).not.toContain('Came back')
   })
 })
 

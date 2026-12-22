@@ -63,6 +63,8 @@ export interface Look {
   error: string | null
   repository: string | null
   checkout: string | null
+  /** False when it had no code to read; with a repository, because the harness is too old to keep an agent in it. */
+  readsCode: boolean
   startedAt: number
   endedAt: number | null
   tookMs: number | null
@@ -303,6 +305,8 @@ export function readLook(v: unknown): Look | null {
     error: str(o.error),
     repository: str(o.repository_id),
     checkout: str(o.checkout_ref),
+    // A worker that doesn't say gave the code of any repository it named.
+    readsCode: o.reads_code !== false && str(o.repository_id) !== null,
     startedAt,
     endedAt,
     tookMs: num(o.duration_ms) ?? (endedAt === null ? null : Math.max(0, endedAt - startedAt)),

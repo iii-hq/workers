@@ -238,6 +238,22 @@ describe('an agent looking', () => {
     expect(steps(host, 'steps')[2]).toBe('An agent is reading both')
   })
 
+  it('says why it has no code to read', async () => {
+    const said = async (more: Partial<World['looks'][number]>) => {
+      const w = working()
+      w.looks[0] = { ...w.looks[0], ...more }
+      return JSON.stringify((await on('problem', smtp, w)).find('steps').props?.items)
+    }
+    const old = await said({ reads_code: false, checkout_ref: undefined })
+    expect(old).toContain('No code to read')
+    expect(old).toContain('The harness here is too old')
+    expect(old).toContain('An agent is reading it')
+    expect(old).not.toContain('your code')
+    const unset = await said({ reads_code: false, repository_id: undefined, checkout_ref: undefined })
+    expect(unset).toContain('No repository is set for mailer')
+    expect(await said({ reads_code: true })).toContain('Found the code')
+  })
+
   it('stops when asked', async () => {
     const host = await on('problem', smtp, working())
     await host.press('stop')

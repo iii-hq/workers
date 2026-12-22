@@ -58,14 +58,20 @@ export function Look(props: { subject: Subject }) {
         end: error && sinceText(clock(), error.at, now()),
         state: 'done',
       },
-      l?.repository
+      l?.repository && l.readsCode
         ? {
             title: 'Found the code',
             detail: `${worker}, in ${l.repository}`,
             end: commit ?? undefined,
             state: 'done',
           }
-        : { title: 'No code to read', detail: `No repository is set for ${worker}`, state: 'skipped' },
+        : {
+            title: 'No code to read',
+            detail: l?.repository
+              ? 'The harness here is too old to keep an agent in one folder. Update it, and look again.'
+              : `No repository is set for ${worker}`,
+            state: 'skipped',
+          },
       asksYou(c())
         ? {
             title: 'The agent waits for your answer',
@@ -73,8 +79,10 @@ export function Look(props: { subject: Subject }) {
             state: 'active',
           }
         : {
-            title: l?.repository ? 'An agent is reading both' : 'An agent is reading it',
-            detail: 'It reads your code and your GitHub, and changes neither.',
+            title: l?.readsCode ? 'An agent is reading both' : 'An agent is reading it',
+            detail: l?.readsCode
+              ? 'It reads your code and your GitHub, and changes neither.'
+              : 'It reads your GitHub too, and changes nothing.',
             state: 'active',
           },
       {

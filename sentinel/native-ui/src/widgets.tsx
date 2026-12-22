@@ -594,7 +594,7 @@ function StepView() {
   const say = (c: Card) => {
     const files = c.problem.brief
     if (asksYou(c)) return 'Its agent waits for your answer in the conversation.'
-    if (isLooking(c)) return 'An agent is reading the code and the last error.'
+    if (isLooking(c)) return `An agent is reading ${c.look?.readsCode ? 'the code and ' : ''}the last error.`
     if (c.found) return files?.hasFix ? 'The cause is found, with a fix.' : 'The cause is found.'
     return `${problemHero(c, clock(), now()).title}. ${lookedText(c)}.`
   }
