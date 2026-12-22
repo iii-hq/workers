@@ -1,7 +1,7 @@
 // Run: node --test src/lib/zoom.test.ts (Node >= 23.6 strips types).
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { clampView, FIT, MAX_ZOOM, zoomView } from './zoom.ts'
+import { clampView, FIT, MAX_ZOOM, nearestVisible, zoomView } from './zoom.ts'
 
 // A phone in portrait: a 390x219 picture centred in a 390x500 surface.
 const surface = { width: 390, height: 500 }
@@ -75,5 +75,17 @@ describe('picture zoom', () => {
     assert.ok(big.y <= 0 && big.y >= 600 - 900)
     // Centred is still the default (Touch).
     assert.equal(zoomView(FIT, 1.05, at, at, top, pane).y, (600 - 225 * 1.05) / 2)
+  })
+
+  it('finds the nearest visible spot of a cut picture, and leaves a visible one alone', () => {
+    const top = { left: 0, top: 0, width: 400, height: 250 }
+    const pane = { width: 400, height: 600 }
+    // 4x on the top left corner: 1600x1000, the right and bottom are cut.
+    const corner = { scale: 4, x: 0, y: 0 }
+    assert.deepEqual(nearestVisible({ x: 0.5, y: 0.5 }, corner, top, pane, 24), { x: 376 / 1600, y: 0.5 })
+    assert.deepEqual(nearestVisible({ x: 0.1, y: 0.1 }, corner, top, pane, 24), { x: 0.1, y: 0.1 })
+    // An uncut edge is reachable to its last pixel.
+    assert.deepEqual(nearestVisible({ x: 0, y: 0 }, corner, top, pane, 24), { x: 0, y: 0 })
+    assert.deepEqual(nearestVisible({ x: 1, y: 1 }, FIT, top, pane, 24), { x: 1, y: 1 })
   })
 })

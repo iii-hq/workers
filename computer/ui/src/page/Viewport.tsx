@@ -22,8 +22,11 @@ import {
 } from '../lib/trackpadGestures'
 import {
   type AlignY,
+  type Box,
   clampView,
   FIT,
+  nearestVisible,
+  type Size,
   type ZoomView,
   zoomView,
 } from '../lib/zoom'
@@ -385,6 +388,30 @@ function ViewportSurface(
     cursor.style.transform = `translate(${x}px, ${y}px)`
   }, [])
   /**
+   * Show a new zoom. The pinch or the resize decides what is in sight and
+   * the trackpad's pointer comes along: a tap acts where it is drawn, so it
+   * is never left out of view.
+   */
+  const showView = useCallback(
+    (next: ZoomView, { image, size }: { image: Box; size: Size }) => {
+      zoomRef.current = next
+      setZoom(next)
+      const at = pointerRef.current
+      const current = frameRef.current
+      if (!trackpadRef.current || !at || !current) return
+      const spot = nearestVisible(
+        { x: at.x / current.width, y: at.y / current.height },
+        next,
+        image,
+        size,
+        FOLLOW_MARGIN_PX,
+      )
+      at.x = Math.min(current.width - 1, spot.x * current.width)
+      at.y = Math.min(current.height - 1, spot.y * current.height)
+    },
+    [],
+  )
+  /**
    * A zoomed picture pans to keep the pointer in sight: the finger is on the
    * pad, not on the spot it aims at.
    */
@@ -435,8 +462,9 @@ function ViewportSurface(
     const observer = new ResizeObserver(() => {
       const geometry = zoomGeometry()
       if (geometry) {
-        setZoom((view) =>
-          clampView(view, geometry.image, geometry.size, alignY()),
+        showView(
+          clampView(zoomRef.current, geometry.image, geometry.size, alignY()),
+          geometry,
         )
       }
       placeCursor()
@@ -445,7 +473,7 @@ function ViewportSurface(
     observer.observe(surface)
     if (imgRef.current) observer.observe(imgRef.current)
     return () => observer.disconnect()
-  }, [hasFrame, zoomGeometry, placeCursor, reportFitScale])
+  }, [hasFrame, zoomGeometry, showView, placeCursor, reportFitScale])
 
   /** One pinch step, the same in both modes. */
   const zoomStep = useCallback(
@@ -456,9 +484,9 @@ function ViewportSurface(
         x: p.x - geometry.origin.x,
         y: p.y - geometry.origin.y,
       })
-      setZoom((view) =>
+      showView(
         zoomView(
-          view,
+          zoomRef.current,
           g.factor,
           local(g.from),
           local(g.to),
@@ -466,9 +494,10 @@ function ViewportSurface(
           geometry.size,
           alignY(),
         ),
+        geometry,
       )
     },
-    [zoomGeometry],
+    [zoomGeometry, showView],
   )
 
   /** Scroll notches from either mode batch into one act per short window. */
@@ -597,7 +626,12 @@ function ViewportSurface(
           cursorState(null)
           const from = dragFromRef.current
           dragFromRef.current = null
-          if (g.dragged && from) onDragRef.current(from, spot())
+          if (g.dragged && from) {
+            // The resolution may have shrunk since the hold.
+            const x = Math.min(current.width - 1, from.x)
+            const y = Math.min(current.height - 1, from.y)
+            onDragRef.current({ x, y }, spot())
+          }
           return
         }
       }

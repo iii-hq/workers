@@ -121,3 +121,31 @@ function clampAxis(
       : Math.min(0, Math.max(room - length, edge))
   return placed - start
 }
+
+/**
+ * The nearest spot of the picture (each axis 0 to 1) that shows on the
+ * surface under `view`, `margin` px inside an edge that cuts the picture.
+ */
+export function nearestVisible(
+  at: Point,
+  view: ZoomView,
+  image: Box,
+  surface: Size,
+  margin: number,
+): Point {
+  const axis = (pos: number, start: number, length: number, room: number) => {
+    const low = start < 0 ? margin : start
+    const high = start + length > room ? room - margin : start + length
+    const shown = Math.min(high, Math.max(low, start + pos * length))
+    return (shown - start) / length
+  }
+  return {
+    x: axis(at.x, image.left + view.x, image.width * view.scale, surface.width),
+    y: axis(
+      at.y,
+      image.top + view.y,
+      image.height * view.scale,
+      surface.height,
+    ),
+  }
+}
