@@ -24,7 +24,7 @@ import { Tabs } from './beside'
 import { Actions, Body, Missing, useSubject } from './problem'
 
 const causeText = (p: Problem, cause: Cause): string =>
-  [`${p.title} (${p.worker})`, cause.summary, cause.text, cause.fix ? `What to do: ${cause.fix.text}` : '']
+  [`Problem: ${p.title} (${p.worker})`, cause.summary, cause.text, cause.fix ? `What to do: ${cause.fix.text}` : '']
     .filter(Boolean)
     .join('\n\n')
 

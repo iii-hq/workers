@@ -124,7 +124,7 @@ export function ErrorPage(props: { params: JsonObject }) {
     const o = errors.it()
     const of = p()
     if (!o || !of) return
-    const head = `${of.title} · ${of.worker}${o.version ? ` ${o.version}` : ''}${of.fn ? ` · ${of.fn}` : ''}\n${dateText(clock(), o.at, 0)} ${clockTime(clock(), o.at)} (${clock().timezone})`
+    const head = `Error: ${of.title} · ${of.worker}${o.version ? ` ${o.version}` : ''}${of.fn ? ` · ${of.fn}` : ''}\n${dateText(clock(), o.at, 0)} ${clockTime(clock(), o.at)} (${clock().timezone})`
     const all = wholeOf(o, kept.value())
     void copy(
       wholeText(head, all, kept.value()?.bundle ?? null, clock()),

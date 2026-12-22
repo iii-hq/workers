@@ -358,3 +358,21 @@ export function why(e: unknown): string {
   if (kind === 'invalid_transition') return 'something else happened to it meanwhile'
   return rest
 }
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: what a terminal reads as an order, colours among them
+const ORDERS = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\n\u0007\u001b]*(?:\u0007|\u001b\\))/g
+// biome-ignore lint/suspicious/noControlCharactersInRegex: every sign that begins a line somewhere
+const BREAKS = /\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g
+// biome-ignore lint/suspicious/noControlCharactersInRegex: signs nobody sees, and those that turn the reading around
+const UNSEEN = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g
+
+/** What somebody else wrote, with nothing in it that is not seen: no Escape, no line that begins unnoticed. */
+export const seen = (text: string): string => text.replace(ORDERS, '').replace(BREAKS, '\n').replace(UNSEEN, '')
+
+/** The same, quoted: each line of it stands behind a `>`, so that none begins with a sign that a chat obeys. */
+export const quoted = (text: string): string =>
+  seen(text)
+    .trim()
+    .split('\n')
+    .map((line) => `> ${line}`.trimEnd())
+    .join('\n')
