@@ -34,6 +34,8 @@ struct Seen {
     waits: Vec<Value>,
     /// The harness finds something waiting as the message comes.
     refuses: bool,
+    /// The turn that runs, whatever is asked to stop.
+    running: Option<String>,
 }
 
 struct Harness {
@@ -176,8 +178,11 @@ impl Seen {
             "session::get" => json!({ "meta": { "metadata": { "side_chat_of": "s_main" } } }),
             "session::messages-tail" => json!({ "messages": [] }),
             "harness::needs-you::list" => json!({ "items": self.waits }),
-            "harness::status" => json!({ "status": "done" }),
-            "harness::stop" => json!({ "stopping": false }),
+            "harness::status" => match &self.running {
+                Some(turn_id) => json!({ "status": "running", "turn_id": turn_id }),
+                None => json!({ "status": "done" }),
+            },
+            "harness::stop" => json!({ "stopping": self.running.is_some() }),
             "harness::send" => {
                 self.sent.push(data.clone());
                 if self.refuses {
@@ -237,8 +242,15 @@ impl Microphone {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
+/// A call that has begun, with all that it runs on.
+struct Talk {
+    harness: Harness,
+    microphone: Microphone,
+    _worker: Worker,
+    _dir: tempfile::TempDir,
+}
+
+async fn talk() -> Talk {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("model.bin");
     std::fs::write(&model, b"custom weights").unwrap();
@@ -259,7 +271,7 @@ async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn voice");
-    let _worker = Worker(worker);
+    let worker = Worker(worker);
     harness
         .until("voice::call::stop", |seen| {
             let ready = |id: &String| id == "voice::call::stop";
@@ -268,7 +280,37 @@ async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
         .await;
     let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP, "language": "pt-BR" });
     let call = harness.call("voice::call::start", start).await;
-    let mut microphone = Microphone { call, seq: 0 };
+    Talk {
+        harness,
+        microphone: Microphone { call, seq: 0 },
+        _worker: worker,
+        _dir: dir,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_does_not_say_stopped_while_the_turn_still_runs() {
+    let mut talk = talk().await;
+    talk.harness.seen.lock().unwrap().running = Some("t_1".into());
+    talk.microphone.says_something(&talk.harness).await;
+    talk.harness.words(0).await;
+    let app = &talk.microphone.call;
+    let cut = json!({ "call_id": app["call_id"], "call_token": app["call_token"] });
+    let answer = talk.harness.call("voice::call::cut", cut.clone()).await;
+    assert_eq!(answer["stopped"], false, "{answer}");
+    talk.harness.seen.lock().unwrap().running = None;
+    let answer = talk.harness.call("voice::call::cut", cut).await;
+    assert_eq!(answer["stopped"], true, "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
+    let Talk {
+        harness,
+        mut microphone,
+        _worker,
+        _dir,
+    } = talk().await;
 
     // An approval the call has not heard of: the harness refuses the words.
     harness.seen.lock().unwrap().refuses = true;
