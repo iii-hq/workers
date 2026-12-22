@@ -345,6 +345,46 @@ describe('Control plane Needs you interactions', () => {
     })
     expect(container.textContent).toContain('Expiry policy is unavailable until the harness returns.')
   })
+  it('has no field to type in for a question that takes only its options', async () => {
+    const fixed = (freeText: boolean) => ({
+      ...controlPlaneFixture,
+      questions: controlPlaneFixture.questions.map((row) =>
+        row.harness
+          ? {
+              ...row,
+              harness: {
+                ...row.harness,
+                questions: row.harness.questions.map((question) => ({ ...question, free_text: freeText })),
+              },
+            }
+          : row,
+      ),
+    })
+    await render({ data: fixed(true), initialSelectedId: 'csv' })
+    expect(container.textContent).toContain('Or answer in your own words')
+    await render({ data: fixed(false), initialSelectedId: 'csv' })
+    expect(container.textContent).not.toContain('Or answer in your own words')
+    expect(container.querySelectorAll('.control-plane-answer-field input[type="radio"]')).toHaveLength(2)
+  })
+  it('asks for the answer itself when a question has no options', async () => {
+    const data = {
+      ...controlPlaneFixture,
+      questions: controlPlaneFixture.questions.map((row) =>
+        row.harness
+          ? {
+              ...row,
+              harness: {
+                ...row.harness,
+                questions: row.harness.questions.map((question) => ({ ...question, options: [] })),
+              },
+            }
+          : row,
+      ),
+    }
+    await render({ data, initialSelectedId: 'csv' })
+    expect(container.textContent).toContain('Type your answer')
+    expect(container.textContent).not.toContain('Or answer in your own words')
+  })
   it('sends dismissed for scope questions and never offers it for security', async () => {
     const call = vi.fn().mockResolvedValue({
       ...(controlPlaneFixture.items.find((item) => item.id === 'csv') as QuestionNeed).entry,
@@ -630,6 +670,41 @@ describe('decision bindings from Overview', () => {
         ?.value,
     ).toBe('Accept semicolons after the preview.')
     expect(chat.openDecisionChat).not.toHaveBeenCalled()
+  })
+})
+
+describe('a side-chat answer for a question that takes only its options', () => {
+  it('leaves the card as it was when the answer is none of them', async () => {
+    const requests: DecisionChatRequest[] = []
+    const chat = {
+      rebindDecisionChat: vi.fn(async (request: DecisionChatRequest) => {
+        requests.push(request)
+        return { update: vi.fn(), detach: vi.fn(), close: vi.fn() }
+      }),
+      openDecisionChat: vi.fn(),
+    }
+    const data = {
+      ...controlPlaneFixture,
+      items: controlPlaneFixture.items.map((item) =>
+        item.kind === 'question'
+          ? {
+              ...item,
+              entry: {
+                ...item.entry,
+                questions: item.entry.questions.map((question) => ({ ...question, free_text: false })),
+              },
+            }
+          : item,
+      ),
+    }
+    await render({ data, initialView: 'overview', chat, iii: client(vi.fn()) })
+    const csv = requests.find((request) => request.questionId === 'csv')
+    expect(csv).toBeDefined()
+    await act(() => csv?.onUseAnswer(0, { text: 'Accept semicolons after the preview.' }))
+    expect(container.textContent).not.toContain('Filled from the side chat')
+    // One of its options still fills the card.
+    await act(() => csv?.onUseAnswer(0, { option: 'Accept semicolons too' }))
+    expect(container.textContent).toContain('Filled from the side chat')
   })
 })
 

@@ -528,6 +528,12 @@ fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError
             }
             let other = a.other.as_deref().unwrap_or("").trim();
             let picks = a.choices.as_deref().unwrap_or_default();
+            if !q.free_text && !other.is_empty() {
+                return Err(invalid(format!(
+                    "{:?} takes one of its options, not other text",
+                    q.header
+                )));
+            }
             if a.skipped == Some(true) {
                 if a.choice.is_some() || a.choices.is_some() || a.other.is_some() {
                     return Err(invalid("skipped cannot be combined with an answer"));

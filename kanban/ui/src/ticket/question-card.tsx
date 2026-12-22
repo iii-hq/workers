@@ -202,21 +202,25 @@ export function QuestionCard({
                       </label>
                     ))}
                   </div>
-                  <label className="kb-question__why" htmlFor={`${uid}-other-${index}`}>
-                    Or answer in your own words
-                  </label>
-                  <Input
-                    aria-describedby={`${uid}-question-${index}`}
-                    disabled={disabled}
-                    id={`${uid}-other-${index}`}
-                    onChange={(text) =>
-                      setSelections((current) =>
-                        current.map((value, at) => (at === index ? textSelection(item, text) : value)),
-                      )
-                    }
-                    placeholder="Type a different answer"
-                    value={selection.other}
-                  />
+                  {item.free_text === false ? null : (
+                    <>
+                      <label className="kb-question__why" htmlFor={`${uid}-other-${index}`}>
+                        {item.options.length === 0 ? 'Type your answer' : 'Or answer in your own words'}
+                      </label>
+                      <Input
+                        aria-describedby={`${uid}-question-${index}`}
+                        disabled={disabled}
+                        id={`${uid}-other-${index}`}
+                        onChange={(text) =>
+                          setSelections((current) =>
+                            current.map((value, at) => (at === index ? textSelection(item, text) : value)),
+                          )
+                        }
+                        placeholder={item.options.length === 0 ? 'Your answer' : 'Type a different answer'}
+                        value={selection.other}
+                      />
+                    </>
+                  )}
                 </fieldset>
               )
             })}
