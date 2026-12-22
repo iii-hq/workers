@@ -10,7 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::facts::{self, Card, Check, FRAGMENTS, Kind, Person, nodes, some, text};
+use super::facts::{
+    self, Card, Check, FRAGMENTS, Kind, Person, id, nodes, some, some_object, text,
+};
 use super::gh::{Problem, Rate, Repo, failure, graphql};
 use super::kept::Kept;
 use super::overview::{MILESTONE, Milestone, can_triage, can_write, milestone};
@@ -303,11 +305,6 @@ fragment Tied on PullRequest {{ __typename number title state repository {{ name
     )
 }
 
-/// `fullDatabaseId` is a BigInt, which GitHub writes as a string.
-pub(crate) fn id(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| v.as_str()?.parse().ok())
-}
-
 pub(crate) fn body(v: &Value) -> String {
     let s = v.as_str().unwrap_or("");
     match s.char_indices().nth(BODY_CHARS) {
@@ -480,10 +477,6 @@ fn entry(node: &Value) -> Option<Entry> {
         _ => return None,
     };
     Some(e)
-}
-
-fn some_object(v: &Value) -> Option<&Value> {
-    v.is_object().then_some(v)
 }
 
 /// The conversation: commits in a row as one entry, each review with the

@@ -196,7 +196,7 @@ pub(crate) fn assess(data: &Value) -> Option<OverviewResponse> {
     Some(OverviewResponse {
         read_at: String::new(),
         late: None,
-        refresh_ms: Rate::refresh_ms(rate.as_ref(), chrono::Utc::now()),
+        refresh_ms: Rate::list_refresh_ms(rate.as_ref()),
         prs: rows(&lists["prs"], &viewer.login, &name),
         issues: rows(&lists["issues"], &viewer.login, &name),
         repo: name,

@@ -207,7 +207,7 @@ pub(crate) fn words(markdown: &str) -> String {
 }
 
 /// The lines that are not in a code block or an HTML comment.
-fn lines(markdown: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn lines(markdown: &str) -> impl Iterator<Item = &str> {
     let mut fence: Option<&str> = None;
     let mut comment = false;
     markdown.lines().filter(move |line| {

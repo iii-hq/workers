@@ -293,7 +293,7 @@ pub(crate) fn assess(data: &Value, named: usize, limit: usize) -> PendingRespons
         viewer,
         read_at: String::new(),
         late: None,
-        refresh_ms: Rate::refresh_ms(rate.as_ref(), chrono::Utc::now()),
+        refresh_ms: Rate::list_refresh_ms(rate.as_ref()),
         rate,
         left_out,
         repos,
@@ -437,7 +437,7 @@ mod tests {
         // 40 pull requests of theirs were not looked at, and GitHub kept an
         // issue back.
         assert_eq!(r.left_out, 41);
-        assert_eq!(r.refresh_ms, 60_000);
+        assert_eq!(r.refresh_ms, 120_000);
     }
 
     #[test]

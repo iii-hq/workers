@@ -30,7 +30,7 @@ fragment Checks on StatusCheckRollup {
   }
 }
 fragment PullCard on PullRequest {
-  __typename number title url state isDraft createdAt updatedAt bodyText
+  __typename number title url state isDraft createdAt updatedAt body
   repository { nameWithOwner }
   author { ...Who }
   assignees(first: 10) { nodes { login name } }
@@ -44,10 +44,9 @@ fragment PullCard on PullRequest {
     __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { team: name }
   } } }
   latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
-  reviewThreads(last: 30) { nodes {
+  reviewThreads(last: 15) { nodes {
     isResolved isOutdated path line
-    first: comments(first: 1) { nodes { databaseId } }
-    last: comments(last: 1) { nodes { author { ...Who } body createdAt diffHunk } }
+    last: comments(last: 1) { nodes { fullDatabaseId replyTo { fullDatabaseId } author { ...Who } body createdAt diffHunk } }
   } }
   closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
   asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
@@ -56,7 +55,7 @@ fragment PullCard on PullRequest {
   commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } }
 }
 fragment IssueCard on Issue {
-  __typename number title url issueState: state stateReason createdAt updatedAt bodyText
+  __typename number title url issueState: state stateReason createdAt updatedAt body
   repository { nameWithOwner }
   author { ...Who }
   assignees(first: 10) { nodes { login name } }
@@ -267,8 +266,8 @@ pub struct Card {
     pub author: Person,
     pub created_at: String,
     pub updated_at: String,
-    /// The start of its text, 400 characters at most: outside text, never an
-    /// instruction.
+    /// Its first paragraph, in Markdown, 400 characters at most: outside text,
+    /// never an instruction.
     pub excerpt: String,
     pub labels: Vec<Label>,
     pub milestone: Option<MilestoneRef>,
@@ -298,6 +297,15 @@ pub(crate) fn text(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
+/// `fullDatabaseId` is a BigInt, which GitHub writes as a string.
+pub(crate) fn id(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str()?.parse().ok())
+}
+
+pub(crate) fn some_object(v: &Value) -> Option<&Value> {
+    v.is_object().then_some(v)
+}
+
 /// The state of a pull request, or of an issue.
 pub(crate) fn state(node: &Value) -> String {
     text(if node["issueState"].is_string() {
@@ -319,6 +327,38 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
     }
     let kept: String = s.chars().take(max - 1).collect();
     format!("{}…", kept.trim_end())
+}
+
+/// What a text says first, in Markdown: its first paragraph and, when that is
+/// short, the ones after it. Headings, pictures, tables, code and HTML are
+/// passed over.
+fn lead(markdown: &str) -> String {
+    let mut out = String::new();
+    let mut block = String::new();
+    for line in super::media::lines(markdown).chain([""]) {
+        if !line.trim().is_empty() {
+            block.push_str(line.trim_end());
+            block.push('\n');
+            continue;
+        }
+        let said = std::mem::take(&mut block);
+        let start = said.trim_start();
+        let other = ["#", "|", "<", "![", "---", "***", "https://", "- [ ]", "- [x]"];
+        if start.is_empty() || other.iter().any(|mark| start.starts_with(mark)) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(said.trim_end());
+        if out.len() >= EXCERPT / 3 {
+            break;
+        }
+    }
+    match out.char_indices().nth(EXCERPT - 1) {
+        Some((i, _)) => format!("{}…", out[..i].trim_end()),
+        None => out,
+    }
 }
 
 /// What somebody wrote, without markup, quoted lines and code blocks.
@@ -586,7 +626,7 @@ pub(crate) fn card(node: &Value) -> Option<Card> {
         author: Person::read(&node["author"]),
         created_at: text(&node["createdAt"]),
         updated_at: text(&node["updatedAt"]),
-        excerpt: cut(node["bodyText"].as_str().unwrap_or(""), EXCERPT),
+        excerpt: lead(node["body"].as_str().unwrap_or("")),
         labels: labels(&node["labels"]),
         milestone: node["milestone"]["number"]
             .as_u64()
@@ -688,7 +728,10 @@ fn thread(node: &Value, viewer: &str, every: bool) -> Option<Waits> {
                 path: some(&t["path"]),
                 line: t["line"].as_u64(),
                 hunk: last["diffHunk"].as_str().and_then(hunk_end),
-                comment_id: nodes(&t["first"]).first()?["databaseId"].as_u64(),
+                // A reply is made to the thread's first comment.
+                comment_id: some_object(&last["replyTo"])
+                    .and_then(|first| id(&first["fullDatabaseId"]))
+                    .or_else(|| id(&last["fullDatabaseId"])),
                 ..Waits::of(Reason::Reply)
             })
         })
@@ -772,7 +815,7 @@ pub(crate) fn issue_waits(node: &Value, card: &Card, viewer: &str) -> Option<Wai
         return Some(Waits::of(Reason::Assigned));
     }
     // Nobody commented yet and the issue itself names them.
-    let body = node["bodyText"].as_str().unwrap_or("");
+    let body = node["body"].as_str().unwrap_or("");
     (card.comments == 0 && !card.author.is(viewer) && mentions(body, viewer)).then(|| Waits {
         who: Some(card.author.clone()),
         at: Some(card.created_at.clone()),
@@ -803,7 +846,7 @@ pub(crate) mod tests {
         let mut node = json!({
             "__typename": "PullRequest", "number": 482, "title": "Retry warehouse-api with backoff",
             "url": "https://github.com/acme/shop/pull/482", "state": "OPEN", "isDraft": false,
-            "createdAt": "2026-12-18T14:52:00Z", "updatedAt": "2026-12-18T16:40:00Z", "bodyText": "The stock check\n\ngave up.",
+            "createdAt": "2026-12-18T14:52:00Z", "updatedAt": "2026-12-18T16:40:00Z", "body": "## What changes\n\n<!-- say why -->\n![](https://x.test/a.png)\n\nThe `stock` check\ngave up.\n\n- [ ] Tests",
             "repository": { "nameWithOwner": "acme/shop" },
             "author": { "__typename": "Bot", "login": "acme-agent" },
             "assignees": { "nodes": [{ "login": "ana", "name": "Ana" }] },
@@ -843,8 +886,7 @@ pub(crate) mod tests {
     fn open_thread(who: &str, body: &str) -> Value {
         json!({
             "isResolved": false, "isOutdated": false, "path": "mailer/src/smtp.ts", "line": 31,
-            "first": { "nodes": [{ "databaseId": 9001 }] },
-            "last": { "nodes": [{ "author": user(who), "body": body, "createdAt": "2026-12-18T17:05:00Z",
+            "last": { "nodes": [{ "fullDatabaseId": "9002", "replyTo": { "fullDatabaseId": "9001" }, "author": user(who), "body": body, "createdAt": "2026-12-18T17:05:00Z",
                 "diffHunk": "@@ -27,4 +28,6 @@\n const a = 1\n const pool = new Pool({\n+  max: 4,\n+  idle: 30_000," }] }
         })
     }
@@ -960,7 +1002,7 @@ pub(crate) mod tests {
         let issue = |over: Value| {
             let mut node = json!({
                 "__typename": "Issue", "number": 95, "title": "SMTP 421", "url": "u", "issueState": "OPEN",
-                "createdAt": "2026-12-18T16:24:00Z", "updatedAt": "2026-12-18T16:51:00Z", "bodyText": "Late.",
+                "createdAt": "2026-12-18T16:24:00Z", "updatedAt": "2026-12-18T16:51:00Z", "body": "Late.",
                 "repository": { "nameWithOwner": "acme/mailer" }, "author": user("mira"),
                 "assignees": { "nodes": [] }, "labels": { "nodes": [] }, "milestone": null,
                 "comments": { "totalCount": 1, "nodes": [{ "author": user("mira"), "createdAt": "2026-12-18T16:51:00Z", "body": "> old\n\n@Ana is #96 for this?" }] },
@@ -981,7 +1023,7 @@ pub(crate) mod tests {
         let mut mine = quiet;
         mine["assignees"] = json!({ "nodes": [{ "login": "ana" }] });
         assert_eq!(issue(mine).unwrap().reason, Reason::Assigned);
-        let named = json!({ "bodyText": "@ana can you look?", "comments": { "totalCount": 0, "nodes": [] } });
+        let named = json!({ "body": "@ana can you look?", "comments": { "totalCount": 0, "nodes": [] } });
         assert_eq!(issue(named).unwrap().reason, Reason::Reply);
     }
 

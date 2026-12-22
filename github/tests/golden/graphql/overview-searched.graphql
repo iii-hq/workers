@@ -29,7 +29,7 @@ fragment Checks on StatusCheckRollup {
   }
 }
 fragment PullCard on PullRequest {
-  __typename number title url state isDraft createdAt updatedAt bodyText
+  __typename number title url state isDraft createdAt updatedAt body
   repository { nameWithOwner }
   author { ...Who }
   assignees(first: 10) { nodes { login name } }
@@ -43,10 +43,9 @@ fragment PullCard on PullRequest {
     __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { team: name }
   } } }
   latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
-  reviewThreads(last: 30) { nodes {
+  reviewThreads(last: 15) { nodes {
     isResolved isOutdated path line
-    first: comments(first: 1) { nodes { databaseId } }
-    last: comments(last: 1) { nodes { author { ...Who } body createdAt diffHunk } }
+    last: comments(last: 1) { nodes { fullDatabaseId replyTo { fullDatabaseId } author { ...Who } body createdAt diffHunk } }
   } }
   closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
   asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
@@ -55,7 +54,7 @@ fragment PullCard on PullRequest {
   commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } }
 }
 fragment IssueCard on Issue {
-  __typename number title url issueState: state stateReason createdAt updatedAt bodyText
+  __typename number title url issueState: state stateReason createdAt updatedAt body
   repository { nameWithOwner }
   author { ...Who }
   assignees(first: 10) { nodes { login name } }

@@ -252,9 +252,15 @@ impl Rate {
         })
     }
 
-    /// How long a list may stand before it is read again: a minute, longer as
-    /// the hour's points go, and past a twentieth of them until they are back
-    /// (15 minutes at most).
+    /// How long a list may stand before it is read again: two minutes, as a
+    /// read of one takes up to 20 of the hour's 5,000 points.
+    pub fn list_refresh_ms(rate: Option<&Self>) -> u64 {
+        Self::refresh_ms(rate, chrono::Utc::now()).max(120_000)
+    }
+
+    /// The same for one pull request or issue: a minute, longer as the hour's
+    /// points go, and past a twentieth of them until they are back (15 minutes
+    /// at most).
     pub fn refresh_ms(rate: Option<&Self>, now: chrono::DateTime<chrono::Utc>) -> u64 {
         const MINUTE: u64 = 60_000;
         let Some(rate) = rate.filter(|r| r.limit > 0) else {
