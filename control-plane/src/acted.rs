@@ -1,7 +1,10 @@
 //! What the person's conversations did (company view §3.3, `results`): one row for each
 //! action a conversation took through the control plane, said in words and with where it
 //! shows. The sealed chat adds the rows to the agent's message that made the calls
-//! ([`for_messages`]). A read is no action and has no row.
+//! ([`for_messages`]). A read is no action and has no row, but the items that wait for the
+//! person are remembered by id when the conversation lists them, so the chat shows them to answer.
+
+use std::collections::BTreeMap;
 
 use iii_activity::{Authority, Origin, now_ms};
 use iii_sdk::Error;
@@ -9,6 +12,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::ctx::Ctx;
+use crate::federation::SharedProject;
 use crate::store::Store;
 
 /// The conversation `by` acts for: an agent session that counts as the person
@@ -328,9 +332,88 @@ pub fn channel_set(
     );
 }
 
-/// Adds `results` to the agent's messages of a conversation's transcript: an action belongs
-/// to the message that called it, the last one at or before the action and before the next
-/// message.
+const LIST_FN: &str = "control-plane::attention::list";
+/// The kinds of item iii cloud's chat answers.
+pub const ANSWERED: [&str; 3] = ["approval", "question", "message"];
+/// The most items a message carries; the rest is a number.
+const ITEMS_MAX: usize = 10;
+
+/// `attention::list`: which items the conversation was told of. Only ids and
+/// kinds are kept; the chat reads each one as it stands.
+pub fn listed(ctx: &Ctx, by: &Authority, items: &[Value]) {
+    let Some(conversation) = conversation(by) else {
+        return;
+    };
+    let at = now_ms();
+    let _ = ctx.store.with_conn(|conn| {
+        let all = conn.unchecked_transaction()?;
+        for item in items {
+            let kind = item["kind"].as_str().unwrap_or_default();
+            if let Some(id) = item["id"].as_str().filter(|_| ANSWERED.contains(&kind)) {
+                all.execute(
+                    "INSERT INTO chat_listed (conversation, at, item_id, kind) VALUES (?1, ?2, ?3, ?4)",
+                    params![conversation, at, id, kind],
+                )?;
+            }
+        }
+        all.commit()
+    });
+}
+
+/// Whether an item `t` of an activity `a` is of a conversation iii cloud
+/// opened about the whole machine, in SQL.
+pub const MACHINE_WIDE: &str =
+    "EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = COALESCE(a.root_id, a.id)
+    AND s.created_by = 'cloud' AND s.scope = 'shared')";
+
+/// Whether iii cloud reads an item: of a shared project, or, without a
+/// project, of a conversation it opened ([`MACHINE_WIDE`]).
+pub fn in_shared(
+    shared: &BTreeMap<String, SharedProject>,
+    project: Option<&str>,
+    machine_wide: bool,
+) -> bool {
+    project.map_or(machine_wide, |p| shared.contains_key(p))
+}
+
+/// The items of the last list a conversation asked for in `start..end`, those
+/// iii cloud reads: `(item_id, kind)`.
+fn last_listed(store: &Store, conversation: &str, start: i64, end: i64) -> Vec<(String, String)> {
+    let rows = store.with_conn(|conn| {
+        let mut statement = conn.prepare(&format!(
+            "SELECT l.item_id, l.kind, a.project_id, {MACHINE_WIDE}
+             FROM chat_listed l JOIN attention t ON t.id = l.item_id
+             LEFT JOIN activities a ON a.id = t.activity_id
+             WHERE l.conversation = ?1 AND l.at = (SELECT MAX(at) FROM chat_listed
+                 WHERE conversation = ?1 AND at >= ?2 AND at < ?3)
+             ORDER BY l.rowid"
+        ))?;
+        statement
+            .query_map(params![conversation, start, end], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    });
+    let rows = rows.unwrap_or_default();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let shared = crate::federation::shared(store);
+    rows.into_iter()
+        .filter(|(_, _, project, wide)| in_shared(&shared, project.as_deref(), *wide))
+        .map(|(id, kind, ..)| (id, kind))
+        .collect()
+}
+
+/// Adds to the agent's messages of a conversation's transcript what their calls did:
+/// `results`, and `items` (with `items_more`), what waits for the person as the message's
+/// last list had it. It belongs to the message that called it, the last one at or before
+/// it and before the next message.
 pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
     let ends: Vec<i64> = messages
         .iter()
@@ -390,6 +473,19 @@ pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
             .collect();
         if !results.is_empty() {
             message["results"] = Value::Array(results);
+        }
+        if through || calls.iter().any(|c| c == LIST_FN) {
+            let listed = last_listed(store, conversation, start, end);
+            if !listed.is_empty() {
+                message["items"] = listed
+                    .iter()
+                    .take(ITEMS_MAX)
+                    .map(|(id, kind)| json!({ "item_id": id, "kind": kind }))
+                    .collect();
+            }
+            if listed.len() > ITEMS_MAX {
+                message["items_more"] = json!(listed.len() - ITEMS_MAX);
+            }
         }
     }
 }
@@ -592,6 +688,68 @@ mod tests {
             statuses,
             [&json!("preview"), &json!("awaiting_approval"), &Value::Null]
         );
+    }
+
+    /// 5.7.2: the items a message listed go with it, of shared projects only, ten at most.
+    #[test]
+    fn what_a_message_listed_goes_with_it_when_iii_cloud_may_read_it() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .set_setting(
+                "shared_projects",
+                &json!({ "p1": { "name": "App", "since_seq": 0 } }).to_string(),
+            )
+            .unwrap();
+        store
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO activities (id, kind, project_id, root_id) VALUES
+                       ('mine', 'agent.session', 'p1', NULL), ('kept', 'agent.session', 'p2', NULL),
+                       ('wide', 'agent.session', NULL, NULL), ('loose', 'agent.session', NULL, NULL);
+                     INSERT INTO chat_scopes (activity_id, scope, created_by, created_at) VALUES ('wide', 'shared', 'cloud', 1);
+                     INSERT INTO attention (id, activity_id, kind, state) VALUES
+                       ('i-mine', 'mine', 'question', 'open'), ('i-kept', 'kept', 'approval', 'open'),
+                       ('i-wide', 'wide', 'approval', 'open'), ('i-loose', 'loose', 'message', 'open');
+                     INSERT INTO chat_listed (conversation, at, item_id, kind) VALUES
+                       ('c', 11, 'i-wide', 'approval'),
+                       ('c', 12, 'i-kept', 'approval'), ('c', 12, 'i-mine', 'question'),
+                       ('c', 12, 'i-loose', 'message'), ('c', 12, 'i-wide', 'approval'), ('c', 12, 'i-gone', 'question'),
+                       ('other', 13, 'i-mine', 'question');",
+                )?;
+                for i in 0..11 {
+                    conn.execute(
+                        "INSERT INTO attention (id, activity_id, kind, state) VALUES (?1, 'mine', 'question', 'open')",
+                        [format!("q{i}")],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO chat_listed (conversation, at, item_id, kind) VALUES ('c', 31, ?1, 'question')",
+                        [format!("q{i}")],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let agent = |id: &str, at: i64, call: &str| json!({ "id": id, "role": "agent", "text": "", "at": at, "calls": [call] });
+        let mut messages = vec![
+            agent("m1", 10, "control-plane::attention::list"),
+            agent("m2", 20, "control-plane::attention::list"),
+            agent("m3", 30, "agent_call"),
+        ];
+        for_messages(&store, "c", &mut messages);
+        assert_eq!(
+            messages[0]["items"],
+            json!([{ "item_id": "i-mine", "kind": "question" }, { "item_id": "i-wide", "kind": "approval" }]),
+            "the last list of the message"
+        );
+        assert_eq!(messages[0].get("items_more"), None);
+        assert_eq!(messages[1].get("items"), None, "it listed nothing");
+        assert_eq!(messages[2]["items"].as_array().unwrap().len(), 10);
+        assert_eq!(messages[2]["items_more"], 1);
+
+        // Another function of the control plane in that time is not a list.
+        let mut messages = vec![agent("m1", 10, "control-plane::activities::list")];
+        for_messages(&store, "c", &mut messages);
+        assert_eq!(messages[0].get("items"), None);
     }
 
     #[test]

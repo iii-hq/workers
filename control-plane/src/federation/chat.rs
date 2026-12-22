@@ -24,6 +24,7 @@ use tokio::sync::Notify;
 
 use super::remote::{Command, Outcome, completed, failed, refused};
 use super::{Control, Grants, SharedProject, grants, seal, shared};
+use crate::acted::{ANSWERED, MACHINE_WIDE, in_shared};
 use crate::admission::{self, Asking, Verdict};
 use crate::chat::{Conversation, SESSION_KIND};
 use crate::config;
@@ -1155,11 +1156,11 @@ async fn item_op(asked: &Asked<'_>) -> Done {
         .store
         .with_conn(|c| {
             c.query_row(
-                "SELECT COALESCE(t.kind, ''), COALESCE(t.state, ''), COALESCE(t.actions, '[]'), t.subject, a.project_id,
-                        EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = COALESCE(a.root_id, a.id)
-                                AND s.created_by = 'cloud' AND s.scope = 'shared'),
-                        COALESCE(a.external_id, ''), t.resolved_by
-                 FROM attention t LEFT JOIN activities a ON a.id = t.activity_id WHERE t.id = ?1",
+                &format!(
+                    "SELECT COALESCE(t.kind, ''), COALESCE(t.state, ''), COALESCE(t.actions, '[]'), t.subject, a.project_id,
+                        {MACHINE_WIDE}, COALESCE(a.external_id, ''), t.resolved_by
+                     FROM attention t LEFT JOIN activities a ON a.id = t.activity_id WHERE t.id = ?1"
+                ),
                 [&item],
                 |r| {
                     Ok((
@@ -1183,14 +1184,10 @@ async fn item_op(asked: &Asked<'_>) -> Done {
     else {
         return Done::refused(item, "item_closed");
     };
-    if !matches!(kind.as_str(), "approval" | "question" | "message") {
+    if !ANSWERED.contains(&kind.as_str()) {
         return Done::refused(item, "action_not_allowed");
     }
-    let in_shared = match &project {
-        Some(p) => shared(&ctx.store).contains_key(p),
-        None => machine_wide,
-    };
-    if !in_shared {
+    if !in_shared(&shared(&ctx.store), project.as_deref(), machine_wide) {
         return Done::refused(item, "project_not_shared");
     }
     let body = if state == "open" {

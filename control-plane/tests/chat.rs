@@ -2291,6 +2291,52 @@ async fn an_item_is_asked_for_by_id_and_the_list_of_conversations_is_watched() {
     assert_eq!(frames[0]["type"], "item");
     assert_eq!(frames[0]["item"]["state"], "open");
     assert_eq!(frames[0]["item"]["question"]["text"], "Ship it?");
+    // The agent of the conversation lists what waits, through another function: its message
+    // carries the items of the shared project, to answer there (5.7.2).
+    let mut row = session(&external, Some("p1"));
+    row.context.session_id = Some(external.clone());
+    w.put(row).await;
+    let of = |project: &str| format!("default:{PROVIDER}:attention:ask:s-{project}:q1");
+    for project in ["p1", "p2"] {
+        let busy = format!("s-{project}");
+        w.put(session(&busy, Some(project))).await;
+        w.raise(attention(&of(project), &busy, "question", &["answer"]))
+            .await;
+    }
+    let agent = ExecutionContext {
+        session_id: Some(external.clone()),
+        ..ExecutionContext::default()
+    };
+    let started = iii_activity::now_ms();
+    until(10, || async {
+        let listed = with_context(
+            &agent,
+            call(&w.person, "control-plane::attention::list", json!({})),
+        )
+        .await
+        .ok()?;
+        let items = listed["items"].as_array()?;
+        items
+            .iter()
+            .any(|i| i["id"] == of("p1").as_str())
+            .then_some(())
+    })
+    .await
+    .expect("the conversation lists the shared project's question");
+    let mut told = message("m-list", "agent", "One question waits for you.", started);
+    told.calls = vec!["agent_call".into()];
+    *w.transcript.lock().unwrap() = vec![told];
+    let (msg, _) = w
+        .chat("read", json!({ "conversation": conversation }))
+        .await;
+    let page = w.reply(&a, &msg).await;
+    let items = page[0]["messages"][0]["items"].as_array().unwrap();
+    let mut ids: Vec<&str> = items.iter().filter_map(|i| i["item_id"].as_str()).collect();
+    ids.sort_unstable();
+    let mut shared = [of("p1"), question_id.clone()];
+    shared.sort_unstable();
+    assert_eq!(ids, shared, "p2 is not shared: {page:?}");
+    assert!(items.iter().all(|i| i["kind"] == "question"), "{page:?}");
     call(
         &w.person,
         "control-plane::attention::respond",

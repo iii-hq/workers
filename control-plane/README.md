@@ -331,7 +331,11 @@ web opens the same file.
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words
 with where it shows: an activity, or the machine. The chat from iii cloud reads it with the transcript, as the
-`results` of the agent's message that called it, sealed like the rest. A read keeps nothing.
+`results` of the agent's message that called it, sealed like the rest. A read keeps nothing, except which items
+`attention::list` told the conversation of (`chat_listed`, ids and kinds only): the message that listed them carries
+up to ten as `items` (`{item_id, kind}`; approvals, questions and messages of shared projects) and the rest as the
+number `items_more`, and the chat reads each one with its `item` operation. A message's `failed` has the positions of
+its `calls` that ended in an error, when the provider says.
 
 ## Messages (stage 4)
 
