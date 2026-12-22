@@ -85,9 +85,8 @@
   emoji or a file: the turn never began, and the next message was added to
   this one. A `/name` alone that is no command ran the one most like it
   (`/ex` closed Claude Code, `/cl` cleared the conversation); Claude Code
-  says now that it doesn't know it. That goes for the short name of a
-  plugin's command too: it takes `/plugin:name`, as the Chat's list writes
-  it. A `/` with no name after it is sent as text.
+  says now that it doesn't know it. A `/` with no name after it is sent as
+  text.
 
 - **A message that is only `exit`, `quit`, `:q` or `:wq` no longer closes
   Claude Code.** It is typed with a full stop, and the model answers it.
@@ -119,6 +118,12 @@
   another setting does.
 
 ### Changed
+
+- **A plugin's command takes its whole name, `/plugin:name`.** Alone in a
+  message, its short name (`/greet` for `/demo:greet`) ran it, because the
+  Enter picked it from Claude Code's list. The Chat shows Claude Code's
+  answer now, "Unknown command: /greet", as it did for one with arguments. A
+  skill's short name works as before.
 
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,

@@ -314,8 +314,12 @@ fn draws(c: char) -> bool {
 }
 
 /// The letters of England's, Scotland's or Wales's flag, after its 🏴.
-static FLAG: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"^[\x{E0061}-\x{E007A}]{5}\x{E007F}$").unwrap());
+static FLAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"^\x{E0067}\x{E0062}(\x{E0065}\x{E006E}\x{E0067}|\x{E0073}\x{E0063}\x{E0074}|\x{E0077}\x{E006C}\x{E0073})\x{E007F}$",
+    )
+    .unwrap()
+});
 
 /// The letters and marks that U+200C and U+200D join, or keep apart: Arabic
 /// and Persian (but for the stretch U+0640), Syriac, the scripts of India,
@@ -1003,7 +1007,13 @@ pub(crate) mod tests {
                 "م\u{200c}\u{200c}ن ❤\u{fe0f}\u{fe0f}\u{200d}\u{200d}🔥",
                 "م\u{200c}ن ❤\u{fe0f}\u{200d}🔥",
             ),
+            ("م\u{200d}\u{200c}ن", "م\u{200d}ن"),
+            // Flags it leaves as a black one: Texas, Northern Ireland.
             ("a\u{17b4}b x\u{180b}y 🏴\u{e0067}\u{e007f}", "ab xy 🏴"),
+            (
+                "🏴\u{e0075}\u{e0073}\u{e0074}\u{e0078}\u{e007f} 🏴\u{e0067}\u{e0062}\u{e006e}\u{e0069}\u{e0072}\u{e007f}",
+                "🏴 🏴",
+            ),
             (
                 "Mira\u{fff9}shop\u{fffb} \u{13000}\u{13430}\u{13000}",
                 "Mirashop \u{13000}\u{13000}",
@@ -1023,6 +1033,7 @@ pub(crate) mod tests {
         for text in [
             "👩‍🚀 👨‍👩‍👧 ❤️‍🔥 ✍🏽 1️⃣ #️⃣ ©️ 🏴‍☠️ ☎\u{fe0e}",
             "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} won",
+            "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f} 🏴\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
             "می\u{200c}خواهم PDF\u{200c}ها را ببینم ه\u{200d} م",
             "क\u{94d}\u{200d}ष क\u{94d}\u{200c}ष",
             "ශ්\u{200d}\u{dbb}ී",
