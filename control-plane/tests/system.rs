@@ -288,7 +288,11 @@ async fn a_busy_program_outside_iii_shows_and_one_inside_never_does() {
     // A busy process that belongs to an activity of iii: a child of this test,
     // published by a provider as a job.
     let mut inside = Command::new("python3")
-        .args(["-c", "while True: pass"])
+        // It ends by itself when the test fails before it is killed.
+        .args([
+            "-c",
+            "import time\nend = time.time() + 120\nwhile time.time() < end: pass",
+        ])
         .process_group(0)
         .spawn()
         .unwrap();
