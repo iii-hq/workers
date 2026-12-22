@@ -76,6 +76,8 @@ struct Engine {
     embed_error: Option<&'static str>,
     /// Turned local-only by the first model call.
     flip: Option<ConfigCell>,
+    /// What `router::complete` answers; empty is `[]`.
+    reply: String,
     /// The first model call points this provider at a remote endpoint.
     moves_away: Option<&'static str>,
     /// Down: `router::route` refuses it.
@@ -89,6 +91,12 @@ struct Engine {
 }
 
 impl Engine {
+    /// `retry_max` of every completion asked for.
+    fn retry_limits(&self) -> Vec<Value> {
+        let asked = self.calls.iter().filter(|(id, _)| id == "router::complete");
+        asked.map(|(_, data)| data["retry_max"].clone()).collect()
+    }
+
     /// The embedder `router::embed` reaches: the named one, else `openai`,
     /// else the first; only local ones when asked.
     fn embedder(&self, data: &Value) -> Option<Provider> {
@@ -170,9 +178,14 @@ impl Engine {
                         ..WorkerConfig::clone(&config)
                     });
                 }
+                let text = if self.reply.is_empty() {
+                    "[]"
+                } else {
+                    &self.reply
+                };
                 Ok(
                     json!({ "message": { "role": "assistant", "stop_reason": "stop",
-                    "content": [{ "type": "text", "text": "[]" }] } }),
+                    "content": [{ "type": "text", "text": text }] } }),
                 )
             }
             "session::get" => Ok(json!({ "meta": { "session_id": data["session_id"],
@@ -398,6 +411,8 @@ async fn local_only_with_mixed_providers_reaches_the_local_ones_alone() {
     let (recall, doctor, extracted) = stack.exercise().await;
     extracted.unwrap();
     assert_eq!(stack.reached(), ["llamacpp", "minilm"]);
+    // The router would retry without the check that comes before each call.
+    assert_eq!(stack.engine.lock().unwrap().retry_limits(), [json!(0)]);
     assert_eq!(recall["retrieval"], HYBRID, "{recall}");
     assert_eq!(
         check(&doctor, "extraction-model")["detail"],
@@ -473,6 +488,7 @@ async fn without_local_only_the_automatic_choice_is_unchanged_and_shown() {
 
     stack.exercise().await.2.unwrap();
     assert_eq!(stack.reached(), ["anthropic", "openai"]);
+    assert_eq!(stack.engine.lock().unwrap().retry_limits(), [Value::Null]);
 
     // A provider that goes away changes the next answer.
     stack.engine.lock().unwrap().providers.remove(0);
@@ -549,6 +565,32 @@ async fn local_only_turned_on_mid_pass_stops_the_next_call() {
     let error = stack.extract().await.unwrap_err();
     assert!(error.contains("local-only mode was turned on"), "{error}");
     assert_eq!(stack.engine.lock().unwrap().reached, ["openai"]);
+}
+
+#[tokio::test]
+async fn a_continuation_stopped_before_its_call_is_not_counted() {
+    let _alone = ALONE.lock().await;
+    let mut fixture = engine(&[OPENAI]);
+    // As many memories as one call may keep, so the pass asks for more.
+    fixture.reply = json!([{ "text": "The synthetic ledger is rebuilt every Tuesday at noon",
+        "entities": [], "replaces": null }])
+    .to_string();
+    let cfg = WorkerConfig {
+        embeddings_enabled: false,
+        max_memories_per_turn: 1,
+        ..WorkerConfig::default()
+    };
+    let stack = Stack::new(fixture, cfg).await;
+    stack.engine.lock().unwrap().flip = Some(stack.deps.config.clone());
+    stack.extract().await.unwrap();
+    let doctor = stack.call("memory::doctor", json!({})).await;
+    let last = &doctor["extraction"]["last"];
+    assert_eq!(
+        (&last["calls"], &last["saturated"]),
+        (&json!(1), &json!(1)),
+        "{last}"
+    );
+    assert!(last["continuations"].as_u64().unwrap_or(0) == 0, "{last}");
 }
 
 #[tokio::test]

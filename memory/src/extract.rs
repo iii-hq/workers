@@ -4295,8 +4295,10 @@ async fn extract_items(
             break;
         };
         let (spent, arrays) = ((tally.input_tokens, tally.output_tokens), tally.no_array);
+        let sent = tally.calls;
         let more = complete_items(calls, call(format!("{input}{note}")), session_id, tally).await;
-        tally.continuations += 1;
+        // None when local-only mode stopped it before the call.
+        tally.continuations += tally.calls - sent;
         tally.continuation_input_tokens += tally.input_tokens - spent.0;
         tally.continuation_output_tokens += tally.output_tokens - spent.1;
         got = match more {
@@ -4364,13 +4366,18 @@ fn continuation_note(kept: &[ExtractedItem], max_memories: usize) -> Option<Stri
 /// reply that fails to parse still spent them.
 async fn complete_items(
     calls: &ModelCalls<'_>,
-    request: CallRequest,
+    mut request: CallRequest,
     session_id: &str,
     tally: &mut PassTally,
 ) -> Result<Vec<ExtractedItem>, String> {
     calls
         .still_allowed(request.payload["model"].as_str().unwrap_or_default())
         .await?;
+    if calls.local_only {
+        // A retry inside the router would reach the provider's endpoint of
+        // that moment, unchecked. The queue retries the pass instead.
+        request.payload["retry_max"] = json!(0);
+    }
     tally.calls += 1;
     let reply = calls
         .iii
