@@ -1488,16 +1488,10 @@ mod tests {
             let on_it = settled(&s).await;
             assert_eq!((on_it.changed, on_it.unsure), (None, Some(Unsure::Moving)));
             click().await;
-            act(&s, json!({ "action": "press", "keys": ["enter"] })).await;
-            settled(&s).await;
-            let (acts, ..) = s.journal().list(&Query {
-                limit: 2,
-                ..Query::default()
-            });
-            assert_eq!(
-                (acts[1].changed, acts[1].unsure),
-                (None, Some(Unsure::NextAct))
-            );
+            // Nothing is awaited in between, so no look comes first.
+            s.act_begins();
+            let cut = settled(&s).await;
+            assert_eq!((cut.changed, cut.unsure), (None, Some(Unsure::NextAct)));
         })
         .await;
     }
