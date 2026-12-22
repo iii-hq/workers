@@ -488,7 +488,9 @@ iii call voice::call::stop call_id=c_… call_token=…
   of dictation. A side chat has one call; a second `start` ends the first.
 - `start` answers a `call_token`, and `push`, `cut` and `stop` ask for it:
   observers of `voice::on-call` learn the `call_id`, and only the app that
-  started the call may use it.
+  started the call may use it. No worker can observe the functions that carry
+  the token or the sound (`voice::call::*`, `voice::dictation::push`,
+  `voice::speak`, `voice::transcribe`).
 - `push` carries a chunk of audio, `playing: { sentence, ms }` while the
   speaker plays, and `done: true` to close the person's sentence at once. A
   muted microphone pushes an empty chunk every 5 seconds or less.
@@ -504,13 +506,16 @@ iii call voice::call::stop call_id=c_… call_token=…
   alone, and the words join its turn. `voice::call::cut` does the same from a
   button, and stops a running function's turn too. It counts from the moment
   the words are said: a turn they have yet to start is stopped as it starts.
+  The speaker stops with `discard`, at once; `cut` answers when the turn has
+  stopped, so that a message typed right after it starts a turn of its own.
 - **An approval is never given by voice.** What waits for the person comes in
   `approval`, an item of `harness::needs-you::list`, and is answered by touch.
   Until then nothing said reaches the agent: the words come back without an
-  `entry_id`, also those that were on their way when it began to wait. No `voice::*` function answers an approval or a question. The call
-  says so aloud, once an approval: "This one needs a tap on the screen.", in the
-  call's language (English, Portuguese, Spanish, French, German, Italian and
-  Dutch; in another one the state alone says it).
+  `entry_id`, also those the agent had yet to read when it began to wait. No
+  `voice::*` function answers an approval or a question. The call says so aloud,
+  once an approval: "This one needs a tap on the screen.", in the call's
+  language (English, Portuguese, Spanish, French, German, Italian and Dutch; in
+  another one the state alone says it).
 - **A forgotten call ends by itself** (`reason`): after 120 seconds in which
   nobody spoke and the agent had nothing to do (`silence`; 5 minutes while an
   approval waits, since a person reading it is only quiet), 15 seconds without a
@@ -618,6 +623,9 @@ the `openai` backend with an empty `api_key`.
 
 ## Events
 
+Functions that carry sound or the token of a call cannot be observed; the
+events tell what comes of them.
+
 The worker provides six event functions. Each is private (only the voice
 worker calls it; anyone may observe it), takes no args, and returns the event
 it is called with, so observers observe the event. The worker calls them only
@@ -647,8 +655,8 @@ call, whether or not anything observes `voice::on-transcript`.
 
 While a call runs, the worker observes its side chat: `session::on-message-added`,
 `session::on-message-updated`, `session::on-deleted`, `harness::on-turn-started`,
-`harness::on-turn-completed` (filters on `input.session_id`) and
-`harness::on-needs-you` (`input.root_session_id`).
+`harness::on-turn-completed`, `harness::on-message-returned` (filters on
+`input.session_id`) and `harness::on-needs-you` (`input.root_session_id`).
 
 The worker observes `configuration::on-updated` (filters on `input.id` and
 `input.event_type`) to hot-reload its settings, and `ade::ui::asset`
@@ -659,6 +667,9 @@ page observes `voice::on-model-progress` and `voice::on-hotkey`, and
 
 ## Limits
 
+- Without live words (every language but English) the volume tells one sentence
+  from the next. In loud, constant noise sentences a few seconds apart arrive
+  as one, once the noise ends or after `stt.max_utterance_secs`.
 - A call works in side chats of the harness only, needs harness and
   session-manager up to date, and relies on the app for echo cancellation:
   without it the agent hears itself.
