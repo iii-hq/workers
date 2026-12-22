@@ -12,9 +12,16 @@ import { fakeHost } from './host'
 let el: HTMLDivElement
 let root: Root
 let phone = false
+/** What the browser keeps: which alerts it has shown. */
+const kept = new Map<string, string>()
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   phone = false
+  kept.clear()
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+  })
   window.matchMedia = ((q: string) => ({
     matches: phone && q.includes('639'),
     addEventListener: () => undefined,
@@ -27,6 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   el.remove()
+  vi.unstubAllGlobals()
 })
 
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
@@ -296,16 +304,8 @@ describe('an outage that lasts (D-96)', () => {
   const pass = (ms: number) => act(async () => void vi.advanceTimersByTime(ms))
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const kept = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
-      getItem: (k: string) => kept.get(k) ?? null,
-      setItem: (k: string, v: string) => void kept.set(k, v),
-    })
   })
-  afterEach(() => {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-  })
+  afterEach(() => void vi.useRealTimers())
   // The timers are faked: the read settles in microtasks alone.
   const settle = () => act(async () => void (await Promise.resolve()))
 
@@ -383,6 +383,7 @@ describe('a worker that keeps restarting', () => {
     expect(routeOf(crashloop)).toEqual({ at: 'env', env: crashloop.environment_id })
     phone = true
     act(() => root.render(null))
+    kept.clear()
     // The wait for the person came first in the list, the crash loop is still the one shown.
     mount([alerts[1], crashloop])
     await flush()
