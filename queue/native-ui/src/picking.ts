@@ -1,20 +1,27 @@
-import { createMemo, createSignal } from '@iii-dev/native-ui'
+import { createEffect, createMemo, createSignal } from '@iii-dev/native-ui'
 import type { Letter } from './model/api'
 import { kindText, reasonKey, searchText } from './model/letters'
 import { lettersOf, readingOf } from './store'
 
 /** The letters of a queue under a kind and a search, and the ones picked among them. */
 export function usePicking(queue: () => string, first?: string | null) {
-  const [kind, setKind] = createSignal<string | null>(first ?? null)
-  const [reason, setReason] = createSignal<string | null>(null)
+  const [askedKind, setKind] = createSignal<string | null>(first ?? null)
+  const [askedReason, setReason] = createSignal<string | null>(null)
   const [text, setText] = createSignal('')
   const [picked, setPicked] = createSignal<ReadonlySet<string>>(new Set())
   const reading = () => readingOf(queue())
+  // One with no letter left filters nothing, and nothing says it does.
+  const kind = () => (reading().kinds.some((k) => k.value === askedKind()) ? askedKind() : null)
+  const reason = () => (reading().reasons.some((r) => r.key === askedReason()) ? askedReason() : null)
+  // Nor does it come back by itself when another one gives up.
+  createEffect(() => {
+    if (!reading().count) return
+    if (askedKind() !== null && kind() === null) setKind(null)
+    if (askedReason() !== null && reason() === null) setReason(null)
+  })
   const shown = createMemo((): readonly Letter[] => {
     const words = text().trim().toLowerCase().split(/\s+/).filter(Boolean)
-    const only = reading().kinds.some((k) => k.value === kind()) ? kind() : null
-    const all = lettersOf(queue())
-    const why = reading().reasons.some((r) => r.key === reason()) ? reason() : null
+    const [only, why, all] = [kind(), reason(), lettersOf(queue())]
     if (!only && !why && !words.length) return all
     return all.filter(
       (l) =>

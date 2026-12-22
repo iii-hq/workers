@@ -40,6 +40,17 @@ describe('what gave up', () => {
     expect(rows()).toHaveLength(41)
   })
 
+  it('shows all again, and says so, once the kind it narrowed to is gone', async () => {
+    await open('gave-up', { queue: 'emails' }, world(), { ui: { confirm: () => true } })
+    await host.press('kind-password-reset')
+    await host.press('throw')
+    await host.tick(100)
+    expect(rows()).toHaveLength(35)
+    expect(read(host, 'kinds')).toBe('All 35\nreceipt 25\nshipped 10')
+    expect(host.prop('kind-all', 'selected')).toBe(true)
+    expect(has(host, 'odd')).toBe(true)
+  })
+
   it('finds a word anywhere inside', async () => {
     await open('gave-up', { queue: 'emails' })
     await host.press('search')
