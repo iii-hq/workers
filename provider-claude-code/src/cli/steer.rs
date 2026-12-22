@@ -30,9 +30,12 @@
 //! turn runs on (only the person answers its cards, on the card): the
 //! message waits until Claude Code ends that turn.
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, LazyLock};
 
+use regex::Regex;
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::cli::chat::user_text;
 use crate::cli::pane;
@@ -406,9 +409,26 @@ fn message_refusal(message: &Value) -> Option<&'static str> {
     None
 }
 
-/// A prompt's text as it is compared: Claude Code may break or trim lines.
+/// A message's text as it is compared, typed or in the transcript, where
+/// Claude Code may write it in another form: it breaks and trims lines, keeps
+/// a joiner or not, writes a letter and its accent as one character (NFC) and
+/// a `<pasted_content>` of the person's own as `<\pasted_content>`.
 fn normalize(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    static OWN_TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<\\(\s*/?\s*pasted_content\b)").unwrap());
+    let text: String = text.chars().filter(|c| pane::draws(*c)).nfc().collect();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    OWN_TAG.replace_all(&words.join(" "), "<$1").into_owned()
+}
+
+/// `text`, a prompt in the transcript, without the tags Claude Code puts
+/// around what it takes for pasted (2.1.355: four lines or more, or some 800
+/// characters): each in a line of its own, with four hexadecimal digits.
+fn unwrapped(text: &str) -> Cow<'_, str> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?m)^</?pasted_content id="[0-9a-f]{4}">(?:\n|$)"#).unwrap()
+    });
+    TAG.replace_all(text, "")
 }
 
 /// Takes the messages on their way that `text` is, or has: one, or several
@@ -418,8 +438,12 @@ fn normalize(text: &str) -> String {
 /// `text` was all theirs). None matches a prompt typed in the terminal,
 /// which is left whole.
 pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>, String) {
-    let whole = normalize(text);
-    if whole.is_empty() || steers.is_empty() {
+    if steers.is_empty() {
+        return (Vec::new(), text.to_string());
+    }
+    let said = unwrapped(text);
+    let whole = normalize(&said);
+    if whole.is_empty() {
         return (Vec::new(), text.to_string());
     }
     if let Some(at) = steers
@@ -445,7 +469,7 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
         return (steers.drain(..count).collect(), String::new());
     }
     // Some of its lines theirs, the others typed in the terminal.
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = said.lines().collect();
     let mut found = Vec::new();
     let mut rest = Vec::new();
     let mut at = 0;
@@ -458,11 +482,13 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
                 continue;
             }
             // The lines from `at` on that are this message, if any are.
-            let mut joined = String::new();
+            let mut so_far = String::new();
             for (end, line) in lines.iter().enumerate().skip(at) {
-                joined.push(' ');
-                joined.push_str(line);
-                let so_far = normalize(&joined);
+                let line = normalize(line);
+                if !so_far.is_empty() && !line.is_empty() {
+                    so_far.push(' ');
+                }
+                so_far.push_str(&line);
                 if so_far == typed {
                     found.push(index);
                     at = end + 1;
@@ -717,6 +743,77 @@ mod tests {
         let (taken, rest) = take_matching(&mut steers, "fix the build\nend with BANANA");
         assert_eq!(entries(&taken), ["e1"]);
         assert_eq!(rest, "fix the build");
+    }
+
+    fn typed(entry: &str, text: &str) -> Steer {
+        steer(entry, Some(&normalize(&pane::typed_text(text))))
+    }
+
+    // Prevents: a message Claude Code writes in another form than it was
+    // typed taken for one typed in the terminal: a second row and a second
+    // turn, or the Chat saying that it did not reach Claude Code. Each pair
+    // is what 2.1.355 wrote for it, at a step or as its next prompt.
+    #[test]
+    fn a_message_is_matched_in_the_form_claude_code_writes_it() {
+        let long = "The backup ran last night and nobody looked at it. ".repeat(17);
+        for (sent, written) in [
+            (
+                "Also check:\n- one\n- two\n- three",
+                "<pasted_content id=\"d1ac\">\nAlso check:\n- one\n- two\n- three\n</pasted_content id=\"d1ac\">",
+            ),
+            (
+                "\n\n  one\n\n  two\n\nthree\n\n",
+                "<pasted_content id=\"484f\">\n\n\n  one\n\n  two\n\nthree\n\n\n</pasted_content id=\"484f\">",
+            ),
+            (
+                &long,
+                &format!("<pasted_content id=\"04a8\">\n{long}\n</pasted_content id=\"04a8\">"),
+            ),
+            // One character for a letter and its accent, two for a letter
+            // and its nukta.
+            ("cafe\u{301} e aca\u{303}o", "caf\u{e9} e ac\u{e3}o"),
+            ("\u{95c}\u{93e}", "\u{921}\u{93c}\u{93e}"),
+            // A version that keeps fewer joiners.
+            ("👩\u{200d}🚀 می\u{200c}خواهم", "👩🚀 میخواهم"),
+            // The person's own tags.
+            (
+                "What does <pasted_content id=\"x\">this</pasted_content> do?",
+                "What does <\\pasted_content id=\"x\">this<\\/pasted_content> do?",
+            ),
+            ("Is it < Pasted_Content>?", "Is it <\\ Pasted_Content>?"),
+            ("Is it <\\pasted_content>?", "Is it <\\pasted_content>?"),
+            (
+                "<pasted_content id=\"d1ac\">\na\nb\n</pasted_content id=\"d1ac\">",
+                "<pasted_content id=\"484f\">\n<\\pasted_content id=\"d1ac\">\na\nb\n<\\/pasted_content id=\"d1ac\">\n</pasted_content id=\"484f\">",
+            ),
+        ] {
+            let mut steers = vec![typed("e1", sent)];
+            let (taken, rest) = take_matching(&mut steers, written);
+            assert_eq!(entries(&taken), ["e1"], "{sent:?}");
+            assert_eq!(rest, "", "{sent:?}");
+        }
+    }
+
+    // Prevents: what the person typed in the terminal beside a message
+    // Claude Code wrapped losing a tag of their own, or keeping Claude
+    // Code's.
+    #[test]
+    fn only_claude_codes_own_tags_are_left_out_of_what_was_typed_in_the_terminal() {
+        let mut steers = vec![typed("e1", "one\n\ntwo\nthree"), typed("e2", "five")];
+        let own = "<pasted_content id=\"484f\"> and <pasted_content id=\"484f\">\n<pasted_content id=\"x\">";
+        let (taken, rest) = take_matching(
+            &mut steers,
+            &format!(
+                "explain <\\pasted_content> \n\n<pasted_content id=\"484f\">\none\n\ntwo\nthree\n</pasted_content id=\"484f\">\n\n{own}"
+            ),
+        );
+        assert_eq!(entries(&taken), ["e1"]);
+        assert_eq!(rest, format!("explain <\\pasted_content> \n\n{own}"));
+        // A paste in the terminal that has none of them is left whole.
+        let pasted = "<pasted_content id=\"484f\">\none\ntwo\nthree\n</pasted_content id=\"484f\">";
+        let (taken, rest) = take_matching(&mut steers, pasted);
+        assert_eq!((taken.len(), rest.as_str()), (0, pasted));
+        assert_eq!(entries(&steers), ["e2"]);
     }
 
     // Prevents: a turn that ends while a message sent into it is on its way

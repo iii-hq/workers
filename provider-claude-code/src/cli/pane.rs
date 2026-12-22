@@ -288,7 +288,7 @@ pub fn seen(text: &str) -> String {
 /// and a tab, nor one of Unicode's `Default_Ignorable_Code_Point`, nor a mark
 /// of a note between lines (U+FFF9 to U+FFFB) or of how hieroglyphs are laid
 /// out.
-fn draws(c: char) -> bool {
+pub(crate) fn draws(c: char) -> bool {
     match c {
         '\n' | '\t' | '\r' => true,
         '\u{ad}'

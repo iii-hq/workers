@@ -91,6 +91,14 @@
 - **A message that is only `exit`, `quit`, `:q` or `:wq` no longer closes
   Claude Code.** It is typed with a full stop, and the model answers it.
 
+- **A message sent while Claude Code works is known in the form Claude Code
+  writes it.** One of four lines or more, or some 800 characters, comes back
+  between two `<pasted_content>` tags (2.1.355), an accent typed apart as one
+  letter with it, and a `<pasted_content>` of the person's own with a `\`.
+  The worker took such a message, or the tags left of it, for one typed in
+  the terminal, and a second turn ran for it; or the Chat said that it did not
+  reach Claude Code, which had answered it.
+
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as
