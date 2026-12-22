@@ -208,6 +208,8 @@ always finds that frame or a newer one. The notification is ~200 bytes and
 carries no image on purpose: frames are 60-250 KB of JPEG (native, sandbox) up
 to 0.5-2 MB of PNG (remote executors), 15 times a second, and copying them
 into every observer's payload would turn a slow viewer into a backlog.
+`computer::on-frame-event` is called with as little; its slot adds the newest
+picture as a delivery goes out.
 
 `frames.rs` keeps the fan-out bounded: at most 64 observers (the added hook
 rejects more with `OBSERVER_LIMIT`), a required `session_id` arg that the match

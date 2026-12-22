@@ -31,7 +31,7 @@ use crate::driver::{Driver, RemoteClient, Screen, Shot};
 use crate::events::{
     Emitter, EventKind, SessionChangedEvent, SessionStartedEvent, SessionStoppedEvent, What,
 };
-use crate::frames::{FrameChange, FrameChangeKind, FrameEvent, FrameNotifier};
+use crate::frames::{FrameChange, FrameChangeKind, FrameNotifier};
 use crate::journal::{Conversation, Journal, Picture, Seen};
 use crate::presence::{ANSWER_WITHIN, Hold, Stage, Task, Viewers, short};
 use crate::semantic::{Code, SemanticError};
@@ -959,9 +959,8 @@ impl Session {
     }
 
     /// Commit a new frame to the session's single slot (the previous frame is
-    /// released here), THEN tell `computer::on-frame-changed` observers. A viewer
-    /// that reads after the notification always finds this frame or a newer
-    /// one.
+    /// released here), THEN tell those who follow it. A viewer that reads after
+    /// the notification always finds this frame or a newer one.
     fn store_frame(&self, frame: Arc<LatestFrame>) {
         let change = FrameChange {
             session_id: self.id.clone(),
@@ -976,16 +975,7 @@ impl Session {
         };
         *lock(&self.latest_frame) = Some(frame.clone());
         self.frames.notify(&change);
-        self.frames.send(&self.id, || FrameEvent {
-            session_id: self.id.clone(),
-            epoch: self.epoch,
-            frame_seq: frame.frame_seq,
-            frame: frame.data_b64.clone(),
-            mime: frame.mime.clone(),
-            width: frame.width,
-            height: frame.height,
-            timestamp: frame.timestamp,
-        });
+        self.frames.show(&self.id, self.epoch, frame);
     }
 
     /// Drop the stored frame (frees its buffer) and, when there was one, tell
@@ -997,6 +987,7 @@ impl Session {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
+        self.frames.forget(&self.id);
         if let Some(frame) = dropped {
             self.frames.notify(&FrameChange {
                 session_id: self.id.clone(),
@@ -1574,6 +1565,7 @@ mod tests {
     fn observe(notifier: &FrameNotifier, viewers: &Arc<Viewers>, id: &str, session_id: &str) {
         notifier
             .open(
+                crate::frames::ON_FRAME_CHANGED_FN,
                 session_id.to_string(),
                 Arc::new(Viewer {
                     id: id.to_string(),

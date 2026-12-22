@@ -115,13 +115,15 @@ None takes args; select a session with a filter on `input.session_id`
 | `computer::on-frame-event` | The same, only for new frames | `session_id`, `epoch`, `frame_seq`, `frame` (base64), `mime`, `width`, `height`, `timestamp` |
 
 Args `{ "session_id": "..." }` are required by both; unknown keys are rejected
-(`INVALID_ARGS`). `on-frame-event` is delivered by the engine: observe it with
-`max_in_flight: 1`, so a slow viewer skips frames. The rest is about
-`on-frame-changed`: at most 64 observers (`OBSERVER_LIMIT`). The worker delivers
-each change itself, to the observers of its session whose filters match, and
-its target receives the notification as is. The notification carries no
-image: read it with `computer::frame` (`since_frame` = the `frame_seq` you
-already have). Order by `(epoch, frame_seq)`. Delivery is latest-state only:
+(`INVALID_ARGS`). At most 64 observers, of both together (`OBSERVER_LIMIT`).
+An agent's observer of `on-frame-event` is refused (`NOT_FOR_AGENTS`): it would
+see the screen while a person drives.
+The worker delivers each change itself, to the observers of its session whose
+filters match, and their target receives the event as is, without iii's
+envelope. `on-frame-changed` carries no image: read it with `computer::frame`
+(`since_frame` = the `frame_seq` you already have). The picture of
+`on-frame-event` is added as the delivery goes out, so it is the newest one
+then. Order by `(epoch, frame_seq)`. Delivery is latest-state only:
 while a call through an observer is in flight, newer notifications replace the
 pending one, so a slow consumer sees fewer notifications, never a backlog.
 Nothing is stored or replayed: observe first, then read `computer::frame` for

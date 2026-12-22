@@ -45,7 +45,7 @@ refs in which the optional judge worker classifies each step.
 | `functions/run.rs` | `computer::run`: per step one judge evaluation (operation, completion check, a target per operation), one verb per element chosen by code, a content re-check before acting, stop rules |
 | `judge.rs` | Optional `judge::evaluate` client: `computer::run`'s provider is the configured `judge_provider`, else the calling session's from baggage, else the hub default; a 30 s pause per provider after an outage |
 | `events.rs` | `computer::on-session-started` / `on-session-stopped` / `on-session-changed` / `on-activity` / `on-acted`: private observable functions, called only while observed |
-| `frames.rs` | `computer::on-frame-changed`: observers matched by session, at most 64, and per-observer coalescing delivery; `computer::on-frame-event`: the frame inside the event |
+| `frames.rs` | `computer::on-frame-changed`: observers matched by session, at most 64, and per-observer coalescing delivery; `computer::on-frame-event`: the same, with the newest frame inside |
 | `typed.rs` | What is typed: read from the wire without naming a character in an error, printed as a count |
 | `journal.rs` | What was done on each computer, with the pictures from before and after: in memory, and on disk as far as it is told to keep |
 | `desktop.rs` | What every session on the same screen shares: the act lock, and the wheel |

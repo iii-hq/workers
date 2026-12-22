@@ -472,7 +472,7 @@ nobody observes costs nothing: the event is never built.
 | `computer::on-acted` | none; filter on `input.session_id` | iii's default | one action: `{ id, session_id, computer, function, action, x?, y?, characters?, keys?, conversation?, run?, before?, after?, ok, settled, changed?, unsure?, timestamp, … }`. Told twice with the same `id`: as it lands, and once the screen settled (`settled: true`, with `changed`). What to observe instead of `computer::act` |
 | `computer::on-session-changed` | none; filter on `input.session_id` | iii's default | `{ session_id, what: "hold" \| "run" \| "name" \| "screen", timestamp }` when what `computer::sessions::list` tells of it changed |
 | `computer::on-frame-changed` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp }` |
-| `computer::on-frame-event` | `{ session_id }` (required) | iii's default | `{ session_id, epoch, frame_seq, frame, mime, width, height, timestamp }`: each new frame with the picture inside (base64), for a viewer that wants no second call. Observe with `max_in_flight: 1`, so a slow viewer skips frames |
+| `computer::on-frame-event` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, frame, mime, width, height, timestamp }`: each new frame with the picture inside (base64), for a viewer that wants no second call |
 
 ```ts
 // each target receives the Observed envelope; the event is its `output`
@@ -503,7 +503,9 @@ memory (no history). After each frame that differs from the last it calls
 `computer::on-frame-changed` with a small, image-free notification; the viewer
 reads the frame with `computer::frame` (notify, then fetch), so the console and
 any number of watchers follow the desktop without polling, and a slow watcher
-skips frames instead of queueing them. A still screen sends nothing (the
+skips frames instead of queueing them. `computer::on-frame-event` works the same
+way with the picture inside: the newest one, added as the delivery goes out. A
+still screen sends nothing (the
 capture goes on, so a change the desktop makes by itself shows within a
 frame), and each `computer::act` asks for a capture right after it, so the
 result of a click shows without waiting for the next tick.

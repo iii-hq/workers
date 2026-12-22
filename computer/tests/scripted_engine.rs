@@ -1,8 +1,8 @@
 //! computer's observable surface against a scripted engine, through the hooks
 //! the SDK runs: `computer::on-frame-changed` (its added, removed, match and
 //! deliver hooks, and the `is_observed_for` gate of the screencast pump),
-//! `computer::on-frame-event`, and the registration of what cannot be
-//! observed.
+//! `computer::on-frame-event` (the same hooks, and the picture they add), and
+//! the registration of what cannot be observed.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use computer::frames::{
 };
 use computer::functions::{self, catalog};
 use computer::journal::Journal;
-use computer::session::Sessions;
+use computer::session::{LatestFrame, Sessions};
 use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -418,43 +418,82 @@ async fn a_frame_goes_only_to_those_who_asked_for_that_computer() {
         v["type"] == "registerfunction" && v["id"] == ON_FRAME_EVENT_FN
     })
     .await;
-    let frame = |session_id: &str, frame_seq| FrameEvent {
-        session_id: session_id.to_string(),
-        epoch: 7,
-        frame_seq,
-        frame: "/9j/".to_string(),
-        mime: "image/jpeg".to_string(),
-        width: 1280,
-        height: 800,
-        timestamp: 0,
+    let frame = |frame_seq| {
+        Arc::new(LatestFrame {
+            data_b64: "/9j/".to_string(),
+            mime: "image/jpeg".to_string(),
+            width: 1280,
+            height: 800,
+            frame_seq,
+            bytes: 3,
+            digest: frame_seq,
+            timestamp: 5,
+        })
     };
-    let observe = |id: &str, revision: u64, args: Value| {
+    let observe_for = |id: &str, revision: u64, args: Value, target: &str| {
         wire.send(json!({
             "type": "observeradded",
             "function_id": ON_FRAME_EVENT_FN,
             "revision": revision,
-            "observer": { "id": id, "args": args, "filters": {}, "target": "viewer::frame" },
+            "observer": { "id": id, "args": args, "filters": {}, "target": target },
         }))
         .unwrap();
     };
-    // Nobody follows: the picture is not even copied.
-    notifier.send("c1", || panic!("nobody observes"));
+    let observe = |id: &str, revision: u64, args: Value| {
+        observe_for(id, revision, args, &format!("viewer::{id}"));
+    };
     observe("phone", 1, json!({ "session_id": "c1" }));
-    ack(&mut rx, "phone").await;
+    let taken = ack(&mut rx, "phone").await;
+    assert!(taken["error"].is_null(), "{taken}");
     // One that names no computer sees none.
     observe("curious", 2, json!({}));
-    ack(&mut rx, "curious").await;
-    assert!(notifier.watching("c1"));
-    assert!(!notifier.watching("c2"));
-    notifier.send("c2", || panic!("nobody observes c2"));
-    notifier.send("c1", || frame("c1", 3));
-    let sent = next_matching(&mut rx, |v| v["function_id"] == ON_FRAME_EVENT_FN).await;
-    assert_eq!(sent["type"], "invokefunction", "{sent}");
-    assert!(
-        sent["invocation_id"].is_null(),
-        "nobody waits for it: {sent}"
-    );
-    assert_eq!(sent["data"], serde_json::to_value(frame("c1", 3)).unwrap());
+    let refused = ack(&mut rx, "curious").await;
+    assert_eq!(refused["error"]["code"], "INVALID_ARGS", "{refused}");
+    // Nor does an agent: it would see what a person does at the wheel.
+    let agents = "harness::observer::deliver";
+    observe_for("agent", 3, json!({ "session_id": "c2" }), agents);
+    let refused = ack(&mut rx, "agent").await;
+    assert_eq!(refused["error"]["code"], "NOT_FOR_AGENTS", "{refused}");
+    assert!(notifier.watching("c1") && !notifier.watching("c2"));
+
+    // The call says only that there is a frame, and nobody waits for it.
+    notifier.show("c2", 7, frame(9));
+    notifier.show("c1", 7, frame(3));
+    let call = next_matching(&mut rx, |v| v["function_id"] == ON_FRAME_EVENT_FN).await;
+    assert_eq!(call["type"], "invokefunction", "{call}");
+    assert!(call["invocation_id"].is_null(), "{call}");
+    let news = json!({ "session_id": "c1", "epoch": 7, "frame_seq": 3 });
+    assert_eq!(call["data"], news);
+
+    // The engine routes it back to its hooks: the phone gets the picture.
+    let invocation_id = "00000000-0000-4000-8000-000000000001";
+    wire.send(json!({
+        "type": "invokefunction",
+        "invocation_id": invocation_id,
+        "function_id": ON_FRAME_EVENT_FN,
+        "data": news,
+    }))
+    .unwrap();
+    let to_phone = |f: &Value| f["function_id"] == "viewer::phone";
+    let seen = frames_until(&mut rx, |f| {
+        answer(f, invocation_id).is_some() && f.iter().any(to_phone)
+    })
+    .await;
+    let given: Vec<&Value> = seen.iter().filter(|f| to_phone(f)).collect();
+    assert_eq!(given.len(), 1, "{seen:#?}");
+    assert_eq!(given[0]["activation"]["observer_id"], "phone");
+    assert!(given[0]["invocation_id"].is_string(), "one at a time");
+    let event = FrameEvent {
+        session_id: "c1".to_string(),
+        epoch: 7,
+        frame_seq: 3,
+        frame: "/9j/".to_string(),
+        mime: "image/jpeg".to_string(),
+        width: 1280,
+        height: 800,
+        timestamp: 5,
+    };
+    assert_eq!(given[0]["data"], serde_json::to_value(event).unwrap());
 
     iii.shutdown_async().await;
 }

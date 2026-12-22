@@ -1,23 +1,29 @@
-//! `computer::on-frame-changed`: the observable function behind the live
-//! viewport. The newest frame of each session lives in exactly one in-memory
-//! slot ([`crate::session::Session::latest_frame`]); a call of this function
-//! tells viewers that the slot changed, and they read it with
-//! `computer::frame` (notify, then fetch). The notification carries no
-//! image: frames are 60 KB-2 MB each, a payload copy per observer per frame
-//! would be the very unbounded data path this replaces.
+//! The observable functions behind the live viewport, both of the newest frame
+//! of one session. It lives in exactly one in-memory slot
+//! ([`crate::session::Session::latest_frame`]), whoever follows it:
+//! - `computer::on-frame-changed` tells that it changed, and viewers read it
+//!   with `computer::frame` (notify, then fetch);
+//! - `computer::on-frame-event` hands over the frame itself, for a viewer that
+//!   wants no second call (the iii app's remote screen).
 //!
-//! The function is private and its handler returns the [`FrameChange`] it is
-//! called with. Its hooks deliver it, and bound it:
+//! Frames are 60 KB-2 MB each, so no picture travels in the call of either
+//! function: the second one's is added to each observer's own delivery, as it
+//! goes out.
+//!
+//! The functions are private and return what they are called with. Their hooks
+//! deliver it, and bound it:
 //! - an observer names one session in its args (`{ session_id }`, required);
 //!   the match hook files it under that id, so a change reaches only the
 //!   observers of its session;
-//! - at most [`MAX_FRAME_OBSERVERS`] observers; the added hook rejects more
-//!   with `OBSERVER_LIMIT`;
+//! - at most [`MAX_FRAME_OBSERVERS`] observers, of both together; the added
+//!   hook rejects more with `OBSERVER_LIMIT`;
 //! - per observer, one [`DeliverySlot`], opened by the added hook and closed
 //!   by the removed hook: at most ONE call in flight and ONE pending
 //!   notification. A newer notification replaces the pending one (latest
 //!   wins), so a slow or stuck viewer costs O(1) memory and one task, never
-//!   a queue;
+//!   a queue. iii's own delivery would be one, whatever the observer's
+//!   `max_in_flight`: what comes past it waits its turn in the engine, and a
+//!   viewer on a slow line would see an ever older screen;
 //! - the slot calls through its observer and waits for the answer, bounded
 //!   by [`DELIVERY_TIMEOUT_MS`], so a slow consumer keeps its slot busy and
 //!   the worker coalesces instead of pushing into engine or socket buffers.
@@ -25,11 +31,6 @@
 //! The deliver hook applies each observer's filters, offers the change to
 //! the slots of those that match, and answers the caller with
 //! `{ offered }`, the number of slots it reached.
-//!
-//! `computer::on-frame-event` is the other way to follow a screen: each frame
-//! itself, on iii's own delivery. A viewer that asks for one call in flight
-//! (the iii app's remote screen) never piles frames up: iii drops those that
-//! come meanwhile. It is called only while somebody observes that session's.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,6 +46,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::session::LatestFrame;
+
 pub const ON_FRAME_CHANGED_FN: &str = "computer::on-frame-changed";
 pub const ON_FRAME_CHANGED_DESC: &str = "The newest screencast frame of one session changed (a new frame was stored, or the frame was \
      cleared because the screencast or session stopped). Args: { session_id } (required). \
@@ -57,8 +60,14 @@ pub const ON_FRAME_EVENT_DESC: &str = "A new frame of one computer's live screen
      frame_seq, frame (base64), mime, width, height, timestamp }. Args: { session_id } \
      (required). Called only while the screen is captured (computer::screencast::start) and \
      somebody observes this session's; the newest frame is also read with computer::frame. \
-     Observe with max_in_flight 1, so a slow viewer skips frames.";
-/// Upper bound on live `computer::on-frame-changed` observers.
+     Each observer's target receives the event itself, one at a time: a slow viewer gets the \
+     newest frame next and skips those between. Not for agents: computer::screenshot.";
+/// Where every observer an agent sets up delivers (the harness's
+/// `observer_deliver.rs`), whatever it does with the event.
+const AGENTS_TARGET: &str = "harness::observer::deliver";
+const NOT_FOR_AGENTS: &str = "the live picture is for people who watch, also while one of them \
+     drives: an agent reads the screen with computer::screenshot";
+/// Upper bound on live observers, of both functions together.
 pub const MAX_FRAME_OBSERVERS: usize = 64;
 /// Per-call timeout; a consumer slower than this only loses intermediate
 /// notifications, never blocks the pump.
@@ -76,12 +85,10 @@ pub struct FrameArgs {
 
 /// The session an observer follows: its args' `session_id`, trimmed and
 /// non-empty.
-pub fn followed_session(args: &FrameArgs) -> Result<String, String> {
+pub fn followed_session(function_id: &str, args: &FrameArgs) -> Result<String, String> {
     let session_id = args.session_id.trim();
     if session_id.is_empty() {
-        return Err(format!(
-            "{ON_FRAME_CHANGED_FN}: session_id must not be empty"
-        ));
+        return Err(format!("{function_id}: session_id must not be empty"));
     }
     Ok(session_id.to_string())
 }
@@ -119,7 +126,7 @@ pub struct FrameChange {
     pub timestamp: i64,
 }
 
-/// What `computer::on-frame-event` returns: one frame.
+/// What an observer of `computer::on-frame-event` receives: one frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FrameEvent {
     pub session_id: String,
@@ -135,6 +142,19 @@ pub struct FrameEvent {
     pub height: u32,
     pub timestamp: i64,
 }
+
+/// What `computer::on-frame-event` is called with: that there is a frame. The
+/// picture is added to each delivery.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FrameNews {
+    pub session_id: String,
+    pub epoch: i64,
+    pub frame_seq: u64,
+}
+
+/// The newest frame of each session, with its epoch: the same `Arc` as the
+/// session's own slot, so it costs no copy.
+type Pictures = Arc<Mutex<HashMap<String, (i64, Arc<LatestFrame>)>>>;
 
 /// One observer's end of its delivery slot. Production calls through the
 /// observer ([`ObserverTarget`]); tests record.
@@ -193,6 +213,8 @@ struct SlotState {
     /// The newest notification offered, so one that arrives late (calls of
     /// the function can overtake each other) is dropped.
     newest: Option<(i64, u64, bool)>,
+    /// The last picture that went out, `(epoch, frame_seq)`: none goes twice.
+    sent: Option<(i64, u64)>,
     in_flight: bool,
     closed: bool,
 }
@@ -201,15 +223,18 @@ struct SlotState {
 /// in flight.
 pub struct DeliverySlot {
     target: Arc<dyn FrameTarget>,
+    /// Where the pictures are, for an observer that gets them.
+    pictures: Option<Pictures>,
     state: Mutex<SlotState>,
     delivered: AtomicU64,
     coalesced: AtomicU64,
 }
 
 impl DeliverySlot {
-    fn new(target: Arc<dyn FrameTarget>) -> Arc<Self> {
+    fn new(target: Arc<dyn FrameTarget>, pictures: Option<Pictures>) -> Arc<Self> {
         Arc::new(Self {
             target,
+            pictures,
             state: Mutex::new(SlotState::default()),
             delivered: AtomicU64::new(0),
             coalesced: AtomicU64::new(0),
@@ -255,6 +280,9 @@ impl DeliverySlot {
                     }
                 }
             };
+            let Some(next) = self.with_picture(next) else {
+                continue;
+            };
             match self.target.deliver(next).await {
                 Ok(()) => {
                     self.delivered.fetch_add(1, Ordering::Relaxed);
@@ -264,6 +292,35 @@ impl DeliverySlot {
                 }
             }
         }
+    }
+
+    /// For an observer that gets pictures, the newest one: taken as it goes
+    /// out, not when it was offered, so that it is never an old one. `None`
+    /// when it went out before, or is gone.
+    fn with_picture(&self, payload: Value) -> Option<Value> {
+        let Some(pictures) = &self.pictures else {
+            return Some(payload);
+        };
+        let session_id = payload["session_id"].as_str()?;
+        let (epoch, frame) = lock(pictures).get(session_id).cloned()?;
+        let this = Some((epoch, frame.frame_seq));
+        let mut st = self.lock();
+        if st.sent >= this {
+            return None;
+        }
+        st.sent = this;
+        drop(st);
+        serde_json::to_value(FrameEvent {
+            session_id: session_id.to_string(),
+            epoch,
+            frame_seq: frame.frame_seq,
+            frame: frame.data_b64.clone(),
+            mime: frame.mime.clone(),
+            width: frame.width,
+            height: frame.height,
+            timestamp: frame.timestamp,
+        })
+        .ok()
     }
 
     fn close(&self) {
@@ -291,25 +348,33 @@ impl DeliverySlot {
 }
 
 struct FrameObserver {
+    /// The function it observes.
+    function_id: &'static str,
     session_id: String,
     slot: Arc<DeliverySlot>,
 }
 
-/// The observers of `computer::on-frame-changed` (by observer id, with the
-/// session each follows) and their delivery slots.
+/// The observers of both functions (by observer id, with the session each
+/// follows) and their delivery slots.
 pub struct FrameNotifier {
     observers: Mutex<HashMap<String, FrameObserver>>,
-    /// Calls the function, and answers [`watching`](Self::watching) from its
-    /// observers. `None` (tests): a change goes straight to the slots of its
-    /// session, as the deliver hook hands it out.
+    pictures: Pictures,
+    /// Calls the functions, and answers [`watching`](Self::watching) from
+    /// their observers. `None` (tests): what is told goes straight to the
+    /// slots of its session, as the deliver hook hands it out.
     iii: Option<IIIClient>,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 impl FrameNotifier {
-    /// Changes are calls of `computer::on-frame-changed` on `iii`.
+    /// What is told is a call of one of the functions on `iii`.
     pub fn new(iii: IIIClient) -> Arc<Self> {
         Arc::new(Self {
-            observers: Mutex::new(HashMap::new()),
+            observers: Mutex::default(),
+            pictures: Pictures::default(),
             iii: Some(iii),
         })
     }
@@ -318,7 +383,8 @@ impl FrameNotifier {
     /// of its session itself.
     pub fn detached() -> Arc<Self> {
         Arc::new(Self {
-            observers: Mutex::new(HashMap::new()),
+            observers: Mutex::default(),
+            pictures: Pictures::default(),
             iii: None,
         })
     }
@@ -327,10 +393,12 @@ impl FrameNotifier {
         self.observers.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Open the slot of an observer of `session_id`. Rejects anything past
-    /// [`MAX_FRAME_OBSERVERS`] (`OBSERVER_LIMIT`).
+    /// Open the slot of an observer that follows `session_id` by
+    /// `function_id`. Rejects anything past [`MAX_FRAME_OBSERVERS`]
+    /// (`OBSERVER_LIMIT`).
     pub fn open(
         &self,
+        function_id: &'static str,
         session_id: String,
         target: Arc<dyn FrameTarget>,
     ) -> Result<(), ObserveRejection> {
@@ -339,11 +407,16 @@ impl FrameNotifier {
         if !map.contains_key(&id) && map.len() >= MAX_FRAME_OBSERVERS {
             return Err(ObserveRejection::new(
                 "OBSERVER_LIMIT",
-                format!("{ON_FRAME_CHANGED_FN}: observer limit ({MAX_FRAME_OBSERVERS}) reached"),
+                format!("{function_id}: observer limit ({MAX_FRAME_OBSERVERS}) reached"),
             ));
         }
-        let slot = DeliverySlot::new(target);
-        if let Some(old) = map.insert(id, FrameObserver { session_id, slot }) {
+        let pictures = (function_id == ON_FRAME_EVENT_FN).then(|| self.pictures.clone());
+        let observer = FrameObserver {
+            function_id,
+            session_id,
+            slot: DeliverySlot::new(target, pictures),
+        };
+        if let Some(old) = map.insert(id, observer) {
             old.slot.close();
         }
         Ok(())
@@ -362,22 +435,15 @@ impl FrameNotifier {
 
     /// Somebody follows this session's frames, either way.
     pub fn watching(&self, session_id: &str) -> bool {
-        self.notified(session_id) || self.observed(ON_FRAME_EVENT_FN, session_id)
-    }
-
-    /// Some console viewer follows this session's frame changes.
-    fn notified(&self, session_id: &str) -> bool {
-        match &self.iii {
-            Some(_) => self.observed(ON_FRAME_CHANGED_FN, session_id),
-            None => self.lock().values().any(|o| o.session_id == session_id),
-        }
+        self.followed(ON_FRAME_CHANGED_FN, session_id)
+            || self.followed(ON_FRAME_EVENT_FN, session_id)
     }
 
     /// An active observer of `function_id` is filed under this session: one
     /// atomic load while nothing observes, then one lookup.
-    fn observed(&self, function_id: &str, session_id: &str) -> bool {
+    fn followed(&self, function_id: &str, session_id: &str) -> bool {
         let Some(iii) = &self.iii else {
-            return false;
+            return !self.followers(function_id, session_id).is_empty();
         };
         iii.is_observed(function_id)
             && iii.is_observed_for(
@@ -389,29 +455,13 @@ impl FrameNotifier {
             )
     }
 
-    /// Send a frame to those who observe this session's. The event is built
-    /// only then: it copies the picture.
-    pub fn send(&self, session_id: &str, event: impl FnOnce() -> FrameEvent) {
-        let Some(iii) = self.iii.clone() else {
-            return;
-        };
-        if !self.observed(ON_FRAME_EVENT_FN, session_id) {
-            return;
-        }
-        let Ok(payload) = serde_json::to_value(event()) else {
-            return;
-        };
-        tokio::spawn(async move {
-            let request = CallRequest {
-                function_id: ON_FRAME_EVENT_FN.to_string(),
-                payload,
-                action: Some(CallAction::Void),
-                timeout_ms: None,
-            };
-            if let Err(e) = iii.call(request).await {
-                tracing::debug!(error = %e, "computer::on-frame-event call failed");
-            }
-        });
+    /// The ids of those who follow `session_id` by `function_id`.
+    fn followers(&self, function_id: &str, session_id: &str) -> Vec<String> {
+        self.lock()
+            .iter()
+            .filter(|(_, o)| o.function_id == function_id && o.session_id == session_id)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// The slot of one observer (tests and diagnostics).
@@ -419,14 +469,38 @@ impl FrameNotifier {
         self.lock().get(observer_id).map(|o| o.slot.clone())
     }
 
-    /// Publish `change` when some observer follows its session. Never
-    /// blocks on a consumer: the slots coalesce and each one's single drain
-    /// task delivers.
+    /// Tell that the newest frame of a session changed. Never blocks on a
+    /// consumer: the slots coalesce and each one's single drain task delivers.
     pub fn notify(&self, change: &FrameChange) {
-        if !self.notified(&change.session_id) {
+        self.tell(ON_FRAME_CHANGED_FN, &change.session_id, change);
+    }
+
+    /// `frame` is the newest one of `session_id`: whoever follows its pictures
+    /// gets it, or a newer one.
+    pub fn show(&self, session_id: &str, epoch: i64, frame: Arc<LatestFrame>) {
+        let news = FrameNews {
+            session_id: session_id.to_string(),
+            epoch,
+            frame_seq: frame.frame_seq,
+        };
+        // First the picture: a slot takes it from there.
+        lock(&self.pictures).insert(session_id.to_string(), (epoch, frame));
+        self.tell(ON_FRAME_EVENT_FN, session_id, &news);
+    }
+
+    /// The session keeps no frame any more. What goes out next is a new one,
+    /// and a viewer keeps the last it got until then.
+    pub fn forget(&self, session_id: &str) {
+        lock(&self.pictures).remove(session_id);
+    }
+
+    /// Call `function_id` when some observer follows `session_id` by it: its
+    /// deliver hook hands `payload` to their slots.
+    fn tell(&self, function_id: &'static str, session_id: &str, payload: &impl Serialize) {
+        if !self.followed(function_id, session_id) {
             return;
         }
-        let payload = match serde_json::to_value(change) {
+        let payload = match serde_json::to_value(payload) {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(error = %e, "frame change failed to serialize");
@@ -434,24 +508,19 @@ impl FrameNotifier {
             }
         };
         let Some(iii) = self.iii.clone() else {
-            let ids: Vec<String> = self
-                .lock()
-                .iter()
-                .filter(|(_, o)| o.session_id == change.session_id)
-                .map(|(id, _)| id.clone())
-                .collect();
+            let ids = self.followers(function_id, session_id);
             self.offer(ids.iter().map(String::as_str), &payload);
             return;
         };
         tokio::spawn(async move {
             let request = CallRequest {
-                function_id: ON_FRAME_CHANGED_FN.to_string(),
+                function_id: function_id.to_string(),
                 payload,
                 action: Some(CallAction::Void),
                 timeout_ms: None,
             };
             if let Err(e) = iii.call(request).await {
-                tracing::debug!(error = %e, "computer::on-frame-changed call failed");
+                tracing::debug!(error = %e, "{function_id} call failed");
             }
         });
     }
@@ -477,53 +546,58 @@ impl FrameNotifier {
     }
 }
 
-/// Register `computer::on-frame-changed` with its hooks and return the
-/// notifier the screencast pump feeds.
+/// Register both functions with their hooks and return the notifier the
+/// screencast pump feeds.
 pub fn register(iii: &IIIClient) -> Arc<FrameNotifier> {
     let notifier = FrameNotifier::new(iii.clone());
 
     // Hooks by id before registering, so they see every observer.
-    iii.on_observer_added_for(ON_FRAME_CHANGED_FN, {
-        let (iii, notifier) = (iii.clone(), notifier.clone());
-        move |observer: Observer| {
+    for function_id in [ON_FRAME_CHANGED_FN, ON_FRAME_EVENT_FN] {
+        iii.on_observer_added_for(function_id, {
             let (iii, notifier) = (iii.clone(), notifier.clone());
-            async move {
-                let args: FrameArgs = observer.args()?;
-                let session_id = followed_session(&args)
-                    .map_err(|message| ObserveRejection::new("INVALID_ARGS", message))?;
-                tracing::info!(observer_id = %observer.id(), session = %session_id, "frame observer added");
-                notifier.open(session_id, Arc::new(ObserverTarget::new(iii, observer)))
+            move |observer: Observer| {
+                let (iii, notifier) = (iii.clone(), notifier.clone());
+                async move {
+                    let args: FrameArgs = observer.args()?;
+                    let session_id = followed_session(function_id, &args)
+                        .map_err(|message| ObserveRejection::new("INVALID_ARGS", message))?;
+                    if function_id == ON_FRAME_EVENT_FN && observer.target() == AGENTS_TARGET {
+                        return Err(ObserveRejection::new("NOT_FOR_AGENTS", NOT_FOR_AGENTS));
+                    }
+                    tracing::info!(observer_id = %observer.id(), session = %session_id, "frame observer added");
+                    let target = Arc::new(ObserverTarget::new(iii, observer));
+                    notifier.open(function_id, session_id, target)
+                }
             }
-        }
-    });
-    iii.on_observer_removed_for(ON_FRAME_CHANGED_FN, {
-        let notifier = notifier.clone();
-        move |observer: Observer| {
+        });
+        iii.on_observer_removed_for(function_id, {
             let notifier = notifier.clone();
-            async move {
-                notifier.close(observer.id());
-                tracing::info!(observer_id = %observer.id(), "frame observer removed");
+            move |observer: Observer| {
+                let notifier = notifier.clone();
+                async move {
+                    notifier.close(observer.id());
+                    tracing::info!(observer_id = %observer.id(), "frame observer removed");
+                }
             }
-        }
-    });
-    // A change goes to the observers of its session: one lookup.
-    iii.on_observation_match_for(ON_FRAME_CHANGED_FN, by_session());
-    iii.on_observation_match_for(ON_FRAME_EVENT_FN, by_session());
-    iii.on_observation_deliver_for(ON_FRAME_CHANGED_FN, {
-        let notifier = notifier.clone();
-        move |call: Call, observers: Vec<Observer>| {
+        });
+        // A change goes to the observers of its session: one lookup.
+        iii.on_observation_match_for(function_id, by_session());
+        iii.on_observation_deliver_for(function_id, {
             let notifier = notifier.clone();
-            async move {
-                let payload = call.output.as_ref().unwrap_or(&call.input);
-                let matching = observers
-                    .iter()
-                    .filter(|observer| observer.matches(&call))
-                    .map(Observer::id);
-                let offered = notifier.offer(matching, payload);
-                Ok::<_, Error>(json!({ "offered": offered }))
+            move |call: Call, observers: Vec<Observer>| {
+                let notifier = notifier.clone();
+                async move {
+                    let payload = call.output.as_ref().unwrap_or(&call.input);
+                    let matching = observers
+                        .iter()
+                        .filter(|observer| observer.matches(&call))
+                        .map(Observer::id);
+                    let offered = notifier.offer(matching, payload);
+                    Ok::<_, Error>(json!({ "offered": offered }))
+                }
             }
-        }
-    });
+        });
+    }
     iii.register_function(
         ON_FRAME_CHANGED_FN,
         RegisterFunction::new(|change: FrameChange| Ok::<_, Error>(change))
@@ -533,9 +607,8 @@ pub fn register(iii: &IIIClient) -> Arc<FrameNotifier> {
     );
     iii.register_function(
         ON_FRAME_EVENT_FN,
-        // The picture passes through untouched.
-        RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
-            .request_format(schema_of::<FrameEvent>())
+        // What its observers receive has the picture besides.
+        RegisterFunction::new(|news: FrameNews| Ok::<_, Error>(news))
             .response_format(schema_of::<FrameEvent>())
             .description(ON_FRAME_EVENT_DESC)
             .args_format::<FrameArgs>()
@@ -608,7 +681,18 @@ mod tests {
     }
 
     fn open(n: &FrameNotifier, rec: &Arc<Recorder>, id: &str, session_id: &str) {
+        open_by(n, rec, id, ON_FRAME_CHANGED_FN, session_id);
+    }
+
+    fn open_by(
+        n: &FrameNotifier,
+        rec: &Arc<Recorder>,
+        id: &str,
+        function_id: &'static str,
+        session_id: &str,
+    ) {
         n.open(
+            function_id,
             session_id.to_string(),
             Arc::new(Viewer {
                 id: id.to_string(),
@@ -616,6 +700,19 @@ mod tests {
             }),
         )
         .unwrap();
+    }
+
+    fn picture(seq: u64) -> Arc<LatestFrame> {
+        Arc::new(LatestFrame {
+            data_b64: format!("picture-{seq}"),
+            mime: "image/jpeg".to_string(),
+            width: 1280,
+            height: 800,
+            frame_seq: seq,
+            bytes: 9,
+            digest: seq,
+            timestamp: 0,
+        })
     }
 
     fn change(session: &str, seq: u64) -> FrameChange {
@@ -652,10 +749,13 @@ mod tests {
         assert!(parse(json!({})).is_err());
         assert!(parse(json!({ "session_id": "c1", "stream_name": "x" })).is_err());
         let blank = parse(json!({ "session_id": "  " })).unwrap();
-        let err = followed_session(&blank).unwrap_err();
+        let err = followed_session(ON_FRAME_CHANGED_FN, &blank).unwrap_err();
         assert!(err.contains(ON_FRAME_CHANGED_FN), "{err}");
         let padded = parse(json!({ "session_id": " c1 " })).unwrap();
-        assert_eq!(followed_session(&padded).unwrap(), "c1");
+        assert_eq!(
+            followed_session(ON_FRAME_CHANGED_FN, &padded).unwrap(),
+            "c1"
+        );
         let schema = serde_json::to_value(schemars::schema_for!(FrameArgs)).unwrap();
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["required"], json!(["session_id"]));
@@ -670,6 +770,7 @@ mod tests {
         }
         let err = n
             .open(
+                ON_FRAME_EVENT_FN,
                 "c1".to_string(),
                 Arc::new(Viewer {
                     id: "one-too-many".to_string(),
@@ -736,6 +837,55 @@ mod tests {
         assert_eq!(slot.delivered() as usize, seqs.len());
         assert!(slot.coalesced() >= 997, "coalesced {}", slot.coalesced());
         assert_eq!(slot.pending_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_slow_viewer_gets_the_newest_picture_next_and_none_twice() {
+        let (slow, quick, told) = (recorder(50), recorder(0), recorder(0));
+        let n = FrameNotifier::detached();
+        n.show("c1", 7, picture(1)); // nobody follows yet
+        open_by(&n, &slow, "slow", ON_FRAME_EVENT_FN, "c1");
+        open_by(&n, &quick, "elsewhere", ON_FRAME_EVENT_FN, "c2");
+        open(&n, &told, "told", "c1");
+        assert!(n.watching("c1") && n.watching("c2") && !n.watching("c3"));
+        for seq in 2..=300 {
+            n.show("c1", 7, picture(seq));
+            tokio::task::yield_now().await;
+        }
+        settle(&n, &["slow"]).await;
+        let pictures = || -> Vec<(u64, String)> {
+            let seen = slow.seen.lock().unwrap();
+            seen.iter()
+                .map(|(_, p)| {
+                    let event: FrameEvent = serde_json::from_value(p.clone()).unwrap();
+                    assert_eq!((event.session_id.as_str(), event.epoch), ("c1", 7));
+                    (event.frame_seq, event.frame)
+                })
+                .collect()
+        };
+        // The first at once, then the newest: not those between. (A loaded
+        // machine may take longer than one delivery to show them all.)
+        let seen = pictures();
+        assert!(seen.len() <= 4, "{seen:?}");
+        assert!(seen.windows(2).all(|two| two[0].0 < two[1].0), "{seen:?}");
+        assert_eq!(seen.last().unwrap(), &(300, "picture-300".to_string()));
+
+        // News of a picture that went out already, or is gone.
+        n.show("c1", 7, picture(300));
+        n.forget("c1");
+        n.offer(
+            ["slow"],
+            &json!({ "session_id": "c1", "epoch": 7, "frame_seq": 301 }),
+        );
+        settle(&n, &["slow"]).await;
+        assert_eq!(pictures(), seen);
+        n.show("c1", 7, picture(302));
+        settle(&n, &["slow"]).await;
+        assert_eq!(pictures().len(), seen.len() + 1);
+        assert_eq!(pictures().last().unwrap().0, 302);
+
+        assert!(quick.seen.lock().unwrap().is_empty(), "another computer's");
+        assert!(told.seen.lock().unwrap().is_empty(), "told by notify only");
     }
 
     #[tokio::test]
