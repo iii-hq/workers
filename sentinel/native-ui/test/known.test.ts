@@ -252,14 +252,15 @@ describe('a worker that reads nothing', () => {
     }
     const wh = { id: 'grp_wh' }
     expect(await words('problem', wh)).toMatch(/The next error opens it again[\s\S]*It opens by itself/)
-    expect(await words('root')).toMatch(/none came back[\s\S]*not one since/)
+    expect(await words('root')).toMatch(/none came back[\s\S]*not one since[\s\S]*7 more and you hear it/)
     w.status = { ...STATUS, ignore_services: ['inventory', 'mailer', 'checkout', 'queue', 'backup'] }
     const said = await words('problem', wh)
     expect(said).toContain('Its worker is ignored now')
     expect(said).not.toMatch(/opens it|opens by itself|stopped/)
     const first = await words('root')
-    expect(first).toContain('Closed today on 1.8.0, its worker is ignored now')
-    expect(first).not.toMatch(/none came back|not one since|will tell/)
+    expect(first).toContain('Closed today, its worker is ignored now')
+    expect(first).toContain('mailer · its worker is ignored now')
+    expect(first).not.toMatch(/none came back|not one since|will tell|you hear it/)
     Object.assign(w.groups.wh.row, { status: 'ignored', ignore_rule: { kind: 'forever' } })
     expect(await words('problem', wh)).not.toContain('still counted')
   })

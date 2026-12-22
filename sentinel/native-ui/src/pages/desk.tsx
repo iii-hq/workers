@@ -239,7 +239,7 @@ function DeskRow(props: { card: ProblemCard }) {
   const p = () => props.card.problem
   const silent = () => p().status === 'ignored'
   const line = () => {
-    if (silent()) return silentLine(p())
+    if (silent()) return silentLine(props.card)
     if (p().status === 'resolved') return `${p().worker} · closed${p().untilVersion ? ' until a new version' : ''}`
     if (props.card.going) return `${p().worker} · still going`
     if (props.card.back) return `${p().worker} · came back`

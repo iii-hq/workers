@@ -27,7 +27,7 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import { hearAgain, openProblem } from '../actions'
-import type { Health, Problem } from '../model/api'
+import type { Health } from '../model/api'
 import { habitOf, hoursOf } from '../model/hours'
 import { near, type Card as ProblemCard, quietSince, sawAll } from '../model/problems'
 import { count, DAY, grouped, listText } from '../model/time'
@@ -300,15 +300,14 @@ function Closed() {
 function closedLine(c: ProblemCard): string {
   const p = c.problem
   const day = p.closedAt === null ? '' : ` ${dayName(clock(), p.closedAt, now())}`
-  const closed = `Closed${day}${p.closedOn ? ` on ${p.closedOn}` : ''}`
-  if (c.ignored) return `${closed}, ${UNREAD}`
+  if (c.ignored) return `Closed${day}, ${UNREAD}`
   if (p.untilVersion && p.closedAt !== null && p.last > p.closedAt)
     return `${p.worker} · still counted until a new version runs`
   const habit = habitOf(hoursOf(month(), p.id), clock())
   const on = habit && /, on (\w+)\.$/.exec(habit)?.[1]
   if (on) return `It comes on ${on}: the next one will tell`
   const none = p.closedAt !== null && p.last <= p.closedAt && sawAll(watch(), p.closedAt) ? ', not one since' : ''
-  return `${closed}${none}`
+  return `Closed${day}${p.closedOn ? ` on ${p.closedOn}` : ''}${none}`
 }
 
 // ── Silenced ────────────────────────────────────────────────────────────────
@@ -334,7 +333,7 @@ export function Silenced(_props: { bare?: boolean }) {
           <Many of={view().silenced} id={idOf} still testTag="silenced">
             {(c) => (
               <SilentRow
-                problem={c().problem}
+                card={c()}
                 open={open() === c().problem.id}
                 onPress={() => setOpen(open() === c().problem.id ? '' : c().problem.id)}
               />
@@ -349,15 +348,16 @@ export function Silenced(_props: { bare?: boolean }) {
   )
 }
 
-function SilentRow(props: { problem: Problem; open: boolean; onPress: () => void }) {
-  const n = () => silentCount(props.problem)
-  const id = props.problem.id
+function SilentRow(props: { card: ProblemCard; open: boolean; onPress: () => void }) {
+  const p = () => props.card.problem
+  const n = () => silentCount(p())
+  const id = props.card.problem.id
   return (
     <Column>
       <ListRow
         testTag={`silent:${id}`}
-        title={props.problem.title}
-        subtitle={silentLine(props.problem)}
+        title={p().title}
+        subtitle={silentLine(props.card)}
         selected={props.open}
         trailing={
           <Text role="code" tone={n().close ? 'warning' : 'muted'}>
@@ -366,9 +366,9 @@ function SilentRow(props: { problem: Problem; open: boolean; onPress: () => void
         }
         onPress={props.onPress}
       />
-      <Show when={props.problem.rule?.kind === 'occurrences' && props.problem.from}>
+      <Show when={p().rule?.kind === 'occurrences' && p().from}>
         <Column padding={[0, 16, 10, 16]}>
-          <Progress testTag={`silent-bar:${id}`} value={near(props.problem)} tone={n().close ? 'warning' : 'muted'} />
+          <Progress testTag={`silent-bar:${id}`} value={near(p())} tone={n().close ? 'warning' : 'muted'} />
         </Column>
       </Show>
       <Show when={props.open}>
@@ -379,7 +379,7 @@ function SilentRow(props: { problem: Problem; open: boolean; onPress: () => void
             small
             loading={isActing(id)}
             enabled={iii.env.online}
-            onPress={() => void hearAgain(props.problem)}
+            onPress={() => void hearAgain(p())}
           >
             Hear it again
           </Button>

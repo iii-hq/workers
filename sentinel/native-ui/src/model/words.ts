@@ -264,7 +264,9 @@ export function ruleSaid(rule: Rule, worker: string): string {
 }
 
 /** `mailer · 7 more and you hear it`. */
-export function silentLine(p: Problem): string {
+export function silentLine(c: Card): string {
+  const p = c.problem
+  if (c.ignored) return `${p.worker} · ${UNREAD}`
   const s = silence(p)
   if (s && s.done / s.of > 0.5) return `${p.worker} · ${grouped(s.left)} more and you hear it`
   return `${p.worker} · ${silentFor(p.rule)}`
