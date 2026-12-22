@@ -485,7 +485,36 @@ the `openai` backend with an empty `api_key`.
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
-| `voice::doctor` | Backends, model state, the clean-up model, open sessions. |
+| `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
+
+## What the traces keep
+
+iii's workers record what their functions get and answer on their trace spans,
+which the engine keeps on its machine, for 30 days unless `iii-observability`
+says otherwise. This worker never records them, whatever
+`III_DISABLE_TRACE_PAYLOADS` says. Its spans keep names, times and errors, so an
+error names the field it refuses instead of repeating it, and of a speech
+service's error it keeps the status, type, code and field, not the message,
+which may repeat the text.
+
+Other workers still record what this one sends them. `voice::doctor` says what
+that comes to for a dictation, as the worker is configured now:
+
+```json
+"keeps": { "sound": false, "words": true }
+```
+
+| | `sound` is `true` | `words` is `true` |
+| --- | --- | --- |
+| `stt.backend: router` | yes: llm-router gets the audio | yes |
+| `stt.cleanup.enabled` (the default) | no: the clean-up sends text only | yes: llm-router gets the transcript |
+| Neither | no | no |
+
+It speaks of dictations alone. With `tts.backend: router`, llm-router gets the
+text to read aloud and answers its sound. A worker that observes
+`voice::on-transcript` records the words itself, and the harness labels every
+span of an agent's turn with the start of its message. Without `keeps`, the
+worker is older than the field, and its traces keep both.
 
 ## Events
 

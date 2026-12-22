@@ -399,13 +399,17 @@ for the ones already stored.
 
 Two groups that differed only in a secret read the same after that. Both stay,
 with their history: one goes on counting, and `sentinel::groups::get` of the
-other says which in `same_as`.
+other says which in `same_as`. It is the one whose next failure is heard of
+first: an open one, then a resolved one, then one that waits for a version or
+for more failures, and last one ignored for ever; of two alike the older.
 
 Version 0.2.10 and older took only the beginning of some values
 (`[redacted:key_value] dXNlcjpw…`). The rest goes, once, when it is quoted or
 is one long made-up word (16 characters or more, with no `-`, `_`, `/` or `.`);
 a shorter one or a plain word stays until retention removes it, since nothing
-tells it from the sentence around it.
+tells it from the sentence around it. Once means once for a store: after you go
+back to such a version and forward again, what it captured in between keeps the
+rest of those values, and only the other shapes go.
 
 A text that went is overwritten in the SQLite file. Pieces of some can stay in
 its free space until somebody compacts it (`VACUUM`, with the worker stopped),

@@ -79,6 +79,14 @@
 
 ### Added
 
+- **A worker's question card takes a free-text question, a longer list and a choice with no
+  free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
+  the person types the answer to, a question may have up to 12 options (it was 4), and
+  `free_text: false` on a question makes it take only its options: the card shows no
+  "Something else" row, and an answer with `other` text for it is refused. A model's
+  `harness::ask` keeps its 2 to 4 options and its free-text row, and is refused when it sends
+  `free_text`. The Chat's question card shows each of the three.
+
 - **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
   conversation }` (internal; the person approves) has the Chat harness that runs a conversation
   on Claude Code's accounts stop what holds its move (its answer, its sub-agents, then its agent

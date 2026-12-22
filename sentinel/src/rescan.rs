@@ -224,12 +224,21 @@ async fn go<D: Db>(
     Ok(())
 }
 
-/// The group that takes the failures of this one, when both read the same.
+/// The group that takes the failures of this one, when both read the same. That
+/// one can have left them to a third since.
 pub(crate) async fn same_as<D: Db>(
     store: &Store<D>,
     group_id: &str,
 ) -> Result<Option<String>, SentinelError> {
-    meta(store, &format!("{SAME_AS_KEY}{group_id}")).await
+    let mut seen = std::collections::BTreeSet::from([group_id.to_string()]);
+    let mut takes = None;
+    loop {
+        let at = takes.as_deref().unwrap_or(group_id);
+        match meta(store, &format!("{SAME_AS_KEY}{at}")).await? {
+            Some(next) if seen.insert(next.clone()) => takes = Some(next),
+            _ => return Ok(takes),
+        }
+    }
 }
 
 async fn meta<D: Db>(store: &Store<D>, key: &str) -> Result<Option<String>, SentinelError> {
@@ -456,8 +465,10 @@ fn redacted(redactor: &Redactor, name: &str, text: &str) -> Option<String> {
 /// the old one is really what the store holds (the update says so).
 ///
 /// Another group can have that identity already: it differed only in the
-/// secret, or a failure opened it before this one was through. That one goes on
-/// counting, this one keeps its history, and the store says which it is.
+/// secret, or a failure opened it before this one was through. One of the two
+/// goes on counting, the other keeps its history, and the store says which it
+/// is. It is the one somebody hears of first ([`heard`]), or an open problem
+/// would go quiet in one that was silenced for ever.
 fn keep_identity(
     normalizer: &Normalizer,
     group_id: &str,
@@ -485,7 +496,34 @@ fn keep_identity(
     if was == is {
         return Vec::new();
     }
+    // Three parts, where a failure's has five: none ever has this one.
+    let nobodys = fingerprint::fingerprint(ErrorSourceV1::Trace, &["same as", group_id, &is]);
     vec![
+        // The group that has the identity steps aside for one heard of before it.
+        Statement::new(
+            format!(
+                "UPDATE sentinel_groups AS held SET fingerprint = ? \
+                 WHERE held.fingerprint = ? AND EXISTS \
+                 (SELECT 1 FROM sentinel_groups AS mine WHERE mine.id = ? \
+                 AND mine.fingerprint = ? AND mine.message_sample = ? AND {} < {})",
+                heard("mine"),
+                heard("held")
+            ),
+            vec![
+                json!(nobodys),
+                json!(is),
+                json!(group_id),
+                json!(was),
+                json!(new),
+            ],
+        ),
+        Statement::new(
+            format!(
+                "INSERT INTO sentinel_meta (key, value) SELECT '{SAME_AS_KEY}' || id, ? \
+                 FROM sentinel_groups WHERE fingerprint = ? ON CONFLICT (key) DO NOTHING"
+            ),
+            vec![json!(group_id), json!(nobodys)],
+        ),
         Statement::new(
             "UPDATE sentinel_groups SET fingerprint = ? \
              WHERE id = ? AND fingerprint = ? AND message_sample = ? \
@@ -512,6 +550,20 @@ fn keep_identity(
             ],
         ),
     ]
+}
+
+/// How soon somebody hears of the next failure of a group, the least first: one
+/// that is open; one that is solved, which that failure opens again; one that
+/// waits, for a version or for more failures; and one that is silenced for
+/// ever. Of two alike, one that is not archived, and then the older.
+fn heard(group: &str) -> String {
+    format!(
+        "(CASE WHEN {group}.status NOT IN ('resolved', 'ignored') THEN 0 \
+         WHEN {group}.status = 'ignored' AND {group}.ignore_rule LIKE '%forever%' THEN 3 \
+         WHEN {group}.status = 'ignored' AND {group}.ignore_rule IS NOT NULL THEN 2 \
+         WHEN {group}.status = 'resolved' AND {group}.resolve_until_version_change = 1 THEN 2 \
+         ELSE 1 END, {group}.archived, {group}.id)"
+    )
 }
 
 /// When a row was written: every id of this worker's begins with it.

@@ -253,6 +253,20 @@ What the Chat gets:
 - **Model and effort.** The models are this provider's (`claude-code/…`). A
   switch restarts the session as a copy that carries the whole conversation
   (Claude Code keeps the options a background session started with).
+- **What is typed is the message.** Control characters never reach the
+  terminal, and neither do the characters nobody sees that Claude Code takes
+  out by itself, such as the marks around a phone number copied on a phone:
+  it could wait for a second Enter then, and the turn never began. An emoji
+  made of several and letters that join (Persian, Hindi) stay whole. The
+  Enter always sends it as written: a message that ends in `\`, `:tada` or
+  `@./src` gets a space after it, or Claude Code would go on to a new line or
+  pick from a list, and a `/name` that is no command is answered as unknown,
+  not run as the one most like it (`/ex` closed Claude Code). For a plugin's
+  command that means its whole name, `/plugin:name`. A `!` runs in the shell
+  only as the message's own first character, not once an unseen one before it
+  is gone, and a `/` with no name after it is text. A message that is only
+  `exit`, `quit`, `:q` or `:wq` gets a full stop, so Claude Code answers it
+  instead of closing.
 - **Messages while it works.** A message sent while Claude Code works goes
   into the running turn, as in Claude Code's terminal: it is typed into the
   session at once, Claude Code queues it and its model reads it at its next
@@ -576,10 +590,10 @@ permission than the person's own conversations:
   would answer the card), and so is a delegated turn for a conversation the
   person already started, before anything of the conversation changes.
 - What is typed into it is a message: a turn whose text starts with a
-  character Claude Code reads as a command (`!` runs a shell command with no
-  permission question, `/` a command or skill, `&` a background task, `#` a
-  memory entry before 2.0.70), or that holds a control character (the
-  terminal reads it as a key), is refused, and a message that reaches the
+  character Claude Code reads as a command, behind one nobody sees or not (`!`
+  runs a shell command with no permission question, `/` a command or skill,
+  `&` a background task, `#` a memory entry before 2.0.70), or that holds a
+  control character (the terminal reads it as a key), is refused, and a message that reaches the
   terminal anyway (a retry's) fails the turn instead of being typed. A
   person who needs one of those types it in the terminal.
 - It starts only in the folder the harness checked: the harness passes it

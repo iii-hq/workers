@@ -37,7 +37,7 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).
 - `voice::models::download` — install a local model, checksum-verified.
 - `voice::models::remove` — delete a downloaded model.
-- `voice::doctor` — backends, model state, open sessions.
+- `voice::doctor` — backends, model state, open sessions, and `keeps: { sound, words }`: whether the engine's traces keep the sound or the words of a dictation, as configured now. `words` is `true` while the clean-up is on; without `keeps` the worker is older and its traces keep both.
 
 ## Events to observe
 

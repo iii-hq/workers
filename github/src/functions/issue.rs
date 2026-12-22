@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{argv, push_each, push_opt};
+use crate::repo::Repo;
 
 pub const LIST_ID: &str = "github::issue::list";
 pub const LIST_DESC: &str =
@@ -69,7 +70,7 @@ impl CloseReason {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Filter by state (gh default: open).
     pub state: Option<IssueState>,
     /// Maximum number of results (gh default: 30).
@@ -98,7 +99,7 @@ pub fn list_args(r: &ListRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ViewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Issue number.
     pub number: u64,
 }
@@ -118,7 +119,7 @@ pub fn view_args(r: &ViewRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Issue title.
     pub title: String,
     /// Issue body (markdown).
@@ -148,7 +149,7 @@ pub fn create_args(r: &CreateRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EditRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Issue number.
     pub number: u64,
     /// New title.
@@ -182,7 +183,7 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CommentRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Issue number.
     pub number: u64,
     /// Comment body (markdown).
@@ -204,7 +205,7 @@ pub fn comment_args(r: &CommentRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CloseRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Issue number.
     pub number: u64,
     /// Closing comment.

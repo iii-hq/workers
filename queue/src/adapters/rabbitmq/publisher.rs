@@ -23,6 +23,8 @@ pub type Result<T> = std::result::Result<T, PublisherError>;
 pub enum PublisherError {
     Lapin(lapin::Error),
     Serialization(serde_json::Error),
+    /// The broker did not ack the publish (a nack, e.g. `reject-publish`).
+    Unconfirmed,
 }
 
 impl std::fmt::Display for PublisherError {
@@ -30,6 +32,7 @@ impl std::fmt::Display for PublisherError {
         match self {
             PublisherError::Lapin(e) => write!(f, "RabbitMQ error: {}", e),
             PublisherError::Serialization(e) => write!(f, "Serialization error: {}", e),
+            PublisherError::Unconfirmed => write!(f, "the broker did not confirm the publish"),
         }
     }
 }
@@ -45,6 +48,20 @@ impl From<lapin::Error> for PublisherError {
 impl From<serde_json::Error> for PublisherError {
     fn from(err: serde_json::Error) -> Self {
         PublisherError::Serialization(err)
+    }
+}
+
+trait AckOrErr {
+    fn ack_or_err(self) -> Result<()>;
+}
+
+impl AckOrErr for lapin::publisher_confirm::Confirmation {
+    fn ack_or_err(self) -> Result<()> {
+        if self.is_ack() {
+            Ok(())
+        } else {
+            Err(PublisherError::Unconfirmed)
+        }
     }
 }
 
@@ -69,17 +86,44 @@ impl Publisher {
         topic: &str,
         job: &Job,
         subscription_id: Option<&str>,
+        delay_ms: u64,
     ) -> Result<()> {
         if let Some(id) = subscription_id {
-            // Per-subscription queue: publish directly to the subscription's
-            // queue (default exchange) to avoid re-fanning out to all subscribers.
+            // Per-subscription retry queue: the message waits out `delay_ms`
+            // there, then dead-letters onto the subscription's own queue
+            // without re-fanning out to all subscribers.
             let names = RabbitNames::new(topic);
-            let queue_name = names.subscriber_queue(id);
             let headers = self.build_headers(job);
-            self.publish_to_exchange("", &queue_name, job, Some(headers))
-                .await
+            self.publish_to_exchange_after(
+                "",
+                &names.subscriber_retry(id),
+                job,
+                Some(headers),
+                Some(delay_ms),
+            )
+            .await
         } else {
             self.publish(topic, job).await
+        }
+    }
+
+    /// Put a dead-lettered job back for a redrive: onto its own subscription's
+    /// queue when the DLQ belongs to one, so the topic's other subscribers do
+    /// not get it again; fanned out otherwise.
+    pub async fn redrive(
+        &self,
+        topic: &str,
+        job: &Job,
+        subscription_id: Option<&str>,
+    ) -> Result<()> {
+        match subscription_id {
+            Some(id) => {
+                let queue = RabbitNames::new(topic).subscriber_queue(id);
+                let headers = self.build_headers(job);
+                self.publish_to_exchange("", &queue, job, Some(headers))
+                    .await
+            }
+            None => self.publish(topic, job).await,
         }
     }
 
@@ -119,9 +163,8 @@ impl Publisher {
                 properties,
             )
             .await?
-            .await?;
-
-        Ok(())
+            .await?
+            .ack_or_err()
     }
 
     async fn publish_to_exchange(
@@ -130,6 +173,18 @@ impl Publisher {
         routing_key: &str,
         job: &Job,
         headers: Option<FieldTable>,
+    ) -> Result<()> {
+        self.publish_to_exchange_after(exchange, routing_key, job, headers, None)
+            .await
+    }
+
+    async fn publish_to_exchange_after(
+        &self,
+        exchange: &str,
+        routing_key: &str,
+        job: &Job,
+        headers: Option<FieldTable>,
+        expiration_ms: Option<u64>,
     ) -> Result<()> {
         let payload = serde_json::to_vec(job)?;
 
@@ -143,6 +198,9 @@ impl Publisher {
         if let Some(p) = job.priority {
             properties = properties.with_priority(p);
         }
+        if let Some(ms) = expiration_ms {
+            properties = properties.with_expiration(ms.to_string().into());
+        }
 
         self.channel
             .basic_publish(
@@ -153,9 +211,8 @@ impl Publisher {
                 properties,
             )
             .await?
-            .await?;
-
-        Ok(())
+            .await?
+            .ack_or_err()
     }
 
     fn build_headers(&self, job: &Job) -> FieldTable {
