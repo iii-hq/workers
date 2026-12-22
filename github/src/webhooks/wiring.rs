@@ -354,7 +354,8 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
                     .map_err(iii_sdk::Error::from)
             }
         })
-        .description("Internal durable job consumer; commit effects before queue ack."),
+        .description("Internal durable job consumer; commit effects before queue ack.")
+        .metadata(json!({ "internal": true })),
     );
     let s = service.clone();
     iii.register_function(
