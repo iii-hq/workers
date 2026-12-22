@@ -57,7 +57,8 @@ const GUIDES: DocPage[] = [
     slug: 'api',
     mdSlug: 'api',
     title: 'The iii API',
-    description: 'Calls and observers, navigation, toasts and dialogs, storage, the environment, links and files.',
+    description:
+      'Calls and observers, navigation, toasts and dialogs, the Chat, the microphone, storage, the environment, links and files.',
     kind: 'api',
   },
   {
@@ -71,7 +72,7 @@ const GUIDES: DocPage[] = [
     slug: 'icons',
     mdSlug: 'icons',
     title: 'Icons',
-    description: `The ${catalog.icons.names.length} icons (Iconly Bold) every catalogue 3 host bundles.`,
+    description: `The ${catalog.icons.names.length} icons (Iconly Bold) a host of catalogue ${catalog.catalogVersion} bundles.`,
     kind: 'icons',
   },
   {
