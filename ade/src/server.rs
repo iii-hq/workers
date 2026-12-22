@@ -6,12 +6,13 @@
 //! in the seed config or `--http-host` to select an interface. Front it
 //! with a reverse proxy when exposing it beyond the host.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use axum::extract::{FromRef, Path, State};
+use axum::extract::{FromRef, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -196,9 +197,8 @@ async fn runtime_handler(State(state): State<AppState>) -> Response {
     response
 }
 
-/// `Cache-Control` for every injected-UI response: mutable content, so the
-/// HTTP cache must revalidate — the `?v=<hash>` query is what actually
-/// busts the browser's module map.
+/// `Cache-Control` for an injected-UI response whose URL does not name its
+/// content: the HTTP cache must revalidate.
 const NO_CACHE: &str = "no-cache";
 
 /// `GET /ui` — the manifest JSON (same shape as `ade::ui-manifest`),
@@ -220,11 +220,14 @@ async fn ui_manifest_handler(State(state): State<AppState>) -> Response {
 }
 
 /// `GET /ui/*path` — current bytes for a registered asset, from the
-/// in-memory registry. `no-cache` + `ETag: "<hash>"` (304 on
-/// `If-None-Match`).
+/// in-memory registry, with `ETag: "<hash>"` (304 on `If-None-Match`). A
+/// request for `?v=<hash>` of these bytes is kept for good, as new bytes have
+/// another address: asking again for each one costs every opening of the
+/// console a round trip per script and per style.
 async fn ui_asset_handler(
     State(state): State<AppState>,
     Path(path): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     let Some(ui) = &state.ui else {
@@ -234,6 +237,11 @@ async fn ui_asset_handler(
         return (StatusCode::NOT_FOUND, "unknown ui asset").into_response();
     };
     let etag = format!("\"{hash}\"");
+    let cache = if query.get("v") == Some(&hash) {
+        crate::assets::IMMUTABLE_CACHE
+    } else {
+        NO_CACHE
+    };
 
     let if_none_match = headers
         .get(header::IF_NONE_MATCH)
@@ -242,7 +250,7 @@ async fn ui_asset_handler(
         return Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .header(header::ETAG, &etag)
-            .header(header::CACHE_CONTROL, NO_CACHE)
+            .header(header::CACHE_CONTROL, cache)
             .body(axum::body::Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
@@ -250,7 +258,7 @@ async fn ui_asset_handler(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, NO_CACHE)
+        .header(header::CACHE_CONTROL, cache)
         .header(header::ETAG, etag)
         .body(axum::body::Body::from(content))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -545,6 +553,22 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    #[tokio::test]
+    async fn an_asset_asked_by_its_hash_is_kept_and_any_other_is_revalidated() {
+        let (state, ui) = state_with_ui();
+        crate::ui_assets::test_support::insert_script(&ui, "state/page.js", "export {}", "t1");
+        let hash = crate::ui_assets::content_hash("export {}");
+        for (uri, kept) in [
+            (format!("/ui/state/page.js?v={hash}"), true),
+            ("/ui/state/page.js?v=older".to_owned(), false),
+            ("/ui/state/page.js".to_owned(), false),
+        ] {
+            let response = get_response(router(state.clone()), &uri, &[]).await;
+            let cache = response.headers().get(header::CACHE_CONTROL).unwrap();
+            assert_eq!(cache.to_str().unwrap().contains("immutable"), kept, "{uri}");
+        }
     }
 
     #[tokio::test]

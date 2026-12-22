@@ -251,7 +251,7 @@ export function waitTotal(c: SummaryCounts): number {
 }
 
 export function stuckTotal(c: SummaryCounts): number {
-  return c.stuck.failed + c.stuck.unknown + c.stuck.orphan
+  return c.stuck.failed + c.stuck.unknown + c.stuck.orphan + c.stuck.queued
 }
 
 export function projectLetter(name: string): string {
@@ -330,9 +330,9 @@ export function spendFill(spend: BriefingProject['spend']): { fill: number; warn
   return { fill, warn: fill >= 0.8 }
 }
 
-/** "$x.xx"; nothing spent, or nothing counted yet, is "$0.00". */
+/** "$x.xx"; nothing spent, or nothing counted yet, is "$0.00". `null` is the machine saying nobody measured it. */
 export function money(value: number | null | undefined): string {
-  return `$${(value ?? 0).toFixed(2)}`
+  return value === null ? 'not measured' : `$${(value ?? 0).toFixed(2)}`
 }
 
 /** 8 px marks plus a 3 px gap: when they no longer fit one line the strip becomes a bar. */

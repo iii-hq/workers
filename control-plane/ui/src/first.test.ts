@@ -13,7 +13,7 @@ function counts(over: Partial<SummaryCounts> = {}): SummaryCounts {
     waiting_on_you: { approval: 0, question: 0, action_required: 0, conflict: 0 },
     running: 0,
     idle: 0,
-    spend: { cost_usd: null, input_tokens: 0, output_tokens: 0 },
+    spend: { cost_usd: 0, input_tokens: 0, output_tokens: 0 },
     ...over,
   }
 }
@@ -70,6 +70,11 @@ describe('the projects strip', () => {
   })
   it('no spend is $0.00, never a dash', () => {
     expect(projectChip('v', 'V', counts()).spend).toBe('$0.00')
+  })
+  it('a cost nobody said is "not measured", never $0.00', () => {
+    const chip = projectChip('v', 'Project V', counts({ spend: { cost_usd: null, input_tokens: 900, output_tokens: 20 } }))
+    expect(chip.spend).toBe('not measured')
+    expect(chip.label).toBe('Project V: idle, spend not measured')
   })
   it('keeps room for "+n" when they do not all fit', () => {
     expect(chipsThatFit([100, 100, 100], 316, 8, 60)).toBe(3)
