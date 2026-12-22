@@ -4,7 +4,10 @@
  * Attributes the list does not carry are read as absent.
  */
 
-import type { ActivitySummary } from './types'
+import type { ExtensionIii } from '@iii-dev/console-ui'
+import { executePreview, isStale, requestPreview } from './api'
+import { failedResults, outcomeOf } from './model'
+import type { ActivitySummary, Command } from './types'
 
 export type OutsideKind = 'agent' | 'port' | 'process' | 'container'
 
@@ -161,6 +164,25 @@ export function stopFailure(name: string, reason: string | null | undefined): { 
   if (r.includes('not_running') || r.includes('not running')) return { headline: `${name} had already ended`, detail: 'Nothing was left to stop. It leaves the list on the next look.' }
   if (r.includes('identity')) return { headline: `Couldn't stop ${name}`, detail: 'The process changed since iii looked. Look again, then stop it.' }
   return { headline: `Couldn't stop ${name}`, detail: 'It is still running. Try again, or stop it from a terminal.' }
+}
+
+export type StopOutcome = { ok: true } | { ok: false; headline: string; detail: string }
+
+/**
+ * Stop through the control plane's own stop: a preview, then its execution, which ends the process by its
+ * identity. A stale answer means the row changed while the person decided; a command that completed or is still
+ * working stopped it. Errors of the calls themselves are the caller's.
+ */
+export async function stopOutside(iii: ExtensionIii, activity: ActivitySummary, key: string): Promise<StopOutcome> {
+  const name = outsideTitle(activity).title
+  const preview = await requestPreview(iii, 'stop', { activity_id: activity.id }, false)
+  const answer = await executePreview(iii, preview.preview_id, key)
+  if (isStale(answer)) return { ok: false, headline: `Couldn't stop ${name}`, detail: 'It changed while you decided. Look at it again, then stop it.' }
+  const command: Command = answer
+  const outcome = outcomeOf(command)
+  if (outcome === 'completed' || outcome === 'working') return { ok: true }
+  const failed = failedResults(command)[0]
+  return { ok: false, ...stopFailure(name, failed?.reason ?? command.status) }
 }
 
 /** The sentence for an agent outside tmux in Needs you: what to do. */

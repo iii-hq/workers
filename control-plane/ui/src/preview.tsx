@@ -29,7 +29,7 @@ import {
 import { errorCode, errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { Ban, CircleStop, Link, Pause, Play, TriangleAlert } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { executePreview, requestPreview } from './api'
+import { executePreview, isStale, requestPreview } from './api'
 import { useIsPhone } from './media'
 import { Lens } from './lens'
 import {
@@ -100,7 +100,7 @@ export function usePreview(host: Host, request: PreviewRequest | null, onSettled
     key.current = `${preview.preview_id}:${Date.now().toString(36)}`
     executePreview(host.iii, preview.preview_id, key.current)
       .then((answer) => {
-        if ('preview' in answer && answer.status === 'preview_stale') dispatch({ type: 'stale', preview: answer.preview })
+        if (isStale(answer)) dispatch({ type: 'stale', preview: answer.preview })
         else {
           dispatch({ type: 'executed', command: answer as import('./types').Command })
           onSettled()

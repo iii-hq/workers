@@ -9,9 +9,8 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { CircleDashed, LoaderCircle } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
-import { executePreview, requestPreview } from './api'
-import { failedResults, outcomeOf } from './model'
-import { outsideTitle, stopFailure, stopQuestion } from './model-outside'
+import { executePreview, isStale, requestPreview } from './api'
+import { outsideTitle, stopFailure, stopOutside, stopQuestion } from './model-outside'
 import type { ActivityDetail, ActivitySummary, Command } from './types'
 
 /** The dashed circle of the source. */
@@ -43,20 +42,13 @@ export function StopOutsidePopover({ host, activity, anchor, onClose, onStopped 
   const stop = async () => {
     setPhase({ name: 'busy' })
     try {
-      const preview = await requestPreview(host.iii, 'stop', { activity_id: activity.id }, false)
-      const answer = await executePreview(host.iii, preview.preview_id, `stop-${activity.id}-${Date.now().toString(36)}`)
-      if ('preview' in answer) {
-        setPhase({ name: 'failed', headline: `Couldn't stop ${name}`, detail: 'It changed while you decided. Look at it again, then stop it.' })
-        return
-      }
-      const command = answer as Command
-      if (outcomeOf(command) === 'completed' || outcomeOf(command) === 'working') {
+      const outcome = await stopOutside(host.iii, activity, `stop-${activity.id}-${Date.now().toString(36)}`)
+      if (outcome.ok) {
         onStopped()
         onClose()
         return
       }
-      const failed = failedResults(command)[0]
-      setPhase({ name: 'failed', ...stopFailure(name, failed?.reason ?? command.status) })
+      setPhase({ name: 'failed', headline: outcome.headline, detail: outcome.detail })
     } catch (cause) {
       setPhase({ name: 'failed', ...stopFailure(name, errorMessage(cause)) })
     }
@@ -111,7 +103,7 @@ export async function openInTerminal(host: Host, activity: ActivitySummary): Pro
   try {
     const preview = await requestPreview(host.iii, 'open', { activity_id: activity.id }, false)
     const answer = await executePreview(host.iii, preview.preview_id, `open-${activity.id}-${Date.now().toString(36)}`)
-    if ('preview' in answer) return { ok: false, headline: "Couldn't open it", detail: 'It changed while you asked. Look at it again.' }
+    if (isStale(answer)) return { ok: false, headline: "Couldn't open it", detail: 'It changed while you asked. Look at it again.' }
     const command = answer as Command
     const result = command.results?.[0]
     if (result?.reason === 'not_openable' || command.status === 'refused') return notOpenable()

@@ -1,5 +1,6 @@
+import type { ExtensionIii } from '@iii-dev/console-ui'
 import { describe, expect, it } from 'vitest'
-import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideCount, outsideParts, outsideStartedBy, outsideStatus, outsideTitle, stopFailure, stopQuestion } from './model-outside'
+import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideCount, outsideParts, outsideStartedBy, outsideStatus, outsideTitle, stopFailure, stopOutside, stopQuestion } from './model-outside'
 import type { ActivitySummary } from './types'
 
 const act = (o: Partial<ActivitySummary>): ActivitySummary =>
@@ -85,5 +86,28 @@ describe('actions and the stop question', () => {
   it('never says the banned words', () => {
     const all = JSON.stringify([stopQuestion(act({}), 1), stopFailure('x', 'permission'), outsideStatus(act({}), false)])
     expect(all).not.toMatch(/unmanaged|foreign|rogue|unknown process/i)
+  })
+})
+
+describe('stopping what is outside', () => {
+  // What control-plane::commands::execute answers: a command keeps the preview it ran from (D-46).
+  const ran = (status: string, results: unknown[] = []) => ({ command_id: 'cmd_1', status, action: 'stop', results, preview: { preview_id: 'pv_1', plan_hash: 'h' } })
+  const iii = (answer: unknown) =>
+    ({
+      call: async (fn: string) => (fn === 'control-plane::commands::preview' ? { preview_id: 'pv_1' } : answer),
+    }) as unknown as ExtensionIii
+  const port = act({ kind: 'process.listener', provider: 'ports', name: 'python3 · :8088', attributes: { name: 'python3' }, ports: [8088] })
+
+  it('a completed stop closes the question, though the command carries its preview', async () => {
+    expect(await stopOutside(iii(ran('completed', [{ activity_id: 'x', status: 'completed' }])), port, 'k')).toEqual({ ok: true })
+    expect(await stopOutside(iii(ran('running')), port, 'k')).toEqual({ ok: true })
+  })
+  it('only a stale answer says it changed', async () => {
+    const stale = await stopOutside(iii({ status: 'preview_stale', preview: { preview_id: 'pv_2' } }), port, 'k')
+    expect(stale).toEqual({ ok: false, headline: "Couldn't stop python3", detail: 'It changed while you decided. Look at it again, then stop it.' })
+  })
+  it('a refused stop says why', async () => {
+    const refused = await stopOutside(iii(ran('failed', [{ activity_id: 'x', status: 'refused', reason: 'permission_denied' }])), port, 'k')
+    expect(refused).toMatchObject({ ok: false, detail: 'It belongs to another user of this machine. Stop it from a terminal with their rights.' })
   })
 })

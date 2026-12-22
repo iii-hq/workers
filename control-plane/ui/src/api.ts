@@ -132,7 +132,16 @@ export function requestPreview(
   })
 }
 
-export type ExecuteResponse = Command | { status: 'preview_stale'; preview: Preview }
+export type StaleAnswer = { status: 'preview_stale'; preview: Preview }
+export type ExecuteResponse = Command | StaleAnswer
+
+/**
+ * The plan changed while the person decided. A command also carries a `preview` (the id and hash it ran from), so
+ * only the status tells a stale answer from a command.
+ */
+export function isStale(answer: ExecuteResponse): answer is StaleAnswer {
+  return answer.status === 'preview_stale'
+}
 
 export function executePreview(iii: ExtensionIii, previewId: string, key: string): Promise<ExecuteResponse> {
   return iii.call<ExecuteResponse>('control-plane::commands::execute', { preview_id: previewId, idempotency_key: key })
