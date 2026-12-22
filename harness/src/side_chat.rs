@@ -399,6 +399,8 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.continues = false;
     record.owes_completion = false;
     record.fired_observers.clear();
+    // What it answered was sent to the conversation.
+    record.sends.clear();
     record.watermark_entry_id = None;
     record.stream_request_id = None;
     record.calls.clear();
