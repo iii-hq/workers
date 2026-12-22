@@ -871,8 +871,14 @@ export function heldCall(a: AgentRun | null | undefined): HeldCall | null {
   return a.approval ?? null
 }
 /** "wants to delete testes/dist, with everything in it"; the function's name when the machine has no words for it. */
-export const wantsTo = (h: HeldCall) =>
-  `wants to ${h.words ? h.words.charAt(0).toLowerCase() + h.words.slice(1).replace(/\.$/, '') : `call ${h.function_id}`}`
+export const wantsTo = ({ words, function_id: fn, namespace: ns }: HeldCall) => {
+  const what = words
+    ? words.charAt(0).toLowerCase() + words.slice(1).replace(/\.$/, '')
+    : fn && words === null
+      ? `call ${fn}`
+      : 'do something that needs your OK'
+  return `wants to ${what}${ns ? `, in ${ns}` : ''}`
+}
 
 /**
  * The agent really asks the person something: `waiting_for_you` with `question_source: "agent"`. A text the worker makes

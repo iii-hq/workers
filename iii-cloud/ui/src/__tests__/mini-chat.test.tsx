@@ -725,11 +725,20 @@ describe("a call that waits for the person's OK (D-88)", () => {
     session_id: 'sess-1',
     function_call_id: 'fc-1',
     pending_at: 1_766_400_000_000,
-    namespace: 'default',
     function_id: 'shell::fs::rm',
+  }
+  /** What the approval gate keeps of it, which only the person may read. */
+  const pending = {
+    ...call,
+    namespace: 'default',
+    implicit_namespace: 'default',
+    kind: 'function',
     words: 'Delete testes/dist, with everything in it',
     words_cut: false,
   }
+  const GET = 'approval::get-pending'
+  const gate = (over: Partial<typeof pending> & { words?: string } = {}, own: Record<string, unknown> = {}) =>
+    answers(feedOf(), { [GET]: { pending: { ...pending, ...over } }, ...own })
   const held = (over: Partial<HeldCall> = {}, run: Partial<AgentRun> = {}): Status =>
     withAgent('waiting_for_you', {
       agent: {
@@ -747,8 +756,11 @@ describe("a call that waits for the person's OK (D-88)", () => {
 
   it('says it waits, never "Working", in the pill and in the window, with what would be done and the answers', async () => {
     ui.panes = {}
-    await mount(held(), place, answers(feedOf()))
+    const h = await mount(held(), place, gate())
     await settle()
+    expect(h.calls.filter((c) => c.id === GET).map((c) => c.payload)).toEqual([
+      { session_id: 'sess-1', function_call_id: 'fc-1' },
+    ])
     expect(pillWords()).toBe('Waits for your OK')
     expect(el.querySelector('.iii-cloud-mini-unread')).toBeTruthy()
     await click(pill())
@@ -763,7 +775,7 @@ describe("a call that waits for the person's OK (D-88)", () => {
     ['a question', { kind: 'ask', intent: 'ask' }],
     ['a failed deployment', { kind: 'deploy_fix' }],
   ] as [string, Partial<AgentRun>][])('says so in %s too', async (_, run) => {
-    await mount(held({}, run), place, answers(feedOf()))
+    await mount(held({}, run), place, gate())
     await settle()
     expect(region()?.querySelector('.iii-cloud-mini-word')?.textContent).toBe('Waits for your OK')
     expect(labels()).toEqual(['Approve', 'Deny'])
@@ -773,19 +785,19 @@ describe("a call that waits for the person's OK (D-88)", () => {
     ['Approve', 'allow', 'Approved. Your agent goes on.'],
     ['Deny', 'deny', "Denied. Your agent is told, and doesn't do it."],
   ])('%s answers the hold that was read, as the chat does', async (label, decision, said) => {
-    const h = await mount(held(), place, answers(feedOf(), { 'approval::resolve': { resolved: true } }))
+    const h = await mount(held(), place, gate({}, { 'approval::resolve': { resolved: true } }))
     await settle()
     await click(btn(label))
     await settle()
     expect(resolved(h)).toEqual([
-      { session_id: 'sess-1', function_call_id: 'fc-1', decision, pending_at: call.pending_at, namespace: 'default' },
+      { session_id: 'sess-1', function_call_id: 'fc-1', decision, pending_at: call.pending_at },
     ])
     expect(region()?.textContent).toContain(said)
     expect(labels()).toEqual([])
   })
 
   it('a hold that is gone decides nothing, and says so', async () => {
-    await mount(held(), place, answers(feedOf(), { 'approval::resolve': { resolved: false } }))
+    await mount(held(), place, gate({}, { 'approval::resolve': { resolved: false } }))
     await settle()
     await click(btn('Approve'))
     await settle()
@@ -795,8 +807,8 @@ describe("a call that waits for the person's OK (D-88)", () => {
   })
 
   it('the chat has the rest: beside Approve when the words are not all of it, in its place when there are none', async () => {
-    const show = async (over: Partial<HeldCall>, id: number) => {
-      const h = fakeHost(held(over), answers(feedOf()))
+    const show = async (over: Partial<HeldCall>, read: unknown, id: number) => {
+      const h = fakeHost(held(over), answers(feedOf(), { [GET]: read }))
       const openConversation = vi.fn()
       Object.assign(h.host.chat as object, { openConversation })
       await act(async () =>
@@ -807,13 +819,47 @@ describe("a call that waits for the person's OK (D-88)", () => {
       await settle()
       return openConversation
     }
-    const opened = await show({ words_cut: true, session_id: 'sess-sub' }, 1)
+    const opened = await show({ session_id: 'sess-sub' }, { pending: { ...pending, words_cut: true } }, 1)
     expect(labels()).toEqual(['Approve', 'See all of it', 'Deny'])
     await click(btn('See all of it'))
     expect(opened).toHaveBeenCalledWith('sess-sub')
-    await show({ words: null }, 2)
-    expect(region()?.textContent).toContain('Your agent wants to call shell::fs::rm.')
-    expect(labels()).toEqual(['Open chat', 'Deny'])
+    const { words: _, ...older } = pending
+    const refused = Object.assign(new Error('The gate is not running.'), { code: 'function_not_found' })
+    for (const [i, read] of [{ pending: older }, null, refused].entries()) {
+      await show({}, read, 2 + i)
+      expect(region()?.textContent).toContain('Your agent wants to call shell::fs::rm.')
+      expect(labels()).toEqual(['Open chat', 'Deny'])
+    }
+    // An older worker does not name the function either.
+    await show({ function_id: undefined }, null, 9)
+    expect(region()?.textContent).toContain('Your agent wants to do something that needs your OK.')
+    expect(el.textContent).not.toContain('undefined')
+  })
+
+  it('offers no answer before it knows what it is to', async () => {
+    let tell: (v: unknown) => void = () => undefined
+    await mount(held(), place, gate({}, { [GET]: () => new Promise((r) => (tell = r)) }))
+    await settle()
+    expect(region()?.textContent).toContain('Reading what it would do')
+    expect(labels()).toEqual([])
+    await act(async () => tell({ pending }))
+    await settle()
+    expect(labels()).toEqual(['Approve', 'Deny'])
+  })
+
+  it('a call that runs elsewhere says where, and the OK carries it; the hold answered is the one that was read', async () => {
+    const h = await mount(
+      held(),
+      place,
+      gate({ namespace: 'laptop', pending_at: 7 }, { 'approval::resolve': { resolved: true } }),
+    )
+    await settle()
+    expect(region()?.textContent).toContain('delete testes/dist, with everything in it, in laptop.')
+    await click(btn('Approve'))
+    await settle()
+    expect(resolved(h)).toEqual([
+      { session_id: 'sess-1', function_call_id: 'fc-1', decision: 'allow', pending_at: 7, namespace: 'laptop' },
+    ])
   })
 })
 

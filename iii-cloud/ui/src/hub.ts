@@ -1,13 +1,14 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { EVENTS_FN, handoffPr, signInRequired, workerError } from './model'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { EVENTS_FN, handoffPr, heldCall, signInRequired, workerError } from './model'
 import type {
   AgentRun,
   ChangeEvent,
   Check,
   Connection,
   Deploy,
+  HeldCall,
   Project,
   Run,
   SecretRequest,
@@ -403,6 +404,55 @@ export function useStatus(host: Host, { refresh }: { refresh: boolean }) {
     }
   }, [hub, refresh])
   return { ...state, refresh: hub.refresh }
+}
+
+type Pending = {
+  pending: Omit<HeldCall, 'namespace'> & { namespace?: string | null; implicit_namespace?: string | null }
+}
+
+/**
+ * The status, with what the call that waits for the person's OK would do. The worker's own status only says which call it
+ * is, since any agent of the machine reads that; the approval gate tells the person the rest.
+ */
+export function useHeld(host: Host, status: Status | null): Status | null {
+  const held = heldCall(status?.agent)
+  const key = held ? `${held.session_id}/${held.function_call_id}/${held.pending_at}` : null
+  const [read, setRead] = useState<{ key: string; call: HeldCall } | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is the hold; the status is a new object on every event
+  useEffect(() => {
+    if (!held || !key) return
+    let on = true
+    const { session_id, function_call_id, pending_at, function_id } = held
+    const none: HeldCall = { session_id, function_call_id, pending_at, function_id, words: null }
+    host.iii
+      .call<Pending | null>('approval::get-pending', { session_id, function_call_id })
+      .then((answer) => {
+        const p = answer?.pending
+        if (!p) return none
+        const elsewhere = p.namespace && p.namespace !== p.implicit_namespace ? p.namespace : null
+        // The hold that was read is the one to answer: the same call can be held again since.
+        return {
+          ...none,
+          pending_at: p.pending_at,
+          function_id: p.function_id,
+          words: p.words || null,
+          words_cut: p.words_cut,
+          namespace: elsewhere,
+        }
+      })
+      .catch(() => none)
+      .then((call) => on && setRead({ key, call }))
+    return () => {
+      on = false
+    }
+  }, [host, key])
+  return useMemo(
+    () =>
+      status?.agent && read && read.key === key
+        ? { ...status, agent: { ...status.agent, approval: read.call } }
+        : status,
+    [status, read, key],
+  )
 }
 
 /** A card's record: the first one it was handed, then the same record by id as the hub sees it. */

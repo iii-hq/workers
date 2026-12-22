@@ -504,17 +504,18 @@ export type ChangeEvent = {
 // The agent's live hand-off (`status.agent`), from `iii-cloud::handoff`.
 export type AgentState = 'starting' | 'working' | 'waiting_for_you' | 'waiting' | 'stalled' | 'done' | 'stopped'
 
-/** A call of the agent's that the machine holds until the person says yes or no, as the approval gate keeps it. */
+/** A call of the agent's that the machine holds until the person says yes or no. The worker says which one; what it does, only the person may read (`useHeld`). */
 export type HeldCall = {
   /** The chat that made it: the agent's, or one of its subagents'. */
   session_id: string
   function_call_id: string
   /** This hold: an answer to an earlier one is refused. */
   pending_at: number
+  function_id?: string | null
+  /** Where it runs, when that is not where the function runs by itself: an OK has to say it was shown. */
   namespace?: string | null
-  function_id: string
-  /** What it would do: "Delete testes/dist, with everything in it". Null: the machine only knows the function. */
-  words: string | null
+  /** What it would do: "Delete testes/dist, with everything in it". Null: the machine only knows the function. Absent: not read yet. */
+  words?: string | null
   /** The call does more than the words say. */
   words_cut?: boolean
 }

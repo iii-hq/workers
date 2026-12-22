@@ -969,6 +969,8 @@ function OkCard({
           <p className="iii-cloud-mini-note">
             {decided ? 'Approved. Your agent goes on.' : "Denied. Your agent is told, and doesn't do it."}
           </p>
+        ) : held.words === undefined ? (
+          <p className="iii-cloud-mini-note">Reading what it would do…</p>
         ) : (
           <>
             {held.words ? (
