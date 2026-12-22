@@ -43,7 +43,7 @@ describe('the version an app declares', () => {
         "import { defineApp, Text } from '@iii-dev/native-ui'\ndefineApp({ catalog: 99, pages: { root: () => <Text>hi</Text> } })\n",
       )
       await expect(buildNativeUi({ entry, outfile: join(dir, 'app.js'), ns: 'demo' })).rejects.toThrow(
-        /catalog is a version from 1 to 5/,
+        /catalog is a version from 1 to 6/,
       )
     } finally {
       rmSync(dir, { recursive: true, force: true })

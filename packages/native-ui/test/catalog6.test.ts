@@ -1,0 +1,504 @@
+/** Catalogue 6 (media, chat, microphone) in the SDK and the test host; its flows on the wire are in conformance, its shared rules in vectors.test.ts. */
+import { Buffer } from 'node:buffer'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { regionAround } from '../src/region'
+import { createTestHost, HostError, type TestHost, type TestHostOptions, VmFailure } from '../src/testing/index.mjs'
+import { fixture, mounted, opsSince, pkg } from './helpers'
+
+const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
+const media = (options: Partial<TestHostOptions> = {}) => mounted('media', options)
+const step = (h: TestHost, name: string) => h.emitObserved('demo::on-step', name)
+const log = (h: TestHost) => (h.prop('log', 'text') as string | undefined) ?? ''
+
+describe('the version an app declares', () => {
+  it('names what catalogue 6 added: types, props, a kind and the app functions', async () => {
+    const h = await mounted('undeclared6')
+    await h.press('chat')
+    await h.press('mic')
+    const warned = h.logs.filter((l) => l.level === 'warn').map((l) => l.message.split(' is catalogue 6')[0])
+    expect(warned.sort()).toEqual(
+      [
+        'Page.shortcuts',
+        'Video',
+        'HtmlView',
+        'Image.region',
+        'Scroll.snap',
+        'Markdown.images',
+        'DataGrid.checked',
+        'Diff kind="words"',
+        'Chart.ahead',
+        'Waveform.source',
+        'Button.onHold',
+        'iii.chat',
+        'iii.mic',
+      ]
+        .map((name) => `native-ui: ${name}`)
+        .sort(),
+    )
+  })
+
+  it('keeps an app of catalogue 6 off a host of catalogue 5', async () => {
+    const failure = createTestHost({ bundle: await fixture('media'), catalog: 5 })
+    await expect(failure).rejects.toThrow(VmFailure)
+    await expect(failure).rejects.toThrow(/needs catalog 6; this host renders 5/)
+  })
+
+  it('finds no app functions on a host of catalogue 5', async () => {
+    const h = await mounted('undeclared6', { catalog: 5, strict: false })
+    await h.press('chat')
+    await h.press('mic')
+    expect(h.chats).toEqual([])
+    expect(h.recordings).toEqual([])
+  })
+})
+
+describe('what the catalogue says', () => {
+  it('names only rules of media that exist, and documents each new piece', () => {
+    const text = JSON.stringify(catalog)
+    for (const [, name] of text.matchAll(/media\.(\w+)/g)) expect(catalog.media, name).toHaveProperty(name)
+    for (const type of catalog.types.filter((t: { tag: number }) => t.tag === 65 || t.tag === 66)) {
+      expect(type.doc).toMatch(/^Catalogue 6/)
+      for (const p of type.props) expect(p.doc, `${type.name}.${p.name}`).toBeTruthy()
+    }
+    for (const e of catalog.events) expect(e.tag, e.name).toBeLessThan(31)
+  })
+})
+
+describe('a picture', () => {
+  it('says where it was pressed, in fractions of the whole', async () => {
+    const h = await media()
+    await h.press('shot', 0.25, 0.75)
+    await h.press('shot')
+    expect(log(h)).toBe('at 0.25 0.75, at 0.5 0.5')
+    await expect(h.press('shot', 120, 40)).rejects.toThrow(/not on the picture/)
+    await expect(h.press('hold', 0.5, 0.5)).rejects.toThrow(/only an Image/)
+  })
+
+  it('says where in a List too, after the item', async () => {
+    const h = await media()
+    await h.itemPress('list', 'p1')
+    await h.itemEmit('list', 'p1', undefined, 'press', [0.1, 0.2])
+    expect(log(h)).toBe('p1 at 0.5 0.5, p1 at 0.1 0.2')
+  })
+
+  it('moves only with zoom, to a part that can be in view', async () => {
+    const h = await media()
+    await h.region('shot', [0.25, 0, 0.5, 1])
+    await h.region('screen', [0.5, 0.5, 0.125, 0.125])
+    expect(log(h)).toBe('region 0.25 0 0.5 1, screen 0.5 0.125')
+    await expect(h.region('still', [0, 0, 1, 1])).rejects.toThrow(/has no zoom/)
+    await expect(h.region('shot', [0.5, 0, 0.75, 1])).rejects.toThrow(/not a part of the picture/)
+    await expect(h.region('shot', [0, 0, 0.1, 0.1])).rejects.toThrow(/not a part of the picture/)
+  })
+
+  it('goes around a point without leaving the picture', () => {
+    expect(regionAround(0.5, 0.5, 0.5)).toEqual([0.25, 0.25, 0.5, 0.5])
+    expect(regionAround(0.98, 0.02, 0.4, 0.3)).toEqual([0.6, 0, 0.4, 0.3])
+    expect(regionAround(0.5, 0.5, 3, 0)).toEqual([0, 0.495, 1, 0.01])
+    expect(regionAround(Number.NaN, 0.5, Number.NaN)).toEqual([0, 0, 1, 1])
+  })
+})
+
+describe('pictures side by side, in a text, and a page', () => {
+  it('stop at a child, only with snap', async () => {
+    const h = await media()
+    await h.select('pictures', 1)
+    expect(log(h)).toBe('picture 1')
+    await expect(h.select('pictures', 2)).rejects.toThrow(/is not a child/)
+    await expect(h.select('plain', 0)).rejects.toThrow(/there is no snap/)
+  })
+
+  it('open by the address in the text', async () => {
+    const h = await media()
+    await h.open('text', 'a.png')
+    expect(log(h)).toBe('open a.png')
+    await expect(h.open('text', 'b.png')).rejects.toThrow(/has no "b.png"/)
+    await expect(h.open('text', 'c.png')).rejects.toThrow(/has no picture "c.png"/)
+  })
+
+  it('give the links of a page, not the ones that stay in it', async () => {
+    const h = await media()
+    await h.link('report', 'https://acme.test/orders?day=1&all=1')
+    await h.link('report-file', 'https://acme.test/any')
+    expect(log(h)).toBe('https://acme.test/orders?day=1&all=1, https://acme.test/any')
+    await expect(h.link('report', 'https://acme.test/none')).rejects.toThrow(/has no "https:\/\/acme.test\/none"/)
+    await expect(h.link('report', '#total')).rejects.toThrow(/stays in the page/)
+    await expect(h.link('report', 'javascript:void 0')).rejects.toThrow(/stays in the page/)
+  })
+
+  it('and a video says where it is', async () => {
+    const h = await media()
+    await h.time('video', 1.5)
+    await h.time('video', 3, false)
+    expect(log(h)).toBe('1.5 true, 3 false')
+    await expect(h.time('video', -1)).rejects.toThrow(/not a moment/)
+  })
+})
+
+describe('a chart with what is ahead, and a waveform of the microphone', () => {
+  it('goes on counting after the last point', async () => {
+    const h = await media()
+    await h.select('chart', 2)
+    expect(log(h)).toBe('bar 2')
+    await expect(h.select('chart', 3)).rejects.toThrow(/is not a point/)
+    await expect(h.select('mic-wave', 0.5)).rejects.toThrow(/source is mic/)
+  })
+})
+
+describe('a button held', () => {
+  it('starts, goes out and back, and is let go', async () => {
+    const h = await media()
+    await h.hold('hold', ['start', 'out', 'back', 'release'])
+    await h.hold('hold', 'start')
+    await h.hold('hold', ['out', 'cancel'])
+    await h.press('hold')
+    expect(log(h)).toBe('start, out, back, release, start, out, cancel, press')
+  })
+
+  it('takes only what a finger can do', async () => {
+    const h = await media()
+    await expect(h.hold('hold', 'release')).rejects.toThrow(/release can't come before start/)
+    await expect(h.hold('hold', ['start', 'back'])).rejects.toThrow(/back can't come after start/)
+    await expect(h.hold('hold', ['out', 'release'])).rejects.toThrow(/release can't come after out/)
+    await expect(h.hold('off', 'start')).rejects.toThrow(/is not enabled/)
+    await expect(h.hold('talk', 'start')).rejects.toThrow(/another button is held/)
+    await h.hold('hold', 'cancel')
+    await expect(h.hold('talk', 'start')).rejects.toThrow(/not subscribed to hold/)
+  })
+})
+
+describe("a page's shortcuts", () => {
+  it('go to the page that has the keys, a detail before its list', async () => {
+    const h = await media({ env: { windowClass: 'wide' } })
+    await h.shortcut('j')
+    await step(h, 'detail')
+    await h.shortcut('j')
+    await h.shortcut('mod+enter')
+    expect(log(h)).toBe('list next, detail down, list send')
+    await expect(h.shortcut('k')).rejects.toThrow(/no Page on screen has "k"/)
+    await expect(h.shortcut('ctrl+j')).rejects.toThrow(/is not a key/)
+  })
+
+  it('go only to what is on screen: in a compact window the detail covers its list', async () => {
+    const h = await media()
+    await step(h, 'detail')
+    await h.shortcut('j')
+    await expect(h.shortcut('mod+enter')).rejects.toThrow(/no Page on screen/)
+    expect(log(h)).toBe('detail down')
+  })
+
+  it('stop under a Sheet', async () => {
+    const h = await media()
+    await step(h, 'sheet')
+    await expect(h.shortcut('j')).rejects.toThrow(/a Sheet is over the page/)
+  })
+})
+
+describe('the boxes of a DataGrid', () => {
+  it('say every key marked, in the order of the rows, then the hidden ones', async () => {
+    const h = await media()
+    await h.check('orders', 'd')
+    expect(h.prop('orders', 'checked')).toEqual(['b', 'd', 'hidden'])
+    await h.check('orders', 'a')
+    await h.check('orders', 'b')
+    expect(h.prop('orders', 'checked')).toEqual(['a', 'd', 'hidden'])
+    await step(h, 'only-c')
+    await h.check('orders', 'c')
+    expect(h.prop('orders', 'checked')).toEqual(['c', 'a', 'd', 'hidden'])
+  })
+
+  it('mark a stretch with a shift click, and all of them from the header', async () => {
+    const h = await media({ env: { windowClass: 'wide' } })
+    await h.check('orders', 'd')
+    await h.check('orders', 'a', { shift: true })
+    expect(h.prop('orders', 'checked')).toEqual(['a', 'b', 'c', 'd', 'hidden'])
+    await h.checkAll('orders')
+    expect(h.prop('orders', 'checked')).toEqual(['hidden'])
+    await h.checkAll('orders')
+    expect(h.prop('orders', 'checked')).toEqual(['a', 'b', 'c', 'd', 'hidden'])
+    await h.env({ windowClass: 'compact' })
+    await expect(h.checkAll('orders')).rejects.toThrow(/no header in a compact window/)
+  })
+
+  it('send nothing back when the app keeps them, and go back to checked when it does not', async () => {
+    const h = await media()
+    const from = h.messages.length
+    await h.check('orders', 'c')
+    expect(opsSince(h, from)).toEqual([[2, h.find('orders').id, 19, ['b', 'c', 'hidden']]])
+    await h.check('stubborn', 'c')
+    expect(log(h)).toBe('checked a,b,c')
+    expect(h.prop('stubborn', 'checked')).toEqual(['a', 'b'])
+  })
+})
+
+describe('iii.chat', () => {
+  it('starts and opens a conversation, and says when there is none', async () => {
+    const h = await media({ ui: { chat: (args) => 'text' in args } })
+    await h.press('chat')
+    await h.press('chat-open')
+    await h.press('chat-empty')
+    expect(h.chats).toEqual([{ text: 'Look at #482' }, { session: 's7' }])
+    expect(log(h)).toBe('chat true, open false, chat invalid')
+  })
+})
+
+describe('iii.nav.push from a widget', () => {
+  it('opens the app at its root, with the page on top', async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mountWidget('talk')
+    await h.press('widget-open')
+    expect(h.deck.map((c) => [c.name, c.params])).toEqual([
+      ['root', {}],
+      ['order', { id: 'a' }],
+    ])
+    expect(h.find('order').props?.text).toBe('an order')
+  })
+})
+
+describe('iii.mic', () => {
+  /** A worker that keeps the sound it gets. */
+  const worker = () => {
+    const got: { id: string; sound: { seq: number; pcm16: string }; end: boolean[]; n: number }[] = []
+    return { got, calls: { 'demo::sound': (args: unknown) => void got.push(args as (typeof got)[number]) } }
+  }
+  const samples = (pcm: string) => {
+    const bytes = Buffer.from(pcm, 'base64')
+    return new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+  }
+
+  it('sends the sound in chunks, in order, and the last one says so', async () => {
+    const { got, calls } = worker()
+    const h = await media({ calls })
+    await h.press('talk')
+    await h.speak(Int16Array.from({ length: 16 * 500 }, (_, i) => i))
+    await h.press('stop')
+    expect(got.map((g) => [g.id, g.sound.seq, samples(g.sound.pcm16).length / 16, g.end[0], g.n])).toEqual([
+      ['d1', 0, 200, false, 1],
+      ['d1', 1, 200, false, 1],
+      ['d1', 2, 100, true, 1],
+    ])
+    expect(got.flatMap((g) => [...samples(g.sound.pcm16)])).toEqual(Array.from({ length: 8000 }, (_, i) => i))
+    expect(log(h)).toBe('rate 16000, stopped 0.5, stopped')
+    expect(h.recordings[0].ended).toEqual({ reason: 'stopped', seconds: 0.5 })
+  })
+
+  it('sends an empty last one when there is no sound left', async () => {
+    const { got, calls } = worker()
+    const h = await media({ calls })
+    await h.press('talk')
+    await h.tick(400)
+    await h.press('stop')
+    expect(got.map((g) => [g.sound.pcm16.length > 0, g.end[0]])).toEqual([
+      [true, false],
+      [true, false],
+      [false, true],
+    ])
+  })
+
+  it('keeps the sound until the app says where it goes, also after the end', async () => {
+    const h = await media({ calls: worker().calls })
+    await h.press('talk-later')
+    await h.speak(3000)
+    await h.press('stop')
+    expect(log(h)).toBe('rate 16000')
+    await h.tick(9000)
+    await step(h, 'send')
+    expect(h.recordings[0].chunks.map((c) => [c.ms, c.last, c.args])).toEqual([
+      [2000, false, { id: 'late', part: 0 }],
+      [1000, true, { id: 'late', part: 1 }],
+    ])
+    expect(log(h)).toBe('rate 16000, stopped 3, stopped')
+  })
+
+  it('drops it 10 s after the end, and refuses a late sendTo', async () => {
+    const h = await media({ calls: worker().calls })
+    await h.press('talk-later')
+    await h.speak(500)
+    await h.press('stop')
+    await h.tick(10_000)
+    expect(log(h)).toBe('rate 16000, stopped 0.5, stopped')
+    await step(h, 'send')
+    expect(log(h)).toMatch(/, sendTo invalid$/)
+    expect(h.recordings[0].chunks).toEqual([])
+  })
+
+  it('fails when nobody says where it goes', async () => {
+    const h = await media()
+    await h.press('talk-later')
+    await h.tick(11_000)
+    expect(h.recordings[0].ended).toMatchObject({ reason: 'failed', message: expect.stringMatching(/10 s of sound/) })
+  })
+
+  it('joins what waits for a slow worker, 2 s a call at most', async () => {
+    let answer = () => {}
+    const h = await media({
+      calls: { 'demo::sound': () => new Promise<void>((resolve) => (answer = resolve)) },
+    })
+    await h.press('talk')
+    await h.speak(3200)
+    expect(h.recordings[0].chunks.map((c) => c.ms)).toEqual([200])
+    answer()
+    await h.settle()
+    answer()
+    await h.settle()
+    expect(h.recordings[0].chunks.map((c) => c.ms)).toEqual([200, 2000, 1000])
+  })
+
+  it('calls once more after a failure, and ends at the second', async () => {
+    let calls = 0
+    const h = await media({
+      calls: {
+        'demo::sound': () => {
+          calls++
+          if (calls !== 1 && calls < 4) return null
+          throw new HostError('not_connected', 'the worker went away')
+        },
+      },
+    })
+    await h.press('talk')
+    await h.tick(400)
+    expect(h.recordings[0].ended).toBeNull()
+    await h.tick(200)
+    expect(calls).toBe(5)
+    expect(log(h)).toBe('rate 16000, failed 0.6 (demo::sound failed twice: the worker went away)')
+  })
+
+  it('ends by itself at the limit, with the numbers in range', async () => {
+    const h = await media({ calls: worker().calls })
+    await h.press('talk-short')
+    expect(h.recordings[0]).toMatchObject({ seconds: 1, chunkMs: 2000 })
+    await h.speak(5000)
+    expect(log(h)).toBe('rate 16000, limit 1')
+  })
+
+  it('ends when the person leaves, when a call comes and by the Stop of the app', async () => {
+    const h = await media({ calls: worker().calls })
+    await h.press('talk')
+    await h.tick(200)
+    await h.env({ visible: false })
+    await h.env({ visible: true })
+    await h.press('talk')
+    await h.endRecording('interrupted')
+    await h.press('talk')
+    await h.endRecording()
+    expect(log(h)).toBe('rate 16000, left 0.2, rate 16000, interrupted 0, rate 16000, stopped 0')
+    await h.press('talk')
+    const root = h.deck[0].inst
+    await h.unmount(root)
+    await h.tick(999)
+    expect(h.recordings[3].ended).toBeNull()
+    await h.tick(1)
+    expect(h.recordings[3].ended).toMatchObject({ reason: 'left', seconds: 1 })
+    await expect(h.endRecording()).rejects.toThrow(/no recording runs/)
+    await expect(h.speak(100)).rejects.toThrow(/no recording runs/)
+  })
+
+  it('starts only within 5 s of a touch, once at a time, for a function of the app', async () => {
+    const h = await media({ calls: worker().calls })
+    await step(h, 'start-alone')
+    await h.press('hold')
+    await h.tick(5001)
+    await step(h, 'start-alone')
+    await h.press('talk-out')
+    await h.press('talk')
+    await h.press('talk')
+    expect(log(h)).toBe('mic forbidden, press, mic forbidden, mic forbidden, rate 16000, mic busy')
+  })
+
+  it('starts from a widget, and not from an app nobody sees', async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mountWidget('talk')
+    await h.press('widget-talk')
+    expect(h.recordings).toHaveLength(1)
+    await h.endRecording()
+    await h.env({ visible: false })
+    await h.press('widget-talk')
+    expect(h.recordings).toHaveLength(1)
+  })
+
+  it('says no when the person does, or when there is no microphone', async () => {
+    const refused = await media({ ui: { mic: () => false } })
+    await refused.press('talk')
+    expect(log(refused)).toBe('mic denied')
+    const none = await media({
+      ui: {
+        mic: () => {
+          throw new HostError('unsupported', 'no microphone')
+        },
+      },
+    })
+    await none.press('talk')
+    expect(log(none)).toBe('mic unsupported')
+    // Asking again is no longer busy.
+    await none.press('talk')
+    expect(log(none)).toBe('mic unsupported, mic unsupported')
+  })
+})
+
+describe('readFile', () => {
+  const bytes = Uint8Array.from({ length: 1000 }, (_, i) => (i * 7) % 251)
+  type Asked = { offset: number; length: number; path?: string }
+  const serve =
+    (mime = 'image/png', part = Number.POSITIVE_INFINITY) =>
+    (p: unknown) => {
+      const { offset, length } = p as Asked
+      const end = offset + Math.min(length, part)
+      return { data: Buffer.from(bytes.subarray(offset, end)).toString('base64'), size: bytes.length, mime }
+    }
+  const reading = async (file: (p: unknown) => unknown) => media({ calls: { 'demo::file': file } })
+
+  it('reads the whole file in parts, in any order, with the payload', async () => {
+    const asked: Asked[] = []
+    const h = await reading((p) => {
+      asked.push(p as Asked)
+      return serve('image/png', 300)(p)
+    })
+    const read = await h.readFile('shot', { chunkBytes: 400 })
+    expect(read).toMatchObject({ size: 1000, mime: 'image/png' })
+    expect(read.bytes).toEqual(bytes)
+    expect(read.calls).toBe(asked.length)
+    expect(asked[0]).toEqual({ path: 'cart.png', offset: 0, length: 400 })
+    expect(asked[1].offset).toBe(700)
+  })
+
+  it('takes a HostFile, and the default size of a part', async () => {
+    const h = await reading(serve('text/plain'))
+    const { bytes: read, calls } = await h.readFile({ fn: 'demo::file' })
+    expect(read).toEqual(bytes)
+    expect(calls).toBe(2)
+  })
+
+  it.each<[string, RegExp, (p: Asked) => unknown]>([
+    ['another shape', /answered null, not \{data, size, mime\}/, () => null],
+    ['data that is not base64', /not base64/, () => ({ data: 'a-_b', size: 3, mime: 'image/png' })],
+    ['base64 without its padding', /not base64/, () => ({ data: 'YQ', size: 1, mime: 'image/png' })],
+    ['no size', /size is undefined/, () => ({ data: '', mime: 'image/png' })],
+    ['no mime', /mime is "png"/, () => ({ data: '', size: 0, mime: 'png' })],
+    ['nothing before the end', /no bytes, before the end/, () => ({ data: '', size: 5, mime: 'image/png' })],
+    ['more than asked', /more than asked/, () => ({ ...(serve()({ offset: 0, length: 1000 }) as object) })],
+    ['past the end', /past the end/, () => ({ data: 'YWJj', size: 2, mime: 'image/png' })],
+    ['another size', /size is 1700, and was 1000/, (p) => ({ ...serve()(p), size: p.offset ? 1700 : 1000 })],
+    ['a type an Image does not draw', /unsupported: Image does not show image\/svg/, serve('image/svg+xml')],
+    ['too much for an Image', /too_big/, () => ({ data: 'YQ==', size: 9_000_000, mime: 'image/png' })],
+    [
+      'other bytes the second time',
+      /other bytes at offset/,
+      (p) => (p.length <= 7 ? { ...serve()(p), data: Buffer.alloc(p.length).toString('base64') } : serve()(p)),
+    ],
+  ])('throws at %s', async (_, message, answer) => {
+    const h = await reading((p) => answer(p as Asked))
+    await expect(h.readFile('shot', { chunkBytes: 400 })).rejects.toThrow(message)
+  })
+
+  it('throws what the function throws, and at a function that is not of the app', async () => {
+    const h = await reading(() => {
+      throw new HostError('not_found', 'no such picture')
+    })
+    await expect(h.readFile('shot')).rejects.toMatchObject({ code: 'not_found' })
+    await expect(h.readFile({ fn: 'other::file' })).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(h.readFile('video')).rejects.toMatchObject({ code: 'function_not_found' })
+    await expect(h.readFile('still')).rejects.toThrow(/has no file/)
+  })
+})

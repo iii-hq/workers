@@ -89,7 +89,10 @@ export interface TestHostOptions {
    * later answer is dropped. `tick()` moves the clock.
    */
   calls?: Record<string, Json | ((payload: Json, host: TestHost) => unknown)>
-  /** Answers of the dialogs; without one: actionMenu -1, confirm false, prompt null, openUrl true, toast (with an action) false. */
+  /**
+   * Answers of the dialogs, of the app's Chat and of the microphone; without one: actionMenu -1, confirm false, prompt
+   * null, openUrl true, toast (with an action) false, chat true, mic true.
+   */
   ui?: {
     /** A toast with an action: true when the person taps it. */
     toast?: (args: Json, host: TestHost) => boolean | Promise<boolean>
@@ -97,6 +100,13 @@ export interface TestHostOptions {
     confirm?: (args: Json, host: TestHost) => boolean | Promise<boolean>
     prompt?: (args: Json, host: TestHost) => string | null | Promise<string | null>
     openUrl?: (url: string, host: TestHost) => boolean | Promise<boolean>
+    /** Catalogue 6, `iii.chat`: false when the environment has no Chat, or has no conversation `session`. */
+    chat?: (args: { text: string } | { session: string }, host: TestHost) => boolean | Promise<boolean>
+    /**
+     * Catalogue 6, `iii.mic.start`: false when the system or the person says no (`denied`). For a device without a
+     * microphone, throw `new HostError('unsupported', …)`.
+     */
+    mic?: (args: { seconds?: number; chunkMs?: number }, host: TestHost) => boolean | Promise<boolean>
   }
   storage?: Record<string, Json>
   /**
@@ -126,6 +136,34 @@ export interface TestHostOptions {
   log?: (level: 'debug' | 'info' | 'warn' | 'error', message: string) => void
 }
 
+/** What a finger that holds a button does (enums.holdPhase). */
+export type HoldPhase = 'start' | 'out' | 'back' | 'release' | 'cancel'
+
+/** A recording the app made with `iii.mic` (catalogue 6). */
+export interface TestRecording {
+  readonly id: number
+  /** When it ends by itself, and how much sound each call carries. */
+  readonly seconds: number
+  readonly chunkMs: number
+  /** Where `micSend` said it goes. */
+  readonly to: { fn: string; args: Json } | null
+  /** What was sent: `args` as the worker's function got it, `$seq`, `$pcm` and `$last` filled in. */
+  readonly chunks: { seq: number; ms: number; last: boolean; args: Json }[]
+  /** Null while it runs. */
+  readonly ended: {
+    reason: 'stopped' | 'limit' | 'left' | 'interrupted' | 'failed'
+    seconds: number
+    message?: string
+  } | null
+}
+
+/** Bytes the worker has, as Image, Video, HtmlView and Markdown name them (catalogue 6). */
+export interface FileSource {
+  fn: string
+  payload?: { [key: string]: Json }
+  key?: string
+}
+
 export interface TestHost {
   readonly ready: ReadyInfo
   /** VM → host messages, json-v0. */
@@ -150,6 +188,10 @@ export interface TestHost {
   readonly saved: Json[]
   readonly opened: string[]
   readonly focusRequests: Json[]
+  /** What `iii.chat` asked, in order. */
+  readonly chats: ({ text: string } | { session: string })[]
+  /** The recordings the app made, the last one maybe still running. */
+  readonly recordings: readonly TestRecording[]
   /** The observers the app holds, by subscription id. */
   readonly subscriptions: Map<number, { fn: string; args: Json; filters: Json }>
   readonly storage: Map<string, Json>
@@ -199,7 +241,8 @@ export interface TestHost {
   tree(page?: number): NodeView | null
   prop(target: Target, name: string): unknown
   emit(target: Target, event: string, args?: Json[]): Promise<void>
-  press(target: Target): Promise<void>
+  /** A tap: `press`. On an Image (catalogue 6) at `x`, `y`, fractions of the whole picture (its middle by default). */
+  press(target: Target, x?: number, y?: number): Promise<void>
   longPress(target: Target, args?: Json[]): Promise<void>
   type(target: Target, texts: string | string[]): Promise<void>
   typeWhileBusy(target: Target, text: string): void
@@ -213,7 +256,8 @@ export interface TestHost {
    * (0..1), a Meter's segment, a Sentence's slot, a DataGrid's key, a
    * Dial's mark, a Treemap's tile or a Flow's node: `select [value]`. A
    * HeatGrid's row and column, a Timeline's track and mark (none: null):
-   * `select [a, b]`.
+   * `select [a, b]`. A Scroll with snap (catalogue 6): the child its content
+   * came to rest at after the person's drag.
    */
   select(target: Target, value: number | string, second?: number | string | null): Promise<void>
   /** A Slider's thumb or a Dial's hand dragged over `values`, then let go: `change` for each, `commit` with the last. */
@@ -226,10 +270,44 @@ export interface TestHost {
   sort(target: Target, column: string): Promise<void>
   /** A part of a DataGrid column's summary tapped, in a wide window: `filter [column, value]`. */
   filter(target: Target, column: string, value: Json): Promise<void>
-  /** A tile of a Treemap opened: `open [id]`. */
+  /** A tile of a Treemap opened: `open [id]`. A picture of a Markdown's `images` tapped (catalogue 6): `open [address]`. */
   open(target: Target, id: string): Promise<void>
-  /** A tap on a link of a Markdown: `link [href]` (`href` must be in its text, before limits.maxMarkdownChars). */
+  /**
+   * A tap on a link of a Markdown, or of an HtmlView's page (catalogue 6): `link [href]` (`href` must be in its text,
+   * before limits.maxMarkdownChars, or in its `html`).
+   */
   link(target: Target, href: string): Promise<void>
+  /**
+   * Catalogue 6. A Button or an IconButton held: one phase or several, in an order a finger can make (`['start',
+   * 'out', 'cancel']`). A hold goes on between calls until `release` or `cancel`.
+   */
+  hold(target: Target, phases: HoldPhase | HoldPhase[]): Promise<void>
+  /** Keys pressed (`j`, `mod+enter`): `shortcut [id]` on the Page on screen that has them. Throws when none has. */
+  shortcut(keys: string): Promise<void>
+  /** The picture of an Image or a RemoteScreen with `zoom` moved or enlarged: `region`, the part in view now. */
+  region(target: Target, region: [x: number, y: number, w: number, h: number]): Promise<void>
+  /** The box of a DataGrid's row tapped: shown at once, then `check [keys]`; `shift` marks every row from the last one. */
+  check(target: Target, key: string | number, options?: { shift?: boolean }): Promise<void>
+  /** The box in a DataGrid's header tapped (wide window): every row marked, or none when all of them are. */
+  checkAll(target: Target): Promise<void>
+  /** A Video got to `seconds`, playing (the default) or not: `time`. */
+  time(target: Target, seconds: number, playing?: boolean): Promise<void>
+  /**
+   * The person speaks while a recording runs: `sound` is a time in ms (a steady tone) or 16-bit samples at 16,000 a
+   * second. It takes that long on the fake clock; `tick` records silence.
+   */
+  speak(sound: number | Int16Array): Promise<void>
+  /** The recording that runs ends from outside the script: by the app's own Stop (`stopped`, the default), a call… */
+  endRecording(reason?: NonNullable<TestRecording['ended']>['reason'], message?: string): Promise<void>
+  /**
+   * Reads a file as the app does, in parts through `calls`, and checks every answer: base64, sizes, types, any place in
+   * any order. `file`: a HostFile, or the Image, Video or HtmlView that has one (its own limit and types count then).
+   * Throws at an answer the app could not use.
+   */
+  readFile(
+    file: Target | FileSource,
+    options?: { chunkBytes?: number },
+  ): Promise<{ bytes: Uint8Array; size: number; mime: string; calls: number }>
   /**
    * Drags item `key` out of the List `source` (default: `target`, a reorder) and drops it on the List
    * `target` at `index` (among the target's items once the item is out of its old place): `drop [key,

@@ -106,7 +106,11 @@ export interface Ui {
 }
 
 export interface Nav {
-  /** Pushes a page declared in defineApp; resolves with the result of its pop, or null (Back). */
+  /**
+   * Pushes a page declared in defineApp; resolves with the result of its
+   * pop, or null (Back). From a widget (catalogue 6) it opens the app with
+   * the page on top.
+   */
   push<R extends JsonValue = JsonValue>(page: string, params?: JsonObject): Promise<R | null>
   /** Pops `page`'s card (only when it is the top one) with a result for whoever pushed it. */
   pop(page: PageRef, result?: JsonValue): void
@@ -167,10 +171,15 @@ export interface MicEnded {
 export interface MicRecording {
   /** Samples a second: 16,000. */
   readonly rate: number
+  /** Once, also up to 10 s after the recording ended: what the app kept goes then. */
   sendTo(target: MicTarget): Promise<void>
-  /** Resolves once the last piece was answered. */
+  /** Ends it; resolves once the last piece was answered. */
   stop(): Promise<void>
-  /** However it ended: this `stop`, the app's own Stop, the limit, the page left, a call, a failure. */
+  /**
+   * However it ended: this `stop`, the app's own Stop, the limit, the page
+   * left, a call, a failure. Resolves once the last piece was answered (at
+   * once after a failure), so the worker has all of it.
+   */
   readonly done: Promise<MicEnded>
 }
 
@@ -452,11 +461,20 @@ const chat: Chat = {
   },
 }
 
+/** A whole number from `min` to `max`, or undefined (the host's own default). */
+function within(value: number | undefined, min: number, max: number): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(max, Math.max(min, Math.round(value)))
+    : undefined
+}
+
 const mic: Mic = {
   async start(opts) {
     checkSince('iii.mic', 6)
     if (opts?.to) checkOwn('call', opts.to.fn)
-    const { id, rate } = (await request(METHOD.micStart, args({ seconds: opts?.seconds, chunkMs: opts?.chunkMs }))) as {
+    const seconds = within(opts?.seconds, 1, LIMITS.micSecondsMax)
+    const chunkMs = within(opts?.chunkMs, 100, 2_000)
+    const { id, rate } = (await request(METHOD.micStart, args({ seconds, chunkMs }))) as {
       id: number
       rate: number
     }
@@ -464,7 +482,7 @@ const mic: Mic = {
       rate,
       async sendTo(target) {
         checkOwn('call', target.fn)
-        await request(METHOD.micSend, { id, to: { fn: target.fn, args: target.args } })
+        await request(METHOD.micSend, { id, to: { fn: target.fn, args: target.args ?? {} } })
       },
       stop: () => request(METHOD.micStop, { id }).then(() => undefined),
       done: request(METHOD.micDone, { id }) as unknown as Promise<MicEnded>,

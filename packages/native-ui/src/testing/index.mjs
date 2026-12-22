@@ -8,7 +8,9 @@
 
 import { Buffer } from 'node:buffer'
 import { getQuickJS } from 'quickjs-emscripten'
+import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
+import { Microphone, RATE, tone } from './microphone.mjs'
 import { PRELUDE } from './prelude.mjs'
 import { catalog, eventsByName, propByName, requestsByMethod, slotSpec, typesByName, typesByTag } from './protocol.mjs'
 
@@ -85,6 +87,45 @@ function paramShown(decl, key, size, values, seen = new Set()) {
   })
 }
 
+/** What the person does, among the events (a frame, an end or a video's time is not): what lets a recording start. */
+const TOUCHES = new Set(
+  [
+    ...['press', 'longPress', 'change', 'submit', 'select', 'refresh', 'dismiss', 'link', 'drop', 'commit', 'edit'],
+    ...['sort', 'filter', 'open', 'hold', 'shortcut', 'region', 'check'],
+  ].map((name) => eventsByName.get(name).tag),
+)
+/** How long after one it may (media.mic). */
+const TOUCH_MS = 5_000
+
+/** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
+const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
+
+const MODIFIERS = ['mod', 'shift', 'alt']
+const NAMED_KEYS = new Set([
+  ...['enter', 'space', 'backspace', 'delete', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'],
+  ...['home', 'end', 'pageup', 'pagedown'],
+])
+
+/** The keys of a shortcut in one form (`shift+mod+j` is `mod+shift+j`), or null when the host skips them (media.shortcuts). */
+function readKeys(keys) {
+  if (typeof keys !== 'string') return null
+  const parts = keys.split('+')
+  const key = parts.pop()
+  if (!(/^[a-z0-9/.,;'[\]=-]$/.test(key) || NAMED_KEYS.has(key))) return null
+  if (new Set(parts).size !== parts.length || !parts.every((m) => MODIFIERS.includes(m))) return null
+  return [...MODIFIERS.filter((m) => parts.includes(m)), key].join('+')
+}
+
+/** What a Button held can do next (media.hold): `out` cancels, and the system can take the touch at any time. */
+const HOLD_NEXT = {
+  none: ['start'],
+  start: ['out', 'release', 'cancel'],
+  back: ['out', 'release', 'cancel'],
+  out: ['back', 'cancel'],
+}
+
+const isFraction = (v) => typeof v === 'number' && v >= 0 && v <= 1
+
 const ids = (list) => (Array.isArray(list) ? list.map((x) => x?.id) : [])
 const isPoint = ([i], prop) =>
   Number.isInteger(i) && i >= 0 && i < pointCount(prop('series')) ? null : 'is not a point'
@@ -99,7 +140,9 @@ const DATA_SELECT = {
     // A live chart moves on: the host dropped the first `gone` points and added as many after the last.
     const { at: began, every } = prop('live') ?? {}
     const gone = began > 0 && every > 0 ? Math.max(0, Math.floor((clock - began) / every)) : 0
-    return Number.isInteger(i) && i >= gone && i < pointCount(prop('series')) + gone ? null : 'is not a point'
+    // What is ahead (catalogue 6) goes on after the last one.
+    const points = pointCount(prop('series')) + (prop('kind') === 'bar' ? pointCount(prop('ahead')) : 0)
+    return Number.isInteger(i) && i >= gone && i < points + gone ? null : 'is not a point'
   },
   Stat: isPoint,
   Steps: ([i], prop) => (Number.isInteger(i) && i >= 0 && i < (prop('items') ?? []).length ? null : 'is not a step'),
@@ -107,7 +150,14 @@ const DATA_SELECT = {
     const start = prop('startLine') ?? 1
     return Number.isInteger(line) && line >= start && line < start + lineCount(prop('text')) ? null : 'is not a line'
   },
-  Waveform: ([f]) => (typeof f === 'number' && f >= 0 && f <= 1 ? null : 'is not a fraction 0..1'),
+  Waveform: ([f], prop) => {
+    if (prop('source') === 'mic') return 'is no place to go to: source is mic,'
+    return isFraction(f) ? null : 'is not a fraction 0..1'
+  },
+  Scroll: ([i], prop, node) => {
+    if (prop('snap') === 'none') return 'is no place to stop: there is no snap'
+    return Number.isInteger(i) && i >= 0 && i < (node.slots.get(0) ?? []).length ? null : 'is not a child'
+  },
   Meter: ([i], prop) =>
     Number.isInteger(i) && i >= 0 && i < Math.min((prop('values') ?? []).length, catalog.limits.maxMeterSegments)
       ? null
@@ -169,6 +219,12 @@ function hintAt(hints, path) {
   return Object.assign({}, ...(Array.isArray(hints) ? hints : []).filter(matches))
 }
 
+/** The args of a press on an Image: where, or its middle. */
+function pictureTap(x = 0.5, y = 0.5) {
+  if (!isFraction(x) || !isFraction(y)) throw new Error(`press: ${x}, ${y} is not on the picture (fractions 0..1)`)
+  return [x, y]
+}
+
 /** Creates a host, evaluates `bundle` and waits for its `ready`; `init` goes with the first action. */
 export async function createTestHost(options) {
   const QuickJS = await getQuickJS()
@@ -223,6 +279,8 @@ class TestHost {
     this.saved = []
     this.opened = []
     this.focusRequests = []
+    /** What `iii.chat` asked: `{ text }` or `{ session }`. */
+    this.chats = []
     /** sub → { fn, args, filters }: the observers the app holds. */
     this.subscriptions = new Map()
     this.storage = new Map(Object.entries(o.storage ?? {}))
@@ -244,6 +302,14 @@ class TestHost {
     /** A Countdown (`id`, or `id:key` in a List item) → the `until` the host has and whether its `end` is still to come. */
     this.countdowns = new Map()
     this.unmountedRoots = []
+    /** Buttons held now: node id → the phase they are in. */
+    this.held = new Map()
+    /** A DataGrid's box marked or unmarked last, by node id: where a shift click starts. */
+    this.lastChecked = new Map()
+    this.lastTouch = Number.NEGATIVE_INFINITY
+    this.microphone = new Microphone(this)
+    /** The system is asking the person for the microphone. */
+    this.askingForMic = false
     this.nextInst = 1
     this.deadline = Number.POSITIVE_INFINITY
     this.reported = { exceptions: 0, violations: 0 }
@@ -412,6 +478,8 @@ class TestHost {
   }
 
   _enqueue(entry, key) {
+    const event = entry[0] === 2 ? entry[2] : entry[0] === 3 ? entry[4] : null
+    if (entry[0] === 4 || TOUCHES.has(event)) this.lastTouch = this.clock
     const text = JSON.stringify(entry)
     if (key) {
       const i = this.queue.findIndex((q) => q.key === key)
@@ -590,14 +658,28 @@ class TestHost {
     const failed = (e) =>
       this._error(reqId, typeof e?.code === 'string' ? e.code : 'invocation_failed', e?.message ?? String(e))
     if (typeof value === 'function' || (value && typeof value.then === 'function')) {
-      const p = Promise.resolve()
-        .then(() => (typeof value === 'function' ? value() : value))
-        .then(settle, failed)
-      this.inflight.add(p)
-      p.finally(() => this.inflight.delete(p))
+      this._track(
+        Promise.resolve()
+          .then(() => (typeof value === 'function' ? value() : value))
+          .then(settle, failed),
+      )
       return
     }
     settle(value)
+  }
+
+  /** `settle` waits for `promise` when it is about to be done. */
+  _track(promise) {
+    this.inflight.add(promise)
+    promise.finally(() => this.inflight.delete(promise))
+  }
+
+  /** Calls `fn` of `calls` with `payload`, as the host calls the worker: its answer, or a promise of it. */
+  _invoke(fn, payload) {
+    if (!this._allowed(fn)) throw new HostError('forbidden', `${this.ns} may only call ${this.ns}::… functions`)
+    const handler = this.calls[fn]
+    if (handler === undefined) throw new HostError('function_not_found', `Function ${fn} not found`)
+    return typeof handler === 'function' ? handler(payload, this) : handler
   }
 
   _request(reqId, method, args) {
@@ -606,23 +688,18 @@ class TestHost {
     this.pending.set(reqId, { method: name ?? method, args })
     const ns = this.ns
     const ui = this.uiAnswers
+    if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
+      return this._error(reqId, 'unsupported', `unknown request method ${method}`)
+    }
     switch (name) {
       case 'call': {
         if (!this._allowed(args.fn)) return this._error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)
-        const handler = this.calls[args.fn]
-        if (handler === undefined) {
-          return this._answer(reqId, () => {
-            throw new HostError('function_not_found', `Function ${args.fn} not found`)
-          })
-        }
         // Like the device host: the call fails after its timeoutMs (default
         // limits.callTimeoutMsDefault, at most callTimeoutMsMax) on the fake clock.
         const limits = catalog.limits
         const asked = Number.isInteger(args.timeoutMs) ? args.timeoutMs : limits.callTimeoutMsDefault
         this.callDeadlines.set(reqId, this.clock + Math.min(Math.max(asked, 1), limits.callTimeoutMsMax))
-        return this._answer(reqId, () =>
-          typeof handler === 'function' ? handler(args.payload ?? null, this) : handler,
-        )
+        return this._answer(reqId, () => this._invoke(args.fn, args.payload ?? null))
       }
       case 'on':
         if (!this._allowed(args.fn)) return this._error(reqId, 'forbidden', `${ns} may only observe ${ns}::… functions`)
@@ -636,6 +713,12 @@ class TestHost {
           return this._error(reqId, 'invalid', `"${args.page}" is not a page of this app`)
         }
         const params = args.params ?? {}
+        // From a widget, with the app closed: it opens at its root, and the page goes on top.
+        if (!this.deck.length && this.widgetMounts.size && this.catalog >= 6) {
+          const root = this.nextInst++
+          this.deck.push({ inst: root, name: 'root', params: {}, reqId: null })
+          this._enqueue([6, root, 'root', {}])
+        }
         const top = this.deck.at(-1)
         if (top && top.name === args.page && JSON.stringify(top.params) === JSON.stringify(params)) {
           return this._respond(reqId, true, { result: null })
@@ -706,6 +789,36 @@ class TestHost {
       case 'saveFile':
         this.saved.push(args)
         return this._respond(reqId, true, { path: `Downloads/iii/${args.filename}` })
+      case 'chatStart': {
+        const { length } = typeof args.text === 'string' ? args.text : ''
+        const most = catalog.limits.maxChatTextChars
+        if (length < 1 || length > most) {
+          return this._error(reqId, 'invalid', `text is a string of 1 to ${most} characters`)
+        }
+        return this._openChat(reqId, args)
+      }
+      case 'chatOpen':
+        if (typeof args.session !== 'string' || !args.session) {
+          return this._error(reqId, 'invalid', 'session is the id of a conversation')
+        }
+        return this._openChat(reqId, args)
+      case 'micStart':
+        return this._startMic(reqId, args)
+      case 'micSend': {
+        const { id, to } = args
+        if (!to || typeof to.fn !== 'string') return this._error(reqId, 'invalid', 'to is {fn, args}')
+        if (!this._allowed(to.fn)) return this._error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)
+        const why = this.microphone.sendTo(id, to)
+        return why ? this._error(reqId, 'invalid', why) : this._respond(reqId, true, null)
+      }
+      case 'micStop':
+        if (this.microphone.running?.id === args.id) this.microphone.end('stopped')
+        return this.microphone.whenOver(args.id, () => this._respond(reqId, true, null))
+      case 'micDone':
+        return this.microphone.whenOver(args.id, (ended) => {
+          if (ended) this._respond(reqId, true, ended)
+          else this._error(reqId, 'invalid', `there is no recording ${args.id}`)
+        })
       case 'storageGet':
         return this._respond(reqId, true, { value: this.storage.has(args.key) ? this.storage.get(args.key) : null })
       case 'storageSet': {
@@ -732,6 +845,32 @@ class TestHost {
     }
   }
 
+  _openChat(reqId, args) {
+    const { chat } = this.uiAnswers
+    this.chats.push(args)
+    this._answer(reqId, chat ? () => chat(args, this) : true, (opened) => ({ opened: opened === true }))
+  }
+
+  /** `micStart`: who may record, then what the system (or the person) says, `ui.mic`. */
+  _startMic(reqId, args) {
+    const onScreen = this.envState.visible !== false && (this.deck.length > 0 || this.widgetMounts.size > 0)
+    if (!onScreen) return this._error(reqId, 'forbidden', 'nothing of this app is on screen')
+    if (this.clock - this.lastTouch > TOUCH_MS) {
+      return this._error(reqId, 'forbidden', 'nobody touched this app in the last 5 seconds')
+    }
+    if (this.askingForMic || this.microphone.running) return this._error(reqId, 'busy', 'a recording runs already')
+    this.askingForMic = true
+    this._answer(reqId, async () => {
+      try {
+        const allowed = this.uiAnswers.mic ? await this.uiAnswers.mic(args, this) : true
+        if (allowed !== true) throw new HostError('denied', 'The microphone is not allowed')
+        return this.microphone.start(args)
+      } finally {
+        this.askingForMic = false
+      }
+    })
+  }
+
   _popTop(result) {
     const card = this.deck.pop()
     this._unmountCard(card.inst)
@@ -756,6 +895,7 @@ class TestHost {
   async settle() {
     for (let guard = 0; guard < 10_000; guard++) {
       if (this.failed) break
+      this.microphone.look()
       // Handlers that settle at once answer in the same delivery as the
       // synchronous answers (the app answers an `on` before the engine
       // answers a call, design §5.7).
@@ -861,12 +1001,15 @@ class TestHost {
         due < 0 ? Number.POSITIVE_INFINITY : due,
         ...this.callDeadlines.values(),
         this._nextCountdown(),
+        this.microphone.next(),
       )
       if (next > target) break
       this.clock = Math.max(this.clock, next)
+      this.microphone.hear()
       this._expireCalls()
     }
     this.clock = target
+    this.microphone.hear()
     this._expireCalls()
     await this.settle()
   }
@@ -997,7 +1140,10 @@ class TestHost {
     await this.settle()
   }
 
-  press(target) {
+  /** A tap. On an Image (catalogue 6) also where, in fractions of the whole picture; not said: its middle. */
+  async press(target, x, y) {
+    if (this.find(target).type === 'Image') return this.emit(target, 'press', pictureTap(x, y))
+    if (x !== undefined) throw new Error('press: only an Image is pressed at a place')
     return this.emit(target, 'press')
   }
 
@@ -1056,7 +1202,8 @@ class TestHost {
    * The person picks option `index` of a Segmented, or settles on lane
    * `index` of a Lanes (one lane per page): shown at once, then `select`.
    * On a data type, what the event carries: a point's index, a HeatGrid's
-   * row and column, a Timeline's track and mark…
+   * row and column, a Timeline's track and mark… A Scroll with snap: the
+   * child its content came to rest at.
    */
   async select(target, ...args) {
     const { id, type } = this.find(target)
@@ -1215,9 +1362,26 @@ class TestHost {
     await this.emit(id, 'filter', [column, value])
   }
 
-  /** The person opens a tile of a Treemap (a tap on the selected one): `open [id]`. */
+  /**
+   * The person opens a tile of a Treemap (a tap on the selected one): `open
+   * [id]`. A picture of a Markdown (catalogue 6), by its address in the
+   * text: `open [address]`.
+   */
   async open(target, tile) {
-    const { id, type } = this.find(target)
+    const { id, type, props } = this.find(target)
+    if (type === 'Markdown') {
+      if (!Object.hasOwn(props?.images ?? {}, tile)) {
+        throw new Error(`open: images of Markdown ${id} has no ${JSON.stringify(tile)}: the text shows its alt there`)
+      }
+      if (
+        !String(props.text ?? '')
+          .slice(0, catalog.limits.maxMarkdownChars)
+          .includes(tile)
+      ) {
+        throw new Error(`open: the text of Markdown ${id} has no picture ${JSON.stringify(tile)}`)
+      }
+      return this.emit(id, 'open', [tile])
+    }
     if (type !== 'Treemap') throw new Error(`open: node ${id} is a ${type}`)
     const n = this.model.nodes.get(id)
     if (DATA_SELECT.Treemap([tile], this._reader(n))) throw new Error(`open: ${JSON.stringify(tile)} is not a tile`)
@@ -1227,9 +1391,11 @@ class TestHost {
   /**
    * The person taps a link of a Markdown: `link [href]`. `href` must be in
    * its text, before `limits.maxMarkdownChars` (the host draws no further).
+   * Of an HtmlView (catalogue 6): in its `html`, when it has one.
    */
   async link(target, href) {
     const node = this.find(target)
+    if (node.type === 'HtmlView') return this._pageLink(node, href)
     if (node.type !== 'Markdown') throw new Error(`link: node ${node.id} is a ${node.type}`)
     const text = typeof node.props?.text === 'string' ? node.props.text : ''
     const at = text.indexOf(href)
@@ -1238,6 +1404,211 @@ class TestHost {
       throw new Error(`link: ${JSON.stringify(href)} is past limits.maxMarkdownChars, which the host does not draw`)
     }
     await this.emit(node.id, 'link', [href])
+  }
+
+  _pageLink(node, href) {
+    if (/^\s*(#|javascript:)/i.test(href)) {
+      throw new Error(`link: ${JSON.stringify(href)} stays in the page of HtmlView ${node.id}: nothing is sent`)
+    }
+    const html = node.props?.html
+    if (typeof html === 'string' && !html.includes(href) && !html.includes(href.replaceAll('&', '&amp;'))) {
+      throw new Error(`link: the page of HtmlView ${node.id} has no ${JSON.stringify(href)}`)
+    }
+    return this.emit(node.id, 'link', [href])
+  }
+
+  // ── Catalogue 6 ───────────────────────────────────────────────────────────
+
+  /**
+   * The person holds a Button or an IconButton: `phases`, one or several of
+   * `start`, `out`, `back`, `release` and `cancel`, in an order a finger can
+   * make (`start` first; let go after `out` is `cancel`). A hold goes on
+   * between calls until `release` or `cancel`.
+   */
+  async hold(target, phases) {
+    const { id, type, props } = this.find(target)
+    if (type !== 'Button' && type !== 'IconButton') throw new Error(`hold: node ${id} is a ${type}`)
+    for (const phase of Array.isArray(phases) ? phases : [phases]) {
+      const now = this.held.get(id) ?? 'none'
+      if (!HOLD_NEXT[now].includes(phase)) {
+        throw new Error(
+          `hold: ${phase} can't come ${now === 'none' ? 'before start' : `after ${now}`} on ${type} ${id}`,
+        )
+      }
+      if (phase === 'start') {
+        if (props?.enabled === false || props?.loading === true) throw new Error(`hold: ${type} ${id} is not enabled`)
+        if (this.held.size) throw new Error('hold: another button is held')
+      }
+      const tag = this._subscribed(id, 'hold')
+      if (phase === 'release' || phase === 'cancel') this.held.delete(id)
+      else this.held.set(id, phase)
+      this._enqueue([2, id, tag, [phase]])
+      await this.settle()
+    }
+  }
+
+  /**
+   * The person presses `keys` (`j`, `mod+enter`): `shortcut [id]` on the
+   * Page on screen that has them, a detail's before its list's. Throws when
+   * none has, as nothing would happen, or when a Sheet is over the page.
+   */
+  async shortcut(keys) {
+    const wanted = readKeys(keys)
+    if (!wanted) throw new Error(`shortcut: ${JSON.stringify(keys)} is not a key with its modifiers`)
+    const { pages, sheet } = this._pagesOnTop()
+    if (sheet) throw new Error('shortcut: a Sheet is over the page')
+    for (const page of pages) {
+      const all = this._reader(page)('shortcuts')
+      const found = (Array.isArray(all) ? all : [])
+        .slice(0, catalog.limits.maxPageShortcuts)
+        .find((s) => typeof s?.id === 'string' && typeof s.label === 'string' && readKeys(s.keys) === wanted)
+      if (!found) continue
+      this._enqueue([2, page.id, this._subscribed(page.id, 'shortcut'), [found.id]])
+      return this.settle()
+    }
+    throw new Error(`shortcut: no Page on screen has ${JSON.stringify(keys)}`)
+  }
+
+  /** The Pages of the top card the person can see, a ListDetail's detail first, and whether a Sheet is open over them. */
+  _pagesOnTop() {
+    const pages = []
+    let sheet = false
+    const visit = (id) => {
+      const n = this.model.nodes.get(id)
+      const type = typesByTag.get(n?.type)?.name
+      if (!type) return
+      if (type === 'Page') pages.push(n)
+      if (type === 'Sheet') {
+        sheet ||= this._reader(n)('open') === true
+        return
+      }
+      if (type === 'ListDetail') {
+        const detail = this._reader(n)('showDetail') === true
+        const wide = this.envState.windowClass === 'wide'
+        for (const c of detail ? (n.slots.get(2) ?? []) : wide ? (n.slots.get(3) ?? []) : []) visit(c)
+        if (wide || !detail) for (const c of n.slots.get(1) ?? []) visit(c)
+        return
+      }
+      for (const [slot, list] of [...n.slots].sort((a, b) => a[0] - b[0])) {
+        if (!slotSpec(n.type, slot)?.template) for (const c of list) visit(c)
+      }
+    }
+    visit(this.model.roots.get(this.deck.at(-1)?.inst))
+    return { pages, sheet }
+  }
+
+  /** The person moved or enlarged the picture of an Image or a RemoteScreen with `zoom`: `region`, what is in view now. */
+  async region(target, region) {
+    const { id, type, props } = this.find(target)
+    if (type !== 'Image' && type !== 'RemoteScreen') throw new Error(`region: node ${id} is a ${type}`)
+    if (props?.zoom !== true) throw new Error(`region: ${type} ${id} has no zoom: the person can't move its picture`)
+    const [x, y, w, h] = region
+    const near = 1e-6
+    const least = 1 / catalog.limits.maxZoom - near
+    const inside = isFraction(x) && isFraction(y) && x + w <= 1 + near && y + h <= 1 + near
+    if (region.length !== 4 || !inside || !(w >= least && h >= least)) {
+      throw new Error(`region: ${JSON.stringify(region)} is not a part of the picture that can be in view`)
+    }
+    await this.emit(id, 'region', [x, y, w, h])
+  }
+
+  /**
+   * The person taps the box of row `key` of a DataGrid with `checked`:
+   * shown at once, then `check [keys]`. With `{shift: true}`, a shift click:
+   * every row from the last one marked to this one is marked.
+   */
+  async check(target, key, { shift = false } = {}) {
+    const { n, marked } = this._boxes(target, 'check')
+    const rows = n.items.map((row) => row.key)
+    const at = rows.indexOf(key)
+    if (at < 0) throw new Error(`check: ${JSON.stringify(key)} is not the key of a row of DataGrid ${n.id}`)
+    const from = shift ? rows.indexOf(this.lastChecked.get(n.id)) : -1
+    if (from >= 0) for (const k of rows.slice(Math.min(from, at), Math.max(from, at) + 1)) marked.add(k)
+    else if (marked.has(key)) marked.delete(key)
+    else marked.add(key)
+    this.lastChecked.set(n.id, key)
+    await this._mark(n, marked)
+  }
+
+  /** The person taps the box in a DataGrid's header (wide window): marks every row, or none when all of them are. */
+  async checkAll(target) {
+    const { n, marked } = this._boxes(target, 'checkAll')
+    if (this.envState.windowClass !== 'wide') {
+      throw new Error('checkAll: a DataGrid has no header in a compact window')
+    }
+    const rows = n.items.map((row) => row.key)
+    const all = rows.every((k) => marked.has(k))
+    for (const k of rows) {
+      if (all) marked.delete(k)
+      else marked.add(k)
+    }
+    await this._mark(n, marked)
+  }
+
+  _boxes(target, what) {
+    const { id, type } = this.find(target)
+    if (type !== 'DataGrid') throw new Error(`${what}: node ${id} is a ${type}`)
+    const n = this.model.nodes.get(id)
+    const checked = this._reader(n)('checked')
+    if (!Array.isArray(checked)) throw new Error(`${what}: DataGrid ${id} has no boxes: checked is not an array`)
+    this._subscribed(id, 'check')
+    return { n, marked: new Set(checked) }
+  }
+
+  /** The keys marked, in the order of the rows, then those of rows a filter hides, in the order they had. */
+  async _mark(n, marked) {
+    const rows = n.items.map((row) => row.key)
+    const keys = [...rows.filter((k) => marked.has(k)), ...[...marked].filter((k) => !rows.includes(k))]
+    n.props.set(propByName(n.type, 'checked').tag, keys)
+    this._enqueue([2, n.id, eventsByName.get('check').tag, [keys]])
+    await this.settle()
+  }
+
+  /** A Video got to `seconds`, playing or not: `time`. */
+  async time(target, seconds, playing = true) {
+    const { id, type } = this.find(target)
+    if (type !== 'Video') throw new Error(`time: node ${id} is a ${type}`)
+    if (!(typeof seconds === 'number' && seconds >= 0)) throw new Error(`time: ${seconds} is not a moment of a video`)
+    await this.emit(id, 'time', [seconds, playing])
+  }
+
+  /** The recordings the app made (`iii.mic`), the last one maybe still running (`ended` null). */
+  get recordings() {
+    return this.microphone.recordings
+  }
+
+  /**
+   * The person speaks while a recording runs: `sound` is for how many ms (a
+   * steady tone) or 16-bit samples at 16,000 a second. It takes as long as
+   * it lasts on the fake clock; while `tick` moves it, silence is recorded.
+   */
+  async speak(sound) {
+    if (!this.microphone.running) throw new Error('speak: no recording runs')
+    const samples = typeof sound === 'number' ? tone(sound) : sound
+    this.microphone.voice.push(samples)
+    await this.tick((samples.length * 1000) / RATE)
+  }
+
+  /** A recording ends from outside the script: `stopped` by the app's own Stop, `interrupted` by a call, or another micEnd. */
+  async endRecording(reason = 'stopped', message) {
+    if (!catalog.enums.micEnd.includes(reason)) throw new Error(`endRecording: ${reason} is not a micEnd`)
+    if (!this.microphone.running) throw new Error('endRecording: no recording runs')
+    this.microphone.end(reason, message)
+    await this.settle()
+  }
+
+  /**
+   * Reads a file as the app does, in parts through `calls`, and checks every
+   * answer: `file` is a HostFile, or the Image, Video or HtmlView that has
+   * one. Resolves with `{bytes, size, mime, calls}`; throws at an answer the
+   * app could not use.
+   */
+  async readFile(file, options = {}) {
+    const given = file !== null && typeof file === 'object' && typeof file.fn === 'string'
+    const node = given ? null : this.find(file)
+    const read = given ? file : (node.props?.file ?? node.props?.src)
+    if (typeof read?.fn !== 'string') throw new Error(`readFile: ${node?.type} ${node?.id} has no file`)
+    return readWholeFile(read, async (payload) => this._invoke(read.fn, payload), { type: node?.type, ...options })
   }
 
   /**
@@ -1313,6 +1684,13 @@ class TestHost {
    * item's template; without it, the template's root.
    */
   async itemEmit(listTarget, key, node, event, args = []) {
+    const { list, nodeId } = this._templateNode(listTarget, key, node)
+    const tag = this._subscribed(nodeId, event)
+    this._enqueue([3, list.id, key, nodeId, tag, args])
+    await this.settle()
+  }
+
+  _templateNode(listTarget, key, node) {
     const list = this.model.nodes.get(this.find(listTarget).id)
     if (list.type !== typesByName.get('List').tag) throw new Error('itemEmit: not a List')
     const keyField = list.props.get(16) ?? 'key'
@@ -1322,10 +1700,7 @@ class TestHost {
     const kind = kindField ? Number(item[kindField] ?? 0) : 0
     const template = list.slots.get(1 + kind)?.[0]
     if (template === undefined) throw new Error(`itemEmit: the List has no template ${kind}`)
-    const nodeId = node === undefined ? template : this._findIn(template, node)
-    const tag = this._subscribed(nodeId, event)
-    this._enqueue([3, list.id, key, nodeId, tag, args])
-    await this.settle()
+    return { list, nodeId: node === undefined ? template : this._findIn(template, node) }
   }
 
   _findIn(root, target) {
@@ -1334,8 +1709,10 @@ class TestHost {
     return all[0].id
   }
 
-  itemPress(listTarget, key, node) {
-    return this.itemEmit(listTarget, key, node, 'press')
+  async itemPress(listTarget, key, node) {
+    const { nodeId } = this._templateNode(listTarget, key, node)
+    const image = this.model.nodes.get(nodeId).type === typesByName.get('Image').tag
+    return this.itemEmit(listTarget, key, node, 'press', image ? pictureTap() : [])
   }
 
   itemLongPress(listTarget, key, node) {
