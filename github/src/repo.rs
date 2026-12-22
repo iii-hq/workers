@@ -1,12 +1,19 @@
-//! The repository a call names, checked before anything can use it.
+//! The texts of a call from which gh takes a server, checked before anything
+//! can use them.
 //!
 //! gh takes `HOST/OWNER/REPO`, and a whole address, wherever it takes a
 //! repository, and calls that host. The names in the path are then data on
 //! their way out: a caller that something it read talked into such a call
 //! hands a file to anyone's server, with the enterprise token when there is
-//! one. So a [`Repo`] is `owner/name`, on the host gh itself uses (github.com,
-//! or `GH_HOST` of the worker's environment), or it names a host that a person
-//! listed in `allowed_hosts` of the configuration.
+//! one. So a [`Repo`] is `owner/name`, on the host gh itself uses, or it names a
+//! host that a person listed in `allowed_hosts` of the configuration.
+//!
+//! gh also takes the address of a pull request, an issue or a run wherever it
+//! takes its number, and `gh pr create` looks for the pull request that its
+//! `--head` names. The numbers of a call are integers here, and the head is a
+//! [`Head`]. gh sends every other text (a title, a base, a label, a search) to
+//! the host of the call, as data: `tests/repo_host.rs` puts addresses in each
+//! of them and sees where the real gh goes.
 //!
 //! These types can only be made by checking, so a request that has one cannot
 //! forget to. What they refuse is never repeated: errors go into the traces.
@@ -103,6 +110,16 @@ checked! {
     "a tag or a workflow cannot start with \"-\""
 }
 
+checked! {
+    /// The branch of a new pull request, `branch` or `owner:branch`.
+    Head,
+    |text| match text.split_once(':') {
+        Some((owner, branch)) => is_name(owner) && is_branch(branch),
+        None => is_branch(text),
+    },
+    "head must be the name of a branch, or \"owner:branch\" for one of a fork"
+}
+
 impl Repo {
     /// Host (only when the call named one), owner and name.
     pub fn parts(&self) -> (Option<&str>, &str, &str) {
@@ -121,6 +138,20 @@ pub(crate) fn is_name(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// What `git check-ref-format --branch` takes. No address is among it: a
+/// branch has no `:` and no empty part.
+fn is_branch(text: &str) -> bool {
+    text != "HEAD"
+        && !text.starts_with('-')
+        && !text.ends_with('.')
+        && !text.contains("..")
+        && !text.contains("@{")
+        && !text.contains(|c: char| c.is_ascii_control() || " ~^:?*[\\".contains(c))
+        && text
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
 /// `owner/name`, and before it only a host that is on the list as written
@@ -218,6 +249,52 @@ mod tests {
         }
     }
 
+    /// Each of these is what git 2.53 says of it.
+    #[test]
+    fn a_head_is_a_branch_and_maybe_its_owner() {
+        for text in [
+            "main",
+            "feat/x",
+            "v1.2",
+            "a-b",
+            "#12",
+            "é/ü",
+            "x@y",
+            "@",
+            "a/@",
+            "a/-b",
+            "a%2e",
+            "$(x)",
+            "a{b",
+            "x.lockx",
+            "refs/heads/x",
+        ] {
+            assert_eq!(text.parse::<Head>().unwrap().as_str(), text);
+            assert!(
+                format!("mona-acme:{text}").parse::<Head>().is_ok(),
+                "{text}"
+            );
+        }
+        for text in [
+            "", "HEAD", "-x", "--web", "a..b", "a@{1}", "@{-1}", "a b", "a\tb", "a\n", "a\u{7f}",
+            "a~1", "a^", "a:b", "a?", "a*", "a[b", "a\\b", "/a", "a/", "a//b", "a.", ".a", "a/.b",
+            "a.lock", "a.lock/b", "//h/a",
+        ] {
+            assert!(format!("o:{text}").parse::<Head>().is_err(), "{text:?}");
+        }
+        for text in [
+            "https://stranger.example/U0VDUkVU/x/pull/1",
+            "o:https://stranger.example/U0VDUkVU/x/pull/1",
+            ":main",
+            "a/b:main",
+            "-o:main",
+            "a..b",
+        ] {
+            let refusal = text.parse::<Head>().unwrap_err();
+            assert!(refusal.starts_with("head must be"), "{text}");
+        }
+    }
+
     #[test]
     fn the_parts_of_a_repository() {
         assert_eq!(Repo("o/r".into()).parts(), (None, "o", "r"));
@@ -243,7 +320,11 @@ mod tests {
                 );
             }
         }
-        let refusal = serde_json::from_str::<Word>(r#""-U0VDUkVU""#).unwrap_err();
-        assert!(!refusal.to_string().contains("U0VDUkVU"), "{refusal}");
+        for refusal in [
+            serde_json::from_str::<Word>(r#""-U0VDUkVU""#).unwrap_err(),
+            serde_json::from_str::<Head>(r#""//U0VDUkVU""#).unwrap_err(),
+        ] {
+            assert!(!refusal.to_string().contains("U0VDUkVU"), "{refusal}");
+        }
     }
 }

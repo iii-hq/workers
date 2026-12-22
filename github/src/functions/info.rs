@@ -17,11 +17,11 @@ pub struct InfoRequest {}
 pub struct InfoResponse {
     /// The worker's version.
     pub version: String,
-    /// True: every function that takes a repository refuses one that names a
-    /// host, unless a person listed that host in `allowed_hosts` of the
-    /// configuration, so no text in such a call chooses the server. A worker
-    /// that has no `github::info` passes any host on to gh. It does not cover
-    /// `github::exec` and `github::api`, which reach any host.
+    /// True: no text in a call chooses the server. Every function reaches the
+    /// host gh itself uses, or one that a person listed in `allowed_hosts` of
+    /// the configuration. A worker that has no `github::info` passes any host
+    /// on to gh. It does not cover `github::exec` and `github::api`, which
+    /// reach any host.
     pub repo_boundary: bool,
 }
 
