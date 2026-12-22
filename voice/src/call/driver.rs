@@ -221,6 +221,8 @@ pub struct Summary {
     pub reason: EndReason,
     pub duration_secs: f64,
     pub turns: Vec<CallTurn>,
+    /// `turns` has every message that was sent.
+    pub complete: bool,
 }
 
 pub struct Call {
@@ -345,13 +347,15 @@ impl Call {
     }
 
     /// End the call, if it has not ended, and wait until its turn has too, or
-    /// for as long as somebody would wait for the answer.
+    /// for as long as somebody would wait for the answer. What it answers when
+    /// the call has not told its end by then is not complete.
     pub async fn end(&self, reason: EndReason) -> Summary {
         let _ = tokio::time::timeout(END_WAIT, self.finish(reason)).await;
         self.over.borrow().clone().unwrap_or(Summary {
             reason,
             duration_secs: 0.0,
             turns: Vec::new(),
+            complete: false,
         })
     }
 
@@ -613,7 +617,7 @@ async fn run(
         tracing::error!(%call_id, "a call broke");
         let turns = catch_unwind(AssertUnwindSafe(|| machine.turns()));
         let ending = async {
-            machine.end(EndReason::Failed);
+            machine.broke();
             machine.close();
             tell(&world, &mut machine, &over).await;
         };
@@ -627,6 +631,7 @@ async fn run(
                 reason: EndReason::Failed,
                 duration_secs: machine.secs(),
                 turns: turns.unwrap_or_default(),
+                complete: false,
             });
             missing
         });
@@ -658,6 +663,7 @@ async fn tell(
             reason,
             duration_secs: machine.secs(),
             turns: machine.turns(),
+            complete: machine.complete(),
         }));
     }
     for mut event in events {
@@ -1352,7 +1358,7 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     use super::*;
-    use crate::call::{NotSent, Words};
+    use crate::call::{NotSent, Who, Words};
 
     /// A side chat whose agent is the test.
     #[derive(Default)]
@@ -1369,7 +1375,8 @@ mod tests {
         ear: std::sync::Mutex<Option<mpsc::UnboundedSender<TranscriptEvent>>>,
         /// The sentence still open at the end, and how long it takes to write.
         open: Option<(Duration, &'static str)>,
-        /// What panics: "send", "speak", telling of a "sentence" or the "end".
+        /// What panics: "send", "speak", telling of a "sentence", of "words" that
+        /// were not sent or of the "end".
         breaks: &'static [&'static str],
     }
 
@@ -1457,6 +1464,9 @@ mod tests {
         async fn emit(&self, event: CallEvent) {
             if event.sentence.is_some() {
                 self.may_break("sentence");
+            }
+            if event.words.as_ref().is_some_and(|w| w.not_sent.is_some()) {
+                self.may_break("words");
             }
             if event.state == CallState::Ended {
                 self.may_break("end");
@@ -1657,6 +1667,7 @@ mod tests {
         let ended: Vec<_> = events.iter().map(|e| e.state == CallState::Ended).collect();
         assert!(ended.iter().position(|ended| *ended) == Some(ended.len() - 1));
         assert_eq!(events.last().unwrap().turns.as_ref(), Some(&summary.turns));
+        assert!(summary.complete);
         let last = summary.turns.last().unwrap();
         assert_eq!(last.text, "And the last one?");
         assert_eq!(last.not_sent, Some(NotSent::CallEnded));
@@ -1677,6 +1688,7 @@ mod tests {
             "as the contract says"
         );
         assert_eq!((finals(&world), summary.turns), (vec![], vec![]));
+        assert!(summary.complete, "nothing of it was sent");
 
         // Nor at all when nothing was being said.
         let call = Running::new(Fake::default());
@@ -1852,6 +1864,7 @@ mod tests {
         over.await.expect("the call hangs").unwrap();
         let summary = call.over.borrow().clone().unwrap();
         assert_eq!(summary.reason, EndReason::Failed);
+        assert!(!summary.complete, "it cannot tell");
         assert_eq!(summary.turns[0].text, "Why five tries?");
         assert_eq!(call.world.all().last().unwrap(), "stop None");
         (call.world, summary)
@@ -1883,6 +1896,61 @@ mod tests {
         assert_eq!(last.state, CallState::Ended);
         assert_eq!(last.reason, Some(EndReason::Failed));
         assert_eq!(last.turns.as_ref().unwrap(), &summary.turns);
+        assert_eq!(last.complete, Some(false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_end_says_whether_its_turns_are_all() {
+        for reason in [
+            EndReason::Stopped,
+            EndReason::Silence,
+            EndReason::AppGone,
+            EndReason::TimeLimit,
+            EndReason::Replaced,
+            EndReason::ChatGone,
+            EndReason::Shutdown,
+        ] {
+            let call = Running::new(Fake::default());
+            call.says("Why five tries?").await;
+            let (world, summary) = call.end(reason).await;
+            assert_eq!((summary.reason, summary.complete), (reason, true));
+            let events = world.events.lock().unwrap();
+            let told: Vec<_> = events.iter().map(|event| event.complete).collect();
+            let (last, before) = told.split_last().unwrap();
+            assert_eq!(*last, Some(true), "{reason:?}");
+            assert!(before.iter().all(Option::is_none), "only the end knows");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_breaks_after_it_was_ended_says_what_it_knows() {
+        let open = Some((Duration::from_secs(1), "And the last one?"));
+        // On its last words: it had not told its end.
+        let call = Running::new(Fake {
+            open,
+            breaks: &["words"],
+            ..Fake::default()
+        });
+        call.says("Why five tries?").await;
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert_eq!(
+            (summary.reason, summary.complete),
+            (EndReason::Stopped, false)
+        );
+        assert_eq!(
+            world.events.lock().unwrap().last().unwrap().complete,
+            Some(false)
+        );
+
+        // On telling its end: by then it had all of them.
+        let call = Running::new(Fake {
+            open,
+            breaks: &["end"],
+            ..Fake::default()
+        });
+        call.says("Why five tries?").await;
+        let (_, summary) = call.end(EndReason::Stopped).await;
+        assert_eq!((summary.turns.len(), summary.complete), (2, true));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2011,7 +2079,7 @@ mod tests {
     struct Kept {
         call: Arc<Call>,
         over: watch::Sender<Option<Summary>>,
-        _done: watch::Sender<bool>,
+        done: watch::Sender<bool>,
         _inbox: mpsc::UnboundedReceiver<Note>,
     }
 
@@ -2019,7 +2087,7 @@ mod tests {
         let (words, _) = mpsc::unbounded_channel();
         let (notes, _inbox) = mpsc::unbounded_channel();
         let (over_tx, over) = watch::channel(None);
-        let (_done, done) = watch::channel(false);
+        let (done_tx, done) = watch::channel(false);
         let call = Arc::new(Call {
             id: id.into(),
             token: format!("token of {id}"),
@@ -2035,7 +2103,7 @@ mod tests {
         Kept {
             call,
             over: over_tx,
-            _done,
+            done: done_tx,
             _inbox,
         }
     }
@@ -2077,6 +2145,7 @@ mod tests {
             reason: EndReason::Stopped,
             duration_secs: 1.0,
             turns: Vec::new(),
+            complete: true,
         }));
         assert_eq!(calls.room(&start("another")), Ok(()));
     }
@@ -2085,9 +2154,34 @@ mod tests {
     async fn a_stop_answers_in_time_whatever_still_runs() {
         let kept = kept("c_1", None);
         let started = Instant::now();
-        kept.call.end(EndReason::Stopped).await;
+        let gave_up = kept.call.end(EndReason::Stopped).await;
         assert_eq!(started.elapsed(), END_WAIT);
         assert!(END_WAIT < Duration::from_secs(15), "the contract says so");
+        assert!(gave_up.turns.is_empty() && !gave_up.complete);
+
+        // It told its end meanwhile: asked again, that is the answer, also while
+        // its turn has yet to stop.
+        let whole = Summary {
+            reason: EndReason::Silence,
+            duration_secs: 7.0,
+            turns: vec![CallTurn {
+                who: Who::You,
+                at_secs: 1.0,
+                duration_secs: 1.0,
+                text: "Why five tries?".into(),
+                entry_id: Some("e_idem_c_1-1".into()),
+                not_sent: None,
+                function_call_id: None,
+                cut: false,
+            }],
+            complete: true,
+        };
+        let _ = kept.over.send(Some(whole.clone()));
+        assert_eq!(kept.call.end(EndReason::Stopped).await, whole);
+        let _ = kept.done.send(true);
+        let started = Instant::now();
+        assert_eq!(kept.call.end(EndReason::Stopped).await, whole);
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
     #[cfg(unix)]

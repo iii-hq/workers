@@ -546,7 +546,11 @@ iii call voice::call::stop call_id=c_… call_token=…
 - `stop` returns the call's `turns`, who said or did what, when and for how
   long, each with its message in the side chat or why it has none (`not_sent`,
   as in `words`), and answers the same for ten
-  minutes after the end. `harness::side-chat::summarize { session_id,
+  minutes after the end. `complete: true`, here and in `ended`, says that every
+  message that was sent is in `turns`: words that are not there did not reach
+  the agent. It is `false` when the call broke, and when it had not told its end
+  within 12 seconds, with `turns` empty then: ask `stop` again.
+  `harness::side-chat::summarize { session_id,
   items: true }` then says what came of it.
 
 Only the app's own function gets the sound. Observers of `voice::on-call` get
@@ -686,7 +690,7 @@ fields.
 | `voice::on-transcript` | none | `input.session_id`, `input.kind` | `TranscriptEvent { session_id, seq, kind: partial \| final \| closed \| error, text, segment, timestamp_ms, reason? }` |
 | `voice::on-session-started` | none | `input.session_id` | `SessionStartedEvent { session_id, model, timestamp_ms }` |
 | `voice::on-session-stopped` | none | `input.session_id` | `SessionStoppedEvent { session_id, reason: stopped \| discarded \| idle \| shutdown, timestamp_ms }` |
-| `voice::on-call` | none | `input.session_id` (the side chat), `input.call_id`, `input.state` | `CallEvent { call_id, session_id, seq, state, timestamp_ms, words?, interrupts?, resume?, discard?, sentence?, tool?, approval?, more_approvals?, error?, reason?, duration_secs?, turns? }`, without the sound |
+| `voice::on-call` | none | `input.session_id` (the side chat), `input.call_id`, `input.state` | `CallEvent { call_id, session_id, seq, state, timestamp_ms, words?, interrupts?, resume?, discard?, sentence?, tool?, approval?, more_approvals?, error?, reason?, duration_secs?, turns?, complete? }`, without the sound |
 | `voice::on-model-progress` | none | `input.id`, `input.done` | `Progress { id, file, received_bytes, total_bytes, done, error? }` |
 | `voice::on-hotkey` | none | `input.action` | `HotkeyEvent { key: fn, action: down \| up \| chord, timestamp_ms }`; macOS only, with Input Monitoring for the app running iii (`voice::doctor` reports `fn_key`) |
 

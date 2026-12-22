@@ -390,6 +390,10 @@ pub struct StopResponse {
     /// What was said and done, in order. The agent's words are what was
     /// heard of them.
     pub turns: Vec<CallTurn>,
+    /// `turns` has every message that was sent, so words that are not there did
+    /// not reach the agent. `false`: some may be missing. The call broke, or it
+    /// has not told its end within 12 seconds; then ask again.
+    pub complete: bool,
 }
 
 pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, String> {
@@ -404,6 +408,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         reason: summary.reason,
         duration_secs: (summary.duration_secs * 10.0).round() / 10.0,
         turns: summary.turns,
+        complete: summary.complete,
     })
 }
 

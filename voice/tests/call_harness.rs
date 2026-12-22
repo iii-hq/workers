@@ -295,12 +295,18 @@ async fn a_cut_does_not_say_stopped_while_the_turn_still_runs() {
     talk.microphone.says_something(&talk.harness).await;
     talk.harness.words(0).await;
     let app = &talk.microphone.call;
-    let cut = json!({ "call_id": app["call_id"], "call_token": app["call_token"] });
-    let answer = talk.harness.call("voice::call::cut", cut.clone()).await;
+    let call = json!({ "call_id": app["call_id"], "call_token": app["call_token"] });
+    let answer = talk.harness.call("voice::call::cut", call.clone()).await;
     assert_eq!(answer["stopped"], false, "{answer}");
     talk.harness.seen.lock().unwrap().running = None;
-    let answer = talk.harness.call("voice::call::cut", cut).await;
+    let answer = talk.harness.call("voice::call::cut", call.clone()).await;
     assert_eq!(answer["stopped"], true, "{answer}");
+
+    // The whole account of the call, asked for once more too.
+    let ended = talk.harness.call("voice::call::stop", call.clone()).await;
+    assert_eq!(ended["complete"], true, "{ended}");
+    assert!(ended["turns"][0]["entry_id"].is_string(), "{ended}");
+    assert_eq!(talk.harness.call("voice::call::stop", call).await, ended);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

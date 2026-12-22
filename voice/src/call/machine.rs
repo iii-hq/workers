@@ -187,6 +187,8 @@ pub struct Machine {
     /// The speaker is to be emptied with the next event of the end.
     empties: bool,
     ended: Option<EndReason>,
+    /// It broke before it ended: `turns` may lack something.
+    broken: bool,
 }
 
 impl Machine {
@@ -231,6 +233,7 @@ impl Machine {
             ending: None,
             empties: false,
             ended: None,
+            broken: false,
         }
     }
 
@@ -1013,6 +1016,17 @@ impl Machine {
         self.ending = Some(reason);
     }
 
+    /// Something broke in it, so it ends, unless it has ended already.
+    pub fn broke(&mut self) {
+        self.broken = self.ended.is_none();
+        self.end(EndReason::Failed);
+    }
+
+    /// Whether [`Self::turns`] has every message that was sent.
+    pub fn complete(&self) -> bool {
+        self.ended.is_some() && !self.broken
+    }
+
     /// Say that it ended. Nothing follows.
     pub fn close(&mut self) {
         let Some(reason) = self.ending.filter(|_| self.ended.is_none()) else {
@@ -1025,6 +1039,7 @@ impl Machine {
             reason: Some(reason),
             duration_secs: Some(tenths(self.now)),
             turns: Some(self.turns()),
+            complete: Some(self.complete()),
             ..CallEvent::default()
         });
     }
@@ -1669,6 +1684,7 @@ mod tests {
         let last = events.last().unwrap();
         assert_eq!(last.state, CallState::Ended);
         assert_eq!(last.reason, Some(EndReason::Silence));
+        assert_eq!(last.complete, Some(true));
         assert_eq!(last.turns.as_ref().unwrap().len(), 1);
         assert!(effects.is_empty());
         // Nothing comes after the end.
