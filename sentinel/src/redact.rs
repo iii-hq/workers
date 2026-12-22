@@ -547,6 +547,9 @@ fn and_what_it_names(text: &str, range: Range<usize>, prose: bool, first: bool) 
                     if names_a_secret(name.as_str())
                         && !text[value.min(end)..end].contains(char::is_alphanumeric) =>
                 {
+                    // That one took up to a space, a sign or a quote, and read
+                    // on from there.
+                    let left = first && end == range.end;
                     let before = text[range.start..at].trim_start_matches(['\\', '"']);
                     let before = match before.get(.."bearer".len()) {
                         Some(word) if word.eq_ignore_ascii_case("bearer") => {
@@ -560,7 +563,7 @@ fn and_what_it_names(text: &str, range: Range<usize>, prose: bool, first: bool) 
                     let sentence = prose
                         && sign.as_str() == ":"
                         && !found["gap"].is_empty()
-                        && (first && one_word || !ALWAYS.is_match(name.as_str()));
+                        && (left && one_word || !ALWAYS.is_match(name.as_str()));
                     value_end(text, value, &words(name.as_str()), sentence)
                 }
                 (Some(_), _) => None,
@@ -618,16 +621,17 @@ fn named_values(assignment: &Regex, prose: bool, text: &str) -> Vec<Find> {
                     && !gap
                     && whole.start() == name.start()
                     && text[..whole.start()].ends_with(':'));
-        // The kind in a mark names nothing: `[redacted:api_key]: expired`.
-        let mark = text[..name.start()].ends_with("[redacted:");
-        let secret = secret_word(name.as_str()).filter(|_| !path && !mark);
+        let secret = secret_word(name.as_str()).filter(|_| !path);
         let Some(secret) = secret else {
             continue;
         };
         let parts = words(name.as_str());
         // `refresh token: connection reset` and `password: hunter2` look the
         // same: a colon and a space begin a sentence as well as a value.
-        let sentence = colon && gap && prose && !always;
+        // And so does a mark: `[redacted:api_key]: expired`.
+        let mark =
+            text[..name.start()].ends_with("[redacted:") && text[name.end()..].starts_with(']');
+        let sentence = colon && gap && prose && (!always || mark);
         let Some(end) = value_end(text, whole.end(), &parts, sentence) else {
             continue;
         };
@@ -639,6 +643,7 @@ fn named_values(assignment: &Regex, prose: bool, text: &str) -> Vec<Find> {
             .rfind(|(at, _)| !ends_with_word(&name.as_str()[..*at], "client"))
             .map(|(at, _)| name.start() + at + 1)
             .unwrap_or(whole.start());
+        let start = if mark { whole.end() } else { start };
         let end = and_what_it_names(text, whole.end()..end, prose, always);
         finds.push((start..end, "[redacted:key_value]".to_string()));
         from = end;

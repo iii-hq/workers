@@ -93,6 +93,8 @@ hides! {
     an_address_after_another_value: "authorization: key token: https://u:S3cr3t" => "S3cr3t";
     a_password_after_a_described_value: r#"{"name":"token","value":"x password="S3cr3t"}"# => "S3cr3t";
     a_password_behind_half_a_mark: r#"{"password":"[redacted:x, S3cr3t]"}"# => "S3cr3t";
+    an_address_after_two_names: "Bearer pass=api-key: https://u:S3cr3t" => "S3cr3t";
+    a_token_after_a_mark: "[redacted:api_key]: S3cr3t" => "S3cr3t";
     a_password_in_a_list_of_names: r#"env: [{"name":"DB_PASSWORD","value":"correct horse"}]"# => "correct horse";
     a_password_in_a_manifest: "- name: DB_PASSWORD\n  value: S3cr3t\n" => "S3cr3t";
     a_header_in_an_archive: r#"{\"name\":\"Cookie\",\"value\":\"sid=S3cr3t\"}"# => "S3cr3t";
