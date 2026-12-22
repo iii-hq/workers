@@ -1763,3 +1763,30 @@ async fn a_message_kept_with_slacks_markup_reads_with_the_names() {
     assert_eq!(item.unwrap()["description"], text, "{items:?}");
     assert_eq!(w.thread(&dm).await["messages"][0]["text"], "Hello");
 }
+
+/// D-56: an answer of the agent that was kept as the person's says the agent, after a start.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_of_the_agent_kept_as_the_persons_says_the_agent() {
+    let Some(mut w) = world().await else { return };
+    let mut threads = vec![];
+    for (thread, action) in [("T:D1", "agent_reply"), ("T:D2", "reply")] {
+        threads.push(w.receive(inbound(thread, "m1", "Status?")).await);
+        let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+        w.respond(&item, action, json!({ "text": "All green." }))
+            .await;
+    }
+    kept_from_before(&mut w, |db| {
+        db.execute(
+            "UPDATE attention SET resolved_by = json_set(resolved_by, '$.actor.type', 'user')",
+            [],
+        )
+        .unwrap();
+    })
+    .await;
+    let closed = w.items("resolved").await;
+    for (thread, who) in threads.iter().zip(["agent", "user"]) {
+        let item = closed.iter().find(|i| i["activity_id"] == thread.as_str());
+        let by = &item.unwrap()["resolved_by"];
+        assert_eq!(by["actor"]["type"], who, "{closed:?}");
+    }
+}

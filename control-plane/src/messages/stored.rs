@@ -1,18 +1,20 @@
 //! What was kept before the workers and this one wrote it as they do now, put
 //! right as the control plane starts: Slack's own markup for who and where
-//! (`<@U0ADA>`, D-52). On what is already right it changes nothing.
+//! (`<@U0ADA>`, D-52), and an answer of the agent kept as the person's (D-56).
+//! On what is already right it changes nothing.
 
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
-use super::first_line;
 use super::thread::item_prefix;
+use super::{ITEM_KIND, first_line};
 use crate::store::rows::next_rev;
 
 pub fn put_right(conn: &Connection) -> rusqlite::Result<()> {
-    names_of_slack(conn)
+    names_of_slack(conn)?;
+    answers_of_the_agent(conn)
 }
 
 /// Who an id of Slack is, and which channel, as far as the kept conversations say.
@@ -185,6 +187,34 @@ fn names_of_slack(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The item of a message closes with the first answer after it; one the agent
+/// wrote was kept as the answer of the person who asked for it.
+fn answers_of_the_agent(conn: &Connection) -> rusqlite::Result<()> {
+    let wrong: Vec<String> = conn
+        .prepare(
+            "SELECT t.id FROM attention t
+             WHERE t.kind = ?1 AND t.source = 'control-plane' AND t.state = 'resolved'
+               AND json_valid(t.resolved_by)
+               AND json_extract(t.resolved_by, '$.actor.type') IN ('user', 'cloud_user')
+               AND json_extract(t.resolved_by, '$.origin') != 'channel'
+               AND 'agent' = (SELECT m.role FROM messages m
+                              WHERE m.thread_id = t.activity_id AND m.role != 'contact'
+                                AND m.seq > CAST(substr(t.id, length(t.activity_id) + ?2) AS INTEGER)
+                              ORDER BY m.seq LIMIT 1)",
+        )?
+        .query_map(params![ITEM_KIND, item_prefix("").len() as i64 + 1], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in wrong {
+        let rev = next_rev(conn)?;
+        conn.execute(
+            "UPDATE attention SET resolved_by = json_set(resolved_by, '$.actor.type', 'agent'), cp_rev = ?2
+             WHERE id = ?1",
+            params![id, rev],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +286,20 @@ mod tests {
                 "SELECT brief || draft FROM message_threads WHERE draft IS NOT NULL"
             ),
             [r#"{"facts":[{"text":"@Bob asked"}],"wants":"@you looks at it"}Hi @Carla"#]
+        );
+    }
+
+    #[test]
+    fn an_answer_the_agent_gave_is_kept_as_the_agents() {
+        let (_dir, store) = kept();
+        store.with_tx(put_right).unwrap();
+        assert_eq!(
+            texts(
+                &store,
+                "SELECT json_extract(resolved_by, '$.actor.type') || ' ' || json_extract(resolved_by, '$.actor.id')
+                 FROM attention ORDER BY id"
+            ),
+            ["agent local", "user local"]
         );
     }
 }

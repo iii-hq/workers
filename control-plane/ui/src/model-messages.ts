@@ -6,7 +6,6 @@
  */
 
 import { channelState, channelWord, ticketKey } from './company'
-import { resolverText } from './model'
 import { type DotTone, minutesWord, nameIn, type RowKind, rowKindIn, statusOf } from './model-work'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageChange, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
@@ -68,21 +67,44 @@ export function waitingMessages(messages: readonly ThreadMessage[]): ThreadMessa
 
 // --- the result (7) ---------------------------------------------------------------------------
 
-/**
- * What Recently resolved says beside an item. A message says how it was answered (the guide's results); anything
- * else, and a message the control plane closed on its own, says who closed it.
- */
+/** The channel of a message's thread, from its activity's id (`…:message.thread:slack:<hash>`), when the thread is no longer listed. */
+function channelOfThread(activityId: string | null): string | null {
+  return activityId?.match(/:message\.thread:([^:]+):[^:]+$/)?.[1] ?? null
+}
+
+/** What nobody answered. An orphan leaves only when it ends. */
+function settledAlone(item: Pick<AttentionItem, 'kind' | 'resolved_by'>): string {
+  const reason = item.resolved_by?.reason
+  if (reason === 'activity_ended' || item.kind === 'orphan') return 'It ended'
+  if (reason === 'live_again') return 'It came back'
+  return 'Closed on its own'
+}
+
+const RESULT_VERB: Record<string, [resolved: string, dismissed: string]> = {
+  approval: ['Approved', 'Denied'],
+  question: ['Answered', 'Dismissed'],
+  action_required: ['Answered', 'Dismissed'],
+  message: ['Answered', 'Dismissed'],
+}
+
+// `cloud_user` is the person through iii cloud.
+const RESULT_WHO: Record<string, string> = { user: 'you', cloud_user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
+
+/** What Recently resolved says beside an item: how it was settled, by whom and where (the guide's results). */
 export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activity_id' | 'resolved_by'>, activities: readonly Pick<ActivitySummary, 'id' | 'started_from'>[]): string {
   const by = item.resolved_by
-  if (!isMessageItem(item)) return resolverText(by)
-  if (item.state === 'dismissed') return 'Dismissed'
   const type = by?.actor?.type ?? by?.type
-  if (!by || (by.origin !== 'channel' && type !== 'agent' && type !== 'user' && type !== 'cloud_user')) return resolverText(by)
-  const channel = (by.origin === 'channel' ? by.actor?.id : null) ?? activities.find((a) => a.id === item.activity_id)?.started_from
+  if (!by || !type || type === 'system') return settledAlone(item)
+  const message = isMessageItem(item)
+  const dismissed = item.state === 'dismissed'
+  if (message && dismissed) return 'Dismissed'
+  const verb = (RESULT_VERB[item.kind] ?? ['Closed', 'Dismissed'])[dismissed ? 1 : 0]
+  const channel = (by.origin === 'channel' ? by.actor?.id : null) ?? (message ? (activities.find((a) => a.id === item.activity_id)?.started_from ?? channelOfThread(item.activity_id)) : null)
   const word = isMessageChannel(channel) ? channelWord(channel) : null
-  if (by.origin === 'channel') return `Answered in ${word ?? 'the channel'}`
-  const answered = type === 'agent' ? 'Answered by the agent, as you' : 'Answered by you'
-  return word ? `${answered} · ${word}` : answered
+  if (by.origin === 'channel') return `${verb} in ${word ?? 'the channel'}`
+  const who = message && type === 'agent' ? 'the agent, as you' : (RESULT_WHO[type] ?? 'someone')
+  const place = message ? word : by.origin === 'cloud' && type !== 'cloud' ? 'iii cloud' : null
+  return place ? `${verb} by ${who} · ${place}` : `${verb} by ${who}`
 }
 
 // --- the row ----------------------------------------------------------------------------------

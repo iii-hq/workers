@@ -316,9 +316,30 @@ describe('the result of a resolved message', () => {
   it('leaves the channel out when nothing names it', () => {
     expect(resultText(message({ origin: 'local', actor: { type: 'user' } }), [])).toBe('Answered by you')
   })
-  it('keeps the closings of the control plane and of other items as they read', () => {
-    expect(say(message({ type: 'system', reason: 'activity_ended' }))).toBe('closed on its own')
-    expect(say(message({ origin: 'local', actor: { type: 'user' } }, { kind: 'approval' }))).toBe('by you · here')
+  it('names the channel of a thread that is no longer listed', () => {
+    const activity_id = 'default:messages:message.thread:slack:0123456789abcdef'
+    expect(resultText(message({ origin: 'local', actor: { type: 'agent' } }, { activity_id }), [])).toBe('Answered by the agent, as you · Slack')
+    expect(resultText(message({ origin: 'channel', actor: { type: 'user' } }, { activity_id }), [])).toBe('Answered in Slack')
+  })
+  it('says the same of every other item, never who and where alone (D-56)', () => {
+    const by = (type: string, origin: string, id?: string) => ({ origin, actor: { type, id } })
+    const other = (kind: string, resolved_by: AttentionItem['resolved_by'], state = 'resolved') => say(message(resolved_by, { kind, state, activity_id: 'a1' }))
+    expect(other('approval', by('cloud_user', 'cloud'))).toBe('Approved by you · iii cloud')
+    expect(other('approval', by('user', 'local'), 'dismissed')).toBe('Denied by you')
+    expect(other('approval', by('user', 'channel', 'slack'))).toBe('Approved in Slack')
+    expect(other('approval', by('cloud', 'cloud'))).toBe('Approved by iii cloud')
+    expect(other('approval', by('new_type', 'local'))).toBe('Approved by someone')
+    expect(other('question', by('agent', 'local'))).toBe('Answered by an agent')
+    expect(other('failure', by('user', 'local'), 'dismissed')).toBe('Dismissed by you')
+    expect(other('resource_warning', by('user', 'local'))).toBe('Closed by you')
+  })
+  it('says what happened to what nobody answered', () => {
+    const alone = (kind: string, resolved_by: AttentionItem['resolved_by']) => say(message(resolved_by, { kind }))
+    expect(alone('message', { type: 'system', reason: 'activity_ended' })).toBe('It ended')
+    expect(alone('orphan', { origin: 'local', actor: { type: 'system', id: 'control-plane' } })).toBe('It ended')
+    expect(alone('failure', { type: 'system', reason: 'live_again', deployment: 45 })).toBe('It came back')
+    expect(alone('question', { type: 'system', reason: 'provider_no_longer_lists_it' })).toBe('Closed on its own')
+    expect(alone('question', null)).toBe('Closed on its own')
   })
 })
 

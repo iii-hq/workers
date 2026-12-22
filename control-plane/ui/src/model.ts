@@ -4,7 +4,6 @@
  * response, and how a command preview classifies what it touches.
  */
 
-import { channelWord } from './company'
 import { machineCores } from './cores'
 import type {
   ActivitySummary,
@@ -297,28 +296,6 @@ export function activityWord(item: Pick<AttentionItem, 'activity_kind' | 'activi
 export function sharedWorkWarning(kept: number | undefined): string {
   if (kept === 1) return '1 activity is in use by other work. Stopping it can break what depends on it.'
   return `${kept ?? 'Some'} activities are in use by other work. Stopping them can break what depends on them.`
-}
-
-// `cloud_user` is the person through iii cloud.
-const RESOLVER_WORD: Record<string, string> = { user: 'you', cloud_user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
-
-/** Who closed an attention item; the control plane's own closures carry no origin suffix. */
-export function resolverText(by: AttentionItem['resolved_by']): string {
-  if (!by) return 'resolved'
-  // The control plane's own closings carry `{type: system, reason}` with no actor.
-  const type = by.actor?.type ?? by.type ?? ''
-  if (type === 'system') return 'closed on its own'
-  const who = RESOLVER_WORD[type] ?? (type || 'someone')
-  const where = originWords(by)
-  return where && where !== who ? `by ${who} · ${where}` : `by ${who}`
-}
-
-/** Where it was closed, never the raw origin: this machine, iii cloud or the channel itself (the actor names it). */
-function originWords(by: NonNullable<AttentionItem['resolved_by']>): string | null {
-  if (!by.origin || by.origin === 'local') return 'here'
-  if (by.origin === 'cloud') return 'iii cloud'
-  if (by.origin === 'channel') return by.actor?.id ? channelWord(by.actor.id) : null
-  return by.origin
 }
 
 const KIND_WORDS: Record<string, string> = {
