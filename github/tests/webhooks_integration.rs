@@ -937,20 +937,16 @@ async fn an_observer_id_another_connection_holds_is_observed_again_after_1_then_
     engine.shutdown().await;
 }
 
-/// The Queue shows `github-webhooks` as this worker's own by that mark, apart
-/// from the queues a person made.
+/// It was published without that mark: with it, whoever updates reads that the
+/// function is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_consumer_of_the_job_queue_is_marked_internal() {
+async fn the_consumer_of_the_job_queue_is_not_marked_internal() {
     let fixture = Fixture::start().await;
     let frames = fixture.engine.frames();
-    let internal = |id: &str| {
-        let of = |f: &&Value| f["type"] == "registerfunction" && f["id"] == id;
-        let frame = frames.iter().find(of).expect(id);
-        frame["metadata"]["internal"] == true
-    };
-    assert!(internal("github::webhooks::process"));
-    // What others call stays in the engine's list.
-    assert!(!internal("github::pr::watch"));
+    let process =
+        |f: &&Value| f["type"] == "registerfunction" && f["id"] == "github::webhooks::process";
+    let frame = frames.iter().find(process).expect("it is registered");
+    assert!(frame["metadata"]["internal"].is_null(), "{frame}");
     fixture.shutdown().await;
 }
 
