@@ -57,14 +57,15 @@ const theirs = (text: string) => text.split('\n').flatMap((l) => /^> (.*)$/.exec
 const lines = (text: string) =>
   text
     .trim()
-    .split(/\r\n?|[\n\v\f\u0085\u2028\u2029]/)
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: some readers end a line there
+    .split(/\r\n?|[\n\v\f\u001c-\u001e\u0085\u2028\u2029]/)
     .map((l) => l.trimEnd())
     .filter(Boolean)
 
 describe.each(WAYS)('what others wrote, to an agent: the %s', (way) => {
   it('is quoted line by line, whatever it says, and is the same words', async () => {
     const plain = own(await asked(way, 'words'))
-    expect(CASES.length).toBeGreaterThanOrEqual(55)
+    expect(CASES.length).toBeGreaterThanOrEqual(83)
     const texts = CASES.map((c) => c.text).filter((t) => t.trim())
     // Ten at a time: one text is theirs up to 4000 characters, or 60 lines of a log.
     for (let i = 0; i < texts.length; i += 10) {

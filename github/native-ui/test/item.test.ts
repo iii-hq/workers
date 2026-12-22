@@ -257,7 +257,9 @@ describe('an issue', () => {
 
   it('a closed one opens again', async () => {
     const w = world()
-    of(w, 'acme/shop', 478).card.state = 'CLOSED'
+    const closed = of(w, 'acme/shop', 478)
+    closed.card.state = 'CLOSED'
+    Object.assign(closed.can, { close: false, reopen: true })
     await item('acme/shop', 478, w)
     await press('reopen')
     expect(called(host, 'github::issue::reopen')).toEqual([{ repo: 'acme/shop', number: 478 }])

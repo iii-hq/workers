@@ -333,7 +333,8 @@ export function quoted(words: string, max = 4000, end = false): string {
   return (
     cut
       // Every character that a reader may take for the end of a line.
-      .split(/\r\n?|[\n\v\f\u0085\u2028\u2029]/)
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: some readers end a line there
+      .split(/\r\n?|[\n\v\f\u001c-\u001e\u0085\u2028\u2029]/)
       .map((l) => `> ${l}`.trimEnd())
       .join('\n')
   )
