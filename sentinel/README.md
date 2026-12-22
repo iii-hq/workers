@@ -167,6 +167,14 @@ further occurrences, or until the worker version changes — and the counters
 keep running either way, so an ignored group still tells you how often it
 happened.
 
+What was decided can be taken back:
+`sentinel::groups::undo` puts a group as it was before its last resolve,
+ignore or reopen. It refuses once the group moved again (an error reopened
+it, another decision was taken) or a new diagnosis landed. An error that is
+only counted, as those of an ignored group are, does not get in its way. A page that says where the fix is (a pull request, an issue)
+can be attached with `sentinel::groups::link`; only `http` and `https`
+addresses without credentials are taken, and nothing opens or reads them.
+
 ## Investigating from outside the console
 
 ```bash
@@ -177,6 +185,41 @@ iii call sentinel::investigations::get investigation_id=inv_...
 The session id it answers with is a real console conversation: opening it in
 the console puts you in the middle of the investigation, with the same
 controls as any other chat.
+
+While it works, an investigation may leave short notes for whoever watches:
+`sentinel::diagnosis::note { text }`, at most 20 of 300 characters, redacted
+like everything else and returned as `notes` by `investigations::get`. The
+call takes no group and no investigation: it writes to the one whose session
+is calling, and only while that one runs.
+
+`sentinel::investigate` also takes `hypothesis`, what the person already
+suspects: the agent is told to test it, not to believe it.
+
+## Native UI
+
+The worker publishes its own screens for the iii app (Android, iPhone, iPad
+and the desktop app), `sentinel::native-ui`: a bundle built from
+[`native-ui/`](native-ui) by `build.rs`, embedded in the binary and served as
+`sentinel/native.js`. It opens on what needs a person now, and leads to one
+problem with its cause and evidence, an agent while it looks, one error beside
+the first one ever, the day in lanes, and a silence written as a sentence.
+On a wide window the problems stand beside the one picked. Eight widgets go on
+Home. It needs an iii app with catalogue 6; an older one says so.
+
+It calls only functions of this worker. The two it added for its own use:
+
+| Function | Args | Returns |
+|---|---|---|
+| `sentinel::groups::activity` | `{ group_ids? (at most 200), from_ms?, to_ms?, times?, viewer_timezone? }` | `{ clock: { timezone, now, offsets }, from_ms, to_ms, cut, groups: [{ group_id, hours: [{ at_ms, count }], times?, times_cut? }] }`: the errors of each hour, and each moment with `times: true`; at most 5,000 hours and 3,000 moments, `cut` when there were more. `clock` lets a reader without timezone data write local times. |
+| `sentinel::groups::options` | none | `{ options: [{ value, label, detail? }] }`: the open and the silenced groups by name, for the form of a widget; at most 64, `any` first. |
+
+A worker without them still shows its problems: the pages say that the hours
+are missing instead of drawing none.
+
+For hot reload, run `pnpm --dir sentinel/native-ui watch` and start the worker
+with `III_SENTINEL_NATIVE_UI_WATCH=1`. The tests (`pnpm --dir
+sentinel/native-ui test`) need no engine. How such a UI is built is in
+[`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
 
 ## Events
 
@@ -189,7 +232,7 @@ is a doorbell, not a record: re-read the group or investigation it names.
 | Function | Args | Event |
 |---|---|---|
 | `sentinel::on-group-changed` | none; filter on `input.group_id`, `input.op` | `{ op: created \| occurrence \| status, group_id, status, previous_status?, occurrence_count, reason? }` |
-| `sentinel::on-investigation-changed` | none; filter on `input.group_id`, `input.investigation_id`, `input.op` | `{ op: created \| recorded \| finished, investigation_id, group_id, session_id, status, error? }` |
+| `sentinel::on-investigation-changed` | none; filter on `input.group_id`, `input.investigation_id`, `input.op` | `{ op: created \| noted \| recorded \| finished, investigation_id, group_id, session_id, status, error? }` |
 
 `occurrence` events are coalesced per group over one second; `created` and
 `status` go out at once. An alert that wants state changes only:

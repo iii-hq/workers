@@ -1,7 +1,7 @@
 //! The sentinel worker's native UI for the iii app (the authoring SOP is
 //! `docs/sops/native-ui.md`): what needs a person now, one problem with its
 //! cause and what to do about it, an agent while it looks, the day in lanes
-//! and a silence as a sentence, with widgets for Home.
+//! and a silence as a sentence, with eight widgets for Home.
 //!
 //! Registers `sentinel::native-ui`: internal, with the `native_ui` descriptor
 //! in its metadata, serving `{path: "sentinel/native.js"}`. The bundle and the
@@ -70,6 +70,18 @@ mod tests {
         assert_eq!(ui["bundle"]["path"], BUNDLE_PATH);
         assert_eq!(ui["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
         assert_eq!(ui["catalog"], CATALOG);
+        let widgets: Vec<_> = ui["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|widget| widget["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            widgets,
+            [
+                "need", "problem", "looking", "step", "hours", "silenced", "found", "today"
+            ]
+        );
     }
 
     /// A function renamed here and not there would be a page that never
