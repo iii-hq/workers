@@ -46,10 +46,12 @@ Whether a provider is local is llm-router's word (`locality`, see its README): a
 
 **`local_only`** keeps every one of these calls on this machine: extraction, recall queries, vector backfill and the doctor probe. It covers pinned choices and automatic ones, and is read again before each call, so turning it on stops a pass that is already running at its next call.
 
-- No local chat model: nothing is captured. Finished turns are stepped past, as with extraction off, so turning the mode off later never sends what was said meanwhile. `memory::doctor` and the Memory page say so.
+- No local chat model: nothing is captured. Finished turns are stepped past, as with extraction off, so turning the mode off later never sends what was said meanwhile. Turns that finished before and still wait in the queue are stepped past too. `memory::doctor` and the Memory page say so.
 - A local provider that is registered but down: the pass fails and the queue retries it, as for any provider. Turn the mode off before it returns, and those turns go to the model chosen then.
 - No local embedding provider: recall is lexical-only.
 - An llm-router too old to report localities: everything is blocked.
+
+The check comes right before each call, not inside the provider: change a provider from a local endpoint to a remote one in the instant between the two, and that one call can reach the new endpoint.
 
 A new install starts with `local_only` on, so nothing leaves the machine before someone has seen where it would go. An entry stored by an earlier version has no `local_only` and reads as off: an upgrade changes no choice. So does one that Compose stored from a `config_override` before the first start: add `local_only: true` there. A `--config` seed file is installed as written. The mode covers this worker alone: `memory-consolidate` has its own `llm_model`, and recalled memories still go to the model you chat with.
 

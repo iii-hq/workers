@@ -594,11 +594,16 @@ async fn a_turn_held_by_local_only_is_never_sent_once_the_mode_is_off() {
         ..off.clone()
     };
     // Ended by the job turn-end queues while held, or by the retry of one
-    // queued before the mode was turned on.
-    for skip in [true, false] {
+    // queued before the mode was turned on, extraction turned off with it or
+    // not.
+    for (skip, extraction_enabled) in [(true, true), (false, true), (false, false)] {
         let mut fixture = engine(&[OPENAI]);
         fixture.transcript = stamped_turn("held", "The held ledger closes at noon on Fridays.");
-        let stack = Stack::new(fixture, on.clone()).await;
+        let on = WorkerConfig {
+            extraction_enabled,
+            ..on.clone()
+        };
+        let stack = Stack::new(fixture, on).await;
         let job = |turn: &str, skip: bool| {
             let mut job = json!({ "turn_id": turn, "until": format!("{turn}-end"), "skip": skip });
             if !skip {
@@ -620,9 +625,19 @@ async fn a_turn_held_by_local_only_is_never_sent_once_the_mode_is_off() {
             .filter(|(id, _)| id == "router::complete")
             .map(|(_, data)| data.to_string())
             .collect();
-        assert_eq!(sent.len(), 1, "skip {skip}");
-        assert!(sent[0].contains("later ledger"), "skip {skip}");
-        assert!(!sent[0].contains("held ledger"), "skip {skip}");
+        assert_eq!(
+            sent.len(),
+            1,
+            "skip {skip}, extraction {extraction_enabled}"
+        );
+        assert!(
+            sent[0].contains("later ledger"),
+            "skip {skip}, extraction {extraction_enabled}"
+        );
+        assert!(
+            !sent[0].contains("held ledger"),
+            "skip {skip}, extraction {extraction_enabled}"
+        );
     }
 }
 

@@ -1829,10 +1829,10 @@ async fn one_pass(
     Ok(asked || calls > 0)
 }
 
-/// Whether local-only mode holds extraction back now ([`NoModel::Held`]).
+/// Whether local-only mode holds extraction back now ([`NoModel::Held`]),
+/// extraction turned off since or not: a job queued before still runs.
 async fn held(deps: &Deps, cfg: &WorkerConfig) -> bool {
     cfg.local_only
-        && cfg.extraction_enabled
         && matches!(
             resolve_model(&deps.iii, cfg, 5_000).await,
             Err(NoModel::Held(_))
