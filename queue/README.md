@@ -223,8 +223,9 @@ harness for up to 25 minutes) and hold the ones behind it, so it moves when
   30 minutes.
 
 Some that wait while none runs and none was settled in five minutes stand
-still. `apart` is absent when one of these is not so, or can't be told (RabbitMQ
-doesn't say how many run): then the queue belongs among the others.
+still. `apart` is absent when one of these is not so, or can't be told: then the
+queue belongs among the others. RabbitMQ says neither how many run nor how many
+were settled, so there it is absent while some wait.
 
 **`queue::dead`.** `max_bytes` ends the answer before it is larger, after one
 message at least, and the next page begins at `offset` plus as many as came.

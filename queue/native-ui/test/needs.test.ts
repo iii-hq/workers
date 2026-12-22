@@ -508,14 +508,15 @@ describe('the queues inside other workers', () => {
     expect(read(host)).toContain('2 queues · live')
   })
 
-  it('where nothing says how many run, are not said to stand still', async () => {
+  it('over RabbitMQ, which says neither how many run nor how fast, are not said to stand still', async () => {
     const w = inside(only(['thumbnails']))
     w.adapter = 'rabbitmq'
-    for (const q of w.queues) q.running = null
-    Object.assign(w.queues.find((q) => q.name === 'harness-turn') as object, { depth: 4, recent: STILL() })
+    w.can = { dead: true, totals: false, waiting: false, replace: false }
+    for (const q of w.queues) Object.assign(q, { running: null, delivered: null, failed: null, recent: null })
+    Object.assign(w.queues.find((q) => q.name === 'harness-turn') as object, { depth: 4 })
     host = await app(w)
     expect(read(host, 'headline')).toBe('Nothing needs you. 4 messages wait in harness-turn.')
-    expect(read(host, 'line-harness-turn')).toContain('4 wait, none done in the last 5 min')
+    expect(read(host, 'line-harness-turn')).toContain('harness-turn has a line\n4 wait')
     expect(read(host)).not.toContain('still')
   })
 
