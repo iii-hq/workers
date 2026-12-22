@@ -123,10 +123,12 @@ every repo-scoped call takes an explicit `repo: "owner/name"`.
 
 - `github::pr::*` — list, view, create, edit, merge, comment, review, diff,
   checks, files, viewed, revert, dismiss-review, disable-auto-merge. Pass
-  `head_sha` to merge and `commit_sha` to review: with a newer commit on the
-  branch a merge, an approval and a request for changes are refused with
-  `head_moved`, and nothing is sent. Read what came, then ask again. `review` takes `comments: [{ path, line, side?,
-  start_line?, body }]`.
+  `head_sha` and `base` to merge and `commit_sha` to review, as you read them
+  (whole commit ids): with a newer commit on the branch a merge, an approval
+  and a request for changes are refused with `head_moved`, a merge into another
+  branch than `base` with `base_moved`, and nothing is sent. Read what came,
+  then ask again. `review` takes `comments: [{ path, line, side?, start_line?,
+  body }]`.
 - `github::pr::artifacts` / `artifact` / `artifact-media` — the pull request's
   Artifacts tab, one report, and the bytes of what it shows.
 - `github::pending` and `github::item` — what waits for the person; one pull

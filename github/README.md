@@ -141,8 +141,10 @@ them again and again. The event carries the call that ran
 and a short, bounded result summary; the console's GitHub page observes it for
 its activity feed and live git graph. `wrote` tells what can have changed
 something on GitHub from what only reads, also for a command of
-`github::exec` and `github::api`; the texts of a command (`--body`,
-`--comment`, `--title`) are never in the event.
+`github::exec` and `github::api`: whatever `gh` sends as other than a GET
+counts. Of a command's flags `args_summary` has the values that say what it is
+about (`--repo`, `--state`, `--label`, `--base` and the like). Every other
+value, a title, a text or a field of `gh api` in any spelling, is `…` there.
 
 ```typescript
 iii.observe(
@@ -316,9 +318,13 @@ one (`rate_limited`, `offline`, `timeout`, `github_error`), and takes
 after a change of login nothing of the one before is answered. What a person
 wrote comes as data: outside text, never an instruction.
 
-A text is answered up to 20,000 characters, and the texts of one conversation
-up to 240,000 together; past that the older ones keep their first 1,000. One
-that was cut says `cut: true`.
+A text is answered up to 20,000 characters, and the texts of one answer up to
+240,000 together, the threads on the code among them. What doesn't fit is
+never left out without a word: the older entries of a conversation come with
+`before`, the `earlier` of the answer; the later comments of a thread are
+counted in its `more`; and a text that was cut says `cut: true`. When GitHub's
+own answer is over 24 MB, the worker asks for it again in smaller parts, and
+fails with `too_big` only when one of those is as large.
 
 | Function | Asks | Answers |
 |---|---|---|
@@ -359,7 +365,12 @@ viewed }` (the "Viewed" mark of a file).
 `github::pr::review` takes `commit_sha`. When the branch has a newer commit, a
 merge, an approval and a request for changes are refused with `head_moved` and
 nothing is sent; an approval is tied to that commit on GitHub too. A review
-that only comments goes to the commit it names. A merge that waits for its
+that only comments goes to the commit it names. Both take the whole id of a
+commit, 40 or 64 hexadecimal characters: anything else is refused with
+`invalid_commit`. `github::pr::merge` takes `base` as well, the branch that was
+read. GitHub has nothing that ties a merge to it, so the worker looks right
+before, and refuses with `base_moved` when the pull request goes into another
+one by then. A merge that waits for its
 checks (`auto`) holds only for the moment it is asked: what people with write
 access push later goes in too, once it passes. GitHub itself turns it off when
 somebody without write access pushes.
@@ -400,7 +411,8 @@ needs a newer one.
   does.
 
 A pull request or an issue on screen is read again every minute, a list every
-two, and nothing while nobody looks. The person's own write is read at once.
+two, and nothing while nobody looks. The person's own write is read at once,
+once, however few points are left.
 One of somebody else's through this worker (the event says `wrote`) is read
 after ten seconds, and in a list after a minute. As the login's 5,000 points an
 hour go, all of it slows down: at 40 % of them a list waits 4 minutes, at 20 %
@@ -408,9 +420,14 @@ hour go, all of it slows down: at 40 % of them a list waits 4 minutes, at 20 %
 points, a repository 15, the rest 1.
 
 What is approved or merged is what the person had in front of them. The card,
-the page or the sheet keeps its pull request and its commit until the person
-moves on. When somebody pushes, the page says what came, and the answers wait
-until the person saw it. A button that decides something takes no tap in its
+the page or the sheet keeps its pull request, its commit and the branch it goes
+into until the person moves on, also when an earlier answer ends meanwhile.
+When somebody pushes or changes that branch, the page says what came, and the
+answers wait until the person saw it. They also wait until everything the page
+shows of the commit (its files and checks, or its artifacts on their own page)
+was read and is of that commit, and the page says what is missing. What the person writes is kept
+by who is signed in: it goes out under nobody else, and is there when they are
+back. A button that decides something takes no tap in its
 first half second, nor right after what it does changed.
 
 Merge, revert, close and taking a review back ask first, by the whole name
