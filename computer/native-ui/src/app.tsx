@@ -8,21 +8,26 @@
  * No picture passes through the script: the host fetches them, and the live
  * screen, straight from the worker.
  */
-import { defineApp } from '@iii-dev/native-ui'
+import { defineApp, Show } from '@iii-dev/native-ui'
 import { AddPage } from './pages/add'
+import { DeskPage } from './pages/desk'
 import { DidPage } from './pages/did'
 import { LivePage } from './pages/live'
 import { SidewaysPage } from './pages/sideways'
 import { TaskPage } from './pages/task'
 import { WallPage } from './pages/wall'
 import { WheelPage } from './pages/wheel'
-import { screen } from './ui'
+import { isWide, screen } from './ui'
 import { one } from './widgets'
 
 defineApp({
   catalog: 6,
   pages: {
-    root: screen(WallPage),
+    root: screen(() => (
+      <Show when={isWide()} fallback={<WallPage />}>
+        <DeskPage />
+      </Show>
+    )),
     live: screen(LivePage),
     wheel: screen(WheelPage),
     sideways: { component: screen(SidewaysPage), fullScreen: true },

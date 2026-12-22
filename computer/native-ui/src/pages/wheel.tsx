@@ -16,7 +16,8 @@ import {
 import { ChordRow, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
-import { More, useBusy, useView, Waiting } from '../ui'
+import { isWide, More, useBusy, useView, Waiting } from '../ui'
+import { DeskPage } from './desk'
 import { Gone } from './gone'
 
 export function WheelPage(props: { params: JsonObject }) {
@@ -31,7 +32,11 @@ export function WheelPage(props: { params: JsonObject }) {
       }
     >
       <Show when={of()} fallback={<Gone />}>
-        {(s: () => Session) => <AtTheWheel of={s()} over={Number(props.params.over ?? 0)} />}
+        {(s: () => Session) => (
+          <Show when={isWide()} fallback={<AtTheWheel of={s()} over={Number(props.params.over ?? 0)} />}>
+            <DeskPage open={s().session} drive over={Number(props.params.over ?? 0)} />
+          </Show>
+        )}
       </Show>
     </Show>
   )

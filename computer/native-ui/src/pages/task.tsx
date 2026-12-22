@@ -159,16 +159,7 @@ function Told(props: { of: Session; task: Task; onAnother: () => void }) {
     if (t.stage === 'running') return [...all, { title: 'Choosing the next step', state: 'active' }]
     return [...all, ending(t)]
   })
-  const end = () =>
-    once(async () => {
-      try {
-        const { was_running } = (await call(FN.runStop, { session_id: props.of.session })) as { was_running?: unknown }
-        if (was_running === false) iii.ui.toast('It had ended already')
-        await loadSessions()
-      } catch (e) {
-        iii.ui.toast(why(e), 'error')
-      }
-    })
+  const end = () => once(() => endRun(props.of))
   const width = () => Math.min(560, iii.env.width - 32)
   return (
     <Column weight={1}>
@@ -219,94 +210,151 @@ function Told(props: { of: Session; task: Task; onAnother: () => void }) {
   )
 }
 
-/** What a run that stopped at a field needs, and the way to give it; also on the wall and on a wide screen. */
-export function Question(props: { of: Session; task: Task; pictured?: boolean; short?: boolean }) {
+/** Answering a run that stopped at a field, or ending it. */
+export function useAnswer(of: () => Session, task: () => Task) {
   const [text, setText] = createSignal('')
   const [answering, answer] = useBusy()
   const [ending, endIt] = useBusy()
-  const field = () => props.task.asks ?? 'the field'
+  const field = () => task().asks ?? 'the field'
+  return {
+    field,
+    text,
+    setText,
+    answering,
+    ending,
+    ready: () => task().answerable && text() !== '',
+    send: () =>
+      answer(async () => {
+        const said = text()
+        if (!said) return
+        const t = task()
+        try {
+          // What it stops at again, or whatever comes of it, the next reading says.
+          await call(FN.run, {
+            session_id: of().session,
+            goal: t.goal,
+            ...(t.appName ? { app_name: t.appName } : t.appPid !== null ? { app_pid: t.appPid } : {}),
+            inputs: { [field()]: said },
+            answers: t.run,
+            background: true,
+          })
+          setText('')
+          await loadSessions()
+        } catch (e) {
+          iii.ui.toast(why(e), 'error')
+        }
+      }),
+    end: () => endIt(() => endRun(of())),
+  }
+}
+
+async function endRun(s: Session): Promise<void> {
+  try {
+    const { was_running } = (await call(FN.runStop, { session_id: s.session })) as { was_running?: unknown }
+    if (was_running === false) iii.ui.toast('It had ended already')
+    await loadSessions()
+  } catch (e) {
+    iii.ui.toast(why(e), 'error')
+  }
+}
+
+const TooLate = () => (
+  <Text role="small" tone="attention" testTag="too-late">
+    It waited too long and let go of what you gave it. End it, and start it again.
+  </Text>
+)
+
+const AnswerField = (props: { answer: ReturnType<typeof useAnswer>; weight?: number }) => (
+  <TextField
+    testTag="answer-text"
+    a11yLabel={props.answer.field()}
+    weight={props.weight}
+    value={props.answer.text()}
+    placeholder={isSecret(props.answer.field()) ? undefined : 'Its text'}
+    keyboard={isSecret(props.answer.field()) ? 'password' : 'text'}
+    imeAction="send"
+    autocorrect={false}
+    onChange={props.answer.setText}
+    onSubmit={() => void props.answer.send()}
+  />
+)
+
+/** The question on the task's own page, with what comes after the answer. */
+function Question(props: { of: Session; task: Task }) {
+  const answer = useAnswer(
+    () => props.of,
+    () => props.task,
+  )
   const gave = () => props.task.inputKeys
-  const send = () =>
-    answer(async () => {
-      const said = text()
-      if (!said) return
-      const t = props.task
-      try {
-        // What it stops at again, or whatever comes of it, the next reading says.
-        await call(FN.run, {
-          session_id: props.of.session,
-          goal: t.goal,
-          ...(t.appName ? { app_name: t.appName } : t.appPid !== null ? { app_pid: t.appPid } : {}),
-          inputs: { [field()]: said },
-          answers: t.run,
-          background: true,
-        })
-        setText('')
-        await loadSessions()
-      } catch (e) {
-        iii.ui.toast(why(e), 'error')
-      }
-    })
-  const end = () =>
-    endIt(async () => {
-      try {
-        const { was_running } = (await call(FN.runStop, { session_id: props.of.session })) as { was_running?: unknown }
-        if (was_running === false) iii.ui.toast('It had ended already')
-        await loadSessions()
-      } catch (e) {
-        iii.ui.toast(why(e), 'error')
-      }
-    })
   return (
     <Card tone="attention" testTag="question" gap={12}>
       <Column gap={4}>
-        <Text role="heading" testTag="asks">{`What goes in “${field()}”?`}</Text>
+        <Text role="heading" testTag="asks">{`What goes in “${answer.field()}”?`}</Text>
         <Text role="small" tone="secondary">
-          {props.short
-            ? `${nameOf(props.of)} stopped here. Your task: ${props.task.goal}.`
-            : gave().length
-              ? `You gave it ${listed(gave())}, not this one.`
-              : 'You gave it nothing to type.'}
+          {gave().length ? `You gave it ${listed(gave())}, not this one.` : 'You gave it nothing to type.'}
         </Text>
       </Column>
-      <Show
-        when={props.task.answerable}
-        fallback={
-          <Text role="small" tone="attention" testTag="too-late">
-            It waited too long and let go of what you gave it. End it, and start it again.
-          </Text>
-        }
-      >
-        <TextField
-          testTag="answer-text"
-          a11yLabel={field()}
-          value={text()}
-          placeholder={isSecret(field()) ? undefined : 'Its text'}
-          keyboard={isSecret(field()) ? 'password' : 'text'}
-          imeAction="send"
-          autocorrect={false}
-          onChange={setText}
-          onSubmit={() => void send()}
-        />
+      <Show when={props.task.answerable} fallback={<TooLate />}>
+        <AnswerField answer={answer} />
       </Show>
       <Row gap={12}>
-        <Button testTag="end" loading={ending()} onPress={() => void end()}>
+        <Button testTag="end" loading={answer.ending()} onPress={() => void answer.end()}>
           End it here
         </Button>
         <Button
           testTag="go-on"
           kind="primary"
           weight={1}
-          loading={answering()}
-          enabled={props.task.answerable && text() !== ''}
-          onPress={() => void send()}
+          loading={answer.answering()}
+          enabled={answer.ready()}
+          onPress={() => void answer.send()}
         >
           Answer and go on
         </Button>
       </Row>
-      <Text role="small" tone="muted" visible={!props.short && props.task.answerable}>
+      <Text role="small" tone="muted" visible={props.task.answerable}>
         It starts again from what the screen shows now.
       </Text>
+    </Card>
+  )
+}
+
+/** The same question among other things: what it is, on which computer, and the answer. */
+export function Ask(props: { of: Session; task: Task; wide?: boolean }) {
+  const answer = useAnswer(
+    () => props.of,
+    () => props.task,
+  )
+  const picture = usePicture(() => props.of, 5 * SECOND)
+  const width = () => (props.wide ? 128 : 104)
+  return (
+    <Card tone="attention" testTag={`ask-${props.of.session}`} gap={12}>
+      <Row gap={12} align="center">
+        <Thumb of={props.of} picture={picture()} width={width()} />
+        <Column weight={1} gap={2}>
+          <Text role="strong" testTag="asks">{`What goes in “${answer.field()}”?`}</Text>
+          <Text role="small" tone="secondary" maxLines={3}>
+            {`Your task on ${nameOf(props.of)} waits: ${props.task.goal}.`}
+          </Text>
+        </Column>
+      </Row>
+      <Show when={props.task.answerable} fallback={<TooLate />}>
+        <Row gap={8} align="center">
+          <AnswerField answer={answer} weight={1} />
+          <Button
+            testTag="go-on"
+            kind="primary"
+            loading={answer.answering()}
+            enabled={answer.ready()}
+            onPress={() => void answer.send()}
+          >
+            Answer
+          </Button>
+        </Row>
+      </Show>
+      <Button testTag="see-task" kind="ghost" small onPress={() => go.task(props.of)}>
+        See what it did
+      </Button>
     </Card>
   )
 }

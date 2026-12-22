@@ -1,0 +1,106 @@
+/** A wide window (D18). */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { ACTS, act, DESK, NOW, SANDBOX } from './data'
+import { acme, acts, app, called, read, visible, type World } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+
+async function desk(world: World = acme(), width = 1366, page = 'root', params = {}): Promise<World> {
+  host = await app(world, { env: { width, height: 850, windowClass: 'wide' } })
+  await host.mount(page, params as never)
+  await host.tick(200)
+  return world
+}
+const holds = () => called(host, 'computer::sessions::hold')
+const deck = () => host.deck.map((c) => [c.name, c.params])
+
+describe('a wide window', () => {
+  it('has every computer, the one in use live, and who waits', async () => {
+    await desk()
+    expect(host.prop('main-name', 'text')).toBe('Sandbox')
+    expect(host.prop('main-state', 'text')).toBe('The last 3 clicks changed nothing')
+    expect(host.prop('wheel-screen', 'mode')).toBe('view')
+    expect(['screen-c1', 'screen-c2', 'screen-c3'].every((s) => visible(host, s))).toBe(true)
+    expect(host.prop('screen-c2', 'selected')).toBe(true)
+    expect(read(host, 'ask-c1').slice(0, 2)).toEqual([
+      'What goes in “Shelf”?',
+      'Your task on This Mac waits: delivery 4418 is on the stock sheet.',
+    ])
+    expect(host.prop('acts-title', 'text')).toBe('ON SANDBOX')
+  })
+
+  it('shows when it was, where nothing came of it, and the last things as pictures', async () => {
+    await desk()
+    const lately = host.find('lately').props as {
+      from: number
+      to: number
+      tracks: { marks: { at: number }[] }[]
+      highlights: { at: number; for: number }[]
+    }
+    const mine = ACTS.filter((a) => a.computer === 'c2-1')
+    expect(lately.tracks[0].marks).toHaveLength(mine.length)
+    expect(lately.highlights).toMatchObject([{ at: mine[2].timestamp, for: 30_000 }])
+    // Never an hour that hasn't come.
+    expect(lately.to).toBeLessThan(NOW + 60_000)
+    expect(read(host, 'crops').at(-1)).toBe('Clicked here 3 times')
+  })
+
+  it('takes the wheel in its place, and gives it back when another one is looked at', async () => {
+    await desk()
+    expect(holds()).toEqual([])
+    await host.press('wheel')
+    await host.tick(100)
+    expect(host.prop('main-state', 'text')).toBe('You have the wheel, 0:00. No agent can click')
+    expect(host.prop('wheel-screen', 'mode')).toBe('interact')
+    expect(visible(host, 'crops')).toBe(false)
+    await host.press('key-tab')
+    expect(called(host, 'computer::act')).toEqual([{ session_id: 'c2', action: 'press', keys: ['tab'] }])
+    await host.press('screen-c3')
+    await host.tick(100)
+    expect(holds().at(-1)).toMatchObject({ session_id: 'c2', seconds: 0 })
+    expect(host.prop('main-name', 'text')).toBe('packing-desk')
+    expect(host.prop('wheel-screen', 'mode')).toBe('view')
+  })
+
+  it('answers the task without leaving', async () => {
+    await desk()
+    await host.type('answer-text', 'C-14')
+    await host.press('go-on')
+    await host.tick(100)
+    expect(called(host, 'computer::run')).toHaveLength(1)
+    expect(visible(host, 'ask-c1')).toBe(false)
+    expect(deck()).toHaveLength(1)
+  })
+
+  it('narrower, the list goes under the screen', async () => {
+    await desk(acme(), 900)
+    expect(visible(host, 'acts') && visible(host, 'ask-c1')).toBe(true)
+  })
+
+  it('a link to one computer, or to its wheel, opens it here', async () => {
+    await desk(acme(), 1366, 'live', { session: 'c3' })
+    expect(host.prop('main-name', 'text')).toBe('packing-desk')
+    host.dispose()
+    await desk(acme(), 1366, 'wheel', { session: 'c3' })
+    expect(host.prop('main-state', 'text')).toMatch(/^You have the wheel/)
+  })
+
+  it('another one that is stuck is a press away', async () => {
+    const world = await desk(acme({ sessions: [SANDBOX, DESK] }))
+    await host.press('screen-c3')
+    expect(read(host, 'stuck-c2')).toContain('The last 3 clicks changed nothing on Sandbox')
+    await acts(host, world, act(SANDBOX, NOW + 1000, { action: 'click', x: 5, y: 5 }))
+    expect(visible(host, 'stuck-c2')).toBe(false)
+  })
+
+  it('none open: how to open the first', async () => {
+    await desk(acme({ sessions: [], acts: [] }))
+    expect(visible(host, 'choose-sandbox')).toBe(true)
+  })
+})

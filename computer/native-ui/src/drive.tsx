@@ -27,7 +27,7 @@ import {
 import { giveBack, takeWheel } from './actions'
 import { FN, type Session, WIRE, why } from './model/api'
 import { isSandbox, running } from './model/words'
-import { call, holds, iHold, lastAct, nameOf, now, OnScreen } from './store'
+import { call, holds, iHold, lastAct, nameOf, now, OnScreen, session } from './store'
 import { pointOf, type View } from './ui'
 
 /** The hold is asked for this often; it lasts three times as long. */
@@ -48,6 +48,9 @@ export interface Wheel {
   time: Accessor<string>
   back: () => Promise<void>
 }
+
+/** How many pages have the wheel of a session on them: only the screen lies over the page it was opened from. */
+const wheels = new Map<string, number>()
 
 /**
  * Takes the wheel when `wanted` says so and keeps it while the page is on
@@ -82,6 +85,19 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
     ask()
     const timer = setInterval(ask, RENEW_MS)
     onCleanup(() => clearInterval(timer))
+  })
+  // Whoever leaves the page leaves the wheel, and not half a minute later.
+  createEffect(() => {
+    const s = untrack(of)
+    if (!id() || !wanted() || !s) return
+    wheels.set(s.session, (wheels.get(s.session) ?? 0) + 1)
+    onCleanup(() => {
+      const left = (wheels.get(s.session) ?? 1) - 1
+      wheels.set(s.session, left)
+      // By its id: what the page looks at may be another one by now.
+      const theirs = untrack(() => session(s.session))
+      if (!left && theirs && iHold(theirs)) void giveBack(theirs)
+    })
   })
   const time = () => running(now() - (of()?.hold?.since ?? now()))
   return {

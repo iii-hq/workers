@@ -22,6 +22,7 @@ import { verb } from '../model/words'
 import { actsOf, machineOf, nameOf, session, sessions, stuck } from '../store'
 import {
   ActRow,
+  isWide,
   LiveScreen,
   More,
   Quiet,
@@ -34,6 +35,7 @@ import {
   useView,
   Waiting,
 } from '../ui'
+import { DeskPage } from './desk'
 import { Gone } from './gone'
 import { go } from './wall'
 
@@ -49,7 +51,11 @@ export function LivePage(props: { params: JsonObject }) {
       }
     >
       <Show when={of()} fallback={<Gone />}>
-        {(s: () => Session) => <Live of={s()} />}
+        {(s: () => Session) => (
+          <Show when={isWide()} fallback={<Live of={s()} />}>
+            <DeskPage open={s().session} />
+          </Show>
+        )}
       </Show>
     </Show>
   )

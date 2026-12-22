@@ -176,7 +176,7 @@ const shapeOf = (p: { width: number; height: number } | null | undefined): numbe
   p?.width && p.height ? p.width / p.height : 1.6
 
 /** What an act touched, small: the part of the screen around it, or all of it when the place isn't known. */
-export const Touched = (props: { act: Act; width: number; height: number; part?: number; testTag?: string }) => {
+export const Touched = (props: { act: Act; width: number; height: number; part?: number; onPress?: () => void }) => {
   // A page's own picture of an act whose pictures are gone: an empty box with the pointer's sign.
   const picture = () =>
     props.act.changed === false ? (props.act.after ?? props.act.before) : (props.act.before ?? props.act.after)
@@ -191,7 +191,6 @@ export const Touched = (props: { act: Act; width: number; height: number; part?:
     >
       {(p: Accessor<Picture>) => (
         <Image
-          testTag={props.testTag}
           a11yLabel={`The screen of ${nameOf(props.act)} where it ${actTitle(props.act).toLowerCase()}`}
           file={fileOf(p(), keeps().pictureDays > 0)}
           width={props.width}
@@ -200,6 +199,7 @@ export const Touched = (props: { act: Act; width: number; height: number; part?:
           radius={8}
           region={regionOf(props.act, props.part ?? 0.25)}
           point={pointOf(props.act)}
+          {...(props.onPress ? { onPress: () => props.onPress?.() } : {})}
         />
       )}
     </Show>

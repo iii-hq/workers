@@ -40,6 +40,24 @@ describe('at the wheel', () => {
     expect(holds().at(-1)).toMatchObject({ seconds: 0, holder: holds()[0].holder })
   })
 
+  it('whoever goes back leaves it too, and only the screen over it doesn’t', async () => {
+    const world = acme()
+    host = await app(world)
+    await host.mount('root')
+    await host.tick(10)
+    await host.press('wheel')
+    await host.tick(200)
+    await host.press('sideways')
+    await host.tick(200)
+    await host.press('leave')
+    await host.tick(200)
+    expect(holds().every((h) => h.seconds === 30)).toBe(true)
+    await host.back()
+    await host.tick(200)
+    expect(holds().at(-1)).toMatchObject({ seconds: 0 })
+    expect(world.sessions[1].hold).toBeUndefined()
+  })
+
   it('the picture stays where the person put it, whatever they click', async () => {
     const world = await open('wheel', { session: 'c2' })
     const before = host.prop('wheel-screen', 'region')
