@@ -190,13 +190,12 @@ impl RabbitMqContainer {
         self.rabbitmqctl(&["set_policy", "limit", ".*", &limit, "--apply-to", "queues"]);
     }
 
-    /// The address for a user of its own, who may use only what is named
-    /// `iii.…`.
-    pub fn limited_user_url(&self) -> String {
-        self.rabbitmqctl(&["add_user", "limited", "limited"]);
-        let ours = "^iii\\.";
-        self.rabbitmqctl(&["set_permissions", "-p", "/", "limited", ours, ours, ours]);
-        format!("amqp://limited:limited@127.0.0.1:{}/%2f", self.host_port)
+    /// The address for a user of its own, who may make and read what `ours`
+    /// matches, and write to what `writes` does.
+    pub fn user_url(&self, name: &str, ours: &str, writes: &str) -> String {
+        self.rabbitmqctl(&["add_user", name, name]);
+        self.rabbitmqctl(&["set_permissions", "-p", "/", name, ours, writes, ours]);
+        format!("amqp://{name}:{name}@127.0.0.1:{}/%2f", self.host_port)
     }
 
     /// The memory alarm: while it is on the broker takes no message from

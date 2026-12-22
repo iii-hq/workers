@@ -507,19 +507,27 @@ again. What is left:
 - A look that is cut in the middle (the worker is killed, the connection drops)
   returns what it held, on every version. So many cut looks in a row as the
   limit allows still delete, and with a limit of 0 one does.
-- A worker killed between the two steps leaves up to 100 messages in the DLQ
-  twice, and both run when both are put back in line: delivery is
-  at-least-once here too. Nothing tells the copies from two messages that say
-  the same, so none is dropped.
+- A worker that is killed, or a connection that drops, between the two steps
+  leaves messages in the DLQ twice: the 100 whose old ones were being acked and
+  some of the next 100 (127 is the most that was seen). Both run when both are
+  put back in line: delivery is at-least-once here too. Nothing tells the
+  copies from two messages that say the same, so none is dropped.
 - Up to 4.2, while the broker is low on memory or disk and takes no messages, a
   look at such a queue is refused with an error that says so. Looks have a
   connection of their own, so no other call waits with one.
 - Up to 4.2 a look at a topic's DLQ has to publish through the broker's default
-  exchange, and is refused for a user who may not. A named queue's goes through
-  its own exchange: `iii\..*` is enough.
+  exchange, and is refused for a user who may not, with an error that names
+  it. A named queue's goes through its own exchange: rights on
+  `^iii\.__fn_queue::` are enough.
 - Up to 4.2, in a DLQ with more than that, what was looked at goes behind the
   others: the next look has others, also at `offset` 0, and pages by `offset`
   repeat some and miss others. To see them all, ask for all of them in one call.
+  To put one of those back or discard it by its id, the worker first goes
+  through all the others, which can take minutes (see `max_ms` above). On a busy
+  machine the 10 seconds a call has by default were not enough for 12,000,
+  60,000 took a third call after those of 10 and 30 seconds, and 250,000 were
+  not gone through in almost four minutes. `queue::redrive`, which puts all
+  back, doesn't search.
 - What is published again begins its time to live anew, where a policy sets one
   for the DLQ: looked at often enough, a dead letter never expires.
 

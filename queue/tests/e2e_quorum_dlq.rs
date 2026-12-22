@@ -27,7 +27,7 @@ use lapin::BasicProperties;
 use lapin::message::Delivery;
 use lapin::options::{
     BasicConsumeOptions, BasicGetOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
-    ConfirmSelectOptions, QueueDeleteOptions,
+    ConfirmSelectOptions, ExchangeDeleteOptions, QueueDeleteOptions,
 };
 use lapin::types::FieldTable;
 use lapin::{Channel, Connection, ConnectionProperties};
@@ -47,6 +47,11 @@ fn versions() -> Vec<String> {
         .split(',')
         .map(|version| version.trim().to_string())
         .collect()
+}
+
+/// Whether a nack is a return there, so that a look writes what it took again.
+fn writes_again(version: &str) -> bool {
+    ["3.13", "4.0", "4.1", "4.2"].contains(&version)
 }
 
 /// A broker of `version` whose queues are quorum queues, with the limit it
@@ -774,7 +779,7 @@ async fn a_look_during_an_alarm_says_so_in_time() {
             }
         };
         let ((page, found), ()) = tokio::join!(looks, counts);
-        if ["3.13", "4.0", "4.1", "4.2"].contains(&version.as_str()) {
+        if writes_again(&version) {
             for error in [page.unwrap_err(), found.unwrap_err()] {
                 assert!(
                     error.to_string().contains("takes no messages now"),
@@ -822,9 +827,24 @@ async fn an_alarm_in_the_middle_of_a_look_loses_nothing() {
                 let on = tokio::time::timeout(Duration::ZERO, &mut alarm).await;
                 if let Ok(on) = on {
                     on.unwrap();
-                    println!("{version}, {round}: {looks} looks, then {:?}", look.err());
+                    let error = look.err().map(|error| error.to_string());
+                    println!("{version}, {round}: {looks} looks, then {error:?}");
+                    assert!(error.is_none_or(|e| e.contains("takes no messages now")));
                     break;
                 }
+            }
+            // The ones of the last look may be on their way back into their
+            // order, and that has no end now: nobody waits for it to hear why.
+            let since = Instant::now();
+            let next = adapter.dlq_peek(&queue, 0, 300).await;
+            if writes_again(&version) {
+                let error = next.unwrap_err();
+                let waited = since.elapsed();
+                assert!(
+                    error.to_string().contains("takes no messages now"),
+                    "{version}, {round}: {error:#}, after {waited:?}"
+                );
+                assert!(waited < Duration::from_secs(10), "{version}: {waited:?}");
             }
             broker.alarm(false);
             let since = Instant::now();
@@ -845,24 +865,32 @@ async fn an_alarm_in_the_middle_of_a_look_loses_nothing() {
 }
 
 /// Nobody has to be allowed more than the queue worker's own names for a look
-/// at a named queue, and who sent a message doesn't matter: the broker takes
-/// none with another user's name on it.
+/// at a named queue, or more than that of its named queues, and who sent a
+/// message doesn't matter: the broker takes none with another user's name on
+/// it.
 #[tokio::test]
 #[serial]
 async fn a_user_of_our_names_only_can_look() {
     for version in versions() {
         let broker = broker(&version, None).await;
-        let url = broker.limited_user_url();
+        let of_named = "^iii\\.__fn_queue::";
+        let url = broker.user_url("named", of_named, of_named);
+        let named = adapter_at(&url, Arc::new(FailingInvoker)).await;
+        let ours = "^iii\\.";
+        let url = broker.user_url("ours", ours, ours);
         let adapter = adapter_at(&url, Arc::new(FailingInvoker)).await;
-        let sent_by = BasicProperties::default().with_user_id("guest".into());
-        let queue = many_dead_with(&broker, &adapter, DEAD, sent_by).await;
-        for n in 1..=25 {
-            let there = look(&adapter, &queue).await;
-            assert_eq!(there, many_ids(DEAD), "{version}, look {n}");
+        for adapter in [&named, &adapter] {
+            let sent_by = BasicProperties::default().with_user_id("guest".into());
+            let queue = many_dead_with(&broker, adapter, DEAD, sent_by).await;
+            for n in 1..=25 {
+                let there = look(adapter, &queue).await;
+                assert_eq!(there, many_ids(DEAD), "{version}, look {n}");
+            }
+            let [last, before] = [DEAD - 1, DEAD - 2].map(|n| many_ids(DEAD)[n].clone());
+            assert!(adapter.discard_dlq_message(&queue, &last).await.unwrap());
+            assert!(adapter.redrive_dlq_message(&queue, &before).await.unwrap());
+            until_dead(adapter, &queue, DEAD - 2).await;
         }
-        let last = many_ids(DEAD).pop().unwrap();
-        assert!(adapter.discard_dlq_message(&queue, &last).await.unwrap());
-        until_dead(&adapter, &queue, DEAD - 1).await;
 
         // A topic's have only the broker's default exchange. From 4.3 on a
         // look doesn't need it, and before it is refused, with nothing lost.
@@ -872,16 +900,27 @@ async fn a_user_of_our_names_only_can_look() {
         let there = look(&whole, &topic).await;
         for _ in 0..25 {
             let seen = adapter.dlq_peek(&topic, 0, 300).await;
-            if ["3.13", "4.0", "4.1", "4.2"].contains(&version.as_str()) {
-                let error = format!("{:#}", seen.unwrap_err());
-                assert!(error.contains("has to write to it"), "{version}: {error}");
+            if writes_again(&version) {
+                let error = seen.unwrap_err().to_string();
+                assert!(error.contains("exchange 'amq.default'"), "{error}");
             } else {
                 assert_eq!(ids(&seen.unwrap()), there, "{version}");
             }
         }
         assert_eq!(look(&whole, &topic).await, there, "{version}");
-        whole.shutdown().await;
-        adapter.shutdown().await;
+
+        // Who may write nowhere is told where they would have to.
+        let queue = many_dead(&broker, &whole, 3).await;
+        let url = broker.user_url("reads", ".*", "^$");
+        let reads = adapter_at(&url, Arc::new(FailingInvoker)).await;
+        let name = format!("__fn_queue::{queue}");
+        let error = reads.dlq_peek(&name, 0, 300).await.unwrap_err();
+        let exchange = format!("exchange 'iii.{name}::dlq'");
+        assert!(error.to_string().contains(&exchange), "{error}");
+        assert_eq!(look(&whole, &queue).await, many_ids(3), "{version}");
+        for adapter in [named, adapter, whole, reads] {
+            adapter.shutdown().await;
+        }
     }
 }
 
@@ -943,6 +982,98 @@ async fn what_has_no_line_to_go_back_to_stays() {
             assert!(one.is_err(), "{version}: {one:?}");
             until_dead(&adapter, name, count).await;
         }
+        adapter.shutdown().await;
+    }
+}
+
+/// The line is gone, and the same worker sends a lot to others meanwhile: no
+/// message is said to be back that isn't, and none of the others is told that
+/// theirs went nowhere, which would hold a failed job for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial]
+async fn what_has_no_line_is_not_taken_for_what_others_send() {
+    const JOBS: usize = 300;
+    const BACK: usize = 200;
+    for version in versions() {
+        let broker = broker(&version, None).await;
+        let adapter = Arc::new(adapter(&broker).await);
+        let queue = many_dead(&broker, &adapter, BACK).await;
+        let connection =
+            Connection::connect(&broker.amqp_url(), ConnectionProperties::default()).await;
+        let connection = connection.unwrap();
+        let channel = connection.create_channel().await.unwrap();
+        let line = format!("iii.__fn_queue::{queue}.queue");
+        let options = QueueDeleteOptions::default();
+        channel.queue_delete(&line, options).await.unwrap();
+
+        let busy = function_queue(&adapter).await;
+        let topic = format!("look-{}", Uuid::new_v4());
+        listen(&adapter, &topic).await;
+        let over = Arc::new(AtomicBool::new(false));
+        let mut writers = tokio::task::JoinSet::new();
+        for writer in 0..16 {
+            let (adapter, busy, over) = (adapter.clone(), busy.clone(), over.clone());
+            writers.spawn(async move {
+                let (mut n, mut refused) = (0, 0);
+                while !over.load(Ordering::SeqCst) {
+                    n += 1;
+                    let (id, data) = (format!("{writer}-{n}"), json!({ "n": n }));
+                    let sent = adapter.publish_to_function_queue(
+                        &busy, "f", data, &id, 0, 10, None, None, None, None,
+                    );
+                    refused += usize::from(sent.await.is_err());
+                }
+                refused
+            });
+        }
+        let jobs = async {
+            for n in 0..JOBS {
+                adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
+            }
+        };
+        let put_back = async {
+            let mut said_back = 0;
+            for id in many_ids(BACK) {
+                let said = adapter.redrive_dlq_message(&queue, &id).await;
+                said_back += usize::from(said.is_ok());
+            }
+            said_back
+        };
+        let ((), said_back) = tokio::join!(jobs, put_back);
+        over.store(true, Ordering::SeqCst);
+        let refused: usize = writers.join_all().await.into_iter().sum();
+        let left = adapter.dlq_count(&queue).await.unwrap();
+        println!("{version}: {said_back} said to be back, {left} left, {refused} others refused");
+        assert_eq!((said_back, refused), (0, 0), "{version}");
+        until_dead(&adapter, &queue, BACK).await;
+        until_dead(&adapter, &topic, JOBS).await;
+        adapter.shutdown().await;
+    }
+}
+
+/// The way to the line is gone too, which closes the channel that asks for it.
+/// The jobs that run have another connection, and go on.
+#[tokio::test]
+#[serial]
+async fn what_has_no_way_to_its_line_disturbs_no_job() {
+    for version in versions() {
+        let broker = broker(&version, None).await;
+        let adapter = adapter(&broker).await;
+        let queue = many_dead(&broker, &adapter, 3).await;
+        let connection =
+            Connection::connect(&broker.amqp_url(), ConnectionProperties::default()).await;
+        let connection = connection.unwrap();
+        let channel = connection.create_channel().await.unwrap();
+        let exchange = format!("iii.__fn_queue::{queue}");
+        let options = ExchangeDeleteOptions::default();
+        channel.exchange_delete(&exchange, options).await.unwrap();
+        for _ in 0..3 {
+            assert!(adapter.redrive_dlq(&queue).await.is_err(), "{version}");
+            until_dead(&adapter, &queue, 3).await;
+        }
+        // It would answer that the connection is down.
+        assert_eq!(look(&adapter, &queue).await, many_ids(3), "{version}");
+        dead_topic(&adapter).await;
         adapter.shutdown().await;
     }
 }

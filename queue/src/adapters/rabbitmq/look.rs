@@ -41,7 +41,8 @@ const LEFT_OUT: [&str; 3] = [RETURNED, ACQUIRED, "CC"];
 const BATCH: usize = 30;
 
 /// So many are written again at once where one command acks them all. A worker
-/// that dies before it does leaves them there twice.
+/// that dies before the broker has gone by it leaves them there twice, and
+/// some of the next ones, which were on their way: 127 were seen.
 const WRITTEN_AT_ONCE: usize = 100;
 
 /// How long the broker has to confirm a message. It does so in milliseconds,
@@ -262,7 +263,9 @@ fn as_it_was(properties: &BasicProperties) -> BasicProperties {
 
 /// Writes messages to their queue again, as they were and in this order, and
 /// acks the old ones once the broker has the new ones. Answers the tags of the
-/// ones it refused. `kept`: the first tag of the channel that is not settled
+/// ones it refused, or may have: lapin gives a message that found no queue to
+/// the next confirm that comes, whichever message that is of, so of the ones
+/// that were on their way with it none is taken away. `kept`: the first tag of the channel that is not settled
 /// and is none of these. The channel confirms, and no consumer runs on it:
 /// that would be sent the new ones too.
 pub async fn write_again(
@@ -298,16 +301,32 @@ pub async fn write_again(
             writing.push((message.delivery_tag, confirm));
         }
         let mut there_again = Vec::new();
+        let mut not_there = Vec::new();
+        let mut no_queue = false;
         for (tag, confirm) in writing {
             let confirmed = tokio::time::timeout(CONFIRM_DEADLINE, confirm).await;
-            match confirmed.map_err(|_| anyhow::anyhow!("RabbitMQ takes no messages now"))?? {
+            let confirmed =
+                confirmed.map_err(|_| anyhow::anyhow!("RabbitMQ takes no messages now"))??;
+            match confirmed {
                 Confirmation::Ack(None) => there_again.push(tag),
                 answer => {
-                    tracing::warn!(?way, ?answer, "A dead letter was not written again");
-                    refused.push(tag);
-                    kept = Some(kept.map_or(tag, |kept| kept.min(tag)));
+                    not_there.push(tag);
+                    no_queue |= answer.take_message().is_some();
                 }
             }
+        }
+        if no_queue {
+            not_there.append(&mut there_again);
+        }
+        if !not_there.is_empty() {
+            tracing::warn!(
+                ?way,
+                count = not_there.len(),
+                no_queue,
+                "Dead letters were not written again"
+            );
+            kept = kept.into_iter().chain(not_there.iter().copied()).min();
+            refused.append(&mut not_there);
         }
         let last = there_again.iter().max().copied();
         if let Some(last) = last.filter(|last| kept.is_none_or(|kept| *last < kept)) {

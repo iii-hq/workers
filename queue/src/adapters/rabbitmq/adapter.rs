@@ -153,6 +153,9 @@ const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long the broker has for the rest, before the next one gets the turn.
 const TURN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How often whoever waits for a turn sees whether it can come.
+const TURN_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// How long a page may take: whoever asks waits 30 s.
 const PEEK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
 
@@ -201,9 +204,11 @@ impl OpsConnection {
         })
     }
 
-    /// The broker reads nothing from it for now.
+    /// The broker reads nothing from it for now: it says so to who publishes
+    /// while it is low on memory or disk.
     fn blocked(&self) -> bool {
-        self.connection.status().blocked()
+        let status = self.connection.status();
+        status.connected() && status.blocked()
     }
 
     fn usable(&self) -> bool {
@@ -492,27 +497,70 @@ impl RabbitMQAdapter {
         let takes = self.takes_messages(&target.way).await;
         let counts = match takes {
             Ok(false) => self.counts_nacks.get().copied(),
-            // Trying it writes only to a queue of its own.
-            _ => Some(self.counts_nacks().await?),
+            // Trying it writes only to a queue of its own. Without an answer
+            // they count: what is written again loses nothing either way.
+            _ => Some(self.counts_nacks().await.unwrap_or(true)),
         };
         match (counts, takes) {
             (Some(false), takes) => Ok((Leaves::Returned, matches!(takes, Ok(true)))),
             (_, Ok(true)) => Ok((Leaves::Written, true)),
-            (_, Ok(false)) => anyhow::bail!(
-                "RabbitMQ takes no messages now, it is low on memory or disk: \
-                 a look at this queue has to write them again"
-            ),
-            (_, Err(e)) => Err(e.context("a look at this queue has to write to it")),
+            (_, Ok(false)) => Err(takes_none()),
+            (_, Err(e)) => Err(may_not_write(&target.way, e)),
         }
     }
 
+    /// Whether a nack is a return on this broker. A user who may not have a
+    /// queue of any name can't try it: then it may be one.
     async fn counts_nacks(&self) -> anyhow::Result<bool> {
         let counts = self.counts_nacks.get_or_try_init(|| async {
             let channel = self.channel_on(&self.asks, "delivery limit lookup").await?;
             let counts = tokio::time::timeout(CONFIRM_DEADLINE, counts_nacks(&channel));
-            anyhow::Ok(counts.await.map_err(|_| no_answer())??)
+            match counts.await.map_err(|_| no_answer())? {
+                Err(e) if is_refused(&e) => Ok(true),
+                counts => anyhow::Ok(counts?),
+            }
         });
         counts.await.copied()
+    }
+
+    /// Whether the looks that write wait for the end of an alarm.
+    fn looks_wait(&self) -> bool {
+        // Taken, it is being made or a channel opens on it.
+        let looks = self.looks.try_lock();
+        looks.is_ok_and(|looks| looks.as_ref().is_some_and(OpsConnection::blocked))
+    }
+
+    /// A look didn't end in time, or not well: an alarm is why, when there is
+    /// one.
+    fn or_alarm(&self, error: anyhow::Error) -> anyhow::Error {
+        match self.looks_wait() {
+            true => takes_none(),
+            false => error,
+        }
+    }
+
+    /// Waits for the turn at a DLQ; `None` when it didn't come in time. Whoever
+    /// has it may be writing messages again as the broker stops taking any,
+    /// and keeps it until that is over: then this says why at once.
+    async fn wait_for_turn(
+        &self,
+        dlq_name: &str,
+        until: Option<Instant>,
+    ) -> anyhow::Result<Option<OwnedRwLockWriteGuard<()>>> {
+        let mut turn = std::pin::pin!(self.dlq_turn(dlq_name).write_owned());
+        loop {
+            let next = Instant::now() + TURN_CHECK;
+            let next = until.map_or(next, |until| until.min(next));
+            if let Ok(turn) = tokio::time::timeout_at(next, &mut turn).await {
+                return Ok(Some(turn));
+            }
+            if self.looks_wait() {
+                return Err(takes_none());
+            }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                return Ok(None);
+            }
+        }
     }
 
     /// Waits for the turn at a DLQ, and begins a pass over it. `None` when the
@@ -523,23 +571,22 @@ impl RabbitMQAdapter {
         operation: &str,
         until: Option<Instant>,
     ) -> anyhow::Result<Option<Pass>> {
-        let turn = self.dlq_turn(&target.dlq_name).write_owned();
+        let Some(turn) = self.wait_for_turn(&target.dlq_name, until).await? else {
+            return Ok(None);
+        };
         let begin = self.open_pass(&target, operation);
-        let (turn, taker) = match until {
-            None => (turn.await, begin.await?),
+        let taker = match until {
+            None => begin.await?,
             Some(until) => {
-                let Ok(turn) = tokio::time::timeout_at(until, turn).await else {
-                    return Ok(None);
-                };
                 let begin = tokio::time::timeout_at(until + BROKER_DEADLINE, begin);
-                let taker = begin.await.map_err(|_| no_answer())??;
-                (turn, taker)
+                begin.await.map_err(|_| no_answer())??
             }
         };
         Ok(Some(Pass {
             target,
             taker,
             turn,
+            line: None,
         }))
     }
 
@@ -584,6 +631,7 @@ impl RabbitMQAdapter {
             target,
             mut taker,
             turn,
+            line: _,
         } = pass;
         self.dlq_counted(&target.dlq_name, left);
         let settle = async {
@@ -592,7 +640,8 @@ impl RabbitMQAdapter {
         };
         tokio::time::timeout(SETTLE_DEADLINE, settle)
             .await
-            .map_err(|_| no_answer())??;
+            .unwrap_or_else(|_| Err(no_answer()))
+            .map_err(|e| self.or_alarm(e))?;
         let (tell, back) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let done = async {
@@ -689,7 +738,8 @@ impl RabbitMQAdapter {
         let search = pass.search(asked, until, |_, _, id, delivery| {
             found.insert(id, delivery);
         });
-        let Searched { rest, short } = search.await?;
+        let search = search.await.map_err(|e| self.or_alarm(e));
+        let Searched { rest, short } = search?;
 
         let mut settled = Vec::new();
         let mut failure = None;
@@ -759,21 +809,34 @@ impl RabbitMQAdapter {
     ) -> anyhow::Result<()> {
         // It says so to whoever published once. What is sent now would only
         // wait with the rest, and go when nobody expects it any more.
-        if self.connection.status().blocked() {
+        let asks = self.asks.lock().await.as_ref().is_some_and(|c| c.blocked());
+        if asks || self.connection.status().blocked() {
             pass.taker.leave(delivery);
             anyhow::bail!("RabbitMQ takes no messages now: it is low on memory or disk");
         }
+        // After one that failed the next has another: what the broker still
+        // says on this one is not about it.
+        let line = match pass.line.take() {
+            Some(line) => line,
+            None => match self.open_line().await {
+                Ok(line) => line,
+                Err(e) => {
+                    pass.taker.leave(delivery);
+                    return Err(e);
+                }
+            },
+        };
         let tag = delivery.delivery_tag;
         let (answer, mut answered) = oneshot::channel();
-        let publisher = Arc::clone(&self.publisher);
-        let line = Arc::clone(&self.channel);
+        let (channel, publisher) = (Arc::clone(&line.channel), Arc::clone(&line.publisher));
         let topic = topic.to_string();
         let target = pass.target.clone();
         let leaves = pass.taker.leaves();
         // Its channel stays open for as long as the dead letter is not settled.
         let dlq = pass.taker.channel().clone();
         tokio::spawn(async move {
-            let done = republish_dead_letter(&line, &publisher, &topic, &delivery, &target).await;
+            let done =
+                republish_dead_letter(&channel, &publisher, &topic, &delivery, &target).await;
             if let Err((delivery, done)) = answer.send((delivery, done)) {
                 settle_late(&dlq, &target, leaves, delivery, done).await;
             }
@@ -787,7 +850,10 @@ impl RabbitMQAdapter {
             }
         };
         match answer {
-            Some((delivery, Ok(()))) => take_out(&delivery).await,
+            Some((delivery, Ok(()))) => {
+                pass.line = Some(line);
+                take_out(&delivery).await
+            }
             Some((delivery, Err(e))) => {
                 pass.taker.leave(delivery);
                 Err(e)
@@ -797,6 +863,19 @@ impl RabbitMQAdapter {
                 anyhow::bail!("the broker didn't confirm; it may still go back")
             }
         }
+    }
+
+    /// Not on the connection of the consumers, which would be made again when
+    /// the way to the line is gone, nor on the one of the looks, where it would
+    /// wait with them for the end of an alarm.
+    async fn open_line(&self) -> anyhow::Result<Line> {
+        let channel = Arc::new(self.channel_on(&self.asks, "redrive").await?);
+        let confirms = channel.confirm_select(ConfirmSelectOptions::default());
+        tokio::time::timeout(CONFIRM_DEADLINE, confirms)
+            .await
+            .map_err(|_| no_answer())??;
+        let publisher = Arc::new(Publisher::new(Arc::clone(&channel)));
+        Ok(Line { channel, publisher })
     }
 
     /// Puts back all that is in one DLQ. How many went, and what stopped it.
@@ -875,7 +954,8 @@ impl RabbitMQAdapter {
             taker.pause().await
         };
         let rest = tokio::time::timeout_at(until, look).await;
-        let rest = rest.map_err(|_| no_answer())?.map_err(failed_to_get)?;
+        let rest = rest.unwrap_or_else(|_| Err(no_answer()));
+        let rest = rest.map_err(|e| self.or_alarm(failed_to_get(e)))?;
         self.end_pass(pass, rest.all).await?;
         Ok(results)
     }
@@ -1068,6 +1148,18 @@ struct Pass {
     target: Target,
     taker: Taker,
     turn: OwnedRwLockWriteGuard<()>,
+    /// What it puts back goes through here, see [`RabbitMQAdapter::put_back`].
+    line: Option<Line>,
+}
+
+/// A channel for the messages that one pass puts back, on which one at a time
+/// is out. When no queue takes a message the broker returns it, and lapin
+/// gives it to the next confirm that comes on the channel, whichever message
+/// that confirms: with others on their way there, one that went nowhere would
+/// pass for one that arrived, and be deleted.
+struct Line {
+    channel: Arc<Channel>,
+    publisher: Arc<Publisher>,
 }
 
 /// What a search knows of its DLQ.
@@ -1397,7 +1489,40 @@ fn gave_up_at(delivery: &Delivery) -> u64 {
 
 /// The broker answered that there is no such queue.
 fn is_not_found(error: &lapin::Error) -> bool {
-    matches!(error.kind(), lapin::ErrorKind::ProtocolError(e) if e.get_id() == 404)
+    answered(error, 404)
+}
+
+/// The broker answered that this user may not.
+fn is_refused(error: &lapin::Error) -> bool {
+    answered(error, 403)
+}
+
+fn answered(error: &lapin::Error, code: u16) -> bool {
+    matches!(error.kind(), lapin::ErrorKind::ProtocolError(e) if e.get_id() == code)
+}
+
+/// A look that has to write can't, as the broker takes nothing.
+fn takes_none() -> anyhow::Error {
+    anyhow::anyhow!(
+        "RabbitMQ takes no messages now, it is low on memory or disk: \
+         a look at this queue has to write them again"
+    )
+}
+
+/// A look that has to write can't: where to, for whoever gives the rights.
+fn may_not_write(way: &Way, error: anyhow::Error) -> anyhow::Error {
+    let exchange = match way.exchange.as_str() {
+        "" => "amq.default",
+        exchange => exchange,
+    };
+    let refused = error.downcast_ref().is_some_and(is_refused);
+    error.context(match refused {
+        true => format!(
+            "a look at this queue has to write its messages again, and this \
+             RabbitMQ user may not write to the exchange '{exchange}'"
+        ),
+        false => "a look at this queue has to write its messages again".to_string(),
+    })
 }
 
 #[async_trait]
@@ -1693,7 +1818,8 @@ impl QueueAdapter for RabbitMQAdapter {
                 // At once, or it would go behind the ones after it.
                 taker.leave(delivery);
             });
-            let Searched { rest, short } = search.await?;
+            let search = search.await.map_err(|e| self.or_alarm(e));
+            let Searched { rest, short } = search?;
             left.retain(|id| !found.contains(id.as_str()));
             there.short = further(there.short, short);
             self.end_pass(pass, rest.all).await?;
