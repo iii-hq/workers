@@ -300,6 +300,30 @@ export function spaced(count) {
   return Math.round(count).toLocaleString('en-US').replace(/,/g, ' ')
 }
 
+/** So many wait that the page is behind, as in the iii app (`FAR`). */
+const FAR = 25
+
+/**
+ * Why what failed lately may not be on the page yet, in the words of the iii
+ * app; null while nothing is late.
+ * @param {{ enabled: boolean, ingest: Record<string, number | undefined>, stored?: { failures_wait?: boolean } } | null} status
+ */
+export function behindNotice(status) {
+  if (!status?.enabled) return null
+  if (status.stored?.failures_wait) {
+    return {
+      headline: 'Cleaning up what is stored',
+      detail: 'New errors wait for it, ten minutes at most.',
+    }
+  }
+  const waiting = (status.ingest.queued ?? 0) + (status.ingest.tick_backlog ?? 0)
+  if (waiting < FAR) return null
+  return {
+    headline: `${spaced(waiting)} still to read`,
+    detail: 'Errors came faster than it reads them. The newest are not here yet.',
+  }
+}
+
 /**
  * How long ago: the console's own relative time, read as a phrase.
  * @param {number} at_ms

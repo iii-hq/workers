@@ -187,6 +187,8 @@ export interface GroupTransition {
 export interface GroupDetail {
   group: GroupSummary
   message_sample: string
+  /** The group that counts its failures now: a secret was all that told the two apart. */
+  same_as?: string
   latest_occurrence?: OccurrenceSummary
   diagnosis?: DiagnosisRecord
   active_investigation?: Investigation
@@ -202,6 +204,8 @@ export interface StatusResponse {
   groups: { open: number; regressed: number; ignored: number; resolved: number; last_seen_ms?: number }
   investigations: { running: number; open_sessions: number }
   repositories: { id: string; path: string; exists: boolean; workers: string[] }[]
+  /** The pass over what is stored; `failures_wait` while new failures wait for it. */
+  stored?: { failures_wait?: boolean }
   config_error?: string
 }
 

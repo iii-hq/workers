@@ -66,6 +66,8 @@ interface Props {
   now: number
   repositories: StatusResponse['repositories']
   onBack: () => void
+  /** Another group in place of this one. */
+  onOpen: (groupId: string) => void
   onChanged: () => void
   onLoaded: (group: GroupSummary) => void
   announce: (text: string) => void
@@ -84,6 +86,7 @@ export function GroupDetailView({
   now,
   repositories,
   onBack,
+  onOpen,
   onChanged,
   onLoaded,
   announce,
@@ -180,6 +183,7 @@ export function GroupDetailView({
   }
 
   const { group } = detail
+  const sameAs = detail.same_as
   const actions = availableActions(group.status)
   const running = detail.active_investigation
   const session = running?.session_id ?? detail.latest_investigation?.session_id ?? null
@@ -433,6 +437,18 @@ export function GroupDetailView({
         />
       ) : null}
 
+      {sameAs ? (
+        <StatusPanel
+          variant="info"
+          headline="The same as another group."
+          detail="Only a secret told the two apart, and it is gone. New failures count in the other one."
+          action={
+            <Button size="sm" onClick={() => onOpen(sameAs)}>
+              Open the other one
+            </Button>
+          }
+        />
+      ) : null}
       {group.status === 'regressed' ? (
         <StatusPanel
           variant="alert"

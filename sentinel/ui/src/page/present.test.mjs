@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   ALL_WORKERS,
   availableActions,
+  behindNotice,
   bulkActions,
   bulkOutcome,
   transitionSentence,
@@ -284,4 +285,15 @@ test('the card of a fix sends nobody to a session that can not make it, nor away
   }
   assert.equal(patchHint('chat', false), 'Want the patch? Ask for it in the session.')
   assert.match(patchHint('assisted', false), /Open in chat starts a new session/)
+})
+
+test('the page says that what failed lately may not be here yet, and why', () => {
+  const status = (ingest, stored, enabled = true) => ({ enabled, ingest, stored })
+  for (const none of [null, status({}), status({ queued: 20, tick_backlog: 4 }, { failures_wait: false })]) {
+    assert.equal(behindNotice(none), null)
+  }
+  assert.equal(behindNotice(status({ queued: 1_280, tick_backlog: 4 })).headline, '1 284 still to read')
+  const cleaning = { failures_wait: true }
+  assert.match(behindNotice(status({ queued: 40 }, cleaning)).headline, /^Cleaning up/)
+  assert.equal(behindNotice(status({ queued: 40 }, cleaning, false)), null, 'another notice says it is off')
 })
