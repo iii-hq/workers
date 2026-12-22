@@ -20,8 +20,11 @@ pub const VOICE_NOTICE_KIND: &str = "side-chat-voice";
 pub const VOICE_CUT_NOTICE_KIND: &str = "side-chat-voice-cut";
 
 pub const VOICE_NOTICE: &str = "The person is talking with you by voice: their messages are \
-     written down from speech, so a name may be misheard, and your replies are read aloud to \
-     them. Answer briefly, in at most three short sentences of plain prose: no lists, tables, \
+     written down from speech, so a name may be misheard, and words may be somebody else's in \
+     the room, or your own, heard from the speaker. Before anything that is hard to undo \
+     (deleting, overwriting, publishing, paying, writing to somebody), say in one sentence what \
+     you are about to do and ask whether that is right, even when it seems clear. Your replies \
+     are read aloud to them. Answer briefly, in at most three short sentences of plain prose: no lists, tables, \
      headings or code blocks. Name the file and line you mean in brackets, like \
      (src/sync.ts:42): the screen shows it and the voice skips it.";
 /// Told once when the next message was typed.
@@ -193,6 +196,10 @@ mod tests {
         let mut log = vec![entry("e_1", None)];
         let told = notice(&spoken, &log, &window(&log)).unwrap();
         assert!(told.contains("read aloud") && told.contains("(src/sync.ts:42)"));
+        assert!(
+            told.contains("somebody else's") && told.contains("hard to undo"),
+            "what a microphone hears is not always the person: {told}"
+        );
         assert_eq!(notice(&typed, &log, &window(&log)), None, "nobody spoke");
 
         log.push(entry("n_1", Some((VOICE_NOTICE_KIND, VOICE_NOTICE))));

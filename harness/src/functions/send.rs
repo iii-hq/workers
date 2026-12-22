@@ -444,7 +444,7 @@ fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Optio
         || req.session_id.is_none()
         || req.idempotency_key.is_none()
         || compact_command(&req.message).is_some()
-        || req.options.as_ref().is_some_and(|o| o.voice.is_some())
+        || spoken(req)
     {
         return None;
     }
@@ -526,6 +526,18 @@ async fn handle_with_delivery_lock(
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.
+        if spoken(&req)
+            && message_text(&req.message).starts_with(crate::delegation::COMMAND_PREFIXES)
+        {
+            return Err(HarnessError::rejected(
+                "spoken_command",
+                format!(
+                    "Words said aloud are never a command, and {} would read these as one.",
+                    target.name
+                ),
+                serde_json::json!({ "harness": target.harness }),
+            ));
+        }
         if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
                 "unsupported_by_harness",
@@ -535,7 +547,7 @@ async fn handle_with_delivery_lock(
         }
         return super::ext_turn::send(deps, req, target, stored).await;
     }
-    if let Some(command) = compact_command(&req.message) {
+    if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
     }
     let out =
@@ -574,6 +586,17 @@ fn compact_command(message: &MessageInput) -> Option<crate::compaction::Command>
         MessageInput::Text(text) => crate::compaction::parse(text),
         MessageInput::Message(message) => crate::compaction::parse_message(message),
     }
+}
+
+/// The message was said aloud (`options.voice`).
+fn spoken(req: &SendRequest) -> bool {
+    req.options.as_ref().is_some_and(|o| o.voice.is_some())
+}
+
+/// The command a send is. Words said aloud are none: nobody says a command on
+/// purpose, and a television might.
+fn command_of(req: &SendRequest) -> Option<crate::compaction::Command> {
+    compact_command(&req.message).filter(|_| !spoken(req))
 }
 
 /// `/compact` is a command, not a prompt: the model never sees it (it used to
@@ -5005,6 +5028,20 @@ mod tests {
         }))
         .unwrap();
         assert!(compact_command(&command.message).is_some());
+    }
+
+    /// Words said aloud never compact a conversation, whatever they are.
+    #[test]
+    fn a_command_said_aloud_is_plain_words() {
+        let send = |options: Value| -> SendRequest {
+            serde_json::from_value(json!({
+                "session_id": "s_1", "message": "/compact keep the ids", "options": options
+            }))
+            .unwrap()
+        };
+        assert!(command_of(&send(json!({}))).is_some());
+        assert!(command_of(&send(json!({ "voice": {} }))).is_none());
+        assert!(command_of(&send(json!({ "voice": { "heard": "" } }))).is_none());
     }
 
     /// chat-ux W3.5: `/compact` is a command, not a turn, so a `parallel`

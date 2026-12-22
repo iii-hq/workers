@@ -24,7 +24,8 @@
 - **Spoken side chats**: `harness::send` takes `options.voice: { heard? }`, a message said aloud
   whose reply is read aloud. In a side chat a notice asks for a short reply that names file and
   line, once while it stays in the window, and another says how far a cut reply was heard. Such a
-  message never answers a question card. `harness::side-chat::summarize` takes `items: true`: it
+  message never answers a question card and is never a command, and the agent is told that a
+  microphone may hear somebody else. `harness::side-chat::summarize` takes `items: true`: it
   waits for the reply, up to a minute, and returns each conclusion with the message it was said in
   (`{ turn_id, entry_id?, summary?, items? }`), kept in the side chat's
   `side_chat_summary_items`. Without them both answer as before.
