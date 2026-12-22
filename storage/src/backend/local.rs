@@ -197,7 +197,7 @@ impl LocalRuntime {
                 }
                 // A sealed guest has no loopback interface. Only the signed
                 // transfers need the server, so the rest of the store works.
-                Err(error) if no_loopback(&error, &http.bind_address) => {
+                Err(error) if no_loopback(&error, &http.bind_address).await => {
                     tracing::warn!(
                         bind_address = %http.bind_address,
                         "no loopback interface: local signed URLs are off; bind 0.0.0.0 to have them"
@@ -287,14 +287,19 @@ impl LocalRuntime {
     }
 }
 
-fn no_loopback(error: &std::io::Error, bind_address: &str) -> bool {
-    error.kind() == std::io::ErrorKind::AddrNotAvailable
+async fn no_loopback(error: &std::io::Error, bind_address: &str) -> bool {
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::AddrNotAvailable;
+    missing(error)
         && bind_address
             .parse::<SocketAddr>()
             .is_ok_and(|address| address.ip().is_loopback())
+        // Else only this address is wrong.
+        && TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .is_err_and(|error| missing(&error))
 }
 
-/// Prepare the native local store and, when configured, bind its HTTP socket.
+/// For tests only; the worker uses [`LocalRuntime`]. Prepare the native local store and, when configured, bind its HTTP socket.
 /// Binding happens before backends are built so startup fails cleanly instead
 /// of handing out signed URLs for a server that never became reachable.
 pub async fn prepare(
@@ -1680,16 +1685,14 @@ mod tests {
         (temp, backend, prepared)
     }
 
-    #[test]
-    fn only_a_missing_loopback_turns_the_server_off() {
+    #[tokio::test]
+    async fn only_a_missing_loopback_turns_the_server_off() {
         use std::io::{Error, ErrorKind};
+        // This host has 127.0.0.1, so another loopback address that is not
+        // available is a wrong address, not a host without a loopback.
         let missing = Error::from(ErrorKind::AddrNotAvailable);
-        assert!(no_loopback(&missing, "127.0.0.1:0"));
-        assert!(!no_loopback(&missing, "192.0.2.1:0"));
-        assert!(!no_loopback(
-            &Error::from(ErrorKind::AddrInUse),
-            "127.0.0.1:0"
-        ));
+        assert!(!no_loopback(&missing, "[::1]:0").await);
+        assert!(!no_loopback(&missing, "192.0.2.1:0").await);
     }
 
     #[tokio::test]
