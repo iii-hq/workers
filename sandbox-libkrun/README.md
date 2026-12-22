@@ -316,16 +316,22 @@ process starts.
   file, when a database has a transaction that did not end and the worker
   cannot roll it back: its journal is not granted read-write with it, or the
   transaction was of more than one database. Open the database with SQLite on
-  the host first. A read-write journal without its read-write database is
-  refused too, because SQLite on the host writes the journal into the
-  database.
+  the host first. A read-write `-journal`, `-wal` or `-shm` file without its
+  read-write database is refused too, because SQLite on the host writes from
+  it into the database. This check knows a database by SQLite's header, so
+  such a file of an encrypted database is accepted alone.
 - **What a worker can write in a journal.** A journal can name a
   super-journal, and SQLite on the host deletes the file of that name when it
   plays the journal: any file of the host user. So in a read-write exact file
-  with a name that ends in `-journal`, a write or a truncate that makes such
-  a name possible fails (EIO). SQLite in the worker never needs one here. The
-  same error comes when a page of the database itself holds the bytes of an
-  SQLite journal.
+  with a name that ends in `-journal`, a write or a truncate fails (EIO) when
+  the file would then hold a valid record of such a name, at any place. When
+  a full disk cuts a write and the bytes that are there make such a record,
+  the adapter empties the journal. SQLite in the worker never needs one here:
+  a transaction over two attached databases makes a file, and fails before
+  that (CANTOPEN). Two limits are left. A row that itself holds a full valid
+  record is written, but a later change or delete of it fails (EIO). And a
+  power cut, or a kill of the adapter, can leave a part of one write beside
+  old bytes: nothing checks that mix before the next write or start.
 - **The host lock of a database.** File locks do not cross between the guest
   and the host. So the adapter holds SQLite's own lock on the host file for
   the life of the grant. Read-write: every other SQLite program gets "database

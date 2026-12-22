@@ -315,17 +315,32 @@ fn a_sync_reaches_the_host_file_and_returns_its_error() -> io::Result<()> {
 }
 
 const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
-/// What makes SQLite delete `/etc/victim` when it stands at the end of a
+/// What makes SQLite delete the file `name` when it stands at the end of a
 /// hot journal: the page number, the name, its length and sum, the magic.
-fn super_journal() -> Vec<u8> {
-    let name = b"/etc/victim";
+fn super_journal(name: &[u8]) -> [Vec<u8>; 4] {
     let sum: u32 = name.iter().map(|&b| u32::from(b)).sum();
-    let mut record = vec![0, 0, 0, 1];
-    record.extend(name);
-    record.extend((name.len() as u32).to_be_bytes());
-    record.extend(sum.to_be_bytes());
-    record.extend(MAGIC);
-    record
+    [
+        [&[0, 0, 0, 1], name].concat(),
+        (name.len() as u32).to_be_bytes().into(),
+        sum.to_be_bytes().into(),
+        MAGIC.into(),
+    ]
+}
+/// SQLite's `readSuperJournal`, for a journal cut at every place.
+fn names_a_file(journal: &[u8]) -> bool {
+    (16..=journal.len()).any(|size| {
+        let number = |at| u32::from_be_bytes(journal[at..at + 4].try_into().unwrap());
+        let len = number(size - 16) as usize;
+        if len == 0 || len > size - 16 || journal[size - 8..size] != MAGIC {
+            return false;
+        }
+        let name = &journal[size - 16 - len..size - 16];
+        let sum: u32 = name.iter().map(|&b| u32::from(b)).sum();
+        name[0] != 0 && sum == number(size - 12)
+    })
+}
+fn refused(e: io::Error) {
+    assert_eq!(e.raw_os_error(), Some(libc::EIO));
 }
 type JournalOwner = (Owner, [File; 2], [Slot; 2], [u64; 2]);
 /// A journal with content `start` in slot 0 and any other file in slot 1.
@@ -347,21 +362,20 @@ fn journal_owner(start: &[u8]) -> io::Result<JournalOwner> {
 }
 
 /// SQLite reads the name of a super-journal from the last 16 bytes of a
-/// journal, and deletes the file with that name. The bytes that would make
-/// it one never reach a journal, whole or in parts, in any order.
+/// journal, and deletes the file with that name. A host program can move the
+/// end of the file, so no such record gets into a journal at any place.
 #[test]
 fn a_journal_never_gets_a_super_journal() -> io::Result<()> {
-    let record = super_journal();
-    let len = record.len();
-    let refused = |e: io::Error| assert_eq!(e.raw_os_error(), Some(libc::EIO));
+    let record = super_journal(b"/etc/victim").concat();
     let start = [&[7u8; 700][..], &[0; 100]].concat();
     // At the end, inside with bytes after it, and before the end of a file.
     for (offset, after) in [
         (800, 0),
         (800, 5000),
-        (1536 - len, 0),
-        (1536 - len, 4096),
+        (1536 - record.len(), 0),
+        (1536 - record.len(), 4096),
         (3, 0),
+        (65544 - record.len(), 100),
     ] {
         let (_owner, files, slots, handles) = journal_owner(&start)?;
         let bytes = [&record[..], &vec![0; after]].concat();
@@ -373,47 +387,168 @@ fn a_journal_never_gets_a_super_journal() -> io::Result<()> {
             bytes.len()
         );
     }
-    // One byte at a time, in both directions: the magic never gets complete.
-    for backwards in [false, true] {
-        let (_owner, files, slots, handles) = journal_owner(&start)?;
-        let mut errors = 0;
-        for i in 0..len {
-            let i = if backwards { len - 1 - i } else { i };
-            if let Err(e) = write(&slots[0], handles[0], 800 + i as u64, &record[i..=i]) {
-                refused(e);
-                errors += 1;
+    Ok(())
+}
+
+/// The parts of the record come one by one: the last one is refused, also
+/// when it is the name, its length or its sum.
+#[test]
+fn no_order_of_the_parts_makes_a_super_journal() -> io::Result<()> {
+    let long = [b'n'; 4096];
+    for (name, at) in [
+        (&b"/etc/victim"[..], 800u64),
+        (b"/etc/victim", 65544 - 31),
+        // Not ASCII.
+        ("/etc/v\u{ed}tima".as_bytes(), 1000),
+        // The longest path.
+        (&long, 3000),
+    ] {
+        let record = super_journal(name);
+        let place = |part: usize| at + record[..part].concat().len() as u64;
+        for order in 0..24 {
+            let mut left = vec![0, 1, 2, 3];
+            let order = [order / 6, order % 6 / 2, order % 2, 0].map(|i| left.remove(i));
+            let (_owner, files, [slot, _], [h, _]) = journal_owner(&[7; 700])?;
+            for part in &order[..3] {
+                let bytes = &record[*part];
+                assert_eq!(write(&slot, h, place(*part), bytes)?, bytes.len());
             }
+            let last = order[3];
+            refused(write(&slot, h, place(last), &record[last]).unwrap_err());
+            assert!(!names_a_file(&witness(&files[0])), "{order:?}");
         }
-        assert_eq!(errors, 1);
-        let file = witness(&files[0]);
-        assert!(!file.windows(8).any(|w| w == MAGIC), "{backwards}");
+        // One byte at a time, in both directions.
+        let bytes = record.concat();
+        for backwards in [false, true] {
+            let (_owner, files, [slot, _], [h, _]) = journal_owner(&[7; 700])?;
+            let mut errors = 0;
+            for i in 0..bytes.len() {
+                let i = if backwards { bytes.len() - 1 - i } else { i };
+                if let Err(e) = write(&slot, h, at + i as u64, &bytes[i..=i]) {
+                    refused(e);
+                    errors += 1;
+                }
+            }
+            assert!(errors > 0);
+            assert!(!names_a_file(&witness(&files[0])), "{backwards}");
+        }
     }
     Ok(())
 }
 
-/// The magic is also the start of each journal header, on a sector. That
-/// one is written as before, but it never becomes the end of the file.
+/// Random writes and truncates of parts of such records: one is refused when,
+/// and only when, SQLite could read a name after it.
 #[test]
-fn a_journal_header_is_written_but_never_ends_the_file() -> io::Result<()> {
+fn only_a_super_journal_is_refused() -> io::Result<()> {
     let (_owner, files, [slot, _], [h, _]) = journal_owner(b"")?;
-    let refused = |e: io::Error| assert_eq!(e.raw_os_error(), Some(libc::EIO));
+    let records = [&b"v"[..], b"/vi", b"ab\0"].map(|name| super_journal(name).concat());
+    let mut seed = 7u64;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % below
+    };
+    let mut there = Vec::new();
+    let (mut bad, mut good) = (0, 0);
+    for _ in 0..20_000 {
+        let at = random(4) * 9;
+        if random(8) == 0 {
+            slot.truncate(Some(h), at as u64)?;
+            there.resize(at, 0);
+            continue;
+        }
+        let record = &records[random(3)];
+        let from = random(record.len());
+        let part = &record[from..=from + random(record.len() - from)];
+        let mut next = there.clone();
+        next.resize(next.len().max(at + from + part.len()), 0);
+        next[at + from..][..part.len()].copy_from_slice(part);
+        let wrote = write(&slot, h, (at + from) as u64, part);
+        if names_a_file(&next) {
+            refused(wrote.unwrap_err());
+            bad += 1;
+        } else {
+            assert_eq!(wrote?, part.len());
+            good += usize::from(next.windows(8).any(|w| w == MAGIC));
+            there = next;
+        }
+    }
+    assert_eq!(witness(&files[0]), there);
+    assert!(bad > 100 && good > 100, "{bad} {good}");
+    Ok(())
+}
+
+/// The magic alone names no file: it starts each header of a journal, and a
+/// row of the database can hold it.
+#[test]
+fn a_journal_takes_the_magic_at_any_place() -> io::Result<()> {
+    let (_owner, files, [slot, _], [h, _]) = journal_owner(b"")?;
     let header = [&MAGIC[..], &[9; 504]].concat();
     for offset in [0, 512, 8192] {
         assert_eq!(write(&slot, h, offset, &header)?, 512);
         assert_eq!(write(&slot, h, offset, &header[..28])?, 28);
     }
-    let whole = witness(&files[0]);
-    assert_eq!(whole.len(), 8704);
-    for end in [8, 520, 8200] {
-        refused(slot.truncate(None, end).unwrap_err());
-        refused(slot.truncate(Some(h), end).unwrap_err());
+    let row = [&b"a row with "[..], &MAGIC, b" in it"].concat();
+    let page = [&[0; 90][..], &row, &[0; 90], &row, &MAGIC].concat();
+    for offset in [9, 1000, 8704, 65544 - page.len() as u64] {
+        assert_eq!(write(&slot, h, offset, &page)?, page.len(), "{offset}");
     }
-    refused(write(&slot, h, 8704, &MAGIC).unwrap_err());
-    refused(write(&slot, h, 9216, &MAGIC).unwrap_err());
-    assert_eq!(witness(&files[0]), whole);
-    for size in [8704, 8199, 9000, 512, 28, 0] {
+    assert!(witness(&files[0]).ends_with(&MAGIC));
+    // Also as the end of the file.
+    for size in [8200, 520, 8] {
         slot.truncate(Some(h), size)?;
-        assert_eq!(slot.size()?, size);
+        assert!(witness(&files[0]).ends_with(&MAGIC));
+    }
+    slot.truncate(None, 0)
+}
+
+/// A journal can hold the record before the start, not at its end. A
+/// truncate does not make it the end.
+#[test]
+fn a_truncate_never_ends_a_journal_with_a_super_journal() -> io::Result<()> {
+    let record = super_journal(b"/etc/victim").concat();
+    let start = [&[7; 700][..], &record, &[0; 9000]].concat();
+    let end = 700 + record.len() as u64;
+    let (_owner, files, slots, handles) = journal_owner(&start)?;
+    refused(slots[0].truncate(None, end).unwrap_err());
+    refused(slots[0].truncate(Some(handles[0]), end).unwrap_err());
+    assert_eq!(witness(&files[0]), start);
+    slots[1].truncate(None, end)?;
+    for size in [20_000, end - 1, end, 0] {
+        slots[0].truncate(Some(handles[0]), size)?;
+        assert_eq!(slots[0].size()?, size);
+    }
+    Ok(())
+}
+
+/// A write that a full disk cuts leaves old bytes after new ones. When these
+/// make the record, the owner empties the journal.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_cut_write_makes_no_super_journal() -> io::Result<()> {
+    use nix::{
+        fcntl::{FcntlArg, SealFlag, fcntl},
+        sys::memfd::{MFdFlags, memfd_create},
+    };
+    let record = super_journal(b"/etc/victim").concat();
+    let (new, old) = record.split_at(20);
+    for old in [old, &[7; 11]] {
+        // Its first page takes a write; the second one would grow the file.
+        let file = File::from(memfd_create(c"journal", MFdFlags::MFD_ALLOW_SEALING)?);
+        file.write_all_at(&[&[7; 4096][..], old].concat(), 0)?;
+        fcntl(&file, FcntlArg::F_ADD_SEALS(SealFlag::F_SEAL_GROW))?;
+        let slots = vec![(file.try_clone()?, GrantMode::ReadWrite)];
+        let (_owner, lanes) = Owner::with_journals(G, slots, [0].into())?;
+        let slot = Client::new(G, lanes, vec![GrantMode::ReadWrite])?.slot(0)?;
+        let h = open(&slot, 2)?;
+        let bytes = [&vec![0; 4096 - new.len()][..], new, &[0; 4096]].concat();
+        let wrote = write(&slot, h, 0, &bytes);
+        if old.ends_with(&MAGIC) {
+            refused(wrote.unwrap_err());
+            assert_eq!(slot.size()?, 0);
+        } else {
+            assert_eq!(wrote?, 4096);
+            assert_eq!(slot.size()?, 4096 + old.len() as u64);
+        }
     }
     Ok(())
 }

@@ -27,7 +27,12 @@ const RESERVED: (libc::off_t, libc::off_t) = (PENDING + 1, 1);
 const ALL: (libc::off_t, libc::off_t) = (PENDING, 512);
 /// The start of each header of a journal, and the end of a super-journal's
 /// record (`pager.c`).
-pub(super) const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+/// The longest name in a super-journal's record: `PATH_MAX`. SQLite reads
+/// less (512 on Unix).
+const MAX_NAME: usize = 4096;
+/// The bytes of a record that can stand on one side of a write: all but one.
+const REACH: usize = MAX_NAME + 8 + MAGIC.len() - 1;
 
 /// One database's lock; unlocks on drop. The lock belongs to the open file
 /// description, which the pin of the grant shares: a close is not enough.
@@ -95,8 +100,8 @@ pub(crate) fn admit(files: &[(File, GrantMode)], hosts: &[String]) -> Result<Adm
                      this worker again"
                 ));
             }
-            if let Some(database) = database_of(path) {
-                if ends_with_magic(file, u64::MAX).map_err(failed)? {
+            if let Some((database, journal)) = database_of(path) {
+                if journal && ends_with_super_journal(file, u64::MAX).map_err(failed)? {
                     return Err(format!(
                         "exact file {path} is the journal of a transaction of more than one \
                          database that did not end: open the database with SQLite on the host, \
@@ -107,12 +112,14 @@ pub(crate) fn admit(files: &[(File, GrantMode)], hosts: &[String]) -> Result<Adm
                     && head_at(Path::new(database)).map_err(failed)? == HEADER
                 {
                     return Err(format!(
-                        "exact file {path} is the journal of the SQLite database {database}, and \
-                         SQLite on the host writes it into that database: grant the database \
+                        "exact file {path} belongs to the SQLite database {database}, and SQLite \
+                         on the host writes from it into that database: grant the database \
                          read-write too"
                     ));
                 }
-                journals.insert(i);
+                if journal {
+                    journals.insert(i);
+                }
             }
         }
         if needs_recovery(file, *mode, path, &writable).map_err(failed)? {
@@ -136,11 +143,14 @@ fn writable<'a>(files: &[(File, GrantMode)], hosts: &'a [String]) -> HashSet<&'a
         .collect()
 }
 
-/// The database of a file with the name of a rollback journal, in any case
-/// of the letters: macOS finds it so.
-fn database_of(path: &str) -> Option<&str> {
-    let (database, end) = path.split_at_checked(path.len().checked_sub(8)?)?;
-    end.eq_ignore_ascii_case("-journal").then_some(database)
+/// The database of a file that SQLite puts beside it, and whether the file is
+/// a rollback journal. In any case of the letters: macOS finds it so.
+fn database_of(path: &str) -> Option<(&str, bool)> {
+    ["-journal", "-wal", "-shm"].iter().find_map(|end| {
+        let (database, found) = path.split_at_checked(path.len().checked_sub(end.len())?)?;
+        let same = found.eq_ignore_ascii_case(end);
+        same.then_some((database, *end == "-journal"))
+    })
 }
 
 /// Whether a transaction did not end and this grant cannot roll it back: the
@@ -210,39 +220,70 @@ fn read_at_most(file: &File, out: &mut [u8], offset: u64) -> io::Result<usize> {
     Ok(n)
 }
 
-/// Whether the file, cut to `size`, ends with the magic: SQLite then reads
-/// the name of a super-journal before it (`readSuperJournal`), and deletes
-/// the file of that name after it played the journal.
-pub(super) fn ends_with_magic(file: &File, size: u64) -> io::Result<bool> {
-    let mut tail = MAGIC.map(|_| 0);
-    let size = size.min(file.metadata()?.len());
-    let Some(at) = size.checked_sub(tail.len() as u64) else {
-        return Ok(false);
+/// Whether a super-journal's record stands anywhere in `bytes`: a name, its
+/// length, its sum and the magic. SQLite reads the one at the end of a journal
+/// (`readSuperJournal`), and deletes the file of that name after it played the
+/// journal. It sums signed or unsigned bytes, as its version and the CPU say.
+fn names_super_journal(bytes: &[u8]) -> bool {
+    let number = |at: usize| {
+        bytes[at..at + 4]
+            .iter()
+            .fold(0, |n, &b| n << 8 | u32::from(b))
     };
-    read_at_most(file, &mut tail, at)?;
-    Ok(tail == MAGIC)
+    let mut found = bytes.windows(MAGIC.len()).enumerate();
+    found.any(|(magic, found)| {
+        let Some(end) = magic.checked_sub(8).filter(|_| found == MAGIC) else {
+            return false;
+        };
+        let len = number(end) as usize;
+        if len > end.min(MAX_NAME) {
+            return false;
+        }
+        // An empty name is no file.
+        let name = &bytes[end - len..end];
+        if matches!(name, [] | [0, ..]) {
+            return false;
+        }
+        let sum = |byte: fn(u8) -> u32| name.iter().fold(0, |n: u32, &b| n.wrapping_add(byte(b)));
+        [sum(u32::from), sum(|b| b as i8 as u32)].contains(&number(end + 4))
+    })
 }
 
-/// Whether a write to a journal puts the magic where no header can start, or
-/// at the end of the file. Not only at the end: that can move without a write
-/// of the guest, to a place inside (the `journal_size_limit` of the host's
-/// SQLite, a write cut by a full disk, a power cut). A header starts on a
-/// sector, 512 bytes or more.
-pub(super) fn misplaces_magic(file: &File, offset: u64, new: &[u8]) -> io::Result<bool> {
-    const SIDE: usize = MAGIC.len() - 1;
-    let before = offset.min(SIDE as u64) as usize;
-    let first = offset - before as u64;
-    let end = offset + new.len() as u64;
-    let mut bytes = vec![0; before + new.len() + SIDE];
-    read_at_most(file, &mut bytes[..before], first)?;
-    bytes[before..before + new.len()].copy_from_slice(new);
-    let after = read_at_most(file, &mut bytes[before + new.len()..], end)?;
-    bytes.truncate(before + new.len() + after);
-    let size = file.metadata()?.len().max(end);
-    Ok(bytes
-        .windows(MAGIC.len())
-        .zip(first..)
-        .any(|(found, at)| found == MAGIC && (at % 512 != 0 || at + MAGIC.len() as u64 == size)))
+/// Whether the file, cut to `size`, has such a record at its end or near it.
+pub(super) fn ends_with_super_journal(file: &File, size: u64) -> io::Result<bool> {
+    let size = size.min(file.metadata()?.len());
+    let start = size.saturating_sub(REACH as u64 + 1);
+    let mut tail = vec![0; (size - start) as usize];
+    read_at_most(file, &mut tail, start)?;
+    Ok(names_super_journal(&tail))
+}
+
+/// Whether a write of `new` at `offset` makes such a record, with the bytes
+/// around it. At any place, not only at the end of the file: the end can move
+/// without a write of the guest (the `journal_size_limit` of the host's
+/// SQLite, a write cut by a full disk).
+pub(super) fn makes_super_journal(file: &File, offset: u64, new: &[u8]) -> io::Result<bool> {
+    let before = offset.min(REACH as u64) as usize;
+    let end = before + new.len();
+    let mut bytes = vec![0; end + REACH];
+    read_at_most(file, &mut bytes[..before], offset - before as u64)?;
+    bytes[before..end].copy_from_slice(new);
+    let after = read_at_most(file, &mut bytes[end..], offset + new.len() as u64)?;
+    bytes.truncate(end + after);
+    Ok(names_super_journal(&bytes))
+}
+
+/// After a write of `len` bytes that stopped inside: old bytes follow the new
+/// ones. If these make such a record, no transaction needs this journal, and
+/// it is emptied.
+pub(super) fn settle_cut_write(file: &File, offset: u64, len: usize) -> io::Result<()> {
+    let mut there = vec![0; len];
+    let n = read_at_most(file, &mut there, offset)?;
+    if makes_super_journal(file, offset, &there[..n])? {
+        file.set_len(0)?;
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    Ok(())
 }
 
 /// Whether `path` is still a name of the pinned file. The pin keeps its
@@ -572,11 +613,30 @@ mod tests {
         assert!(admitted(&files, &slots).is_err());
     }
 
+    /// A version of SQLite sums signed or unsigned bytes: both make a record.
+    #[test]
+    fn both_sums_of_a_name_make_a_super_journal() {
+        let name = "/srv/a\u{e7}\u{e3}o".as_bytes();
+        let unsigned: u32 = name.iter().map(|&b| u32::from(b)).sum();
+        let signed: i32 = name.iter().map(|&b| i32::from(b as i8)).sum();
+        for sum in [unsigned, signed as u32] {
+            for (sum, found) in [(sum, true), (sum + 1, false)] {
+                let len = [0, 0, 0, name.len() as u8];
+                let record = [name, &len, &sum.to_be_bytes(), &MAGIC].concat();
+                assert_eq!(names_super_journal(&record), found, "{sum}");
+            }
+        }
+    }
+
     /// A journal that already ends as the owner never lets it end: a cut
     /// transaction of several databases. The guest cannot recover it.
     #[test]
     fn a_journal_that_names_a_super_journal_is_refused_and_named() {
-        let bad = [&hot()[..], &MAGIC].concat();
+        let name = b"a.db-mj012345678";
+        let sum: u32 = name.iter().map(|&b| u32::from(b)).sum();
+        let sum = sum.to_be_bytes();
+        let record = [&name[..], &[0, 0, 0, name.len() as u8], &sum, &MAGIC].concat();
+        let bad = [&hot()[..], &record].concat();
         let files = Files::new(&[("a.db", DATABASE), ("a.db-journal", &bad)]);
         let slots = [("a.db", ReadWrite), ("a.db-journal", ReadWrite)];
         let e = admitted(&files, &slots).map(drop).unwrap_err();
@@ -585,21 +645,32 @@ mod tests {
             e.contains(&named) && e.contains("more than one database"),
             "{e}"
         );
+        // The magic alone is a header, or a row that holds these bytes.
+        let magic = [&hot()[..], &MAGIC].concat();
+        std::fs::write(files.path("a.db-journal"), magic).unwrap();
+        admitted(&files, &slots).unwrap();
     }
 
-    /// The host plays a journal into its database, so a journal grant alone
-    /// would write a database that the worker may only read.
+    /// The host writes these files into their database, so a grant of one of
+    /// them alone would write a database that the worker may only read.
     #[test]
-    fn a_writable_journal_needs_its_database_writable() {
-        let files = Files::new(&[("a.db", DATABASE), ("a.db-journal", b"")]);
-        for slots in [
-            vec![("a.db-journal", ReadWrite)],
-            vec![("a.db", ReadOnly), ("a.db-journal", ReadWrite)],
-        ] {
-            let e = admitted(&files, &slots).map(drop).unwrap_err();
-            assert!(e.contains("a.db-journal is the journal of"), "{e}");
+    fn a_writable_file_of_a_database_needs_it_writable() {
+        for side in ["a.db-journal", "a.db-wal", "a.db-shm", "a.db-WAL"] {
+            let files = Files::new(&[("a.db", DATABASE), (side, b""), ("b", b"b")]);
+            for other in [("b", ReadOnly), ("a.db", ReadOnly)] {
+                let e = admitted(&files, &[other, (side, ReadWrite)]);
+                let e = e.map(drop).unwrap_err();
+                let (side, db) = (files.path(side), files.path("a.db"));
+                let named = format!("exact file {} belongs to", side.display());
+                let database = format!("database {},", db.display());
+                assert!(e.contains(&named) && e.contains(&database), "{e}");
+            }
+            admitted(&files, &[("a.db", ReadWrite), (side, ReadWrite)]).unwrap();
+            admitted(&files, &[("a.db", ReadOnly), (side, ReadOnly)]).unwrap();
+            // Not a database that SQLite opens without a key.
+            std::fs::write(files.path("a.db"), b"encrypted").unwrap();
+            admitted(&files, &[(side, ReadWrite)]).unwrap();
         }
-        admitted(&files, &[("a.db-journal", ReadOnly)]).unwrap();
     }
 
     /// Files that only look like a pair, and a neighbour that is no file.
@@ -608,6 +679,7 @@ mod tests {
         let files = Files::new(&[
             ("trip", b"notes"),
             ("trip-journal", b"day one"),
+            ("trip-wal", b"day two"),
             ("work", b"notes"),
             ("pipe", b"notes"),
         ]);
@@ -615,7 +687,7 @@ mod tests {
         let mode = nix::sys::stat::Mode::S_IRWXU;
         nix::unistd::mkfifo(&files.path("pipe-journal"), mode).unwrap();
         for mode in [ReadOnly, ReadWrite] {
-            for name in ["trip", "trip-journal", "work", "pipe"] {
+            for name in ["trip", "trip-journal", "trip-wal", "work", "pipe"] {
                 admitted(&files, &[(name, mode)]).unwrap();
             }
         }

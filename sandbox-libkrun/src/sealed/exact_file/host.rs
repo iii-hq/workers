@@ -1,7 +1,7 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
-use super::sqlite::{ends_with_magic, misplaces_magic};
+use super::sqlite::{ends_with_super_journal, makes_super_journal, settle_cut_write};
 use futures::StreamExt;
 use iii_filesystem::{EXACT_FILE_OPEN_FLAGS, GrantMode};
 use iii_sdk::{InputStream, OutputStream};
@@ -629,12 +629,19 @@ async fn serve(
                             kill_set_id(file)
                         };
                         let allowed = ready.and_then(|()| {
-                            if journal && misplaces_magic(file, offset, &piece)? {
+                            if journal && makes_super_journal(file, offset, &piece)? {
                                 return Err(ERR(libc::EIO));
                             }
                             Ok(())
                         });
-                        match allowed.and_then(|()| file.write_at(&piece, offset + written)) {
+                        let wrote = allowed.and_then(|()| {
+                            let n = file.write_at(&piece, offset + written)?;
+                            if journal && n < piece.len() {
+                                settle_cut_write(file, offset, piece.len())?;
+                            }
+                            Ok(n)
+                        });
+                        match wrote {
                             Ok(n) => {
                                 written += n as u64;
                                 stopped = n < piece.len();
@@ -662,7 +669,7 @@ async fn serve(
             6 if (size, flags) != (0, 0) => Err(ERR(libc::EINVAL)),
             6 if offset > i64::MAX as u64 => Err(ERR(libc::EOVERFLOW)),
             6 => (|| {
-                if journal && ends_with_magic(file, offset)? {
+                if journal && ends_with_super_journal(file, offset)? {
                     return Err(ERR(libc::EIO));
                 }
                 kill_set_id(file)?;
