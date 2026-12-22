@@ -72,19 +72,23 @@ re-check with it. Remote and sandbox sessions no longer return a tree:
 `computer::screencast::start` / `stop`, `computer::frame` and `computer::look`
 are plumbing of the console and the iii app (flagged internal, denied in
 `iii-permissions.yaml`). Agents use `screenshot`. `sessions::hold`,
-`journal::picture` and `journal::keep` are for people and denied to agents too.
+`journal::picture` and `journal::keep` are for people and denied to agents too:
+from a conversation the worker refuses them itself (`invalid_input`).
 
 **While a person has the wheel** (`hold` in `sessions::list`), everybody else's
 `act`, `run`, `screenshot`, `observe` and `find` and, from a conversation,
-`sessions::stop`, `frame` and `look` fail with `busy: a person has the wheel of
-this computer`, on every session of that desktop. Wait until
-`hold` is gone, then read the screen again: they may have changed it. Only an
-`act` with their `holder`, outside a conversation, passes.
+`sessions::stop`, `sessions::rename`, `frame` and `look` fail with `busy: a
+person has the wheel of this computer`, on every session of that desktop. Wait
+until `hold` is gone, then read the screen again: they may have changed it. Only
+an `act` with their `holder`, outside a conversation, passes. A call that an
+agent's observer makes counts as its conversation's. Any caller without one
+counts as a person: the engine tells no app from a script.
 
 **A run that asks a person** (`run.stage: "asking"`) waits for them: another
 `run` on that session fails with `busy`, and `answers` takes `inputs` only, from a
 person or the conversation the run works for. `run::stop` from a conversation
-ends its own runs only.
+ends its own runs only, and `sessions::stop` closes no computer on which a run
+of somebody else's works or waits (`busy`).
 
 **After the screen changed its size**, an agent's coordinates from an older
 screenshot fail with `screen_changed`: take a new one.
@@ -103,8 +107,10 @@ called.
 | `computer::on-acted` | An action was made, by `act` or by a step of a run: once as it lands, once the screen settled (same `id`) | an act of `journal::list`; typed text only as `characters` |
 | `computer::on-session-changed` | What `sessions::list` tells of a session changed | `session_id`, `what` (`hold` \| `run` \| `name` \| `screen`), `timestamp` |
 
-`computer::act` and `computer::run` cannot be observed (`NOT_OBSERVABLE`): what
-they are called with can be a password. Observe `computer::on-acted`.
+`computer::act`, `computer::run` and `computer::run::status` cannot be observed
+(`NOT_OBSERVABLE`): what they are called with can be a password. Observe
+`computer::on-acted`. Nor can `computer::frame`, `computer::look` and
+`computer::journal::picture`: they answer with somebody's screen.
 
 None takes args; select a session with a filter on `input.session_id`
 (`{ "input.session_id": { "$eq": "c1" } }`). Observe them instead of polling
@@ -116,7 +122,8 @@ None takes args; select a session with a filter on `input.session_id`
 | `computer::on-frame-event` | The same, only for new frames | `session_id`, `epoch`, `frame_seq`, `frame` (base64), `mime`, `width`, `height`, `timestamp` |
 
 Args `{ "session_id": "..." }` are required by both; unknown keys are rejected
-(`INVALID_ARGS`). At most 64 observers, of both together (`OBSERVER_LIMIT`).
+(`INVALID_ARGS`), and so is a session that is not open (`UNKNOWN_SESSION`). At
+most 64 observers, of both together, 16 of them agents' (`OBSERVER_LIMIT`).
 An agent's observer of `on-frame-event` is refused (`NOT_FOR_AGENTS`): it would
 see the screen while a person drives.
 The worker delivers each change itself, to the observers of its session whose
@@ -126,7 +133,9 @@ envelope. `on-frame-changed` carries no image: read it with `computer::frame`
 `on-frame-event` is added as the delivery goes out, so it is the newest one
 then. Order by `(epoch, frame_seq)`. Delivery is latest-state only:
 while a call through an observer is in flight, newer notifications replace the
-pending one, so a slow consumer sees fewer notifications, never a backlog.
+pending one, so a slow consumer sees fewer notifications, never a backlog. One
+that failed or took over 5 s goes again, or the newer one, after 0.5 s and then
+twice as long each time, up to 8 s.
 Nothing is stored or replayed: observe first, then read `computer::frame` for
 the current frame, and read again after a reconnect.
 

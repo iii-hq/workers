@@ -45,11 +45,12 @@ refs in which the optional judge worker classifies each step.
 | `functions/run.rs` | `computer::run`: per step one judge evaluation (operation, completion check, a target per operation), one verb per element chosen by code, a content re-check before acting, stop rules |
 | `judge.rs` | Optional `judge::evaluate` client: `computer::run`'s provider is the configured `judge_provider`, else the calling session's from baggage, else the hub default; a 30 s pause per provider after an outage |
 | `events.rs` | `computer::on-session-started` / `on-session-stopped` / `on-session-changed` / `on-activity` / `on-acted`: private observable functions, called only while observed |
-| `frames.rs` | `computer::on-frame-changed`: observers matched by session, at most 64, and per-observer coalescing delivery; `computer::on-frame-event`: the same, with the newest frame inside |
+| `frames.rs` | `computer::on-frame-changed`: observers matched by session, at most 64, and per-observer coalescing delivery that tries again what failed; `computer::on-frame-event`: the same, with the newest frame inside |
 | `typed.rs` | What is typed: read from the wire without naming a character in an error, printed as a count |
 | `journal.rs` | What was done on each computer, with the pictures from before and after: in memory, and on disk as far as it is told to keep |
 | `desktop.rs` | What every session on the same screen shares: the act lock, and the wheel |
 | `motion.rs` | Whether an act changed the screen, on one that also changes by itself |
+| `clock.rs` | The time that is told, and the one that is counted with |
 | `presence.rs` | Who is at a computer: the viewers' leases, the person at the wheel, the run |
 | `native_ui.rs` + `native-ui/` | The native app the iii app shows (`computer::native-ui`), embedded by `build.rs` |
 | `functions/` | The `computer::*` wire surface, one module per function plus the golden-tested catalog |

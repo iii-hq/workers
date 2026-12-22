@@ -266,14 +266,18 @@ picture (Wayland).
 
 A person who opens a computer in the iii app can take the wheel
 (`computer::sessions::hold`). Until it is given back, **only they act there**:
-`computer::act` and `computer::run` from anybody else are refused with `busy: a
+`computer::act` and `computer::run` without the wheel are refused with `busy: a
 person has the wheel of this computer`, be it an agent, a script, the console or
 another person. Nobody else reads the screen either: `computer::screenshot`,
 `computer::observe` and `computer::find` are refused alike, since what a person
 does there, and what they type, is not for an agent. The live picture stays:
 another person may watch, a conversation gets none, nor may an agent observe
-`computer::on-frame-event` (`NOT_FOR_AGENTS`). An act under way when the
-wheel is taken ends first (or 5 seconds pass), and those behind it are refused.
+`computer::on-frame-event` (`NOT_FOR_AGENTS`). The kept pictures of what was
+done are for people too, then and later: a conversation that asks
+`computer::journal::picture` is refused.
+
+An act under way when the wheel is taken ends first (or 5 seconds pass), and
+those behind it are refused.
 Whoever has the wheel says so with the `holder` of each act, a word their app
 made up; from a conversation not even that word passes. It tells one
 device from another and is no password: whoever may observe
@@ -283,18 +287,32 @@ too: nothing acts by itself while a person drives.
 **The wheel is of the desktop, not of the session.** Every session on the same
 screen shares it: all the native ones, those of one sandbox, and those of one
 remote address, however it is written. Two names that lead to one remote machine
-count as two desktops, since one door can have several behind it; its bare IP
-address counts as each of them.
+count as two desktops, since one door can have several behind it. Its bare IP
+address is the desktop of the one name that is open; with two names open, or by
+a second name once the number has one, nobody can tell whose wheel it shares,
+and `computer::sessions::start` refuses it and says which to close.
 
 The hold ends by itself: at most 60 seconds, renewed while the screen that took
-it is open. A device that was away does not take it back: it renews only what is
-still its own (`renew`), and otherwise asks the person. `computer::sessions::list`
-says who has it (`yours`, for the `holder` who asks), and
-`computer::on-session-changed` when that changes.
+it is open. Closing the computer gives it back at once; an app that went away
+keeps it for the 30 seconds it last asked for. A device that was away does not
+take it back: it renews only what is still its own (`renew`), and otherwise asks
+the person. `computer::sessions::list` says that it is taken (and `yours`, for
+the `holder` who asks), and `computer::on-session-changed` when that changes.
+The console has no way to take the wheel: from there, use the iii app or
+`iii call computer::sessions::hold`.
 
-What it can't do: the wheel is this worker's. Whoever reaches the desktop another
-way, by its own mouse, a shell on that machine or another `computer` worker, is
-not stopped by it.
+**It keeps out agents of a chat, not programs on this machine.** The engine says
+for which conversation a call is made, also one that an agent's observer makes,
+and none of those takes the wheel, watches while a person drives, answers for a
+person or ends a run that is not its own. A call without a conversation is taken
+for a person's: the engine doesn't tell the iii app from a terminal, and what a
+caller says of itself proves nothing. So whatever can run `iii call` here, an
+agent with a shell too, can watch, take the wheel over, answer a question and
+stop a run, as it can already do whatever the person can on this machine. That
+is why the app says "Something else took the wheel" and never that it was
+somebody.
+Nor does the wheel stop whoever reaches the desktop another way: its own mouse,
+a shell on that machine or another `computer` worker.
 
 ### What a tap lands on
 
@@ -310,9 +328,13 @@ finger, about a twentieth of the screen's height, right before it clicks:
   blinks under the finger): nothing is clicked, and the call fails with
   `screen_changed`. The app says "The screen changed, nothing was clicked" and
   shows the new picture.
-- **It keeps looking different**: "This keeps moving. Tap again to click it
-  anyway". The next tap there passes, once. The app shows the same words once in
-  5 seconds, so this is said again only when it is read again: until then a tap
+- **It keeps looking different**: "This keeps moving. Tap again and it clicks,
+  unless something new came". The next tap there passes, once, on what that place
+  has shown in the pictures since, up to 0.3 s before the tap: another step of the
+  same spinner. A page or a dialog that came in its place is refused as changed,
+  and so are most taps on a film that never shows the same again: press a key
+  there instead, as space to pause it. The app shows the same words once in 5
+  seconds, so this is said again only when it is read again: until then a tap
   there is refused like any other.
 - **The screen has another size** than the picture, because it was turned or its
   resolution changed: nothing is clicked or scrolled.
@@ -440,7 +462,7 @@ needs a newer one.
   made, and the actions as they come.
 - **At the wheel**: a tap clicks, a drag scrolls or moves the enlarged picture,
   and there are keys and a field to type with; held upright or sideways. Taking
-  it from somebody else asks first and says what it does to them. A tap that
+  it over from something else asks first and says what that does. A tap that
   finds something else than the person saw clicks nothing: see [What a tap lands
   on](#what-a-tap-lands-on).
 - **What it did**: each action with the picture from before and from after it,
@@ -533,11 +555,15 @@ change itself:
 - each observer has one delivery slot: one call through the observer in
   flight (bounded by 5 s) and one pending notification, which a newer one
   replaces, so a slow viewer skips frames and never queues them;
+- what didn't arrive goes again after half a second, or the newer one that came
+  meanwhile, then after twice as long each time, up to 8 seconds: a viewer that
+  comes back gets the screen as it is, also when it no longer changes;
 - an observer's filters apply as usual; its target receives the notification
   itself, and the caller gets `{ offered }`, the number of observers it was
   offered to;
-- at most 64 observers; the 65th is rejected with `OBSERVER_LIMIT`, and a
-  blank `session_id` with `INVALID_ARGS`.
+- at most 64 observers, of both functions together, 16 of them agents'; the
+  next one is rejected with `OBSERVER_LIMIT`, one of a session that is not open
+  with `UNKNOWN_SESSION`, and a blank `session_id` with `INVALID_ARGS`.
 
 ```ts
 iii.observe(

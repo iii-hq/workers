@@ -211,15 +211,19 @@ into every observer's payload would turn a slow viewer into a backlog.
 `computer::on-frame-event` is called with as little; its slot adds the newest
 picture as a delivery goes out.
 
-`frames.rs` keeps the fan-out bounded: at most 64 observers (the added hook
-rejects more with `OBSERVER_LIMIT`), a required `session_id` arg that the match
+`frames.rs` keeps the fan-out bounded: at most 64 observers, 16 of them agents'
+(the added hook rejects more with `OBSERVER_LIMIT`), only of sessions that are
+open (`UNKNOWN_SESSION`; so the hooks are registered after the sessions of
+before were restored), a required `session_id` arg that the match
 hook files each observer under, and per observer one coalescing slot (one
 delivery in flight, one pending notification; newer replaces pending), opened
 by the added hook and closed by the removed hook. The deliver hook offers each
 change to the slots of the matched observers whose filters match; each slot
 calls through its observer with a 5 s timeout, so a slow consumer keeps its
 slot busy and only loses intermediate notifications; the pump never waits on a
-viewer. The engine applies each observer's target namespace and metadata. A
+viewer. A delivery that failed is not the last word, since the screen may never
+change again: the slot takes it back and offers the newest one after 0.5 s, twice
+as long after each failure, up to 8 s. The engine applies each observer's target namespace and metadata. A
 screencast whose session has had no observer for 10 seconds stops itself.
 
 `epoch` (ms when this process created or restored the session object) orders
@@ -235,7 +239,8 @@ stopped session never leaves a multi-megabyte image resident.
 `typed.rs` reads `text` and `keys` so that no message names a character: a
 wrong type says what was expected, never what came. `ActInput` and `RunInput`
 print counts. `computer::act`, `computer::run` and the functions that carry a
-goal are registered `observable(false)`, which also keeps their payload out of
+goal, and those that answer with a picture of the live or the kept screen, are
+registered `observable(false)`, which also keeps their payload out of
 the engine's traces (not out of the judge's: a run sends it the goal and the
 app's tree). `tests/typed_text.rs` types a marked text by every way in
 and looks for it in everything an observer, a trace exporter, the log and the
@@ -263,13 +268,21 @@ folder 0700), and pictures stay in a 64 MB ring in memory unless
 sessions on it. `desktop::at(place)` finds it by what a session drives: this
 machine, a sandbox by its id, a remote address by host, port and path (as
 `url` writes them, `/ws` added to the path, without credentials and query), or
-by who answered there when one of the two was asked for by a bare IP address. It
-stays known while a session or a hold does, so stopping a session and starting
-another is no way around the wheel. `Desktop::hold` and `give_back` tell every
-session on it. `refuse_if_held` runs under the act lock, right before the input.
+by who answered there when one of the two was asked for by a bare IP address.
+Each desktop keeps every address it was reached by; a place that fits two of
+them, or brings a second name to one, is refused. It stays known while a session
+or a hold does. `Desktop::hold` and `give_back` tell every session on it, and
+closing its last session gives the wheel back. `refuse_if_held` runs under the
+act lock, and again right before the input: the picture from before an act takes
+a while. A run waits for its judge and for whoever ends it at once.
 `sessions::hold` answers once it could take that lock itself: the act under way
 is over then, and those behind it find the wheel taken. `sessions::reading`
 wraps what reads the screen, and asks before and after.
+
+Every length of time (a hold, a tap, the age of a picture, a pause of the judge)
+is counted with `clock::steady_ms`, which no clock that is set moves; `now_ms` is
+for the moments that are told. The numbers of the frames start at the first one,
+in milliseconds, so those of a worker that starts again are higher.
 
 ## A person's tap
 
@@ -291,7 +304,13 @@ arrives less than 60 ms after the last waits until that one had 0.3 s to show.
 
 A place that changed three times in the pictures of the last 5 s, one a second,
 or refuses twice within 10 s, "keeps moving": the person is told, and their next
-tap there, on a newer picture, passes once. The app's `RemoteScreen` shows the
+tap there, on a newer picture, passes once, when the place shows what it has shown
+in the last 60 pictures they had 0.3 s to see: each pixel had its colour in one of
+them (two things that move never look the same twice), and the whole is no further
+from the nearest picture than two in a row are from each other. A page that takes
+the spinner's place is neither. A rule that takes a film's next picture for known
+as well lets over twice as many new pages through (tried on two films), so most
+taps on a film are refused. The app's `RemoteScreen` shows the
 same words of a refusal once in 5 s, and other words at once. So the worker says
 this again only 5 s later, when it is shown again; before that the tap is refused
 as changed. A refused tap is not an act: the journal and `computer::on-acted` don't have it.

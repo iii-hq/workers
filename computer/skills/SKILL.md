@@ -174,7 +174,8 @@ step is one cheap classification, not a model turn.
   wheel, `computer::run::stop` or `computer::sessions::stop` ends a run as
   `interrupted`. You can end only the runs you started.
 - `busy: another task of this computer waits for a person's answer`: leave it to
-  them, and say so. Don't answer it, and don't stop that session.
+  them, and say so. Don't answer it, and don't stop that session; one on which
+  somebody else's task works or waits is refused to you.
 - A dialog already open when the run starts (a print being sent, a save in
   progress) ends it at once as `blocked`: finish or close it first. The run
   acts only in dialogs its own actions opened, and never on a control that
