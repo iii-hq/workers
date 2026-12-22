@@ -82,17 +82,26 @@ struct Snapshot {
     namespaces: HashMap<String, BTreeSet<String>>,
     /// `(namespace, worker)` → the version it gives itself, if it gives one.
     versions: HashMap<(String, String), Option<String>>,
-    /// `(namespace, worker)` → since when it is connected. Of several that
-    /// share the name the first: as long as it is there, so is its code.
-    connected: HashMap<(String, String), i64>,
     /// Worker name → the namespaces it runs in.
     worker_namespaces: HashMap<String, BTreeSet<String>>,
+    fetched_at: Option<Instant>,
+}
+
+/// Who is connected, and since when. Apart from the snapshot, which has to stay
+/// for a while: it is what knows whose the functions of a worker that just left
+/// were, and its last failures are still to be read.
+#[derive(Debug, Default)]
+struct Connections {
+    /// `(namespace, worker)` → since when. Of several that share the name the
+    /// first: as long as it is there, so is its code.
+    since: HashMap<(String, String), i64>,
     fetched_at: Option<Instant>,
 }
 
 pub struct Registry<E: EngineRegistry> {
     engine: E,
     snapshot: RwLock<Snapshot>,
+    connections: RwLock<Connections>,
     ttl: Duration,
 }
 
@@ -101,6 +110,7 @@ impl<E: EngineRegistry> Registry<E> {
         Self {
             engine,
             snapshot: RwLock::new(Snapshot::default()),
+            connections: RwLock::new(Connections::default()),
             ttl,
         }
     }
@@ -136,20 +146,25 @@ impl<E: EngineRegistry> Registry<E> {
 
     /// Since when a worker is connected, epoch ms: its code is no newer than
     /// that. Read again unless it was a moment ago, since a worker that just
-    /// restarted fails with other code than the one the snapshot knows.
+    /// restarted fails with other code than before.
     pub async fn connected_since(&self, namespace: &str, worker: &str) -> Option<i64> {
-        let known = self.snapshot.read().await.fetched_at;
-        if known.is_none_or(|fetched| fetched.elapsed() >= MIN_REFRESH_INTERVAL) {
-            self.refresh().await;
-        }
-        let snapshot = self.snapshot.read().await;
         let key = (namespace.to_string(), worker.to_string());
-        snapshot.connected.get(&key).copied()
+        let mut connections = self.connections.write().await;
+        let known = connections.fetched_at;
+        if known.is_none_or(|fetched| fetched.elapsed() >= MIN_REFRESH_INTERVAL) {
+            match self.engine.list_workers().await {
+                Ok(workers) => connections.since = since(workers),
+                Err(error) => tracing::warn!(%error, "could not read who is connected"),
+            }
+            connections.fetched_at = Some(Instant::now());
+        }
+        connections.since.get(&key).copied()
     }
 
     /// Force the next resolve to re-read the registry.
     pub async fn invalidate(&self) {
         self.snapshot.write().await.fetched_at = None;
+        self.connections.write().await.fetched_at = None;
     }
 
     async fn refresh_if_stale(&self, function_id: Option<&str>, span_service: Option<&str>) {
@@ -170,12 +185,10 @@ impl<E: EngineRegistry> Registry<E> {
                 Some(_) => false,
             }
         };
-        if needs {
-            self.refresh().await;
+        if !needs {
+            return;
         }
-    }
 
-    async fn refresh(&self) {
         let functions = self.engine.list_functions().await;
         let workers = self.engine.list_workers().await;
         let (Ok(functions), Ok(workers)) = (functions, workers) else {
@@ -188,6 +201,17 @@ impl<E: EngineRegistry> Registry<E> {
         let mut snapshot = self.snapshot.write().await;
         *snapshot = build(functions, workers);
     }
+}
+
+fn since(workers: Vec<WorkerEntry>) -> HashMap<(String, String), i64> {
+    let mut first = HashMap::new();
+    for worker in workers {
+        if let Some(at) = worker.connected_at_ms {
+            let since = first.entry((worker.namespace, worker.name)).or_insert(at);
+            *since = at.min(*since);
+        }
+    }
+    first
 }
 
 fn build(functions: Vec<FunctionEntry>, workers: Vec<WorkerEntry>) -> Snapshot {
@@ -216,12 +240,9 @@ fn build(functions: Vec<FunctionEntry>, workers: Vec<WorkerEntry>) -> Snapshot {
             .entry(worker.name.clone())
             .or_default()
             .insert(worker.namespace.clone());
-        let key = (worker.namespace, worker.name);
-        if let Some(at) = worker.connected_at_ms {
-            let since = snapshot.connected.entry(key.clone()).or_insert(at);
-            *since = at.min(*since);
-        }
-        snapshot.versions.insert(key, version);
+        snapshot
+            .versions
+            .insert((worker.namespace, worker.name), version);
     }
     snapshot
 }
@@ -426,6 +447,7 @@ mod tests {
         functions: Vec<FunctionEntry>,
         workers: Vec<WorkerEntry>,
         reads: AtomicUsize,
+        worker_reads: AtomicUsize,
     }
 
     impl FakeEngine {
@@ -434,6 +456,7 @@ mod tests {
                 functions,
                 workers,
                 reads: AtomicUsize::new(0),
+                worker_reads: AtomicUsize::new(0),
             }
         }
     }
@@ -445,6 +468,7 @@ mod tests {
             Ok(self.functions.clone())
         }
         async fn list_workers(&self) -> Result<Vec<WorkerEntry>, SentinelError> {
+            self.worker_reads.fetch_add(1, Ordering::SeqCst);
             Ok(self.workers.clone())
         }
     }
@@ -599,13 +623,20 @@ mod tests {
         assert_eq!(first, Some(20), "the first of those that share the name");
         assert_eq!(registry.connected_since("staging", "state").await, Some(10));
         assert_eq!(registry.connected_since("default", "queue").await, None);
-        let reads = || registry.engine.reads.load(Ordering::SeqCst);
+        let reads = || registry.engine.worker_reads.load(Ordering::SeqCst);
         assert_eq!(reads(), 1, "a storm of failures reads it once");
 
+        registry.resolve(None, Some("state::cas"), "iii").await;
+        let snapshot = registry.snapshot.read().await.fetched_at;
         let a_moment_ago = Instant::now().checked_sub(MIN_REFRESH_INTERVAL).unwrap();
-        registry.snapshot.write().await.fetched_at = Some(a_moment_ago);
+        registry.connections.write().await.fetched_at = Some(a_moment_ago);
         registry.connected_since("default", "state").await;
-        assert_eq!(reads(), 2, "long before the snapshot is stale");
+        assert_eq!(reads(), 3, "the snapshot's, and long before that is stale");
+        assert_eq!(
+            registry.snapshot.read().await.fetched_at,
+            snapshot,
+            "which still knows the functions of a worker that just left"
+        );
     }
 
     #[tokio::test]

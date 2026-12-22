@@ -133,21 +133,24 @@ pub async fn prune_group<D: Db>(
         params.into_iter().chain(ids).collect()
     };
 
+    // Counted among those that have some: on a full day the last ones have
+    // none, and would push out what there is.
     let dropped = store
         .db()
         .execute(
             &format!(
                 "UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0 \
-             WHERE group_id = ? AND evidence IS NOT NULL AND id NOT IN ( \
-               SELECT id FROM sentinel_occurrences WHERE group_id = ? \
-               ORDER BY at_ms ASC LIMIT 1 \
-             ) AND id NOT IN ( \
-               SELECT id FROM sentinel_occurrences WHERE group_id = ? \
-               ORDER BY at_ms DESC LIMIT ? \
-             ) AND id NOT IN ( \
-               SELECT MIN(id) FROM sentinel_occurrences WHERE group_id = ? \
-                 AND worker_version IS NOT NULL GROUP BY worker_version \
-             ){but_in_use}"
+                 WHERE group_id = ? AND evidence IS NOT NULL AND id NOT IN ( \
+                   SELECT id FROM sentinel_occurrences \
+                   WHERE group_id = ? AND evidence IS NOT NULL ORDER BY at_ms ASC LIMIT 1 \
+                 ) AND id NOT IN ( \
+                   SELECT id FROM sentinel_occurrences \
+                   WHERE group_id = ? AND evidence IS NOT NULL ORDER BY at_ms DESC LIMIT ? \
+                 ) AND id NOT IN ( \
+                   SELECT MIN(id) FROM sentinel_occurrences \
+                   WHERE group_id = ? AND evidence IS NOT NULL AND worker_version IS NOT NULL \
+                   GROUP BY worker_version \
+                 ){but_in_use}"
             ),
             with_in_use(vec![
                 json!(group_id),
