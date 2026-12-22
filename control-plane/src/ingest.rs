@@ -373,10 +373,12 @@ fn attention_set(
     // or cleared never reopens from a late repeat of the same event, and how
     // it closed (who answered, where) is never overwritten by the provider's
     // own close that comes after.
+    // One closed only because a snapshot left it out is back when its provider says so.
     let closed: bool = conn
         .query_row(
-            "SELECT state != 'open' FROM attention WHERE id = ?1",
-            [&item.id],
+            "SELECT state != 'open' AND COALESCE(json_extract(resolved_by, '$.reason'), '') != ?2
+             FROM attention WHERE id = ?1",
+            [item.id.as_str(), UNLISTED],
             |row| row.get(0),
         )
         .unwrap_or(false);
@@ -526,11 +528,16 @@ pub fn close_asks_of_ended(
     Ok(emits)
 }
 
+/// Why an item closed that its provider left out of a snapshot.
+const UNLISTED: &str = "provider_no_longer_lists_it";
+
 /// Closes the open attention items of `source` that a complete snapshot did
 /// not list (a clear the control plane never got). Items written after the
-/// snapshot began (`cp_rev` above `started_rev`) are newer than it and stay.
+/// snapshot began (`cp_rev` above `started_rev`) are newer than it and stay,
+/// and so do the ones of the same provider in another namespace.
 pub fn close_unlisted_attention(
     conn: &Connection,
+    namespace: &str,
     source: &str,
     listed: &std::collections::HashSet<String>,
     started_rev: i64,
@@ -539,10 +546,12 @@ pub fn close_unlisted_attention(
     let mut out = Applied::default();
     let mut statement = conn.prepare(
         "SELECT id, COALESCE(kind,''), COALESCE(severity,'') FROM attention
-         WHERE source = ?1 AND state = 'open' AND COALESCE(cp_rev, 0) <= ?2",
+         WHERE source = ?1 AND state = 'open' AND COALESCE(cp_rev, 0) <= ?2
+           AND NOT EXISTS (SELECT 1 FROM activities a
+                           WHERE a.id = attention.activity_id AND a.namespace != ?3)",
     )?;
     let open: Vec<(String, String, String)> = statement
-        .query_map(params![source, started_rev], |r| {
+        .query_map(params![source, started_rev, namespace], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<std::result::Result<_, _>>()?;
@@ -557,7 +566,7 @@ pub fn close_unlisted_attention(
             params![
                 id,
                 now,
-                json!({ "type": "system", "reason": "provider_no_longer_lists_it" }).to_string(),
+                json!({ "type": "system", "reason": UNLISTED }).to_string(),
                 rev
             ],
         )?;
@@ -923,6 +932,25 @@ mod tests {
                 )
             })
             .unwrap()
+    }
+
+    #[test]
+    fn a_snapshot_closes_nothing_of_the_same_provider_in_another_namespace() {
+        let store = store_with_provider();
+        let theirs = ActivityRecord::new("team", "shell", "shell.job", "t", "t");
+        let closed = store
+            .with_tx(|c| {
+                for (record, id) in [(job("mine"), "mine"), (theirs, "theirs")] {
+                    upsert(c, &record, 1, 1, None, &mut Applied::default())?;
+                    rows::attention_put(c, &ask(id, &record.id, 1), rows::next_rev(c)?)?;
+                }
+                let now = rows::next_rev(c)?;
+                close_unlisted_attention(c, "default", "shell", &Default::default(), now, 9)
+            })
+            .unwrap();
+        assert_eq!(closed.changed, 1);
+        assert_eq!(item_state(&store, "mine").0, "resolved");
+        assert_eq!(item_state(&store, "theirs").0, "open");
     }
 
     /// D-23: asks that stayed open after their activity ended (it ended before

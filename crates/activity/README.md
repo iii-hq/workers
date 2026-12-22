@@ -39,7 +39,9 @@ The control plane finds providers with `engine::functions::list` (metadata key `
   `op` is `upsert | attention_set | attention_clear`; `seq` is +1 per event from 1 per instance and
   `activity.revision == seq`. Emit **after** committing your own state, and only if someone observes.
 * Snapshot: request `{since_ms?, cursor?, limit?}`, response `{instance_id, instance_started_at, as_of_seq,
-  activities, attention, cursor}`; `as_of_seq` is read before the page is built.
+  activities, attention, cursor}`; `as_of_seq` is read before the page is built. `since_ms` only adds the
+  activities that ended after it: every active one and every open attention item are always there, and the control
+  plane closes an open item that a complete snapshot leaves out (it opens again if the provider sets it again).
 * Command: `{command_id, activity_id, external_id, kind, action, args, keep_external_ids?, lease_id?, authority}`
   -> `{status: completed|accepted|refused|failed, reason?, message?}`.
 * Respond: `{attention_id, action_id, input?, by: {origin, actor}}`. Inspect: `{activity_id, external_id, kind}` -> `{details}`.

@@ -316,19 +316,18 @@ pub async fn snapshot_and_reconcile(
     let run = providers::snapshot(ctx, namespace, provider, since_ms).await?;
     if run.complete {
         handle_vanished(ctx, namespace, provider, &run).await;
-        // A complete snapshot is the provider's whole truth: an item it no
-        // longer lists was cleared and the clear was lost.
-        if since_ms.is_none_or(|s| s <= 0)
-            && let Ok(closed) = ctx.store.with_tx(|conn| {
-                ingest::close_unlisted_attention(
-                    conn,
-                    provider,
-                    &run.seen_attention,
-                    run.started_rev,
-                    now_ms(),
-                )
-            })
-        {
+        // Every open item is in a complete snapshot (`since_ms` only adds activities that
+        // ended): one it does not list was cleared and the clear was lost.
+        if let Ok(closed) = ctx.store.with_tx(|conn| {
+            ingest::close_unlisted_attention(
+                conn,
+                namespace,
+                provider,
+                &run.seen_attention,
+                run.started_rev,
+                now_ms(),
+            )
+        }) {
             ctx.send(closed.emits).await;
         }
     }

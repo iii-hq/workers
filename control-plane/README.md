@@ -211,7 +211,8 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 `attention::list` is the one queue. Items come from two places:
 
 * **Providers** publish theirs (snapshot pages and `attention_set`/`attention_clear` events): the
-  harness's approvals, questions, permissions and trust items. They close when the provider clears them.
+  harness's approvals, questions, permissions and trust items. They close when the provider clears them, or
+  when a complete snapshot of it no longer lists them (a clear nobody heard), and then open again if it does.
   `attention::respond` forwards the answer to `<provider>::activities::respond` with the authority of
   whoever answered; the provider validates it and executes it.
 * **The control plane** derives its own, and closes them itself:

@@ -406,6 +406,11 @@ pub fn attention_of(record: &ActivityRecord, seen: &Seen, opened: i64) -> Attent
     }
 }
 
+/// The pane option that says since when the agent of a pane waits, as
+/// `<external id>:<opened>`: a worker that starts again raises the same item,
+/// with the time of the first.
+const MARK_WAITS: &str = "@iii_waits_since";
+
 /// What the provider remembers of an agent between two looks.
 struct Tracked {
     record: ActivityRecord,
@@ -480,6 +485,11 @@ impl Provider {
     /// apply what they saw out of order.
     async fn look_with(&self, tracked: &mut BTreeMap<String, Tracked>) {
         let overview = self.collector.overview().await;
+        let tmux = &overview.sessions.tmux;
+        if tmux.available && tmux.error.is_some() {
+            // tmux did not answer this time: what was there is not gone.
+            return;
+        }
         let outside = self.collector.outside();
         let background = self.background(&outside).await;
         let seen = tokio::task::spawn_blocking(move || {
@@ -535,6 +545,7 @@ impl Provider {
                     match (waiting, known.attention) {
                         (true, None) => {
                             known.attention = Some(now);
+                            self.mark_wait(agent, Some(now)).await;
                             sets.push(attention_of(&record, agent, now));
                         }
                         (true, Some(opened)) if changed => {
@@ -543,6 +554,7 @@ impl Provider {
                         }
                         (false, Some(opened)) => {
                             known.attention = None;
+                            self.mark_wait(agent, None).await;
                             clears.push(attention_id(&id, opened));
                         }
                         _ => {}
@@ -550,15 +562,22 @@ impl Provider {
                 }
                 None => {
                     upserts.push(record.clone());
+                    let mut opened = None;
                     if waiting {
-                        sets.push(attention_of(&record, agent, now));
+                        let marked = self.marked_wait(agent).await;
+                        if marked.is_none() {
+                            self.mark_wait(agent, Some(now)).await;
+                        }
+                        let since = marked.unwrap_or(now);
+                        sets.push(attention_of(&record, agent, since));
+                        opened = Some(since);
                     }
                     tracked.insert(
                         id,
                         Tracked {
                             record,
                             seen: agent.clone(),
-                            attention: waiting.then_some(now),
+                            attention: opened,
                         },
                     );
                 }
@@ -595,6 +614,42 @@ impl Provider {
         }
         for id in clears {
             self.runtime.emit_attention_clear(&id).await;
+        }
+    }
+
+    /// Since when the agent waits, as a worker before this one marked it on the
+    /// pane; `None` for another agent's mark, or none.
+    async fn marked_wait(&self, agent: &Seen) -> Option<i64> {
+        let tmux = self.collector.tmux().await.ok()?;
+        let pane = agent.pane_id.as_str();
+        let mark = tmux
+            .run(["show-options", "-p", "-v", "-t", pane, MARK_WAITS])
+            .await
+            .ok()?;
+        let (waits, opened) = mark.trim().rsplit_once(':')?;
+        (waits == agent.external_id()).then(|| opened.parse().ok())?
+    }
+
+    /// Marks the pane, or takes the mark out. Before tmux 3.0 a pane has no
+    /// options, and a worker that starts again raises another item.
+    async fn mark_wait(&self, agent: &Seen, opened: Option<i64>) {
+        let Ok(tmux) = self.collector.tmux().await else {
+            return;
+        };
+        let pane = agent.pane_id.as_str();
+        let marked = match opened {
+            Some(opened) => {
+                let mark = format!("{}:{opened}", agent.external_id());
+                tmux.run(["set-option", "-p", "-t", pane, MARK_WAITS, mark.as_str()])
+                    .await
+            }
+            None => {
+                tmux.run(["set-option", "-p", "-u", "-t", pane, MARK_WAITS])
+                    .await
+            }
+        };
+        if let Err(error) = marked {
+            tracing::debug!(%pane, error = %error.sentence(), "the wait was not marked on the pane");
         }
     }
 
@@ -995,6 +1050,8 @@ impl Provider {
                 message: Some(error),
             };
         }
+        // The item is answered: what this agent waits for next is another one.
+        self.mark_wait(&live.seen, None).await;
         self.look().await;
         RespondResponse {
             status: CommandStatus::Completed,

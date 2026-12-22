@@ -568,6 +568,8 @@ pub struct SnapshotRequest {
 pub struct SnapshotPage {
     #[serde(default)]
     pub activities: Vec<ActivityRecord>,
+    /// Every open item, whatever `since_ms`: the control plane closes the ones
+    /// a complete snapshot leaves out.
     #[serde(default)]
     pub attention: Vec<AttentionRecord>,
     /// Next page, `None` on the last.

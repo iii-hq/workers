@@ -68,16 +68,41 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 struct World {
-    _server: Server,
+    server: Server,
     ctx: Ctx,
     provider: Arc<Provider>,
 }
 
+impl World {
+    /// Another run of the worker on the same tmux: nothing of this one is in its memory.
+    fn start_again(&mut self) {
+        (self.ctx, self.provider) = worker_on(&self.server.socket, Vec::new(), "tmux");
+    }
+}
+
 fn world(projects: Vec<ProjectFolders>) -> World {
+    world_with(projects, "tmux")
+}
+
+fn world_with(projects: Vec<ProjectFolders>, tmux_binary: &str) -> World {
     let socket = format!("iii-tmux-test-{}", uuid::Uuid::new_v4().simple());
+    let (ctx, provider) = worker_on(&socket, projects, tmux_binary);
+    World {
+        server: Server { socket },
+        ctx,
+        provider,
+    }
+}
+
+fn worker_on(
+    socket: &str,
+    projects: Vec<ProjectFolders>,
+    tmux_binary: &str,
+) -> (Ctx, Arc<Provider>) {
     let config = WorkerConfig {
-        socket_name: Some(socket.clone()),
+        socket_name: Some(socket.to_owned()),
         busy_window_ms: 250,
+        tmux_binary: tmux_binary.to_owned(),
         ..WorkerConfig::default()
     }
     .into_shared();
@@ -94,17 +119,14 @@ fn world(projects: Vec<ProjectFolders>) -> World {
             Box::pin(async move { projects })
         }),
     );
-    World {
-        _server: Server { socket },
-        ctx: Ctx {
-            collector,
-            monitor,
-            transcripts: Default::default(),
-            projects: Default::default(),
-            codex_homes: Default::default(),
-        },
-        provider,
-    }
+    let ctx = Ctx {
+        collector,
+        monitor,
+        transcripts: Default::default(),
+        projects: Default::default(),
+        codex_homes: Default::default(),
+    };
+    (ctx, provider)
 }
 
 /// A session whose only pane prints `screen` and then runs a process named
@@ -418,7 +440,7 @@ async fn a_new_process_in_a_pane_is_another_activity_and_the_old_one_stops() {
 
     // The agent ends: its session goes with it.
     let status = std::process::Command::new("tmux")
-        .args(["-L", &w._server.socket, "kill-session", "-t", "gone"])
+        .args(["-L", &w.server.socket, "kill-session", "-t", "gone"])
         .env_remove("TMUX")
         .status()
         .unwrap();
@@ -638,6 +660,85 @@ async fn an_agent_that_waits_again_after_idling_opens_a_new_item() {
         provider::agent_of(&second.id),
         Some(record.external_id.as_str())
     );
+}
+
+/// D-59: every start of the worker raised the same wait as another item.
+#[tokio::test]
+async fn a_worker_that_starts_again_raises_the_same_item_with_the_time_of_the_first() {
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let mut w = world(Vec::new());
+    let script = format!(
+        r#"read -rsn1 k; printf %s "$k" > $OUT; clear; cat {idle}; read -rsn1 k; clear; cat "$SCREEN"; sleep 120"#,
+        idle = fixture("claude-idle.txt").display(),
+    );
+    let (record, first) = waiting_agent(&w, "same", &scratch.0.join("same"), &script).await;
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        w.start_again();
+        let page = w.provider.snapshot(SnapshotRequest::default()).await;
+        let again = item_of(&page, &record).expect("it still waits");
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.created_at, first.created_at);
+    }
+    // Answered, and asking again: that is another wait, for this worker and the next.
+    let answer = w
+        .provider
+        .respond(respond_request(&first, &record, "approve", None))
+        .await;
+    assert_eq!(answer.status, CommandStatus::Completed, "{answer:?}");
+    eventually("the agent idle at its prompt, with no item", &w, |page| {
+        item_of(page, &record).is_none().then_some(())
+    })
+    .await;
+    let typed = w
+        .provider
+        .message(MessageRequest {
+            external_id: record.external_id.clone(),
+            message_id: "m-same".into(),
+            text: "go".into(),
+            by: Authority::local_user(),
+        })
+        .await;
+    assert_eq!(typed.status, CommandStatus::Completed, "{typed:?}");
+    let second = eventually("a new item for the second wait", &w, |page| {
+        item_of(page, &record).cloned()
+    })
+    .await;
+    assert_ne!(second.id, first.id);
+    w.start_again();
+    let page = w.provider.snapshot(SnapshotRequest::default()).await;
+    assert_eq!(item_of(&page, &record).map(|i| &i.id), Some(&second.id));
+}
+
+/// A look tmux does not answer finds no pane; the agents in them are not gone for that.
+#[tokio::test]
+async fn a_look_tmux_did_not_answer_closes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    if !tools() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let busy = scratch.0.join("busy");
+    let binary = scratch.0.join("tmux");
+    let script = format!(
+        "#!/bin/sh\nif [ -e '{}' ] && [ \"$1\" != -V ]; then echo busy >&2; exit 1; fi\nexec tmux \"$@\"\n",
+        busy.display()
+    );
+    std::fs::write(&binary, script).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let w = world_with(Vec::new(), binary.to_str().unwrap());
+    let (record, first) = waiting_agent(&w, "busy", &scratch.0.join("out"), "sleep 120").await;
+    std::fs::write(&busy, "").unwrap();
+    let page = w.provider.snapshot(SnapshotRequest::default()).await;
+    assert_eq!(item_of(&page, &record).map(|i| &i.id), Some(&first.id));
+    std::fs::remove_file(&busy).unwrap();
+    let page = w.provider.snapshot(SnapshotRequest::default()).await;
+    let after = named(&page, "Claude Code · busy:").expect("the agent");
+    assert_eq!(after.observed_state, ObservedState::Waiting);
+    assert_eq!(item_of(&page, &record).map(|i| &i.id), Some(&first.id));
 }
 
 #[tokio::test]

@@ -62,7 +62,7 @@ async fn a_restart_after_changes_made_while_it_was_down_ends_with_the_providers_
     // One of them waits for the person.
     let ids = fake.external_ids();
     let waits = wait_of(&id_of("fake", &ids[1]));
-    fake.runtime().emit_attention_set(waits.clone()).await;
+    fake.ask(waits.clone()).await;
     until(10, || async {
         (item_state(&caller, &waits.id).await == "open").then_some(())
     })
@@ -124,6 +124,63 @@ async fn a_restart_after_changes_made_while_it_was_down_ends_with_the_providers_
         .await
         .unwrap();
     assert!(status["last_reconcile_ms"].is_number());
+}
+
+/// D-59: a wait its provider raised again under another id, and one it cleared
+/// while nobody listened, stayed open beside the real one.
+#[tokio::test]
+async fn a_restart_closes_the_items_a_provider_no_longer_lists() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "fake-worker").await;
+    let fake = FakeProvider::start(&client, "fake", 3);
+    let data = tempfile::tempdir().unwrap();
+    let mut plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let ids = fake.external_ids();
+    let wait = |external: &str, opened: i64| {
+        let mut item = wait_of(&id_of("fake", external));
+        item.id = format!("{}:{opened}", item.id);
+        item.created_at = opened;
+        item
+    };
+    let (first, again) = (wait(&ids[0], 1), wait(&ids[0], 9));
+    let (cleared, kept) = (wait(&ids[1], 1), wait(&ids[2], 1));
+    for item in [&first, &cleared, &kept] {
+        fake.ask(item.clone()).await;
+        until(10, || async {
+            (item_state(&caller, &item.id).await == "open").then_some(())
+        })
+        .await
+        .expect("the wait is in Needs you");
+    }
+
+    plane.kill();
+    fake.withdraw(&first.id).await;
+    fake.ask(again.clone()).await;
+    fake.withdraw(&cleared.id).await;
+    plane.restart();
+    wait_ready(&caller).await;
+    let states = until(10, || async {
+        let mut states = Vec::new();
+        for item in [&first, &again, &cleared, &kept] {
+            states.push(item_state(&caller, &item.id).await);
+        }
+        (states[0] != "open").then_some(states)
+    })
+    .await
+    .expect("the repeated one closes by itself");
+    assert_eq!(states, ["resolved", "open", "resolved", "open"]);
+
+    // What closed only because it was not listed is back when its provider says so.
+    fake.ask(cleared.clone()).await;
+    until(10, || async {
+        (item_state(&caller, &cleared.id).await == "open").then_some(())
+    })
+    .await
+    .expect("it waits again");
 }
 
 #[tokio::test]
@@ -213,8 +270,8 @@ async fn a_restart_closes_what_an_activity_that_already_ended_still_asks() {
     .expect("the first one ended");
     let left = wait_of(&id_of("fake", &ids[0]));
     let live = wait_of(&id_of("fake", &ids[1]));
-    fake.runtime().emit_attention_set(left.clone()).await;
-    fake.runtime().emit_attention_set(live.clone()).await;
+    fake.ask(left.clone()).await;
+    fake.ask(live.clone()).await;
     until(10, || async {
         (item_state(&caller, &left.id).await == "open"
             && item_state(&caller, &live.id).await == "open")

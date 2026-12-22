@@ -1161,7 +1161,9 @@ The keys are chosen from the screen at the moment of the answer, so a prompt
 that changed is not answered blindly: when the agent no longer waits the answer
 is refused (`not_waiting`), and an approve or deny with no prompt to read is
 refused (`prompt_unreadable`; answer with text instead). The item closes when
-the agent leaves the waiting state or ends.
+the agent leaves the waiting state or ends. Since when the agent waits is kept
+on its pane (the option `@iii_waits_since`, tmux 3.0 or later), so a worker that
+starts again raises the same item, with the time of the first.
 
 Besides the item, the control plane's gateway reaches the agent through:
 

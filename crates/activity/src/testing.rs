@@ -7,8 +7,8 @@
 
 use crate::provider::{Handlers, ProviderRuntime};
 use crate::types::{
-    ActivityRecord, CommandRequest, CommandResponse, KindManifest, ObservedState, ProviderManifest,
-    SnapshotPage, SnapshotRequest, StartRequest, StartResponse,
+    ActivityRecord, AttentionRecord, CommandRequest, CommandResponse, KindManifest, ObservedState,
+    ProviderManifest, SnapshotPage, SnapshotRequest, StartRequest, StartResponse,
 };
 use iii_sdk::IIIClient;
 use serde_json::json;
@@ -21,6 +21,8 @@ pub const EMITTED_AT_ATTRIBUTE: &str = "emitted_at_ms";
 #[derive(Default)]
 struct State {
     items: BTreeMap<String, ActivityRecord>,
+    /// The open attention items, by id.
+    asks: BTreeMap<String, AttentionRecord>,
     next: usize,
     /// `order_id` -> external id: a repeated order starts nothing new.
     orders: BTreeMap<String, String>,
@@ -109,6 +111,20 @@ impl FakeProvider {
             .await?;
         self.state.lock().unwrap().items.remove(external_id);
         Some(at)
+    }
+
+    /// Raises an attention item and publishes it.
+    pub async fn ask(&self, item: AttentionRecord) {
+        let mut state = self.state.lock().unwrap();
+        state.asks.insert(item.id.clone(), item.clone());
+        drop(state);
+        self.runtime.emit_attention_set(item).await;
+    }
+
+    /// Closes an attention item and publishes it.
+    pub async fn withdraw(&self, id: &str) {
+        self.state.lock().unwrap().asks.remove(id);
+        self.runtime.emit_attention_clear(id).await;
     }
 
     async fn change(
@@ -243,7 +259,8 @@ fn register(
 }
 
 /// One page: non-terminal activities plus those finished after `since_ms`,
-/// in id order; `cursor` is the last id of the previous page.
+/// in id order; `cursor` is the last id of the previous page. Every open
+/// item goes with the first.
 fn page(state: &Mutex<State>, req: &SnapshotRequest) -> SnapshotPage {
     let limit = req.limit.unwrap_or(500).max(1) as usize;
     let state = state.lock().unwrap();
@@ -262,7 +279,10 @@ fn page(state: &Mutex<State>, req: &SnapshotRequest) -> SnapshotPage {
         .and_then(|_| activities.last().map(|r| r.external_id.clone()));
     SnapshotPage {
         activities,
-        attention: Vec::new(),
+        attention: match req.cursor {
+            None => state.asks.values().cloned().collect(),
+            Some(_) => Vec::new(),
+        },
         cursor,
     }
 }
