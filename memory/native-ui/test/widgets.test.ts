@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { REVIEWER, SHOP, YOU } from './data'
-import { app, called, read, shown, type World, world } from './fake'
+import { app, called, find, read, shown, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -43,9 +43,27 @@ describe('widgets', () => {
     await host.press('still-yes')
     expect(called(host, 'memory::update')).toEqual([expect.objectContaining({ id: 's8', again: true })])
     expect(read(host, 'still-text')).toEqual(['The warehouse portal has no API. Check it in a browser.'])
-    await host.press('still-no')
     await host.press('still-yes')
-    expect(called(host, 'memory::delete')).toEqual([{ bank: SHOP, id: 's3', expected_memory: { revision: 1 } }])
+    expect(read(host, 'still-text')).toEqual(['The label printer jams when the day passes 200 orders.'])
+    let last = ''
+    while (shown(host, 'still-yes')) {
+      last = read(host, 'still-text')[0]
+      await host.press('still-yes')
+    }
+    expect(read(host, 'still-none')).toEqual(['Nothing else to ask now.'])
+    await host.press('still-undo')
+    expect(called(host, 'memory::restore')).toHaveLength(1)
+    expect(read(host, 'still-text')).toEqual([last])
+  })
+
+  it('what is forgotten on its page is not asked about any more', async () => {
+    const w = world()
+    await widget('still', {}, w)
+    await host.press('still-no')
+    await host.press('forget')
+    await host.tick(400)
+    expect(find(w, SHOP, 's8').invalid_at).toBeDefined()
+    expect(read(host, 'still-text')).toEqual(['The warehouse portal has no API. Check it in a browser.'])
   })
 
   it('seven days, up and down', async () => {

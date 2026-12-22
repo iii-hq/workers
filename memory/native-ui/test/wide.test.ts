@@ -82,6 +82,8 @@ describe('all it knows', () => {
     await host.shortcut('y')
     expect(find(w, SHOP, 's3').corroboration).toBe(1)
     expect(read(host, 'pane-text')).toEqual(['Postgres is backed up every 6 hours.'])
+    // The next one came by itself.
+    await host.tick(500)
     await host.shortcut('e')
     expect(shown(host, 'draft')).toBe(true)
   })

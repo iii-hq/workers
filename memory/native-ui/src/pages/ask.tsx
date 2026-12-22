@@ -30,8 +30,8 @@ import { type LeftOut, type Matched, type Memory, type Preview, type Told, WEEK_
 import { count, grouped } from '../model/time'
 import { shown, sizeOf, through, whyNot } from '../model/told'
 import { heard } from '../model/words'
-import { copy, memory, moment, place, ready, rulesOf, settings } from '../store'
-import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useOpened, Waiting } from '../ui'
+import { copy, mark, memory, moment, place, ready, rulesOf, settings, whatIs } from '../store'
+import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useHeld, useOpened, Waiting } from '../ui'
 
 export function AskPage(props: { params: JsonObject }) {
   const asking = useAsking(typeof props.params.bank === 'string' ? props.params.bank : '', () =>
@@ -289,6 +289,9 @@ export function Size(props: { asking: Asking; told: Preview }) {
 
 export function Because(props: { asking: Asking; told: Preview; opened: Opened }) {
   const lines = () => askedFor(props.told)
+  // One that is still told is where the answer puts it: this list, or the ones that came close.
+  const opened = { ...props.opened, at: () => (memory(props.opened.at()) ? '' : props.opened.at()) }
+  const keys = useHeld(() => lines().map((t) => t.memory.key), opened)
   const none = () => {
     const { meaning, leftOut } = props.told
     if (!props.asking.query()) return 'Type a question, and the memories that join it show here.'
@@ -307,7 +310,7 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
         <Heading text="Because you asked this" aside={lines().length > 1 ? 'In this order' : null} />
       </Column>
       <Column gap={8} padding={[0, 16]}>
-        <For each={lines().map((t) => t.memory.key)}>
+        <For each={keys()}>
           {(key, i) => (
             <Line
               key={key}
@@ -333,7 +336,10 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
 /** One line that is told, or that is close: its words, the ones of the question strong. */
 function Line(props: { key: string; no?: number; find: () => (Told & { why?: LeftOut }) | null; opened: Opened }) {
   const line = createMemo<(Told & { why?: LeftOut }) | null>((last) => props.find() ?? last, null)
-  const now = () => memory(props.key) ?? line()?.memory ?? null
+  const now = createMemo<Memory | null>(
+    (last) => whatIs(props.key, last ?? line()?.memory) ?? line()?.memory ?? null,
+    null,
+  )
   const meta = (m: Memory, by: readonly Matched[], why?: LeftOut) =>
     [place(m.bank).name, why ? whyNot(why, by) : (through(by) ?? heard(m, moment()))].join(' · ')
   return (
@@ -363,6 +369,7 @@ function Line(props: { key: string; no?: number; find: () => (Told & { why?: Lef
                         testTag={`always:${props.key}`}
                         kind="outline"
                         visible={line().why !== undefined && !m().pinned && !m().tags.includes(WEEK_TAG)}
+                        about={mark(m())}
                         act={() => pin(m(), true, { said: 'Every chat is told it from now on.' })}
                       >
                         In every chat

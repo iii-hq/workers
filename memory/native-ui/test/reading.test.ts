@@ -64,6 +64,23 @@ describe('a change is never lost', () => {
     expect(shown(host, `row:${SITE}/t2`)).toBe(true)
   })
 
+  it('forgotten while a reading waits for the days: it is not told again when they come', async () => {
+    const w = world()
+    await page('week', w)
+    await host.mount('memory', { bank: SHOP, id: 's7' })
+    const held = slow(w, SHOP, ['memory::journal'])
+    await theirs(w, 'memory::update', { bank: SHOP, id: 's5', again: true })
+    // What changed is read; the days of its bank are not.
+    await host.tick(200)
+    w.tells = false
+    await host.press('forget')
+    expect(read(host, 'meta')).toEqual(['Not told to anybody'])
+    held.open()
+    await host.tick(400)
+    expect(read(host, 'meta')).toEqual(['Not told to anybody'])
+    expect(shown(host, 'forget')).toBe(false)
+  })
+
   it('after an outage, what is old is said to be until all of it was read', async () => {
     const w = world()
     await page('find', w)

@@ -342,10 +342,10 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
       })
       return { restored: true, memories }
     },
-    // As items.rs › save_transition: the record these words have is told again, and only gains, unless `exact`.
+    // As items.rs › save_transition: the record these words have is told again, and only gains.
     'memory::save': (p, host) => {
       const bank = String(p.bank)
-      const { text, pinned = false, exact = false } = p
+      const { text, pinned = false } = p
       const [tags, entities] = [(p.tags ?? []) as string[], (p.entities ?? []) as string[]]
       const known = w.records[bank].find((m) => words(m, String(text)))
       if (!known) {
@@ -361,8 +361,8 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
         corroboration: Number(known.corroboration) + 1,
         stated_at: host.clock,
         invalid_at: undefined,
-        pinned: exact ? pinned : known.pinned || pinned,
-        tags: exact ? all.filter((t) => t !== WEEK_TAG || tags.includes(t)) : all,
+        pinned: known.pinned || pinned,
+        tags: all,
         ...theirs(known),
       }
       return { created: gone, memory: write(bank, known, more, host, gone ? 'created' : 'updated') }
@@ -430,6 +430,12 @@ export async function app(w: World, options: Partial<TestHostOptions> = {}): Pro
   })
   // What a write changed is told a moment after its answer, to whoever observes.
   const settle = host.settle.bind(host)
+  // A person presses what they see, and that takes them a moment: what is new is deaf until then.
+  const press = host.press.bind(host)
+  host.press = async (...at) => {
+    await host.tick(500)
+    return press(...at)
+  }
   host.settle = async () => {
     await settle()
     for (const [fn, event] of events.splice(0)) await host.emitObserved(fn, event as never)
@@ -470,6 +476,11 @@ export function read(host: TestHost, target?: string): string[] {
 }
 
 export const shown = (host: TestHost, tag: string): boolean => host.findAll(tag).length > 0
+
+/** A finger that was on its way lands on what is there now, whatever that is. */
+export async function lands(host: TestHost, tag: string): Promise<void> {
+  if (shown(host, tag)) await host.emit(tag, 'press')
+}
 
 /** The calls of a function, newest last. */
 export const called = (host: TestHost, fn: string): Json[] =>

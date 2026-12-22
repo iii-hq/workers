@@ -53,7 +53,6 @@ describe('tell it something', () => {
         pinned: false,
         tags: [],
         entities: [],
-        exact: true,
       },
     ])
     expect(called(host, 'memory::supersede')).toEqual([])
@@ -67,7 +66,7 @@ describe('tell it something', () => {
   it('in the place of the other one, undo gives both back', async () => {
     const w = world()
     await sheet({ bank: SHOP, text: 'Mira owns billing now. Ask her about invoices.' }, w)
-    await host.tick(200)
+    await host.tick(700)
     await host.select('keep', 1)
     await host.press('remember')
     expect(called(host, 'memory::supersede')).toEqual([
@@ -127,6 +126,7 @@ describe('tell it something', () => {
     await host.press('remember')
     expect(host.toasts[0]).toMatchObject({ text: 'Couldn’t remember it: the disk is full' })
     expect(shown(host, 'text')).toBe(true)
+    await host.tick(500)
     expect(host.prop('remember', 'loading')).toBe(false)
   })
 })

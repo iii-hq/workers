@@ -116,9 +116,18 @@ export const spoken = (words: readonly string[]): string[] => words.filter((w) =
 /** Letters read before the search below gives way, each once for every word looked for: a few milliseconds. */
 const STEP = 1_500_000
 
-/** Of what is known, the memory closest to `text`: two words of it at least. It stops now and then, as there can be thousands. */
-export function* closest(text: string, known: readonly Memory[]): Generator<undefined, Memory | null> {
+/** The worker keeps one memory of the same words, whatever their case and the space between them. */
+export const sameWords = (a: string, b: string): boolean => plain(a) === plain(b)
+const plain = (text: string): string => text.trim().split(/\s+/).join(' ').toLowerCase()
+
+/**
+ * Of what is known, the memory closest to `text`: the one of the same words in `bank`, or two words of it at least.
+ * It stops now and then, as there can be thousands.
+ */
+export function* closest(text: string, known: readonly Memory[], bank = ''): Generator<undefined, Memory | null> {
   const words = spoken(keywords(text)).slice(0, TELLING)
+  const same = plain(text)
+  const [begins] = same.split(' ')
   let best: { m: Memory; n: number } | null = null
   let spent = 0
   for (const m of known) {
@@ -128,6 +137,7 @@ export function* closest(text: string, known: readonly Memory[]): Generator<unde
       spent = 0
     }
     const low = m.text.toLowerCase()
+    if (m.bank === bank && low.startsWith(begins) && plain(low) === same) return m
     const n = words.filter((w) => holds(low, w)).length
     if (n < 2) continue
     if (!best || n > best.n || (n === best.n && m.said > best.m.said)) best = { m, n }

@@ -24,6 +24,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { bringBack } from '../actions'
+import { useKept } from '../hand'
 import type { Entry, Memory } from '../model/api'
 import { keyOf } from '../model/api'
 import { clockTime, count, DAY, parts, SECOND, WEEKDAYS } from '../model/time'
@@ -33,6 +34,7 @@ import {
   DAYS,
   journal,
   lastDays,
+  mark,
   memories,
   memory,
   moment,
@@ -281,6 +283,8 @@ function At(props: { at: number; muted?: boolean; dated?: boolean }) {
 
 function Learnt(props: { line: Line; opened: Opened; right: boolean; dated?: boolean; all?: (m: Memory) => void }) {
   const m = () => memory(props.line.key)
+  /** While it is open, also once it is told no more: that is said where it was. */
+  const kept = useKept(() => props.line.key)
   const tap = () => {
     const now = m()
     if (now) props.opened.toggle(now)
@@ -303,7 +307,7 @@ function Learnt(props: { line: Line; opened: Opened; right: boolean; dated?: boo
           <Text role="small" tone="muted" maxLines={1} onPress={tap}>
             {meta()}
           </Text>
-          <Show when={props.opened.is(m()) && m()}>
+          <Show when={props.opened.is(kept()) && kept()}>
             {(now) => <Open memory={now()} opened={props.opened} all={() => (props.all ?? openPage)(now())} />}
           </Show>
         </Column>
@@ -356,6 +360,7 @@ function Dropped(props: { line: Line; dated?: boolean }) {
           testTag={`back:${line().key}`}
           kind="outline"
           visible={last() !== null}
+          about={last() ? mark(last() as Memory) : ''}
           act={async () => {
             const m = last()
             if (m) await bringBack(m)

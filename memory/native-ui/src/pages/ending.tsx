@@ -6,6 +6,7 @@
 import {
   Button,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   EmptyState,
@@ -19,11 +20,12 @@ import {
   type TimelineTrack,
 } from '@iii-dev/native-ui'
 import { forAWeek, forget, right } from '../actions'
-import { type Memory, WEEK_TAG } from '../model/api'
+import { useKept, useShown } from '../hand'
+import { keyOf, type Memory, WEEK_TAG } from '../model/api'
 import { DAY, HOUR, midnight, parts, WEEKDAY_NAMES } from '../model/time'
 import { dayTime, left, namesWork, times, WEEK } from '../model/words'
-import { clock, memories, moment, onTime, place, ready } from '../store'
-import { Busy, Notice, openPage, useKept, Waiting } from '../ui'
+import { clock, mark, memories, memory, moment, onTime, place, ready, whatIs, whereabouts } from '../store'
+import { Answers, Busy, Notice, openPage, Waiting } from '../ui'
 
 /** One that ended longer ago than this is only in Find. */
 const PAST = 7 * DAY
@@ -69,7 +71,14 @@ export function EndingPage(props: { params: JsonObject }) {
   const [key, setKey] = createSignal(
     typeof props.params.id === 'string' ? `${String(props.params.bank)}/${props.params.id}` : '',
   )
-  const picked = () => all().find((m) => m.key === key()) ?? all()[0] ?? null
+  // The soonest is the first to look at. From there on it is the person who goes to another one.
+  let begun = false
+  createEffect(() => {
+    if (!ready()) return
+    if (!key() || (!begun && !whatIs(key()))) setKey(all()[0]?.key ?? '')
+    begun = true
+  })
+  const lit = () => all().find((m) => m.key === whereabouts(key()))?.key
   const now = () => moment().now
   const head = () => {
     const soon = all().filter((m) => (m.until ?? 0) > now() && (m.until ?? 0) - now() < SOON)
@@ -88,7 +97,11 @@ export function EndingPage(props: { params: JsonObject }) {
       title="What runs out"
       subtitle="7 days after you last said it"
       top={<Notice />}
-      bottom={<Show when={picked()}>{(m) => <Fate id={m().key} next={() => setKey(after(all(), m().key))} />}</Show>}
+      bottom={
+        <Show when={ready() && key()}>
+          <Fate id={key()} next={after(all(), key())} go={setKey} />
+        </Show>
+      }
     >
       <Show when={ready()} fallback={<Waiting />}>
         <Show
@@ -117,7 +130,7 @@ export function EndingPage(props: { params: JsonObject }) {
                 from={start()}
                 to={end()}
                 tracks={all().map((m, i) => lane(m, now(), i === 0 && (m.until ?? 0) - now() < SOON))}
-                selected={picked()?.key}
+                selected={lit()}
                 onSelect={setKey}
               />
             </Column>
@@ -128,14 +141,17 @@ export function EndingPage(props: { params: JsonObject }) {
   )
 }
 
+/** The one to look at after this one. */
 const after = (all: readonly Memory[], key: string): string => {
-  const i = all.findIndex((m) => m.key === key)
+  const i = all.findIndex((m) => m.key === whereabouts(key))
+  // Of one that is not there any more nobody knows the place: the soonest.
   return (all[i + 1] ?? all[i - 1])?.key ?? ''
 }
 
 /** The one picked: until when it is told, and the ways out of it. */
-export function Fate(props: { id: string; next: () => void }) {
+export function Fate(props: { id: string; next: string; go: (key: string) => void }) {
   const kept = useKept(() => props.id)
+  const shown = useShown(() => (kept() ? [kept() as Memory] : []))
   return (
     <Show when={kept()}>
       {(m) => {
@@ -144,7 +160,17 @@ export function Fate(props: { id: string; next: () => void }) {
         const names = () => namesWork(m().text)
         /** Said again, its ticket would still be closed. */
         const closed = () => m().until === 0
+        /** Somebody made it stay, or a chat did: no day ends it. */
+        const stays = () => m().gone === null && m().until === null
+        const news = () => shown.news() ?? (stays() ? 'It stays now' : null)
+        const got = () => {
+          if (m().gone === null && !stays()) return shown.got()
+          // Its new words run out too, or the next one does.
+          const into = m().into && memory(keyOf(m().bank, m().into ?? ''))
+          props.go(into && into.until !== null ? into.key : props.next)
+        }
         const fate = () => {
+          if (m().gone !== null || stays()) return ''
           const until = m().until ?? 0
           if (closed()) return 'Its ticket was closed, so no chat is told it any more.'
           const p = parts(clock(), until)
@@ -152,50 +178,59 @@ export function Fate(props: { id: string; next: () => void }) {
           if (over()) return `No chat is told it since ${on}.`
           return `${m().note ? 'An agent’s note' : times(m().said)}, ${dayTime(moment(), m().last)}. Told until ${on}, then no more.`
         }
+        /** Does it, and goes on to the next: this one is of no day any more. */
+        const leave = async (act: Promise<unknown>) => {
+          const { next, go } = props
+          if (await act) go(next)
+        }
         return (
           <Column gap={10} padding={[14, 16]} testTag="fate">
-            <Text role="heading" onPress={() => openPage(m())}>
+            <Text role="heading" tone={m().gone === null ? 'default' : 'muted'} onPress={() => openPage(m())}>
               {m().text}
             </Text>
-            <Text tone="secondary">{fate()}</Text>
-            <Row gap={8} wrap>
-              <Button
-                testTag="without-number"
-                kind="primary"
-                small
-                visible={closed()}
-                onPress={() => openPage(m(), { edit: true })}
-              >
-                Say it without the ticket
-              </Button>
-              <Busy
-                testTag="still"
-                kind="primary"
-                visible={!closed()}
-                act={() => right(m(), { said: 'Told for 7 more days.' })}
-              >
-                {over() ? 'Tell it again' : 'Still true'}
-              </Busy>
-              <Busy
-                testTag="stay"
-                kind="outline"
-                visible={!names() && m().tags.includes(WEEK_TAG)}
-                act={() => forAWeek(m(), false, { said: 'It stays until you say otherwise.' })}
-              >
-                Keep for good
-              </Busy>
-              <Busy
-                testTag="drop"
-                kind="outline"
-                act={async () => {
-                  const next = props.next
-                  if (await forget(m(), { said: 'Gone. No chat is told it.' })) next()
-                }}
-              >
-                Let it go
-              </Busy>
-            </Row>
-            <Text role="small" tone="muted" visible={names() && !closed()}>
+            <Text tone="secondary" visible={fate() !== ''}>
+              {fate()}
+            </Text>
+            <Answers news={news()} got={got}>
+              <Row gap={8} wrap>
+                <Button
+                  testTag="without-number"
+                  kind="primary"
+                  small
+                  visible={closed()}
+                  onPress={() => openPage(m(), { edit: true })}
+                >
+                  Say it without the ticket
+                </Button>
+                <Busy
+                  testTag="still"
+                  kind="primary"
+                  visible={!closed()}
+                  about={mark(m())}
+                  act={() => right(m(), { said: 'Told for 7 more days.' })}
+                >
+                  {over() ? 'Tell it again' : 'Still true'}
+                </Busy>
+                <Busy
+                  testTag="stay"
+                  kind="outline"
+                  visible={!names() && m().tags.includes(WEEK_TAG)}
+                  about={mark(m())}
+                  act={() => leave(forAWeek(m(), false, { said: 'It stays until you say otherwise.' }))}
+                >
+                  Keep for good
+                </Busy>
+                <Busy
+                  testTag="drop"
+                  kind="outline"
+                  about={mark(m())}
+                  act={() => leave(forget(m(), { said: 'Gone. No chat is told it.' }))}
+                >
+                  Let it go
+                </Busy>
+              </Row>
+            </Answers>
+            <Text role="small" tone="muted" visible={names() && !closed() && !news()}>
               To keep it for good, say it without the number.
             </Text>
           </Column>

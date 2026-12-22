@@ -13,7 +13,7 @@ afterEach(() => {
 async function page(name: string, w: World, params: object = {}, options: Parameters<typeof app>[1] = {}) {
   host = await app(w, options)
   await host.mount(name, params as never)
-  await host.tick(400)
+  await host.tick(700)
 }
 const theirs = async (w: World, fn: string, payload: Json) => {
   const answer = await elsewhere(host, w, fn, payload)
@@ -21,16 +21,26 @@ const theirs = async (w: World, fn: string, payload: Json) => {
   return answer
 }
 
+/** The gaps of the sentence that says how it is told, as they are filled. */
+const gaps = () =>
+  (host.prop('told', 'parts') as (string | { text: string })[]).flatMap((p) =>
+    typeof p === 'string' ? [] : [p.text.replaceAll('\u00a0', ' ')],
+  )
+
 describe('which one the new words replace', () => {
   const text = 'Mira owns billing now. Ask her about invoices.'
   const chosen = () => host.prop('keep', 'selected')
 
-  it('the one chosen, or nothing: a closer one that comes meanwhile is not it', async () => {
+  it('the one chosen, whatever comes meanwhile; with other words typed, the closest of then is on the card', async () => {
     const w = world()
     await page('new', w, { bank: SHOP, text })
     expect(read(host, 'knows')[1]).toBe('Leo owns billing. Ask him about invoices.')
     await host.select('keep', 1)
     await theirs(w, 'memory::save', { bank: SHOP, text: 'Mira owns billing and invoices. Ask her.' })
+    expect(read(host, 'knows')[1]).toBe('Leo owns billing. Ask him about invoices.')
+    expect(chosen()).toBe(1)
+    await host.type('text', `${text} Always.`)
+    await host.tick(400)
     expect(read(host, 'knows')[1]).toBe('Mira owns billing and invoices. Ask her.')
     expect(chosen()).toBe(0)
     await host.press('remember')
@@ -175,36 +185,96 @@ describe('an agent’s note', () => {
   })
 })
 
-describe('what is saved is what was asked', () => {
-  it('words it knew for a week, now until the person says otherwise', async () => {
+describe('words it knows already', () => {
+  const FAIR = 'Mira is at the trade fair until Monday.'
+
+  it('are told as they were, and that is what the page shows', async () => {
     const w = world()
-    await page('new', w, { bank: SHOP, text: 'Mira is at the trade fair until Monday.' })
-    const known = find(w, SHOP, 's22')
-    expect(known.tags).toEqual(['transient'])
+    Object.assign(find(w, YOU, 'y10'), { pinned: true })
+    await page('new', w, { text: 'ana is allergic  to peanuts.' })
+    expect(read(host, 'knows')).toEqual([
+      'IT ALREADY KNOWS',
+      'Ana is allergic to peanuts.',
+      'You · Said once, 21 Nov · in every chat',
+      'These very words: it counts as said once more.',
+    ])
+    expect(gaps()).toEqual(['in every chat', 'any repository'])
     await host.press('remember')
-    expect(called(host, 'memory::save')[0]).toMatchObject({ exact: true, tags: [] })
-    expect(find(w, SHOP, 's22').tags).toEqual([])
-    expect(read(host, 'saved').at(-1)).toBe('Told when it comes up in acme/shop')
+    // Nothing was chosen, so nothing but the count is asked for.
+    expect(called(host, 'memory::save')).toEqual([])
+    expect(called(host, 'memory::update')).toEqual([
+      { bank: YOU, id: 'y10', expected_memory: { revision: 1 }, again: true },
+    ])
+    expect(find(w, YOU, 'y10')).toMatchObject({ pinned: true, corroboration: 1 })
+    expect(read(host, 'saved')).toEqual([
+      'It knew that. It counts as said again',
+      'Ana is allergic to peanuts.',
+      'Told in every chat in any repository',
+    ])
   })
 
-  it('and for a week, it says until when', async () => {
+  it('for a week, now until the person says otherwise', async () => {
+    const w = world()
+    await page('new', w, { bank: SHOP, text: FAIR })
+    expect(gaps()).toEqual(['when it comes up', 'acme/shop', 'Friday 25'])
+    await host.select('told', 'end')
+    await host.press('pick:I say otherwise')
+    await host.press('remember')
+    expect(called(host, 'memory::update')[0]).toMatchObject({ again: true, week: false })
+    expect(called(host, 'memory::update')[0]).not.toHaveProperty('pinned')
+    expect(find(w, SHOP, 's22').tags).toEqual([])
+    expect(read(host, 'saved').at(-1)).toBe('Told when it comes up in acme/shop')
+    await host.press('undo')
+    expect(find(w, SHOP, 's22')).toMatchObject({ tags: ['transient'], corroboration: 0 })
+  })
+
+  it('a pin set elsewhere a moment before is not lost, seen or not', async () => {
+    const w = world()
+    await page('new', w, { bank: SHOP, text: FAIR })
+    await theirs(w, 'memory::update', { bank: SHOP, id: 's22', pinned: true })
+    expect(gaps()).toEqual(['in every chat', 'acme/shop'])
+    // And once more, as the person taps, before anybody is told.
+    answersOf(w)['memory::update']({ bank: SHOP, id: 's22', again: true } as never, host)
+    await host.press('remember')
+    expect(shown(host, 'saved')).toBe(false)
+    expect(host.toasts.at(-1)).toMatchObject({ text: 'It changed meanwhile. This is what it says now.' })
+    await host.tick(400)
+    await host.press('remember')
+    expect(find(w, SHOP, 's22')).toMatchObject({ pinned: true, corroboration: 2 })
+  })
+
+  it('in another place, they are something new there', async () => {
+    const w = world()
+    await page('new', w, { bank: SITE, text: FAIR })
+    expect(gaps()[0]).toBe('when it comes up')
+    expect(shown(host, 'keep')).toBe(true)
+    await host.press('remember')
+    expect(called(host, 'memory::save')[0]).toMatchObject({ bank: SITE, tags: [] })
+  })
+
+  it('forgotten once, they come back told as the page says, in one step back', async () => {
+    const w = world()
+    const x5 = find(w, SHOP, 'x5')
+    Object.assign(x5, { pinned: true, tags: ['transient'] })
+    w.revisions[`${SHOP}/x5@2`] = { ...x5 }
+    await page('new', w, { bank: SHOP, text: 'Leo is away until 11 December.' })
+    expect(gaps()[0]).toBe('when it comes up')
+    await host.press('remember')
+    expect(find(w, SHOP, 'x5')).toMatchObject({ pinned: false, tags: [] })
+    expect(read(host, 'saved').at(-1)).toBe('Told when it comes up in acme/shop')
+    await host.press('undo')
+    expect(find(w, SHOP, 'x5').invalid_at).toBeDefined()
+  })
+})
+
+describe('what is saved is what was asked', () => {
+  it('for a week, it says until when', async () => {
     const w = world()
     await page('new', w, { bank: SHOP, text: 'The dock closes at noon.' })
     await host.select('told', 'end')
     await host.press('pick:A week from now')
     await host.press('remember')
     expect(read(host, 'saved').at(-1)).toBe('Told when it comes up in acme/shop, until 25 Dec')
-  })
-
-  it('with an older worker, that keeps the pin it had, it says so', async () => {
-    const w = world()
-    const { exact: _, ...kind } = { exact: true, pinned: true }
-    w.records[SHOP].push(memoryOf('p1', 'The dock closes at noon.', { ...kind, entities: ['dock'] }))
-    await page('new', w, { bank: SHOP, text: 'The dock closes at noon.' }, {
-      calls: { 'memory::save': () => ({ memory: find(w, SHOP, 'p1'), created: false }) },
-    } as never)
-    await host.press('remember')
-    expect(read(host, 'saved').at(-1)).toBe('Told in every chat in acme/shop')
   })
 })
 

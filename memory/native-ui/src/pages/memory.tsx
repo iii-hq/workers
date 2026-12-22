@@ -29,12 +29,14 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { bringBack, forAWeek, forget, move, pin, right } from '../actions'
+import { type Shown, useShown } from '../hand'
 import type { Memory } from '../model/api'
 import { dateText } from '../model/time'
 import { capital, dayTime, ends, heard, keywords, namesWork, quote, spoken, subject, titleOf } from '../model/words'
 import {
   copy,
   keyFrom,
+  mark,
   memories,
   memory,
   moment,
@@ -48,6 +50,7 @@ import {
   why,
 } from '../store'
 import {
+  Answers,
   Body,
   Busy,
   Heading,
@@ -72,6 +75,8 @@ export function MemoryPage(props: { params: JsonObject }) {
   const [editing, setEditing] = createSignal(props.params.edit === true)
   const draft = useDraft(m, () => setEditing(false))
   const alive = () => m() !== null && m()?.gone === null
+  const shown = useShown(() => (m() ? [m() as Memory] : []))
+  const about = () => (m() ? mark(m() as Memory) : '')
   const change = () => {
     draft.begin()
     setEditing(true)
@@ -87,34 +92,44 @@ export function MemoryPage(props: { params: JsonObject }) {
         <Measure>
           <Row gap={8} padding={[10, 16]} visible={m() !== null}>
             <Show when={editing()}>
-              <Button testTag="leave" kind="outline" weight={1} onPress={() => setEditing(false)}>
+              <Busy testTag="leave" kind="outline" offline large weight={1} act={() => setEditing(false)}>
                 Leave it
-              </Button>
+              </Busy>
               <Busy testTag="save" kind="primary" large weight={1} enabled={draft.able()} act={draft.save}>
                 Save
               </Busy>
             </Show>
             <Show when={!editing() && alive()}>
-              <Busy testTag="right" kind="primary" large weight={1} act={() => right(m() as Memory)}>
-                That’s right
-              </Busy>
-              <Button testTag="change" kind="outline" weight={1} enabled={iii.env.online} onPress={change}>
-                Change
-              </Button>
-              <Busy testTag="forget" kind="outline" large weight={1} act={() => forget(m() as Memory)}>
-                Forget
-              </Busy>
+              <Answers news={shown.news()} got={shown.got} large>
+                <Busy testTag="right" kind="primary" large weight={1} about={about()} act={() => right(m() as Memory)}>
+                  That’s right
+                </Busy>
+                <Busy testTag="change" kind="outline" large weight={1} about={about()} act={change}>
+                  Change
+                </Busy>
+                <Busy
+                  testTag="forget"
+                  kind="outline"
+                  large
+                  weight={1}
+                  about={about()}
+                  act={() => forget(m() as Memory)}
+                >
+                  Forget
+                </Busy>
+              </Answers>
             </Show>
             <Show when={!editing() && !alive()}>
-              <Button testTag="back-to" kind="outline" weight={1} onPress={() => page.pop()}>
+              <Busy testTag="back-to" kind="outline" offline large weight={1} act={() => page.pop()}>
                 Back to Memory
-              </Button>
+              </Busy>
               <Busy
                 testTag="bring-back"
                 kind="primary"
                 large
                 weight={1}
                 visible={m()?.into === null}
+                about={about()}
                 act={() => bringBack(m() as Memory)}
               >
                 Bring it back
@@ -146,7 +161,7 @@ export function MemoryPage(props: { params: JsonObject }) {
               </Show>
               <Show when={!editing()}>
                 <Show when={alive()} fallback={<Left memory={m()} />}>
-                  <How memory={m()} />
+                  <How memory={m()} shown={shown} />
                 </Show>
                 <CameFrom memory={m()} />
                 <UsedToSay memory={m()} />
@@ -283,12 +298,14 @@ function Left(props: { memory: Memory }) {
   )
 }
 
-export function How(props: { memory: Memory }) {
+export function How(props: { memory: Memory; shown: Shown }) {
   const m = () => props.memory
   return (
     <Column gap={10} padding={[24, 16, 0, 16]}>
       <Heading text="How it is told" />
       <Telling
+        about={mark(m())}
+        enabled={!props.shown.news()}
         how={{ pinned: m().pinned, bank: m().bank, until: m().until, names: namesWork(m().text) }}
         words={spoken(keywords(m().text))}
         onWhen={(pinned) => pin(m(), pinned)}

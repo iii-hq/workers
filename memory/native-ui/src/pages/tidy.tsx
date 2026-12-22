@@ -5,6 +5,7 @@
 
 import {
   Button,
+  batch,
   Card,
   Column,
   createEffect,
@@ -22,13 +23,14 @@ import {
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { type Answer, answer, takeBack } from '../answers'
+import { type Answer, takeBack, useTurn } from '../answers'
+import { useKept } from '../hand'
 import { lineOf, type Question } from '../model/tidy'
 import { count } from '../model/time'
 import { clipped, quote } from '../model/words'
 import { memories, memory, moment, place, ready, sourceOf } from '../store'
 import { useQuestions } from '../tidying'
-import { Body, Busy, Heading, Measure, Notice, screen, useKept, Waiting, written } from '../ui'
+import { Answers, Body, Busy, Heading, Measure, Notice, screen, Waiting, written } from '../ui'
 
 interface Done {
   q: Question
@@ -39,8 +41,9 @@ interface Done {
 export const TidyPage = screen(() => {
   const page = usePage()
   const { all, looking } = useQuestions()
+  const turn = useTurn()
+  const now = turn.q
   const [done, setDone] = createSignal<readonly Done[]>([])
-  const [at, setAt] = createSignal('')
   const [picks, setPicks] = createSignal<Readonly<Record<string, number>>>({})
 
   // The ones there were when it opened: an answer that raises another question doesn't move the end.
@@ -50,41 +53,48 @@ export const TidyPage = screen(() => {
   const start = () => {
     setDone([])
     setRound(untrack(all).map((q) => ({ q, as: untrack(() => as(q)) })))
+    turn.go(untrack(all)[0] ?? null)
   }
   createEffect(() => {
     if (ready() && !looking() && !untrack(round)) start()
   })
   const has = (qs: readonly Question[], id: string) => qs.some((q) => q.id === id)
+  /** The ones to answer still, the one in front of the person among them, whatever became of it. */
   const left = createMemo(() =>
     (round() ?? [])
-      .filter((r) => !done().some((d) => d.q.id === r.q.id) && (r.as === as(r.q) || has(all(), r.q.id)))
+      .filter((r) => !done().some((d) => d.q.id === r.q.id))
+      .filter((r) => r.q.id === now()?.id || r.as === as(r.q) || has(all(), r.q.id))
       .map((r) => r.q),
   )
   const others = () => all().filter((q) => !round()?.some((r) => r.q.id === q.id)).length
-  const now = createMemo(() => left().find((q) => q.id === at()) ?? left()[0] ?? null)
   const total = () => done().length + left().length
   const pick = () => picks()[now()?.id ?? ''] ?? 0
-  const next = (id: string): string => {
-    const i = left().findIndex((q) => q.id === id)
-    const others = left().filter((q) => q.id !== id)
-    return (others[i] ?? others[0])?.id ?? ''
+  const next = (): Question | null => {
+    const i = left().findIndex((q) => q.id === now()?.id)
+    const others = left().filter((q) => q.id !== now()?.id)
+    return others[i] ?? others[0] ?? null
   }
-  const undone = (id: string) => {
-    setDone((all) => all.filter((d) => d.q.id !== id))
-    setAt(id)
+  createEffect(() => {
+    if (turn.answered()) turn.go(untrack(next))
+  })
+  const undone = (q: Question) => {
+    setDone((all) => all.filter((d) => d.q.id !== q.id))
+    turn.go(q)
   }
   const give = async (yes: boolean) => {
     const q = now()
     if (!q) return
     const text = memory(q.keys[pick()])?.text ?? ''
-    const to = next(q.id)
-    const given = await answer(q, yes, pick(), { undone: () => undone(q.id) })
+    const to = next()
+    const given = await turn.give(yes, pick(), { undone: () => undone(q) })
     if (!given) return
-    setDone((all) => [...all, { q, text, answer: given }])
-    setAt(to)
+    batch(() => {
+      setDone((all) => [...all, { q, text, answer: given }])
+      turn.go(to)
+    })
   }
   const back = async (d: Done) => {
-    if (await takeBack(d.q, d.answer)) undone(d.q.id)
+    if (await takeBack(d.q, d.answer)) undone(d.q)
   }
   const sub = () => {
     if (!round()) return null
@@ -99,15 +109,16 @@ export const TidyPage = screen(() => {
       title="To look at"
       subtitle={sub()}
       actions={
-        <Button
+        <Busy
           testTag="later"
           kind="ghost"
-          small
+          offline
           visible={left().length > 1}
-          onPress={() => setAt(next(now()?.id ?? ''))}
+          about={turn.about()}
+          act={() => turn.go(next())}
         >
           Later
-        </Button>
+        </Busy>
       }
       top={
         <Column>
@@ -125,20 +136,20 @@ export const TidyPage = screen(() => {
             <Show
               when={now()}
               fallback={
-                <Button testTag="back-to" kind="primary" weight={1} onPress={() => page.pop()}>
+                <Busy testTag="back-to" kind="primary" offline large weight={1} act={() => page.pop()}>
                   Back to Memory
-                </Button>
+                </Busy>
               }
             >
               {(q) => (
-                <>
-                  <Busy testTag="yes" kind="primary" large weight={1} act={() => give(true)}>
+                <Answers news={turn.news()} got={() => turn.got(next)} large>
+                  <Busy testTag="yes" kind="primary" large weight={1} about={turn.about()} act={() => give(true)}>
                     {q().yes}
                   </Busy>
-                  <Busy testTag="no" kind="outline" large weight={1} act={() => give(false)}>
+                  <Busy testTag="no" kind="outline" large weight={1} about={turn.about()} act={() => give(false)}>
                     {q().no}
                   </Busy>
-                </>
+                </Answers>
               )}
             </Show>
           </Row>
@@ -161,7 +172,7 @@ export const TidyPage = screen(() => {
                         testTag={`next:${x.id}`}
                         title={memory(x.keys[0])?.text ?? ''}
                         subtitle={x.title}
-                        onPress={() => setAt(x.id)}
+                        onPress={() => turn.go(x)}
                       />
                     )}
                   </For>

@@ -5,7 +5,6 @@
 
 import {
   Badge,
-  Button,
   Card,
   Column,
   createEffect,
@@ -25,7 +24,8 @@ import {
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { remember, replaced, type Saved, undo } from '../actions'
+import { forWeek, remember, replaced, type Saved, sayAgain, undo } from '../actions'
+import { useHand } from '../hand'
 import type { Memory } from '../model/api'
 import {
   closest,
@@ -33,6 +33,7 @@ import {
   heard,
   keywords,
   namesWork,
+  sameWords,
   spoken,
   TOO_LONG,
   tooLong,
@@ -40,7 +41,7 @@ import {
   untilOf,
   WEEK,
 } from '../model/words'
-import { memories, memory, moment, place, places, ready, settings } from '../store'
+import { mark, memories, memory, moment, place, places, ready, settings } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Telling, Waiting } from '../ui'
 
 const IDEAS = [
@@ -52,19 +53,34 @@ const IDEAS = [
 /** The typing rests this long before what it knows is looked through. */
 const REST = 120
 
-/** The closest thing it knows to what is typed; while it is looked for, the one of before. */
-function useClosest(words: () => string): () => Memory | null {
+/**
+ * The closest thing it knows to what is typed; while it is looked for, the one
+ * of before. What others tell it meanwhile does not take its place: only what
+ * the person types does, or that one saying something else.
+ */
+function useClosest(words: () => string, bank: () => string): () => Memory | null {
   const [found, setFound] = createSignal<Memory | null>(null)
+  let looked = ''
   createEffect(() => {
-    if (tooShort(words())) {
+    const [text, known] = [words(), memories()]
+    if (tooShort(text)) {
       setFound(null)
       return
     }
-    const search = closest(words(), memories())
+    const before = untrack(found)
+    const now = before && memory(before.key)
+    const typed = `${bank()} ${text}`
+    if (typed === looked && now?.text === before?.text) {
+      setFound(now)
+      if (now) return
+    }
+    const search = closest(text, known, bank())
     const step = () => {
       const { done, value } = search.next()
-      if (done) setFound(value)
-      else next = setTimeout(step, 0)
+      if (done) {
+        looked = typed
+        setFound(value)
+      } else next = setTimeout(step, 0)
     }
     let next = setTimeout(step, REST)
     onCleanup(() => clearTimeout(next))
@@ -76,8 +92,9 @@ export function NewPage(props: { params: JsonObject }) {
   const page = usePage()
   const [text, setText] = createSignal(typeof props.params.text === 'string' ? props.params.text : '')
   const [chosen, setChosen] = createSignal(typeof props.params.bank === 'string' ? props.params.bank : null)
-  const [pinned, setPinned] = createSignal(false)
-  const [week, setWeek] = createSignal(false)
+  /** What the person chose; null: nothing, and it is told as what it knows is, or as any new one. */
+  const [pins, setPins] = createSignal<boolean | null>(null)
+  const [weeks, setWeeks] = createSignal<boolean | null>(null)
   /** The one the new words take the place of, as it was when that was chosen. */
   const [instead, setInstead] = createSignal<Memory | null>(null)
   const [saved, setSaved] = createSignal<Saved | null>(null)
@@ -86,7 +103,14 @@ export function NewPage(props: { params: JsonObject }) {
   const full = () => !tooShort(words())
   // The place it was opened from, when it is there; else about the person.
   const bank = () => (chosen() && places().some((p) => p.bank === chosen()) ? (chosen() as string) : settings().main)
-  const known = useClosest(words)
+  const known = useClosest(words, bank)
+  /** It knows these very words: they are not kept twice, but said again. */
+  const same = () => {
+    const m = known()
+    return m && m.bank === bank() && sameWords(m.text, words()) ? m : null
+  }
+  const pinned = () => pins() ?? same()?.pinned ?? false
+  const week = () => weeks() ?? (same() !== null && forWeek(same() as Memory))
   // Another one, or other words: that is not what was chosen.
   createEffect(() => {
     const now = known()
@@ -95,15 +119,17 @@ export function NewPage(props: { params: JsonObject }) {
   })
   const until = () => (!pinned() && (week() || namesWork(words())) ? moment().now + WEEK : null)
   const save = async () => {
-    const how = { pinned: pinned(), bank: bank(), week: week() }
-    const done = await remember(words(), how, settings().main, instead())
+    const chose = { pinned: pins() !== null, week: weeks() !== null }
+    const how = { bank: bank(), pinned: pinned(), week: week(), chose }
+    const m = same()
+    const done = await (m ? sayAgain(m, how) : remember(words(), how, settings().main, instead()))
     if (done) setSaved(done)
   }
   const again = () => {
     setSaved(null)
     setText('')
-    setPinned(false)
-    setWeek(false)
+    setPins(null)
+    setWeeks(null)
   }
 
   return (
@@ -142,12 +168,12 @@ export function NewPage(props: { params: JsonObject }) {
                   >
                     Undo
                   </Busy>
-                  <Button testTag="another" kind="outline" weight={1} onPress={again}>
+                  <Busy testTag="another" kind="outline" offline large weight={1} act={again}>
                     Another one
-                  </Button>
-                  <Button testTag="done" kind="primary" weight={1} onPress={() => page.pop()}>
+                  </Busy>
+                  <Busy testTag="done" kind="primary" offline large weight={1} act={() => page.pop()}>
                     Done
-                  </Button>
+                  </Busy>
                 </>
               )}
             </Show>
@@ -179,6 +205,7 @@ export function NewPage(props: { params: JsonObject }) {
                 {(old) => (
                   <Knows
                     memory={old()}
+                    same={same() !== null}
                     replace={instead() !== null}
                     onReplace={(on) => setInstead(on ? old() : null)}
                   />
@@ -189,9 +216,9 @@ export function NewPage(props: { params: JsonObject }) {
                   <Heading text="How to tell it" />
                   <Telling
                     how={{ pinned: pinned(), bank: bank(), until: until(), names: namesWork(words()) }}
-                    onWhen={setPinned}
+                    onWhen={setPins}
                     onWhere={setChosen}
-                    onEnd={setWeek}
+                    onEnd={setWeeks}
                   />
                 </Column>
                 <Keywords text={words()} pinned={pinned()} />
@@ -223,7 +250,20 @@ function Idea(props: { index: number; text: string; pick: (text: string) => void
 }
 
 /** The closest thing it knows, and what the new one is to it. */
-function Knows(props: { memory: Memory; replace: boolean; onReplace: (on: boolean) => void }) {
+function Knows(props: { memory: Memory; same: boolean; replace: boolean; onReplace: (on: boolean) => void }) {
+  const steady = useHand(() => mark(props.memory))
+  /** A choice made as the card changed is not of what it says now: it is shown, and taken back. */
+  const [missed, setMissed] = createSignal(false)
+  const choose = (on: boolean) => {
+    if (steady()) return props.onReplace(on)
+    setMissed(on)
+    setTimeout(() => setMissed(false), 0)
+  }
+  const meta = () => {
+    const m = props.memory
+    const told = m.pinned ? 'in every chat' : ends(m.until, moment())
+    return [place(m.bank).name, heard(m, moment()), told].filter(Boolean).join(' · ')
+  }
   return (
     <Column padding={[16, 16, 0, 16]}>
       <Card tone="warning" gap={10} testTag="knows">
@@ -232,14 +272,16 @@ function Knows(props: { memory: Memory; replace: boolean; onReplace: (on: boolea
         </Text>
         <Text role="large">{props.memory.text}</Text>
         <Text role="small" tone="muted">
-          {`${place(props.memory.bank).name} · ${heard(props.memory, moment())}`}
+          {meta()}
         </Text>
-        <Segmented
-          testTag="keep"
-          options={['Both are true', 'Replace that one']}
-          selected={props.replace ? 1 : 0}
-          onSelect={(i: number) => props.onReplace(i === 1)}
-        />
+        <Show when={!props.same} fallback={<Text role="small">These very words: it counts as said once more.</Text>}>
+          <Segmented
+            testTag="keep"
+            options={['Both are true', 'Replace that one']}
+            selected={props.replace || missed() ? 1 : 0}
+            onSelect={(i: number) => choose(i === 1)}
+          />
+        </Show>
       </Card>
     </Column>
   )
@@ -297,6 +339,7 @@ function Done(props: { saved: Saved; onSaved: (saved: Saved) => void }) {
                 <Busy
                   testTag="replace"
                   kind="outline"
+                  about={mark(old())}
                   act={async () => props.onSaved(await replaced(props.saved, old()))}
                 >
                   Replace it now

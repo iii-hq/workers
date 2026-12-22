@@ -1,10 +1,11 @@
 /** What the two answers to a question do, and what they are called once given: the page and the widget share them. */
 
-import { iii } from '@iii-dev/native-ui'
+import { batch, createSignal, iii, untrack } from '@iii-dev/native-ui'
 import { forget, keepOne, right, type Saying, undo, type Written } from './actions'
+import { useKeptAll, useShown } from './hand'
 import { type Question, settledBy } from './model/tidy'
-import { memory } from './store'
-import { keep } from './tidying'
+import { isOurs, mark, memory } from './store'
+import { keep, useQuestions } from './tidying'
 
 export interface Answer {
   /** `Kept “Postgres is backed up every 6 hours.”` */
@@ -61,4 +62,51 @@ export async function takeBack(q: Question, given: Answer): Promise<boolean> {
   if (given.changes && !(await undo(given.changes))) return false
   keep(given.kept ?? [q.id], false)
   return true
+}
+
+/**
+ * The question in front of the person. It stays until they move on, whatever
+ * comes, goes or is answered elsewhere: then that is said, and it is read
+ * before it can be answered.
+ */
+export function useTurn() {
+  const { all } = useQuestions()
+  const [q, setQ] = createSignal<Question | null>(null)
+  /** Its memories as they were when it was asked. */
+  const [as, setAs] = createSignal<readonly string[]>([])
+  const [giving, setGiving] = createSignal(false)
+  const kept = useKeptAll(() => q()?.keys ?? [])
+  const shown = useShown(kept)
+  const asked = () => all().find((x) => x.id === q()?.id) ?? null
+  const go = (to: Question | null) =>
+    batch(() => {
+      setQ(to)
+      setAs(untrack(kept).map(mark))
+      shown.got()
+      setGiving(false)
+    })
+  /** It is asked no more, as something was done to one of its memories: here, or by somebody else. */
+  const over = (here: boolean) => {
+    const changed = kept().filter((m) => !as().includes(mark(m)))
+    return !giving() && changed.length > 0 && !asked() && changed.every(isOurs) === here
+  }
+  return {
+    q,
+    go,
+    /** The person answered it on another page. */
+    answered: () => over(true),
+    news: () => (giving() ? null : (shown.news() ?? (over(false) ? 'It changed meanwhile' : null))),
+    /** Read: it is asked as it is now, or no more, and then there is `next`. */
+    got: (next: () => Question | null) => go(kept().some((m) => m.gone !== null) ? next() : (asked() ?? next())),
+    /** What a tap on it is about. */
+    about: () => `${q()?.id} ${kept().map(mark)}`,
+    give: async (yes: boolean, pick: number, say: Saying = {}): Promise<Answer | null> => {
+      const now = q()
+      if (!now) return null
+      setGiving(true)
+      const given = await answer(now, yes, pick, say)
+      if (!given) setGiving(false)
+      return given
+    },
+  }
 }

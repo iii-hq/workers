@@ -1,5 +1,5 @@
 /** One memory (M12): how it is told, where it came from, what it used to say, and what a tap writes. */
-import type { TestHost } from '@iii-dev/native-ui/testing'
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { REVIEWER, SHOP, SITE, YOU } from './data'
 import { app, called, find, read, shown, undoing, type World, world } from './fake'
@@ -21,6 +21,44 @@ const told = () =>
     .join(' ')
     .replace(/\u00a0/g, ' ')
     .replace(/ ([,.])/g, '$1')
+
+describe('a way back that stops half way', () => {
+  const FULL = new HostError('invocation_failed', 'the disk is full')
+
+  it('is offered again until it is done', async () => {
+    const w = world()
+    let tries = 0
+    const toast = ({ action }: { action?: string }) => {
+      if (action === 'Undo') w.broken['memory::restore'] = FULL
+      if (action === 'Try again' && ++tries === 2) delete w.broken['memory::restore']
+      return true
+    }
+    await memory(SHOP, 's7', w, { ui: { toast } } as never)
+    await host.select('told', 'where')
+    await host.press('pick:acme/site')
+    await host.tick(400)
+    const again = { text: 'Couldn’t undo: the disk is full', action: 'Try again' }
+    expect(host.toasts).toMatchObject([{ action: 'Undo' }, again, again])
+    expect(called(host, 'memory::restore')).toHaveLength(3)
+    expect(find(w, SHOP, 's7').invalid_at).toBeUndefined()
+    expect(told()).toContain('[acme/shop]')
+  })
+
+  it('but not when somebody changed it since', async () => {
+    const w = world()
+    await memory(SHOP, 's7', w, {
+      ui: {
+        toast: () => {
+          Object.assign(find(w, SHOP, 's7'), { revision: 9 })
+          return true
+        },
+      },
+    } as never)
+    await host.press('right')
+    await host.tick(400)
+    expect(host.toasts.map((t) => t.action)).toEqual(['Undo', undefined])
+  })
+})
 
 describe('one memory', () => {
   it('its words, how it is told, and where it came from', async () => {

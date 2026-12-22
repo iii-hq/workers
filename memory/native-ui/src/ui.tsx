@@ -29,10 +29,25 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { forget, reword, right } from './actions'
+import { acted, MOMENT, type Shown, useHand, useShown } from './hand'
 import type { Memory } from './model/api'
 import { count, dateText, daysAway, parts, WEEKDAY_NAMES } from './model/time'
 import { capital, clipped, dayTime, quote, TOO_LONG, tooLong, tooShort, WEEK } from './model/words'
-import { load, loadError, memories, memory, moment, place, places, ready, settings, sourceOf, useMemory } from './store'
+import {
+  load,
+  loadError,
+  mark,
+  memories,
+  memory,
+  moment,
+  place,
+  places,
+  ready,
+  settings,
+  sourceOf,
+  useMemory,
+  whereabouts,
+} from './store'
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide' && !(iii.env.width > 0 && iii.env.width < WIDE)
 /** Under it, a wide window takes the phone's screens, in a column. */
@@ -142,12 +157,10 @@ export function Notice() {
   )
 }
 
-/** The memory of a row, by its key: what it was last while the row goes away. */
-export const useKept = (key: () => string): Accessor<Memory | null> =>
-  createMemo<Memory | null>((last) => memory(key()) ?? last, null)
-
 /** Which memory of a page is open under the finger, and whether its words are being changed. */
 export interface Opened {
+  /** Its key; '': none is. */
+  at: () => string
   /** The person said it is right, or forgot it: this one is done. */
   settled: (m: Memory, right: boolean) => void
   is: (m: Memory | null) => boolean
@@ -168,6 +181,7 @@ export function useOpened(first = '', settled?: (m: Memory, right: boolean) => v
     setEditing(edit)
   }
   return {
+    at: () => (key() ? whereabouts(key()) : ''),
     settled: (m, right) => (settled ? settled(m, right) : set('')),
     is,
     editing,
@@ -178,6 +192,14 @@ export function useOpened(first = '', settled?: (m: Memory, right: boolean) => v
     close: () => set(''),
   }
 }
+
+/** The rows, and the open one where it was when it left them: it goes when the person has read why. */
+export const useHeld = (keys: () => readonly string[], opened: Opened): Accessor<readonly string[]> =>
+  createMemo<readonly string[]>((was) => {
+    const [now, at] = [keys(), opened.at()]
+    const i = was.indexOf(at)
+    return !at || i < 0 || now.includes(at) ? now : [...now.slice(0, i), at, ...now.slice(i)]
+  }, [])
 
 /** What a memory an agent wrote says of where it came from. */
 export const written = (m: Memory): string =>
@@ -232,19 +254,18 @@ export function Decide(props: { memory: Memory; opened: Opened; all?: () => void
   return (
     <Row gap={8} wrap align="center">
       {props.children}
-      <Busy testTag={`right:${key()}`} kind="primary" act={() => decide(right, true)}>
+      <Busy testTag={`right:${key()}`} kind="primary" about={mark(props.memory)} act={() => decide(right, true)}>
         That’s right
       </Busy>
-      <Button
+      <Busy
         testTag={`change:${key()}`}
         kind="outline"
-        small
-        enabled={iii.env.online}
-        onPress={() => props.opened.edit(props.memory)}
+        about={mark(props.memory)}
+        act={() => props.opened.edit(props.memory)}
       >
         Change
-      </Button>
-      <Busy testTag={`forget:${key()}`} kind="outline" act={() => decide(forget, false)}>
+      </Busy>
+      <Busy testTag={`forget:${key()}`} kind="outline" about={mark(props.memory)} act={() => decide(forget, false)}>
         Forget
       </Busy>
       <IconButton
@@ -258,11 +279,31 @@ export function Decide(props: { memory: Memory; opened: Opened; all?: () => void
   )
 }
 
-/** A button of something the worker does: one tap is one write. */
+/** What is being done, by the memory it is done to: no other button of it is an answer too. */
+const doing = new Set<string>()
+
+/** Does one thing to `about`, unless something is being done to it. */
+export async function once(about: string | undefined, act: () => unknown): Promise<void> {
+  if (about && doing.has(about)) return
+  if (about) doing.add(about)
+  try {
+    await act()
+  } finally {
+    if (about) doing.delete(about)
+    acted()
+  }
+}
+
+/** A button that takes a tap once, and only for what was there when the finger came down. */
 export function Busy(props: {
   testTag: string
   kind: 'primary' | 'outline' | 'ghost' | 'destructive'
-  act: () => Promise<unknown>
+  /** What it does: a promise is waited for. */
+  act: () => unknown
+  /** What it does it to, the `mark` of a memory: another one is not what the finger came down on. */
+  about?: string
+  /** It needs no worker. */
+  offline?: boolean
   large?: boolean
   visible?: boolean
   enabled?: boolean
@@ -270,14 +311,16 @@ export function Busy(props: {
   children?: JSX.Element
 }) {
   const [busy, setBusy] = createSignal(false)
-  const press = async () => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      await props.act()
-    } finally {
-      setBusy(false)
-    }
+  const steady = useHand(() => props.about)
+  const press = () => {
+    if (busy() || !steady()) return
+    void once(props.about, () => {
+      const done = props.act()
+      if (!(done instanceof Promise)) return
+      setBusy(true)
+      // What it did is on screen, and stays there a moment before it can be done again.
+      return done.finally(() => setTimeout(() => setBusy(false), MOMENT))
+    })
   }
   return (
     <Button
@@ -286,12 +329,28 @@ export function Busy(props: {
       small={!props.large}
       visible={props.visible}
       weight={props.weight}
-      enabled={iii.env.online && props.enabled !== false}
+      enabled={(props.offline || iii.env.online) && props.enabled !== false}
       loading={busy()}
-      onPress={() => void press()}
+      onPress={press}
     >
       {props.children}
     </Button>
+  )
+}
+
+/** What a memory is asked, or, while somebody else’s words or none are there, what they did: it is read first. */
+export function Answers(props: { news: string | null; got: () => void; large?: boolean; children: JSX.Element }) {
+  return (
+    <Show when={props.news} fallback={props.children}>
+      {(news) => (
+        <Row gap={12} align="center" weight={props.large ? 1 : undefined}>
+          <Text testTag="news" role={props.large ? 'body' : 'small'} tone="warning" weight={1} text={news()} />
+          <Busy testTag="got" kind="outline" offline large={props.large} act={props.got}>
+            Got it
+          </Busy>
+        </Row>
+      )}
+    </Show>
   )
 }
 
@@ -393,25 +452,39 @@ export function Rewording(props: { memory: Memory; opened: Opened }) {
         <Busy testTag="save" kind="primary" enabled={draft.able()} act={draft.save}>
           Save
         </Busy>
-        <Button testTag="leave" kind="outline" small onPress={props.opened.leave}>
+        <Busy testTag="leave" kind="outline" offline act={props.opened.leave}>
           Leave it
-        </Button>
+        </Busy>
       </Row>
     </Column>
   )
 }
 
 /** What opens under a memory: where it came from, and what to do with it. */
-export function Open(props: { memory: Memory; opened: Opened; all?: () => void; children?: JSX.Element }) {
+export function Open(props: {
+  memory: Memory
+  opened: Opened
+  shown?: Shown
+  all?: () => void
+  children?: JSX.Element
+}) {
+  const shown = props.shown ?? useShown(() => [props.memory])
+  const got = () => {
+    const { memory: m, opened } = props
+    if (m.gone === null) shown.got()
+    else opened.settled(m, false)
+  }
   return (
     <Column gap={12} padding={[4, 0, 0, 0]} testTag={`open:${props.memory.key}`}>
       <Heard memory={props.memory} />
       <Show
         when={props.opened.editing()}
         fallback={
-          <Decide memory={props.memory} opened={props.opened} all={props.all}>
-            {props.children}
-          </Decide>
+          <Answers news={shown.news()} got={got}>
+            <Decide memory={props.memory} opened={props.opened} all={props.all}>
+              {props.children}
+            </Decide>
+          </Answers>
         }
       >
         <Rewording memory={props.memory} opened={props.opened} />
@@ -438,7 +511,31 @@ export interface HowTold {
   names: boolean
 }
 
+interface Pick {
+  text: string
+  on: boolean
+  able?: boolean
+  pick: () => unknown
+}
+
+/** One way to fill a gap. */
+function Choose(props: { of: Pick | undefined; among: string; able: boolean; about?: string }) {
+  const steady = useHand(() => `${props.about} ${props.among}`)
+  const able = () => props.able && props.of?.able !== false && iii.env.online
+  const press = () => {
+    const { of, about } = props
+    if (of && !of.on && able() && steady()) void once(about, of.pick)
+  }
+  return (
+    <Chip testTag={`pick:${props.of?.text ?? ''}`} selected={props.of?.on === true} enabled={able()} onPress={press}>
+      {props.of?.text ?? ''}
+    </Chip>
+  )
+}
+
 export function Telling(props: {
+  /** The memory it is about, by its `mark`: a tap is not for another one. */
+  about?: string
   how: HowTold
   onWhen: (pinned: boolean) => unknown
   onWhere: (bank: string) => unknown
@@ -468,7 +565,7 @@ export function Telling(props: {
     props.how.pinned ? 'I say otherwise' : { id: 'end', text: whole(end()), label: 'until when' },
     '.',
   ]
-  const picks = (): { text: string; on: boolean; able?: boolean; pick: () => unknown }[] => {
+  const picks = (): Pick[] => {
     const { pinned, bank, until, names } = props.how
     if (active() === 'when') {
       return [
@@ -516,16 +613,14 @@ export function Telling(props: {
       <Show when={active()}>
         <Card gap={12} testTag="gap">
           <Row gap={8} wrap>
-            <For each={picks()}>
-              {(p) => (
-                <Chip
-                  testTag={`pick:${p.text}`}
-                  selected={p.on}
-                  enabled={p.able !== false && iii.env.online}
-                  onPress={() => !p.on && void p.pick()}
-                >
-                  {p.text}
-                </Chip>
+            <For each={picks().map((p) => p.text)}>
+              {(text) => (
+                <Choose
+                  of={picks().find((p) => p.text === text)}
+                  among={`${picks().map((p) => p.text)}`}
+                  able={props.enabled !== false}
+                  about={props.about}
+                />
               )}
             </For>
           </Row>

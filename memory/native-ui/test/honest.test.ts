@@ -43,7 +43,7 @@ describe('what the worker answered', () => {
     const w = world()
     await page('new', { bank: SHOP }, w)
     await host.type('text', 'Releases leave on Thursdays, before 15:00.')
-    await host.tick(200)
+    await host.tick(700)
     await host.select('keep', 1)
     w.broken['memory::supersede'] = down
     await host.press('remember')
@@ -58,7 +58,7 @@ describe('what the worker answered', () => {
     Object.assign(find(w, SHOP, 's7'), { pinned: true })
     await page('new', { bank: SHOP }, w)
     await host.type('text', 'Releases leave on Thursdays, before 15:00.')
-    await host.tick(200)
+    await host.tick(700)
     await host.select('keep', 1)
     await host.press('remember')
     expect(called(host, 'memory::supersede')).toEqual([])

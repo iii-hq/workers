@@ -5,7 +5,7 @@
  */
 
 import { iii, type JsonObject } from '@iii-dev/native-ui'
-import { type Memory, readMemory } from './model/api'
+import { type Memory, readMemory, WEEK_TAG } from './model/api'
 import { FN, follow, load, place, put, toast, why } from './store'
 
 /** One record a change wrote, and the revision it had before: null when the change made it. */
@@ -23,19 +23,30 @@ const wrote = (after: Memory, before: number | null = after.revision - 1): Writt
   to: before !== null && before >= 0 ? before : null,
 })
 
-/** Calls a write; a failure is a toast that begins with `what`. */
-async function act(what: string, fn: string, payload: JsonObject): Promise<JsonObject | null> {
-  if (!iii.env.online) {
-    toast('The engine is not connected', 'error')
-    return null
-  }
-  try {
-    return await iii.call<JsonObject>(fn, payload)
-  } catch (e) {
-    toast(/changed since/.test((e as Error).message ?? '') ? CHANGED : `Couldn’t ${what}: ${why(e)}`, 'error')
-    // It may be gone, or changed by someone else: show what is there.
-    void load()
-    return null
+/**
+ * Calls a write; a failure is a toast that begins with `what`. `again`: what
+ * asked for it is not on screen any more, so the toast offers it once more.
+ */
+async function act(what: string, fn: string, payload: JsonObject, again = false): Promise<JsonObject | null> {
+  for (;;) {
+    let said = 'The engine is not connected'
+    let lasts = again
+    if (iii.env.online) {
+      try {
+        return await iii.call<JsonObject>(fn, payload)
+      } catch (e) {
+        const changed = /changed since/.test((e as Error).message ?? '')
+        said = changed ? CHANGED : `Couldn’t ${what}: ${why(e)}`
+        lasts &&= !changed
+        // It may be gone, or changed by someone else: show what is there.
+        void load()
+      }
+    }
+    if (!lasts) {
+      toast(said, 'error')
+      return null
+    }
+    if (!(await iii.ui.toast(said, { kind: 'error', action: 'Try again' }))) return null
   }
 }
 
@@ -63,16 +74,15 @@ export interface Saying {
 /** Says it is done and offers the way back. Gives the changes, for a screen that keeps them. */
 function done(text: string, changes: Written[], undone?: () => void): Written[] {
   void iii.ui.toast(text, { kind: 'success', action: 'Undo' }).then(async (back) => {
-    if (back && (await undo(changes))) undone?.()
+    if (back && (await undo(changes, true))) undone?.()
   })
   return changes
 }
 
-/** Takes a change back; false when it was not. */
-export async function undo(changes: readonly Written[]): Promise<boolean> {
-  const answer = await act('undo', FN.restore, {
-    memories: changes.map(({ to, ...c }) => (to === null ? c : { ...c, to })) as unknown as JsonObject[],
-  })
+/** Takes a change back; false when it was not. The same one asked for again finishes one that stopped half way. */
+export async function undo(changes: readonly Written[], again = false): Promise<boolean> {
+  const memories = changes.map(({ to, ...c }) => (to === null ? c : { ...c, to })) as unknown as JsonObject[]
+  const answer = await act('undo', FN.restore, { memories }, again)
   if (!answer) return false
   if (answer.restored !== true) {
     refused(answer.skipped)
@@ -202,11 +212,12 @@ export async function keepOne(
   return { said, changes: done(said, [wrote(gone), ...(grown ? [wrote(grown)] : [])], say.undone) }
 }
 
-/** How a new memory is told. */
+/** How a new memory is told: what the page shows, and what of it the person chose. */
 export interface Telling {
-  pinned: boolean
   bank: string
+  pinned: boolean
   week: boolean
+  chose: { pinned: boolean; week: boolean }
 }
 
 /** What a new memory wrote, for its page to take it back. */
@@ -221,6 +232,18 @@ export interface Saved {
   left: Memory | null
 }
 
+export const forWeek = (m: Memory): boolean => m.tags.includes(WEEK_TAG)
+
+/** Words it knows, said once more: they are told as they were, but for what the person chose. */
+export async function sayAgain(m: Memory, { pinned, week, chose }: Telling): Promise<Saved | null> {
+  const after = await change('remember it', m, {
+    again: true,
+    ...(chose.pinned ? { pinned } : {}),
+    ...(chose.week ? { week } : {}),
+  })
+  return after && { memory: after, changes: [wrote(after)], known: true, old: null, left: null }
+}
+
 /** A sentence of the person's own, in the place of another one or beside it. */
 export async function remember(
   text: string,
@@ -228,21 +251,26 @@ export async function remember(
   main: string,
   instead: Memory | null,
 ): Promise<Saved | null> {
+  const { pinned } = how
+  const week = how.week && !pinned
   const answer = await act('remember it', FN.save, {
     bank: how.bank,
     text,
-    pinned: how.pinned,
-    tags: how.week && !how.pinned ? ['transient'] : [],
+    pinned,
+    tags: week ? [WEEK_TAG] : [],
     // What is about the person is told in every repository.
     entities: how.bank === main ? ['user'] : [],
-    // Words it knew are told as chosen here, not as they were.
-    exact: true,
   })
-  const memory = answer && readMemory(answer.memory, how.bank)
+  let memory = answer && readMemory(answer.memory, how.bank)
   if (!memory) return null
   put(memory)
   const known = answer?.created === false
-  const saved: Saved = { memory, changes: [wrote(memory)], known, old: null, left: null }
+  const before = memory.revision - 1
+  // Forgotten once, it comes back told as it was then, and the page showed something else.
+  if (!known && before >= 0 && (memory.pinned !== pinned || forWeek(memory) !== week)) {
+    memory = (await change('save how it is told', memory, { pinned, week })) ?? memory
+  }
+  const saved: Saved = { memory, changes: [wrote(memory, before)], known, old: null, left: null }
   return instead && instead.key !== memory.key ? replaced(saved, instead) : saved
 }
 

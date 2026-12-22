@@ -28,15 +28,17 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { bringBack, forget, right } from '../actions'
+import { useHand, useKept, useShown } from '../hand'
 import { keyOf, type Memory } from '../model/api'
 import { finder } from '../model/find'
 import { fits, LOOKS, rowOf, type Sort, type SweepRow, sorted, turned } from '../model/sweep'
 import { clockTime, count, midnight } from '../model/time'
-import { day, ends, heard, subject } from '../model/words'
+import { dayTime, ends, heard, subject } from '../model/words'
 import {
   clock,
   countOf,
   learntOn,
+  mark,
   memories,
   memory,
   moment,
@@ -50,9 +52,10 @@ import {
   unread,
   useGone,
   useJournal,
+  whereabouts,
 } from '../store'
 import { useQuestions } from '../tidying'
-import { Busy, Heading, Open, type Opened, openPage, Unread, useOpened } from '../ui'
+import { Busy, Heading, Open, once, openPage, Unread, useOpened } from '../ui'
 import { AlsoAbout, How, UsedToSay } from './memory'
 
 const [show, setShow] = createSignal('all')
@@ -60,14 +63,21 @@ const [query, setQuery] = createSignal('')
 const [sort, setSort] = createSignal<Sort>({ id: 'last', dir: 'desc' })
 /** Only the ones said this many times. */
 const [times, setTimes] = createSignal<number | null>(null)
+/** The one beside the table; '': the first one there is, once there is one. */
 const [picked, setPicked] = createSignal('')
+/** Changes with each pick of the person's: an answer that goes on to the next one is none. */
+const [picks, setPicks] = createSignal(0)
+const pick = (key: string): void => {
+  setPicks((n) => n + 1)
+  setPicked(key)
+}
 
 export { query, setQuery }
 
 const look = (to: string): void => {
   setShow(to)
   setTimes(null)
-  setPicked('')
+  pick('')
 }
 
 /** Shows one memory here, wherever it is asked from. */
@@ -75,7 +85,7 @@ export function reveal(m: Memory): void {
   if (!fits(m, untrack(show), moment(), learntOn(m))) look('all')
   setQuery('')
   setTimes(null)
-  setPicked(m.key)
+  pick(m.key)
 }
 
 /** Rows the table gets at once. */
@@ -88,43 +98,63 @@ const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
 export function useSweep() {
   const words = (m: Memory) => `${m.text} ${m.about.join(' ')}`
   const gone = useGone(() => (show() === 'gone' ? places().map((p) => p.bank) : []))
+  const finds = createMemo(() => finder(query()))
   const base = createMemo(() => {
     const look = show()
     const all =
       look === 'gone' ? stillGone(gone.all() ?? []) : those(memories(), (m, at, learnt) => fits(m, look, at, learnt))
-    const finds = finder(query())
-    return all.filter((m) => finds(words(m)))
+    const is = finds()
+    return all.filter((m) => is(words(m)))
   })
   const rows = createMemo(() => {
     const n = times()
     return sorted(n === null ? base() : base().filter((m) => Math.min(m.said, OFTEN) === n), places(), sort())
   })
+  /** Where it is in the table; -1: it left, and the pane says how. */
   const at = createMemo(() => {
-    const now = memory(picked())?.key ?? picked()
-    return Math.max(
-      0,
-      rows().findIndex((m) => m.key === now),
-    )
+    const now = whereabouts(picked())
+    return rows().findIndex((m) => m.key === now)
   })
-  const one = () => rows()[at()] ?? null
+  const kept = useKept(picked)
+  const one = createMemo(() => rows()[at()] ?? kept())
+  const shown = useShown(() => (one() ? [one() as Memory] : []))
+  const steady = useHand(() => one() && mark(one() as Memory), picks)
+  let begun = false
+  createEffect(() => {
+    if (!rows().length) return
+    if (!picked() || (!begun && untrack(at) < 0)) setPicked(rows()[0].key)
+    begun = true
+  })
+  // Other rows, as the person asked for: one that is not among them is not what they look at.
+  createEffect((before: readonly unknown[] | undefined) => {
+    const asked = [show(), finds(), times()]
+    if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0) pick('')
+    return asked
+  }, undefined)
   /** The order there was when it was picked: an answer moves the row, not the reader. */
   let order: readonly string[] = []
   createEffect(() => {
     if (!ready()) return
-    for (const what of [picked, show, query, sort, times, gone.all]) what()
-    order = untrack(rows).map((m) => m.key)
+    for (const what of [picked, show, finds, sort, times, gone.all]) what()
+    const now = untrack(rows).map((m) => m.key)
+    // One that left is still where it was.
+    if (!untrack(picked) || now.includes(untrack(picked))) order = now
   })
+  /** The nearest there is after, or before, where one was. */
+  const beside = (key: string, by: number): string | undefined => {
+    const i = order.indexOf(key)
+    const way = by > 0 ? order.slice(i + 1) : order.slice(0, Math.max(0, i)).reverse()
+    return way.find((key) => rows().some((m) => m.key === key))
+  }
   const opened = useOpened('', (m) => {
-    const i = order.indexOf(m.key)
-    const next = [...order.slice(i + 1), ...order.slice(0, Math.max(0, i)).reverse()].find((key) => memory(key))
     opened.leave()
-    setPicked(next ?? '')
+    setPicked(beside(m.key, 1) ?? beside(m.key, -1) ?? '')
   })
   const step = (by: number) => {
-    const next = rows()[at() + by]
+    const next = at() < 0 ? beside(picked(), by) : rows()[at() + by]?.key
     if (!next) return
     opened.leave()
-    setPicked(next.key)
+    pick(next)
   }
   /** What the table says with no rows. */
   const none = () => {
@@ -134,7 +164,7 @@ export function useSweep() {
     return q ? `Nothing about “${q}”.` : 'Nothing it knows fits that.'
   }
   const beyond = () => (show() === 'gone' ? gone.beyond() : unread())
-  return { base, rows, at, one, opened, step, none, beyond }
+  return { base, rows, at, one, shown, steady, opened, step, none, beyond }
 }
 export type Sweeping = ReturnType<typeof useSweep>
 
@@ -150,11 +180,12 @@ export async function shortcut(id: string, sweep: Sweeping): Promise<void> {
   const m = sweep.one()
   if (id === 'next') return sweep.step(1)
   if (id === 'before') return sweep.step(-1)
-  if (!m || m.gone !== null || !iii.env.online) return
+  if (!m || m.gone !== null || !iii.env.online || sweep.shown.news() || !sweep.steady()) return
   if (id === 'change') return sweep.opened.edit(m)
   if (sweep.opened.editing()) return
-  if (id === 'right' && (await right(m))) sweep.opened.settled(m, true)
-  if (id === 'forget' && (await forget(m))) sweep.opened.settled(m, false)
+  await once(mark(m), async () => {
+    if (await (id === 'right' ? right(m) : forget(m))) sweep.opened.settled(m, id === 'right')
+  })
 }
 
 export function Sweep(props: { sweep: Sweeping }) {
@@ -356,13 +387,13 @@ function Table(props: { sweep: Sweeping }) {
       source={source}
       columns={columns()}
       sort={{ ...sort() }}
-      selected={sweep.one()?.key}
+      selected={sweep.rows()[sweep.at()]?.key}
       onSort={(id: string) => setSort((now) => turned(now, id))}
       onFilter={onFilter}
       onEndReached={() => setMost((n) => (n < sweep.rows().length ? n + ROWS : n))}
       onSelect={(key: string | number) => {
         sweep.opened.leave()
-        setPicked(String(key))
+        pick(String(key))
       }}
       footer={<Unread count={sweep.beyond()} />}
       empty={
@@ -377,7 +408,7 @@ function Table(props: { sweep: Sweeping }) {
 /** The one picked: all there is to say of it, and what to do with it. */
 function Pane(props: { sweep: Sweeping }) {
   const { sweep } = props
-  const m = createMemo<Memory | null>(() => sweep.one())
+  const m = sweep.one
   return (
     <Scroll width={372} testTag="pane">
       <Show when={m()}>
@@ -390,7 +421,7 @@ function Pane(props: { sweep: Sweeping }) {
                   {[place(m().bank).name, subject(m())].filter(Boolean).join(' · ')}
                 </Text>
                 <Text testTag="pane-at" role="codeSmall" tone="muted">
-                  {`${sweep.at() + 1} of ${sweep.rows().length}`}
+                  {sweep.at() < 0 ? '' : `${sweep.at() + 1} of ${sweep.rows().length}`}
                 </Text>
               </Row>
               <Text testTag="pane-text" role="title" selectable tone={m().gone === null ? 'default' : 'muted'}>
@@ -403,7 +434,7 @@ function Pane(props: { sweep: Sweeping }) {
               </Show>
             </Column>
             <Show when={m().gone === null}>
-              <Here memory={m()} opened={sweep.opened} />
+              <Here memory={m()} sweep={sweep} />
             </Show>
             <Column height={20} />
           </>
@@ -413,17 +444,18 @@ function Pane(props: { sweep: Sweeping }) {
   )
 }
 
-function Here(props: { memory: Memory; opened: Opened }) {
+function Here(props: { memory: Memory; sweep: Sweeping }) {
   const m = () => props.memory
+  const { opened, shown } = props.sweep
   return (
     <>
       <Column padding={[14, 16, 0, 16]}>
         <Divider />
         <Column padding={[8, 0, 0, 0]}>
-          <Open memory={m()} opened={props.opened} all={() => openPage(m())} />
+          <Open memory={m()} opened={opened} shown={shown} all={() => openPage(m())} />
         </Column>
       </Column>
-      <How memory={m()} />
+      <How memory={m()} shown={shown} />
       <UsedToSay memory={m()} />
       <AlsoAbout memory={m()} onPick={reveal} />
     </>
@@ -434,7 +466,7 @@ function Gone(props: { memory: Memory }) {
   const m = () => props.memory
   const now = () => (m().into ? memory(keyOf(m().bank, m().into ?? '')) : null)
   const line = () => {
-    const when = day(moment(), m().gone ?? 0)
+    const when = dayTime(moment(), m().gone ?? 0)
     if (!m().into) return `Forgotten ${when}. Kept on disk, told to nobody.`
     const by = now()
     return `Replaced ${when}${by ? ` by “${by.text}”` : ''}.`
@@ -445,7 +477,7 @@ function Gone(props: { memory: Memory }) {
         {line()}
       </Text>
       <Row>
-        <Busy testTag="pane-back" kind="outline" visible={!m().into} act={() => bringBack(m())}>
+        <Busy testTag="pane-back" kind="outline" visible={!m().into} about={mark(m())} act={() => bringBack(m())}>
           Bring back
         </Busy>
         <Button

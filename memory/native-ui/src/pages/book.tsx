@@ -29,6 +29,7 @@ import {
   type TextRole,
   untrack,
 } from '@iii-dev/native-ui'
+import { useKept } from '../hand'
 import { count } from '../model/time'
 import { ends, heard } from '../model/words'
 import {
@@ -50,7 +51,7 @@ import {
   useJournal,
 } from '../store'
 import { useQuestions } from '../tidying'
-import { drawn, Heading, Notice, Open, openPage, ROWS, Unread, useKept, useOpened, Waiting } from '../ui'
+import { drawn, Heading, Notice, Open, openPage, ROWS, Unread, useHeld, useOpened, Waiting } from '../ui'
 
 /** Said more, set bigger. */
 export const sizeOf = (said: number): TextRole =>
@@ -183,10 +184,12 @@ function Book() {
     [...memoriesOf(bank())].sort((a, b) => b.said - a.said || b.last - a.last || (a.key < b.key ? -1 : 1)),
   )
   const some = createMemo(() => drawn(all(), most()))
-  const keys = createMemo(() =>
-    all()
-      .slice(0, some())
-      .map((m) => m.key),
+  const keys = useHeld(
+    () =>
+      all()
+        .slice(0, some())
+        .map((m) => m.key),
+    opened,
   )
   const pick = (to: string) => {
     if (to === untrack(bank)) return

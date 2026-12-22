@@ -27,12 +27,26 @@ import {
   Treemap,
 } from '@iii-dev/native-ui'
 import { bringBack } from '../actions'
+import { useKept } from '../hand'
 import { keyOf, type Memory } from '../model/api'
 import { finder, hits, inTile, inView, tiles, VIEWS, type View } from '../model/find'
 import { count } from '../model/time'
 import { marked } from '../model/told'
 import { day, ends, heard } from '../model/words'
-import { memories, memory, moment, perBank, place, places, ready, stillGone, those, unread, useGone } from '../store'
+import {
+  mark,
+  memories,
+  memory,
+  moment,
+  perBank,
+  place,
+  places,
+  ready,
+  stillGone,
+  those,
+  unread,
+  useGone,
+} from '../store'
 import {
   Body,
   Busy,
@@ -45,7 +59,7 @@ import {
   openPage,
   ROWS,
   Unread,
-  useKept,
+  useHeld,
   useOpened,
   Waiting,
 } from '../ui'
@@ -104,6 +118,13 @@ export function FindPage(props: { params: JsonObject }) {
     stillGone(wantsGone() ? (gone.all() ?? []) : []).filter((m) => (!bank() || m.bank === bank()) && finds()(m.text)),
   )
   const some = createMemo(() => drawn(found(), most()))
+  const keys = useHeld(
+    () =>
+      found()
+        .slice(0, some())
+        .map((m) => m.key),
+    opened,
+  )
   const label = () => {
     if (view() === 'gone' && !searches()) return 'Not told any more'
     const n = found().length
@@ -199,13 +220,7 @@ export function FindPage(props: { params: JsonObject }) {
             />
           </Column>
           <Divider />
-          <For
-            each={found()
-              .slice(0, some())
-              .map((m) => m.key)}
-          >
-            {(key) => <Found id={key} query={q()} opened={opened} />}
-          </For>
+          <For each={keys()}>{(key) => <Found id={key} query={q()} opened={opened} />}</For>
           <Row justify="center" padding={16} visible={found().length > some()}>
             <Button testTag="more" kind="ghost" small onPress={() => setMost((n) => n + ROWS)}>
               {count(found().length - some(), 'more memory', 'more memories')}
@@ -346,7 +361,13 @@ function Gone(props: { memory: Memory }) {
             {meta()}
           </Text>
         </Column>
-        <Busy testTag={`back:${m().key}`} kind="outline" visible={!m().into} act={() => bringBack(m())}>
+        <Busy
+          testTag={`back:${m().key}`}
+          kind="outline"
+          visible={!m().into}
+          about={mark(m())}
+          act={() => bringBack(m())}
+        >
           Bring back
         </Busy>
       </Row>

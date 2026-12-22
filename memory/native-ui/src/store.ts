@@ -231,6 +231,23 @@ export function those(
 /** The memory that has this key now, or null: it is not told any more, or was never here. */
 export const memory = (key: string): Memory | null => shared.index().get(whereabouts(key)) ?? null
 
+/** The last ones that left, as they left: what somebody else did to one a person has in front of them. */
+const [lately, setLately] = createSignal<ReadonlyMap<string, Memory>>(new Map())
+const LATELY = 200
+
+/** The memory of a key as it is, told or not; `last`: as it was, when nobody knows how it left. */
+export function whatIs(key: string, last: Memory | null = null): Memory | null {
+  const at = whereabouts(key)
+  const now = shared.index().get(at) ?? lately().get(at)
+  if (now) return now
+  return last?.key === at ? { ...last, gone: last.gone ?? moment().now } : null
+}
+
+/** What this app wrote: `<key> <revision>`. */
+const ours = new Set<string>()
+export const mark = (m: Memory): string => `${m.key} ${m.revision}`
+export const isOurs = (m: Memory): boolean => ours.has(mark(m))
+
 // ── Reading ─────────────────────────────────────────────────────────────────
 
 const read = (fn: string, payload: JsonObject) => iii.call(fn, payload, { timeoutMs: 20_000 })
@@ -436,25 +453,28 @@ async function readSome(take: Stale): Promise<void> {
   const named = [...take.banks.keys(), ...take.rules]
   if (!known || !named.every((bank) => known.banks.some((b) => b.name === bank))) return readAll()
   const whole: string[] = []
-  const part = async ([bank, ids]: [string, Set<string> | null]): Promise<Part> => {
+  // An answer is merged when it is drawn, not when it comes: a write of this app can land between the two.
+  const part = async ([bank, ids]: [string, Set<string> | null]): Promise<() => Part> => {
     if (ids && ids.size <= FEW) {
       const more = { include_superseded: true, titles: true, until: true }
       const some = readList(await read(FN.list, { bank, ids: [...ids], ...more }), bank)
-      if (some.live !== null) return patched(bank, ids, some.memories, some.live)
+      const { live } = some
+      if (live !== null) return () => patched(bank, ids, some.memories, live)
       // An older worker, that answers a page instead.
     }
     whole.push(bank)
     const all = await readBank(bank, shareOf(known))
-    return { ...all, memories: fresh(bank, all.memories) }
+    return () => ({ ...all, memories: fresh(bank, all.memories) })
   }
   const days = showingDays ? [...take.days] : []
-  const [some, rules, ...parts] = await Promise.all([
+  const [some, rules, ...merges] = await Promise.all([
     readDays(days),
     readRulesOf([...take.rules]),
     ...[...take.banks].map(part),
   ])
   batch(() => {
     setNow(present())
+    const parts = merges.map((merged) => merged())
     if (parts.length) {
       setByBank((all) => ({ ...all, ...byName(parts, 'memories') }))
       setBeyond((all) => ({ ...all, ...byName(parts, 'beyond') }))
@@ -488,6 +508,7 @@ export function put(...written: Memory[]): void {
       const over = old?.until === 0 && old.text === m.text && !m.pinned
       const known = { ...m, title: old?.title ?? m.title, until: over ? 0 : untilOf(m) }
       since.push(known)
+      ours.add(mark(known))
       setByBank((all) => ({ ...all, [m.bank]: m.gone === null ? [known, ...others] : others }))
       left(m.bank, new Set([m.id]), [known])
     }
@@ -530,14 +551,21 @@ function forgetGone(names: readonly string[]): void {
   setGoneBy((by) => Object.fromEntries(Object.entries(by).filter(([b]) => !names.includes(b) || wanted.has(b))))
 }
 
-/** Of a bank whose gone ones are here, these changed. */
+/** These changed: the ones that left are kept as they left, and in the list of a bank that shows them. */
 function left(bank: string, ids: ReadonlySet<string>, now: readonly Memory[]): void {
+  const gone = now.filter((m) => m.gone !== null)
+  if (gone.length) {
+    setLately((all) => {
+      const others = [...all].filter(([key]) => !gone.some((m) => m.key === key))
+      return new Map([...others, ...gone.map((m) => [m.key, m] as const)].slice(-LATELY))
+    })
+  }
   const part = untrack(goneBy)[bank]
   if (!part) {
     if (wanted.has(bank)) stale.gone.add(bank)
     return
   }
-  const memories = [...now.filter((m) => m.gone !== null), ...part.memories.filter((m) => !ids.has(m.id))]
+  const memories = [...gone, ...part.memories.filter((m) => !ids.has(m.id))]
   setGoneBy((by) => ({ ...by, [bank]: { ...part, memories } }))
 }
 
@@ -719,7 +747,10 @@ export function useOne(from: Accessor<string>): { m: Accessor<Memory | null>; no
     )
   })
   const asked = () => (alone()?.key === key() ? alone() : null)
-  const m = createMemo<Memory | null>((last) => memory(key()) ?? listed() ?? asked()?.m ?? last, null)
+  const m = createMemo<Memory | null>(
+    (last) => memory(key()) ?? listed() ?? asked()?.m ?? lately().get(key()) ?? last,
+    null,
+  )
   return { m, none: () => (m() ? null : (asked()?.error ?? null)) }
 }
 
