@@ -173,11 +173,10 @@ pub async fn ask(iii: &iii_sdk::IIIClient, saved: &[impl AsRef<Definition>]) -> 
         let answer: Result<Value, Error> = iii.call(request).await;
         answer.inspect_err(|error| tracing::debug!(function_id, %error, "not asked"))
     };
-    let (profiles, models, send) = tokio::join!(
-        call(PROFILES_FN, json!({})),
-        call(MODELS_FN, json!({ "capability": "tools" })),
-        call(FUNCTION_INFO_FN, json!({ "function_id": SEND_FN })),
-    );
+    let profiles = call(PROFILES_FN, json!({}));
+    let models = call(MODELS_FN, json!({ "capability": "tools" }));
+    let send = call(FUNCTION_INFO_FN, json!({ "function_id": SEND_FN }));
+    let (profiles, models, send) = tokio::join!(profiles, models, send);
     let none = Value::Null;
     let harness = send.is_ok();
     answer(

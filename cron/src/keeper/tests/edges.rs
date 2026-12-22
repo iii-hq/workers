@@ -344,7 +344,7 @@ async fn only_a_state_that_is_not_there_changed_nothing_for_sure() {
             let refused = match asked {
                 "update" => code(keeper.update(&id, None, name).await),
                 "pause" => code(keeper.pause(&id).await),
-                "skip" => code(keeper.skip(&id, &next).await),
+                "skip" => code(keeper.skip_fire(&id, &next).await),
                 "delete" => code(keeper.delete(&id).await),
                 _ => {
                     let again = keeper.create(None, wanted(HOURLY), "Acme".to_string());
