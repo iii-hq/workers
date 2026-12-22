@@ -127,14 +127,6 @@
       ]
     },
     {
-      "function": "directory::skills::download_from_repo",
-      "name": "a repository clone",
-      "payload": {
-        "repo": "https://git.fx.test/none",
-        "skill": "fx"
-      }
-    },
-    {
       "function": "directory::skills::update",
       "payload": {
         "id": "fx-note",
@@ -555,6 +547,14 @@
     {
       "function": "directory::on-functions-change",
       "payload": {}
+    },
+    {
+      "function": "directory::skills::download_from_repo",
+      "name": "a repository clone",
+      "payload": {
+        "repo": "https://git.fx.test/none",
+        "skill": "fx"
+      }
     }
   ]
 }
