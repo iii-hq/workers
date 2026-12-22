@@ -144,9 +144,11 @@ export interface Chat {
    * Opens a new conversation with `text` in its field, for the person to
    * read, change and send: nothing is sent by itself. It may be a stranger's:
    * the app keeps as words a `#file(…)`, a mention, a command at its start
-   * and an `@` path that leaves the folder or is hidden (a backslash before
-   * the sign, or a character nobody sees after it). A path inside the
-   * folder, `@src/a.ts`, may be attached.
+   * and an `@` before a path that leaves the folder or is hidden, an MCP
+   * resource or `agent-…` (a backslash before the sign, or a character nobody
+   * sees after it). A path inside the folder, `@src/a.ts`, may be attached,
+   * and Claude Code still obeys `ultracode` in the text and closes on one
+   * that is only `exit`, `quit`, `:q` or `:wq`.
    * Resolves false when this environment has no Chat. From a widget it needs
    * a touch on a widget of the app in the last 5 s, else `forbidden`.
    */

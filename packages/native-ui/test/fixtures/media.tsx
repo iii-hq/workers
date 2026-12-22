@@ -196,6 +196,11 @@ function Root() {
             />
             <Button testTag="chat-empty" text="Ask" onPress={() => void iii.chat.start(' ').catch(failed('chat'))} />
             <Button
+              testTag="chat-keys"
+              text="Ask"
+              onPress={() => void iii.chat.start('\u0000\u001b\u009b').catch(failed('keys'))}
+            />
+            <Button
               testTag="chat-open"
               text="Open"
               onPress={() => void iii.chat.open('s7').then((opened) => add(`open ${opened}`), failed('open'))}
