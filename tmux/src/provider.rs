@@ -331,7 +331,11 @@ pub fn record_of(
         pgid: None,
     });
     record.context.project_id = project_id.map(str::to_owned);
-    record.context.started_from = Some("terminal".into());
+    // A pane of tmux is a terminal of iii; an agent outside tmux was started
+    // by nothing of iii, which the Console says as "Outside iii" (D-50).
+    if seen.outside.is_none() {
+        record.context.started_from = Some("terminal".into());
+    }
     record.attributes = match &seen.outside {
         None => BTreeMap::from([
             ("agent".to_owned(), Value::String(seen.agent_id.clone())),
@@ -1461,6 +1465,10 @@ mod tests {
         assert_eq!(record.observed_state, ObservedState::Running);
         assert_eq!(record.name, "Codex · app");
         assert_eq!(record.context.project_id.as_deref(), Some("proj"));
+        assert_eq!(
+            record.context.started_from, None,
+            "nothing of iii started it"
+        );
         assert_eq!(
             record.process,
             Some(ProcessIdentity {
