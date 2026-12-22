@@ -10,7 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::clients::session::LoadedEntry;
-use crate::types::turn::{TurnOptions, TurnRecord};
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::functions::send::{UnqueueRequest, unqueue};
+use crate::state::QueuedMessage;
+use crate::types::turn::{TurnOptions, TurnRecord, TurnStatus};
 use crate::window::Window;
 
 /// Turn metadata (`options.metadata`): the turn answers words said aloud,
@@ -41,6 +45,13 @@ pub struct SpokenMessage {
     /// it, empty when they heard nothing. Omit when they heard it all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
+    /// Give the message back when something waits for the person's tap: it is
+    /// refused (`waits_for_person`) when something already does, and leaves the
+    /// queue (`harness::on-message-returned`) when something begins to before
+    /// the agent read it. For words said aloud: a "yes" must not reach the
+    /// agent after the person tapped No.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returnable: bool,
 }
 
 /// Mark a turn's options as answering words said aloud. `entry_id` is the
@@ -64,6 +75,74 @@ pub fn adopt(running: &mut TurnOptions, incoming: &TurnOptions) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+/// The turn takes these messages out of its queue: whether one of them was
+/// said aloud.
+pub fn mark_delivered(options: &mut TurnOptions, rows: &[QueuedMessage]) -> bool {
+    let spoken = rows
+        .iter()
+        .filter_map(|row| Some((row, row.voice.as_ref()?)));
+    let Some((row, voice)) = spoken.last() else {
+        return false;
+    };
+    mark(options, voice, Some(&row.entry_id));
+    true
+}
+
+fn returnable(voice: Option<&SpokenMessage>) -> bool {
+    voice.is_some_and(|voice| voice.returnable)
+}
+
+/// Refuse a message that would go past what waits for the person's tap.
+pub fn refuse_waiting(
+    deps: &Deps,
+    session_id: &str,
+    voice: Option<&SpokenMessage>,
+) -> Result<(), HarnessError> {
+    if !returnable(voice) || !deps.needs_you.waits(session_id) {
+        return Ok(());
+    }
+    Err(HarnessError::rejected(
+        "waits_for_person",
+        "Something in this conversation waits for the person's tap: words said aloud are not \
+         delivered past it.",
+        json!({ "session_id": session_id }),
+    ))
+}
+
+/// Whether a message waits in the queue until the agent reads it, also while
+/// a turn waits for its functions: in the transcript it could not be given
+/// back.
+pub fn parks(voice: Option<&SpokenMessage>, status: TurnStatus) -> bool {
+    returnable(voice) && !status.is_terminal()
+}
+
+/// Something waits for the person in the tree of `session_id`: the messages
+/// to give back that no turn has read leave its queue.
+pub async fn give_back(deps: &Deps, session_id: &str) {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = match crate::state::list_queued(&deps.iii, session_id, timeout).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not look for words to give back");
+            return;
+        }
+    };
+    for row in rows.iter().filter(|row| returnable(row.voice.as_ref())) {
+        let request = UnqueueRequest {
+            session_id: session_id.to_string(),
+            entry_id: row.entry_id.clone(),
+        };
+        match unqueue(deps, request).await {
+            Ok(answer) if answer.removed => {
+                deps.events.emit_returned(session_id, &row.entry_id).await;
+            }
+            // Delivered already, or given back by another.
+            Ok(_) => {}
+            Err(error) => tracing::warn!(session_id, %error, "could not give words back"),
+        }
     }
 }
 
@@ -225,6 +304,32 @@ mod tests {
     }
 
     #[test]
+    fn words_from_the_queue_mark_the_turn_that_takes_them() {
+        let row = |entry_id: &str, voice: Option<Value>| -> QueuedMessage {
+            let mut row = json!({ "id": entry_id, "session_id": "s", "entry_id": entry_id,
+                "queued_at": 1, "message": { "role": "user", "timestamp": 1,
+                    "content": [{ "type": "text", "text": "hi" }] } });
+            if let Some(voice) = voice {
+                row["voice"] = voice;
+            }
+            serde_json::from_value(row).unwrap()
+        };
+        let mut taken = turn(None).options;
+        assert!(!mark_delivered(&mut taken, &[row("e_typed", None)]));
+        assert_eq!(marked(&taken), None);
+        let rows = [
+            row("e_1", Some(json!({ "returnable": true }))),
+            row("e_2", Some(json!({ "heard": "The wait doubles" }))),
+            row("e_typed", None),
+        ];
+        assert!(mark_delivered(&mut taken, &rows));
+        assert_eq!(
+            marked(&taken),
+            Some(&json!({ "entry_id": "e_2", "heard": "The wait doubles" }))
+        );
+    }
+
+    #[test]
     fn a_cut_says_what_was_heard_once_after_its_message() {
         let cut = turn(Some(
             json!({ "entry_id": "e_2", "heard": "The wait doubles" }),
@@ -261,6 +366,7 @@ mod tests {
             let mut options = turn(None).options;
             let voice = SpokenMessage {
                 heard: heard.map(str::to_string),
+                ..SpokenMessage::default()
             };
             mark(&mut options, &voice, Some("e_2"));
             options

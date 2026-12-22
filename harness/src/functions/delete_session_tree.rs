@@ -918,6 +918,7 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         origin: Some(json!({"deletion_operation_id": op.snapshot.operation_id})),
         channel: Some(crate::functions::send::DeliveryChannel::Notification),
         turn_opts: None,
+        voice: None,
         queued_at: AgentMessage::now_ms(),
     };
     state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;

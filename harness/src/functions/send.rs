@@ -868,6 +868,14 @@ async fn start_with_delivery_lock(
     )? {
         return Ok(outcome);
     }
+    let voice = req
+        .options
+        .as_ref()
+        .and_then(|o| o.voice.clone())
+        .filter(|_| side_chat.is_some());
+    if let Some(session_id) = req.session_id.as_deref() {
+        crate::side_chat::voice::refuse_waiting(deps, session_id, voice.as_ref())?;
+    }
     if prev.is_none()
         && existing_metadata
             .as_ref()
@@ -989,10 +997,7 @@ async fn start_with_delivery_lock(
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
     }
-    if let (Some(_), Some(voice)) = (
-        &side_chat,
-        req.options.as_ref().and_then(|o| o.voice.as_ref()),
-    ) {
+    if let Some(voice) = &voice {
         let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
         crate::side_chat::voice::mark(&mut options, voice, entry_id.as_deref());
     }
@@ -1279,6 +1284,7 @@ async fn start_with_delivery_lock(
                     .as_ref()
                     .and_then(|options| options.budget_ledger.as_ref())
                     .map(|ledger| ledger.id.as_str()),
+                voice: voice.as_ref(),
             },
         )
         .await,
@@ -1400,6 +1406,7 @@ pub async fn inject(
             skills_explicit: false,
             inherits_prompt: true,
             budget_ledger: None,
+            voice: None,
         },
     )
     .await
@@ -1723,7 +1730,9 @@ async fn try_enqueue(
     else {
         return Ok(None);
     };
-    if existing.status != TurnStatus::Running {
+    if existing.status != TurnStatus::Running
+        && !crate::side_chat::voice::parks(d.voice, existing.status)
+    {
         return Ok(None);
     }
     refuse_other_ledger(&existing, d.budget_ledger)?;
@@ -1750,6 +1759,7 @@ async fn try_enqueue(
         origin: d.origin.cloned(),
         channel: Some(d.channel),
         turn_opts: None,
+        voice: d.voice.cloned(),
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1766,6 +1776,20 @@ async fn try_enqueue(
     deps.events
         .emit_queued(session_id, &entry_id, row.queued_at)
         .await;
+    // It began to wait while the row was written: whoever announced it may
+    // have looked at the queue before.
+    if crate::side_chat::voice::refuse_waiting(deps, session_id, d.voice).is_err() {
+        crate::side_chat::voice::give_back(deps, session_id).await;
+        let outcome = StartOutcome {
+            session_id: session_id.to_string(),
+            turn_id: existing.turn_id,
+            merged: true,
+            queued: true,
+            deduplicated: false,
+            reasoning: None,
+        };
+        return Ok(Some((outcome, entry_id)));
+    }
 
     let recheck = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     let outcome = match recheck {
@@ -1921,6 +1945,8 @@ pub(crate) struct Delivery<'a> {
     /// The run ledger id the send named (`options.budget_ledger`): checked
     /// against the session's turn before the message lands.
     pub budget_ledger: Option<&'a str>,
+    /// The person said it aloud, in a side chat.
+    pub voice: Option<&'a crate::side_chat::voice::SpokenMessage>,
 }
 
 async fn delivery_guard(
@@ -3933,6 +3959,7 @@ mod tests {
                 origin: None,
                 channel: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: 0,
             }
         }
@@ -3953,6 +3980,7 @@ mod tests {
                 origin: None,
                 channel: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: at,
             }
         }
@@ -3994,6 +4022,7 @@ mod tests {
             origin: Some(serde_json::json!({ "reaction": true })),
             channel: Some(DeliveryChannel::Direct),
             turn_opts: None,
+            voice: None,
             queued_at: 4242,
         };
         let before = (

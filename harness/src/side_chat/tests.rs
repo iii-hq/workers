@@ -299,9 +299,14 @@ impl Fake {
                 };
                 let reply = if request["type"] == "registerfunction" {
                     revision += 1;
+                    // Events somebody observes, called through this engine so
+                    // that it sees them.
+                    let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
+                    let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
+                    let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
                         "namespace": "default", "revision": revision,
-                        "local_dispatch": true, "observers": [] })
+                        "local_dispatch": !seen, "observers": observers })
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap_or_default();
                     let result =
@@ -1221,6 +1226,134 @@ async fn words_said_aloud_mark_the_turn_of_a_side_chat_and_no_other() {
     let turn = fake.turn("s_plain").await.unwrap();
     assert_eq!(turn.options.metadata.as_ref().unwrap()["from"], "a test");
     assert_eq!(mark(&turn), Value::Null);
+}
+
+const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
+const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
+
+impl Fake {
+    /// The first event of `function_id`, once it is there.
+    async fn told(&self, function_id: &str) -> Value {
+        for _ in 0..400 {
+            if let Some(event) = self.calls_to(function_id).first() {
+                return event.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("{function_id} was never emitted");
+    }
+}
+
+/// `text` said aloud in a call, which takes it back when something waits.
+fn aloud(key: &str, text: &str) -> Value {
+    json!({ "message": text, "idempotency_key": key,
+            "options": { "voice": { "returnable": true } } })
+}
+
+/// The gate holds a call of the side chat, or answers for it.
+async fn gate(fake: &Fake, event: &str, session_id: &str) {
+    let record = json!({ "session_id": session_id, "function_call_id": "fc_1",
+                         "function_id": "orders::refund" });
+    crate::needs_you::approvals::on_event(&fake.deps, event, &record).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_said_aloud_come_back_when_an_approval_opens() {
+    use crate::needs_you::approvals::{CREATED_FN, RESOLVED_FN};
+    for status in [TurnStatus::Running, TurnStatus::AwaitingFunctions] {
+        let fake = Fake::with_conversation().await;
+        let sid = fake.open().await.session_id;
+        fake.send(&sid, json!({ "message": "Refund it." }))
+            .await
+            .unwrap();
+        let mut turn = fake.turn(&sid).await.unwrap();
+        turn.status = status;
+        fake.put_turn(&turn).await;
+
+        // Both are said before anything waits, one of them typed.
+        let said = fake.send(&sid, aloud("c_1-2", "Yes, go ahead.")).await;
+        assert_eq!(said.unwrap().queued, Some(true), "{status:?}");
+        let typed = json!({ "message": "In euros.", "idempotency_key": "app-1",
+                            "options": { "voice": {} } });
+        fake.send(&sid, typed).await.unwrap();
+
+        gate(&fake, CREATED_FN, &sid).await;
+        // Whoever learns that it waits finds the words gone already.
+        fake.told(NEEDS_YOU).await;
+        let calls = fake.data.lock().unwrap().calls.clone();
+        let events = calls
+            .iter()
+            .filter(|(f, _)| [RETURNED, NEEDS_YOU].contains(&f.as_str()));
+        let events: Vec<_> = events
+            .map(|(f, data)| (f.as_str(), &data["entry_id"]))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (RETURNED, &json!("e_idem_c_1-2")),
+                (NEEDS_YOU, &Value::Null)
+            ]
+        );
+
+        // While it waits nothing said is taken, and what is typed is.
+        let error = fake.send(&sid, aloud("c_1-3", "Yes, yes.")).await;
+        let error = error.unwrap_err();
+        assert_eq!(code(&error).as_deref(), Some("waits_for_person"));
+
+        // Answered: the turn goes on, without the words.
+        gate(&fake, RESOLVED_FN, &sid).await;
+        fake.send(&sid, aloud("c_1-4", "Why not?")).await.unwrap();
+        crate::turn_loop::drain_queued(&fake.deps, &fake.deps.session().await, &sid)
+            .await
+            .unwrap();
+        let entries = fake.data.lock().unwrap().entries[&sid].clone();
+        let has = |id: &str| entries.iter().any(|entry| entry["entry_id"] == id);
+        assert!(!has("e_idem_c_1-2") && !has("e_idem_c_1-3"), "{status:?}");
+        assert!(has("e_idem_app-1") && has("e_idem_c_1-4"), "{status:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_written_down_as_an_approval_opens_come_back_too() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    fake.send(&sid, json!({ "message": "Refund it." }))
+        .await
+        .unwrap();
+    let turn = fake.turn(&sid).await.unwrap();
+    // The announcement looked at the queue before the row was there.
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &sid).await;
+    let message = AgentMessage::user_text("Yes, go ahead.");
+    let voice = voice::SpokenMessage {
+        returnable: true,
+        ..voice::SpokenMessage::default()
+    };
+    let (outcome, _) = send::deliver(
+        &fake.deps,
+        fake.deps.cfg().await.as_ref(),
+        &sid,
+        turn.options.clone(),
+        send::Delivery {
+            channel: send::DeliveryChannel::Direct,
+            continuation_entry_id: None,
+            message: &message,
+            entry_id: Some("e_idem_c_1-2"),
+            origin: None,
+            lineage: &send::TurnLineage::default(),
+            caller_holds_session_lock: false,
+            skills_explicit: false,
+            inherits_prompt: true,
+            budget_ledger: None,
+            voice: Some(&voice),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.turn_id, turn.turn_id);
+    let left = crate::state::list_queued(&fake.deps.iii, &sid, TIMEOUT).await;
+    assert!(left.unwrap().is_empty());
+    let told = fake.told(RETURNED).await;
+    assert_eq!(told["entry_id"], "e_idem_c_1-2", "{told}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

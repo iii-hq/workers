@@ -1137,6 +1137,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             skills_explicit: false,
             inherits_prompt,
             budget_ledger: None,
+            voice: None,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d)
             .await
@@ -1175,6 +1176,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         skills_explicit: false,
         inherits_prompt: true,
         budget_ledger: None,
+        voice: None,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d)
         .await
@@ -3275,6 +3277,7 @@ async fn deliver_on_ledger(
             skills_explicit: false,
             inherits_prompt: false,
             budget_ledger: Some(id),
+            voice: None,
         },
     )
     .await

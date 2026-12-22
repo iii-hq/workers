@@ -2132,6 +2132,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 origin: None,
                 channel: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: 1,
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
@@ -2607,6 +2608,7 @@ async fn queue_three_messages(deps: &Deps) {
             origin: None,
             channel: None,
             turn_opts: None,
+            voice: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -2696,6 +2698,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             origin,
             channel: None,
             turn_opts: None,
+            voice: None,
             queued_at,
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
@@ -3550,6 +3553,7 @@ async fn finalize_t1_after_queueing_a_notification(
         message: AgentMessage::user_text("[notification] fired"),
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
+        voice: None,
         queued_at: 1,
         channel: None,
         turn_opts: None,

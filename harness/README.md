@@ -438,8 +438,8 @@ child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
 that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
-`options.voice: { heard? }` says that the message was said aloud and that its
-reply will be read aloud (the voice worker's calls send it). In a side chat a
+`options.voice: { heard?, returnable? }` says that the message was said aloud
+and that its reply will be read aloud (the voice worker's calls send it). In a side chat a
 `side-chat-voice` notice, told once while it stays in the window, asks for at
 most three short sentences of plain prose that name file and line in brackets,
 says that the words may be misheard, somebody else's or the agent's own from the
@@ -447,9 +447,15 @@ speaker, and asks to confirm before anything hard to undo;
 the first typed message after it gets one that takes it back. `heard` is the
 end of what the person heard of the last reply before cutting it (`""`:
 nothing), told once in a `side-chat-voice-cut` notice. Notices, not the system
-prompt: the side chat keeps reading its conversation's prompt cache. In any
-other session the option changes nothing. A message sent with it never answers a
-question card of the iii model: that takes a tap. Nor is it ever a command:
+prompt: the side chat keeps reading its conversation's prompt cache.
+`returnable: true`, for words said aloud, gives the message back when something
+in the side chat waits for the person's tap: the send is refused with
+`waits_for_person` while something waits, and a message the agent has not read
+leaves the queue when something begins to (`harness::on-message-returned`),
+before `harness::on-needs-you` announces it. A "yes" said a moment too early
+never reaches the agent after the person tapped Deny. In any other session the
+option changes nothing. A message sent with it never answers a question card of
+the iii model: that takes a tap. Nor is it ever a command:
 `/compact` said aloud is plain words, and in a conversation of another harness,
 whose terminal would read them as one, such words are refused
 (`spoken_command`).
@@ -2632,6 +2638,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
+| `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
 | `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |

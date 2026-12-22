@@ -709,8 +709,8 @@ async fn generate_step(
     let drain = drain_rows(deps, &session, &record.session_id, &mut drained).await;
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
-    // rows again (its delete failed); the append and the fired-observer note are idempotent.
-    if note_fired_observers(&mut record, &drained) {
+    // rows again (its delete failed); the append and the notes are idempotent.
+    if note_delivered(&mut record, &drained) {
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
     drain?;
@@ -3676,10 +3676,12 @@ async fn drain_rows(
     Ok(())
 }
 
-/// [`crate::bindings::note_fired_observer`] for every row a drain delivered. True
-/// when one was new.
-fn note_fired_observers(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
-    rows.iter().fold(false, |new, row| {
+/// What the turn learns of the rows a drain delivered: which observers fired
+/// ([`crate::bindings::note_fired_observer`]), and that the person speaks. True
+/// when the record changed.
+fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
+    let spoken = crate::side_chat::voice::mark_delivered(&mut record.options, rows);
+    rows.iter().fold(spoken, |new, row| {
         crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
     })
 }
@@ -3699,7 +3701,7 @@ async fn drain_queued_best_effort(
 ) -> bool {
     let mut rows = Vec::new();
     let drained = drain_rows(deps, session, &record.session_id, &mut rows).await;
-    note_fired_observers(record, &rows);
+    note_delivered(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
         // Only the last append may still be queued. Give it one turn,
@@ -8842,6 +8844,7 @@ mod tests {
             origin: None,
             channel: None,
             turn_opts: None,
+            voice: None,
             queued_at: 0,
         }
     }
