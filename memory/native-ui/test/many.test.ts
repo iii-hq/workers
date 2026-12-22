@@ -129,6 +129,18 @@ describe('thousands of memories', () => {
     expect(shown(host, 'knows')).toBe(true)
   })
 
+  it('what it keeps to compare them takes as many pieces of the heap, however long they are', async () => {
+    const pieces = async (words: number) => {
+      await page('tidy', false, many(4000, words))
+      await host.tick(3000)
+      expect(shown(host, 'question')).toBe(true)
+      return (host as unknown as { memory: () => { malloc_count: number } }).memory().malloc_count
+    }
+    const short = await pieces(8)
+    host.dispose()
+    expect(await pieces(110)).toBeLessThan(short * 1.1)
+  })
+
   it('says how many it did not read', async () => {
     await page('find', false, many(6000))
     // Two of three are of one place, which gives way: 5,000 are read of them all.

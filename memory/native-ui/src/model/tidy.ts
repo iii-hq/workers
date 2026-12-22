@@ -36,12 +36,22 @@ const NEAR = 2.5 * DAY
 
 /** A word without its plural, so that "Fridays" is "Friday". */
 const stem = (word: string): string => word.replace(/ies$/, 'y').replace(/([^s])s$/, '$1')
-const stems = (text: string): Set<string> => new Set(spoken(keywords(text)).map(stem))
-const numbers = (text: string): Set<string> => new Set(text.match(/\d+/g) ?? [])
+/** A word as a number: FNV-1a. */
+const numbered = (word: string): number => {
+  let n = 0x811c9dc5
+  for (let i = 0; i < word.length; i++) n = Math.imul(n ^ word.charCodeAt(i), 0x01000193)
+  return n >>> 0
+}
+/**
+ * Words to compare, each once: numbers in order, four bytes each. A set of the
+ * words themselves is a piece of the heap for each: 53 MB for 5,000 memories of
+ * 1,000 letters, of the 64 there are.
+ */
+const packed = (words: readonly string[]): Uint32Array => Uint32Array.from(new Set(words.map(numbered))).sort()
 
 interface Words {
-  stems: ReadonlySet<string>
-  numbers: ReadonlySet<string>
+  stems: Uint32Array
+  numbers: Uint32Array
 }
 /** The words of a text, taken apart once: a search over thousands of memories reads each many times. */
 let taken = new Map<string, Words>()
@@ -51,15 +61,19 @@ const wordsOf = (text: string): Words => {
   let words = taken.get(text)
   if (!words) {
     spent += text.length
-    words = { stems: stems(text), numbers: numbers(text) }
+    words = { stems: packed(spoken(keywords(text)).map(stem)), numbers: packed(text.match(/\d+/g) ?? []) }
     taken.set(text, words)
   }
   return words
 }
 
-const common = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => {
+const common = (a: Uint32Array, b: Uint32Array): number => {
   let n = 0
-  for (const x of a) if (b.has(x)) n++
+  for (let i = 0, j = 0; i < a.length && j < b.length; ) {
+    if (a[i] === b[j]) n++
+    if (a[i] <= b[j]) i++
+    else j++
+  }
   return n
 }
 
@@ -68,8 +82,8 @@ export function pair(a: Memory, b: Memory): 'two' | 'twice' | null {
   if (a.bank !== b.bank || a.pinned || b.pinned || !a.about.some((x) => b.about.includes(x))) return null
   const [x, y] = [wordsOf(a.text), wordsOf(b.text)]
   const both = common(x.stems, y.stems)
-  const least = Math.min(x.stems.size, y.stems.size)
-  if (x.numbers.size && y.numbers.size && !common(x.numbers, y.numbers)) {
+  const least = Math.min(x.stems.length, y.stems.length)
+  if (x.numbers.length && y.numbers.length && !common(x.numbers, y.numbers)) {
     return both >= 2 && both * 2 >= least ? 'two' : null
   }
   return both >= 3 && both * 5 >= least * 3 ? 'twice' : null
