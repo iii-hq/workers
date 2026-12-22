@@ -469,6 +469,7 @@ describe('the branch it goes into', () => {
     const files = slowly(FILES)
     await open('root', {}, w, { ...WIDE, calls: files.calls(reads(w, FILES)) })
     itemOf(w, 482).pull.base = 'production'
+    const before = new Date(Date.parse(itemOf(w, 482).read_at) - 5 * MINUTE).toISOString()
     files.hold()
     await until('moved')
     expect(read(host, 'moved')).toEqual(['Now into production', 'I saw it'])
@@ -476,7 +477,15 @@ describe('the branch it goes into', () => {
     await host.tick(600)
     expect(read(host, 'missing')).toContain('Reading the new version')
     for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(false)
+    // GitHub gives nothing new, and the worker lends what it had.
+    const had = copy(filesOf(w, 482))
+    Object.assign(filesOf(w, 482), { read_at: before, late: { code: 'github_error', message: 'Server Error' } })
     await files.go()
+    await host.tick(600)
+    expect(read(host, 'missing')).toEqual(['The files couldn’t be read.', 'Try again'])
+    for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(false)
+    Object.assign(filesOf(w, 482), had)
+    await press('read-again')
     await host.tick(600)
     for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(true)
   })

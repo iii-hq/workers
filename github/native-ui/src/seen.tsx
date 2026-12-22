@@ -87,13 +87,16 @@ export function useSeen(item: Reading<Item>, over: { list?: Part; from?: string;
     const [one, ...rest] = parts().filter((p) => p.head())
     return one ? rest.reduce((a, b) => (newerOf(a.of, b.of) === a.of ? a : b), one).head() : ''
   })
-  // The branch, and the reading that brought it: what was read before that is of the one before.
-  const base = createMemo<{ name: string; order: number }>(
+  // The branch, and the reading that brought it: what was read before that is of the one before, also when the
+  // worker lends it again because GitHub gives nothing new.
+  const base = createMemo<{ name: string; order: number; at: number }>(
     (was) => {
-      const name = item.value()?.pull?.base ?? ''
-      return !name || name === was.name ? was : { name, order: was.name ? item.order() : 0 }
+      const now = item.value()
+      const name = now?.pull?.base ?? ''
+      if (!name || name === was.name) return was
+      return was.name ? { name, order: item.order(), at: now?.readAt ?? 0 } : { name, order: 0, at: 0 }
     },
-    { name: '', order: 0 },
+    { name: '', order: 0, at: 0 },
   )
   const began = createMemo<string[]>((was) => [was[0] || newest(), was[1] || base().name], [over.from ?? '', ''])
   const [later, setLater] = createSignal<string[] | null>(null)
@@ -101,7 +104,8 @@ export function useSeen(item: Reading<Item>, over: { list?: Part; from?: string;
   const sha = () => at()[0]
   const into = () => at()[1] || base().name
   const moved = () => (!!newest() && newest() !== sha()) || base().name !== into()
-  const old = (p: Part, head: string) => p.head() !== head || (p !== own && p.of.order() < base().order)
+  const old = (p: Part, head: string) =>
+    p.head() !== head || (p !== own && (p.of.order() < base().order || (p.of.value()?.readAt ?? base().at) < base().at))
   const missing = createMemo(() => [...(over.whole?.() ? [own] : []), ...shown()].find((p) => old(p, sha())))
   // What is of another commit than the newest one is read again, each time that comes about.
   const asked = new Set<string>()
