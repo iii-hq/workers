@@ -5092,6 +5092,18 @@ export function ChatView({
                     ' The working-directory picker requires the shell worker.'}
                 </p>
               )}
+              {/* The harness holds the session to the functions it was opened
+                  with, so nothing typed here brings back another. A fork
+                  carries the id of the chat it came from: it isn't held. */}
+              {conversation.sessionMetadata?.held_to_reads ===
+                conversation.id && (
+                <p
+                  data-held-to-reads=""
+                  className="mb-1 px-1 font-inter text-xs text-ink-faint"
+                >
+                  This chat only reads. Open a new chat to change things.
+                </p>
+              )}
               {side?.metaLine ? (
                 <p
                   data-side-chat-meta=""

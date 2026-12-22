@@ -5,6 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::repo::is_name;
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WebhookConfig {
@@ -156,21 +158,12 @@ impl WatchRequest {
         })
     }
 }
+/// A hook lives on the host gh itself uses: no other is taken here.
 pub fn validate_repo(repo: &str) -> super::Result<()> {
-    let parts: Vec<_> = repo.split('/').collect();
-    if parts.len() != 2
-        || parts.iter().any(|p| {
-            p.is_empty()
-                || *p == "."
-                || *p == ".."
-                || !p
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        })
-    {
-        return Err(super::Failure::Invalid("repo must be owner/name".into()));
+    match repo.split_once('/') {
+        Some((owner, name)) if is_name(owner) && is_name(name) => Ok(()),
+        _ => Err(super::Failure::Invalid("repo must be owner/name".into())),
     }
-    Ok(())
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

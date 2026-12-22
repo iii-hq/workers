@@ -82,6 +82,10 @@ pub const SIDE_CHAT_SUMMARIES: &str = "side_chat_summaries";
 /// conversation) and how many messages the fork copied (so a pane counts
 /// only the side chat's own).
 pub const SIDE_CHAT_FORK_POINT: &str = "side_chat_fork_point";
+/// Session metadata of a chat that its opener says only reads (sentinel's
+/// investigations): the chat's own id, so that a fork, which copies it,
+/// doesn't say so. Clients show it beside the composer.
+const HELD_TO_READS: &str = "held_to_reads";
 /// Turn metadata (`options.metadata`) of a `summarize` turn.
 pub const SUMMARY_TURN_KEY: &str = "side_chat_summary";
 
@@ -426,11 +430,13 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.options.budget_ledger = None;
     record.options.max_total_tokens = None;
     record.options.max_cost_usd = None;
-    // Only the working folder survives from the turn's own metadata.
+    // Only the working folder survives from the turn's own metadata, and
+    // that the conversation is held to it.
     record.options.metadata = record
         .options
         .filesystem_root()
         .map(|root| json!({ FS_SCOPE_KEY: { FS_SCOPE_ROOT_KEY: root } }));
+    record.options.keep_to_folder_as(&parent.options);
     record
 }
 
@@ -653,6 +659,7 @@ pub async fn open(
         &entry_id,
         copied,
         req.quote,
+        parent.meta_str(HELD_TO_READS) == Some(parent_id),
     )
     .await;
     match tagged {
@@ -669,6 +676,7 @@ pub async fn open(
 }
 
 /// Lock and tag a fresh fork; returns its session record.
+#[allow(clippy::too_many_arguments)]
 async fn tag(
     deps: &Deps,
     session: &SessionClient,
@@ -677,6 +685,7 @@ async fn tag(
     entry_id: &str,
     copied: u64,
     quote: Option<SideChatQuote>,
+    says_it_only_reads: bool,
 ) -> Result<Value, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     // The fork's copy of the entry it was cut at: its last copied message.
@@ -755,6 +764,9 @@ async fn tag(
             patch.set.insert(SIDE_CHAT_QUOTES.into(), json!([quote]));
         }
         None => patch.unset.push(SIDE_CHAT_QUOTES.into()),
+    }
+    if says_it_only_reads && seeded.options.keeps_to_folder() {
+        patch.set.insert(HELD_TO_READS.into(), json!(side_chat_id));
     }
     session.patch_meta(side_chat_id, &patch).await
 }

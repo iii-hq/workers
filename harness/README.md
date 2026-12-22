@@ -2821,7 +2821,9 @@ move the harness:
 Under the `workspace` boundary an approved `git worktree add` also moves the
 boundary there, for sub-agents too. A send that names a root still wins, so a
 client must adopt the mirrored root or its next send moves the session back. A
-re-tasked sub-agent keeps its own root unless the spawn names one.
+re-tasked sub-agent keeps its own root unless the spawn names one. In a session
+that a send held to its folder (`metadata.fs_scope.boundary: "workspace"`), a
+send that names a root outside that folder is refused.
 
 A folder granted for the session (`harness::filesystem::grant`) is stamped only
 on a call in the namespace a call without `namespace` runs in. A call in

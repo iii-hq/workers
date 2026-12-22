@@ -80,6 +80,8 @@ pub(crate) fn iii_only_options(req: &SpawnRequest) -> Vec<&'static str> {
 ///   did not hold and release is refused, so a gate that fails to hold it
 ///   (one older than this harness) starts nothing. Where no approval gate
 ///   runs, it goes by the engine's trust, as every other agent call does;
+/// - the parent session is not held to its folder: neither that nor its
+///   functions would hold a sub-agent there;
 /// - the parent turn is not stopping, so no child starts after the stop
 ///   cascade went by;
 /// - a `session_id` the agent names is one the harness could have made;
@@ -102,6 +104,19 @@ pub(crate) fn admit(
                  reached the harness without their approval: the approval gate is older than \
                  this harness, or its hook does not cover this call. Tell the person; do not \
                  retry it."
+            ),
+            json!({ "harness": harness }),
+        ));
+    }
+    // That harness runs its own tools under the person's permissions: neither
+    // the folder nor the functions this session is held to reach it.
+    if parent.options.keeps_to_folder() {
+        return Err(HarnessError::rejected(
+            "session_held",
+            format!(
+                "This chat is held to its folder and to what it was opened with, and a sub-agent \
+                 in {harness} would be held to neither. Drop `harness` to start an iii sub-agent, \
+                 or open a new chat to change things."
             ),
             json!({ "harness": harness }),
         ));

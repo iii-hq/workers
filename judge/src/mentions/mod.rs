@@ -20,6 +20,7 @@ mod hook;
 pub mod registry;
 pub mod render;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,8 +29,11 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient, ObserverHandle, RegisterFunction, Source};
 use mention_contract::{MentionRef, MentionView, format_mention};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use schemars::r#gen::SchemaGenerator;
+use schemars::schema::Schema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
 
 pub use hook::{HookResponse, Plan, PreGenerateInput, plan, pre_generate};
 use registry::{Provider, ProviderRegistry};
@@ -70,6 +74,31 @@ pub struct ResolveResponse {
     pub mentions: Vec<ResolvedMention>,
 }
 
+/// An input whose error never repeats a value of it: serde's own words quote
+/// one of the wrong type, an error goes to the engine's traces, and this one
+/// may be a session's message.
+struct Unquoted<T>(T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Unquoted<T> {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        serde_json::from_value(Value::deserialize(input)?)
+            .map(Self)
+            .map_err(|_| serde::de::Error::custom("the input isn't what its schema asks for"))
+    }
+}
+
+impl<T: JsonSchema> JsonSchema for Unquoted<T> {
+    fn schema_name() -> String {
+        T::schema_name()
+    }
+    fn schema_id() -> Cow<'static, str> {
+        T::schema_id()
+    }
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        T::json_schema(generator)
+    }
+}
+
 /// Register both functions; the hook observer is separate (`observe`).
 pub fn register(iii: &Arc<IIIClient>) {
     let registry = ProviderRegistry::default();
@@ -77,7 +106,7 @@ pub fn register(iii: &Arc<IIIClient>) {
     let (client, cache) = (iii.clone(), registry.clone());
     iii.register_function(
         PRE_GENERATE_FN,
-        RegisterFunction::new_async(move |input: PreGenerateInput| {
+        RegisterFunction::new_async(move |Unquoted(input): Unquoted<PreGenerateInput>| {
             let (client, cache) = (client.clone(), cache.clone());
             async move { Ok::<HookResponse, Error>(pre_generate(&client, &cache, input).await) }
         })
@@ -90,7 +119,7 @@ pub fn register(iii: &Arc<IIIClient>) {
     let (client, cache) = (iii.clone(), registry);
     iii.register_function(
         RESOLVE_FN,
-        RegisterFunction::new_async(move |request: ResolveRequest| {
+        RegisterFunction::new_async(move |Unquoted(request): Unquoted<ResolveRequest>| {
             let (client, cache) = (client.clone(), cache.clone());
             async move {
                 let mut mentions = request
