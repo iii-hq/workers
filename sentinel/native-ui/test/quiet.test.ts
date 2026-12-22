@@ -160,6 +160,28 @@ describe('the silenced ones', () => {
     expect(shown(host, 'silent-bar:grp_coupon')).toBe(false)
   })
 
+  it('of an ignored worker are not counted, and come after those that can come back', async () => {
+    const w = world()
+    w.status = { ...STATUS, ignore_services: ['mailer'] }
+    const host = await on('quiet', {}, w)
+    expect(read(host, 'silenced-list')).toEqual([
+      'SILENCED',
+      '2, still counted · 1 of an ignored worker',
+      'Card declined by the bank',
+      'checkout · until 500 more',
+      '212 of 500',
+      'Unknown coupon',
+      'checkout · for good',
+      '1,204',
+      'Address not found',
+      'mailer · its worker is ignored now',
+      '43 of 50',
+    ])
+    w.status = { ...STATUS, ignore_services: ['mailer', 'checkout'] }
+    const none = await on('quiet', {}, w)
+    expect(read(none, 'silenced-list')[1]).toBe('3 of ignored workers')
+  })
+
   it('are heard again, with a way back', async () => {
     const host = await on('quiet')
     await host.press('silent:grp_addr')

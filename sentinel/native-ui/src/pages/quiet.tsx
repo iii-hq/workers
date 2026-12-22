@@ -50,7 +50,7 @@ import {
   watch,
 } from '../store'
 import { digits, Many, Section, silentCount, Waiting, zoneLine } from '../ui'
-import { AlsoOpen, idOf, silencedMany } from './today'
+import { AlsoOpen, idOf, silencedKnown } from './today'
 
 /** `What it watches` and what is silenced, as a page of its own. */
 export function QuietPage(props: { params: JsonObject }) {
@@ -312,15 +312,16 @@ function closedLine(c: ProblemCard): string {
 
 // ── Silenced ────────────────────────────────────────────────────────────────
 
+/** `1, still counted · 2 of an ignored worker`. */
+const silencedSaid = (): string | null => {
+  const { heard, unread } = silencedKnown()
+  return [heard ? `${heard}, still counted` : null, unread].filter(Boolean).join(' · ') || null
+}
+
 export function Silenced(_props: { bare?: boolean }) {
   const [open, setOpen] = createSignal('')
   return (
-    <Section
-      testTag="silenced-list"
-      title="SILENCED"
-      aside={silencedMany() ? `${silencedMany()}, still counted` : null}
-      rows
-    >
+    <Section testTag="silenced-list" title="SILENCED" aside={silencedSaid()} rows>
       <Show
         when={view().silenced.length}
         fallback={
@@ -350,7 +351,7 @@ export function Silenced(_props: { bare?: boolean }) {
 
 function SilentRow(props: { card: ProblemCard; open: boolean; onPress: () => void }) {
   const p = () => props.card.problem
-  const n = () => silentCount(p())
+  const n = () => silentCount(props.card)
   const id = props.card.problem.id
   return (
     <Column>

@@ -33,7 +33,7 @@ import { clip } from './model/error'
 import { waitOf } from './model/hours'
 import { type Card, near, silence as silenceOf } from './model/problems'
 import { type Clock, grouped, zoneText } from './model/time'
-import { aboutText, FAR, type Label, labelOf, missingText, silentLine, sinceText, upper } from './model/words'
+import { aboutText, FAR, type Label, labelOf, missingText, silentLine, sinceText, UNREAD, upper } from './model/words'
 import {
   card,
   cardFor,
@@ -434,7 +434,7 @@ export function SilenceSheet(props: { of: Problem | null; onClose: () => void })
         {(c: Accessor<Card>) => (
           <Column padding={[0, 0, 12, 0]}>
             <Text role="small" tone="muted" padding={[0, 0, 8, 0]}>
-              {`${c().problem.title}. It is still counted.`}
+              {`${c().problem.title}. ${c().ignored ? upper(UNREAD) : 'It is still counted'}.`}
             </Text>
             {choices(c()).map((way) => (
               <ListRow
@@ -452,10 +452,11 @@ export function SilenceSheet(props: { of: Problem | null; onClose: () => void })
   )
 }
 
-/** `43 of 50`, and whether that is close. */
-export function silentCount(p: Problem): { text: string; close: boolean } {
+/** `43 of 50`, and whether that is close to its end. */
+export function silentCount(c: Card): { text: string; close: boolean } {
+  const p = c.problem
   const s = silenceOf(p)
-  if (s) return { text: `${s.done} of ${s.of}`, close: near(p) > 0.8 }
+  if (s) return { text: `${s.done} of ${s.of}`, close: !c.ignored && near(p) > 0.8 }
   const since = Math.max(0, p.count - (p.from?.count ?? 0))
   return { text: String(since).replace(/\B(?=(\d{3})+$)/g, ','), close: false }
 }

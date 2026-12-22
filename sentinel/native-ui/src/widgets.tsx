@@ -33,7 +33,7 @@ import {
   Widget,
 } from '@iii-dev/native-ui'
 import { close, findOutFromHome, openProblem, silence, undo } from './actions'
-import { type Details, type Problem, readDetails } from './model/api'
+import { type Details, readDetails } from './model/api'
 import { heatOf, hoursOf } from './model/hours'
 import { LANES, laneCards, lanesHero, lanesOf, windowOf } from './model/lanes'
 import {
@@ -62,7 +62,7 @@ import {
 } from './model/words'
 import { sinceBars } from './pages/look'
 import { quietFrom, stoppedAt } from './pages/quiet'
-import { barsOf, silencedMany, useLastDay } from './pages/today'
+import { barsOf, silencedKnown, silencedMany, useLastDay } from './pages/today'
 import {
   card,
   cardFor,
@@ -731,10 +731,13 @@ function SilencedView() {
   // Each is a line of text over its bar; the last line says what comes back next.
   const room = () => Math.max(1, Math.floor((w.box().h - 16) / 40))
   const next = () => {
-    const p = all()[0]?.problem
-    const s = p && silenceOf(p)
-    if (!p || !s) return 'Each is still counted'
-    return `${grouped(s.left)} more and ${p.title} comes back`
+    const [first] = all()
+    const { heard, older, unread } = silencedKnown()
+    // Those that can come back are first.
+    if (first.ignored) return `${all().length === 1 ? 'Its worker is' : 'Their workers are'} ignored now`
+    const s = silenceOf(first.problem)
+    if (s) return `${grouped(s.left)} more and ${first.problem.title} comes back`
+    return unread || older ? `${heard} still counted${unread ? `, ${unread}` : ''}` : 'Each is still counted'
   }
   return (
     <Widget testTag="silenced" badge={silencedMany() ? String(silencedMany()) : null} open="quiet">
@@ -742,7 +745,7 @@ function SilencedView() {
         <Show when={all().length} fallback={<Nothing text="Nothing is silenced" />}>
           <Column weight={1} gap={10}>
             <Column weight={1} gap={10}>
-              <For each={all().slice(0, room())}>{(c) => <Silent problem={c.problem} />}</For>
+              <For each={all().slice(0, room())}>{(c) => <Silent card={c} />}</For>
             </Column>
             <Text testTag="silenced-next" role="small" tone="muted" maxLines={1}>
               {next()}
@@ -754,20 +757,21 @@ function SilencedView() {
   )
 }
 
-function Silent(props: { problem: Problem }) {
-  const n = () => silentCount(props.problem)
+function Silent(props: { card: Card }) {
+  const p = () => props.card.problem
+  const n = () => silentCount(props.card)
   return (
     <Column gap={4}>
       <Row gap={8}>
         <Text weight={1} maxLines={1}>
-          {props.problem.title}
+          {p().title}
         </Text>
         <Text role="codeSmall" tone={n().close ? 'warning' : 'muted'}>
-          {n().text}
+          {props.card.ignored ? 'its worker is ignored' : n().text}
         </Text>
       </Row>
-      <Show when={silenceOf(props.problem)}>
-        <Progress value={near(props.problem)} tone={n().close ? 'warning' : 'muted'} />
+      <Show when={!props.card.ignored && silenceOf(p())}>
+        <Progress value={near(p())} tone={n().close ? 'warning' : 'muted'} />
       </Show>
     </Column>
   )

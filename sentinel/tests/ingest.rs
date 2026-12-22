@@ -1907,6 +1907,19 @@ async fn what_a_big_trace_leaves_out_is_counted_once_and_its_evidence_kept_once(
         json!("leaf199"),
         "the last one, which the page shows"
     );
+
+    // What was left out stays left out when it is read again.
+    let evidence = "SELECT evidence FROM sentinel_occurrences WHERE evidence IS NOT NULL";
+    let mut said = Vec::new();
+    for settled in [false, true] {
+        let kept = one(&harness.store, evidence).await;
+        let kept: Value = serde_json::from_str(kept.as_str().unwrap()).unwrap();
+        assert_eq!(kept["settled"], json!(settled));
+        said.push(kept["truncated"]["spans"].as_u64().unwrap());
+        settle(&harness.ingest, "t1", &harness.config).await;
+    }
+    assert!(said[0] >= 5_800, "{said:?}");
+    assert_eq!(said[0], said[1]);
 }
 
 /// Two spans that name each other as parent, and what failed under them: read,

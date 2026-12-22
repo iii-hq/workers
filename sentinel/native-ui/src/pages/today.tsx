@@ -26,7 +26,7 @@ import {
 import { close, findOut, openProblem, undo } from '../actions'
 import type { Problem } from '../model/api'
 import { dailyOf, hoursOf, lastHours, slotText, spread } from '../model/hours'
-import { asksYou, isLooking, isOpen, type Card as ProblemCard } from '../model/problems'
+import { asksYou, isLooking, isOpen, type Card as ProblemCard, silence as silenceOf } from '../model/problems'
 import { count, HOUR } from '../model/time'
 import { errorsText, lineOf, rowLine, upper } from '../model/words'
 import {
@@ -36,6 +36,7 @@ import {
   day,
   dayKnown,
   done,
+  health,
   here,
   hero,
   hueOf,
@@ -415,7 +416,7 @@ function Rest() {
         <ListRow
           testTag="silenced"
           icon="bell"
-          title={silencedMany() ? `${silencedMany()} silenced` : 'Nothing is silenced'}
+          title={silencedTitle()}
           subtitle={nearest()}
           chevron
           onPress={() => void iii.nav.push('quiet')}
@@ -435,15 +436,37 @@ function Rest() {
 /** How many are silenced, with those the reading left out. */
 export const silencedMany = (): number => view().silenced.length + (reading()?.moreSilenced ?? 0)
 
+/**
+ * Of the silenced: those still counted, the older ones nobody can tell that of,
+ * and in words those of a worker that is ignored.
+ */
+export function silencedKnown(): { heard: number; older: number; unread: string | null } {
+  const deaf = view().silenced.filter((c) => c.ignored)
+  const more = reading()?.moreSilenced ?? 0
+  const older = health()?.unread.length ? more : 0
+  const workers = new Set(deaf.map((c) => c.problem.worker)).size
+  return {
+    heard: view().silenced.length - deaf.length + more - older,
+    older,
+    unread: deaf.length ? `${deaf.length} of ${workers === 1 ? 'an ignored worker' : 'ignored workers'}` : null,
+  }
+}
+
+/** `3 silenced`; `1 silenced, and 2 of an ignored worker`. */
+const silencedTitle = (): string => {
+  const { heard, older, unread } = silencedKnown()
+  const many = heard + older
+  if (!many) return unread ? `Silenced: ${unread}` : 'Nothing is silenced'
+  return `${many} silenced${unread ? `, and ${unread}` : ''}`
+}
+
 /** The silence that is about to end. */
 const nearest = (): string | null => {
   const [first] = view().silenced
-  const p = first?.problem
-  if (!p || p.rule?.kind !== 'occurrences' || !p.from) return view().silenced.length ? 'All still counted' : null
-  const gone = p.count - p.from.count
-  return gone / p.rule.count > 0.8
-    ? `${p.title} is close to coming back, ${gone} of ${p.rule.count}`
-    : 'All still counted'
+  const { heard, older } = silencedKnown()
+  const counted = heard && !older ? 'All still counted' : null
+  const s = first && !first.ignored ? silenceOf(first.problem) : null
+  return s && s.done / s.of > 0.8 ? `${first.problem.title} is close to coming back, ${s.done} of ${s.of}` : counted
 }
 
 // ── Search ──────────────────────────────────────────────────────────────────

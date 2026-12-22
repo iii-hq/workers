@@ -1,7 +1,7 @@
 /** What sentinel puts on Home, at each size the gallery offers. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { look, NOW } from './data'
+import { look, NOW, STATUS } from './data'
 import { called, changed, read, slow, world } from './fake'
 import { cell, home, on, type Size, shown } from './kit'
 
@@ -243,6 +243,22 @@ describe('the others', () => {
     const host = await home('silenced', 'M')
     expect(read(host, 'silenced')).toEqual(expect.arrayContaining(['Address not found', '43 of 50']))
     expect(read(host, 'silenced-next')).toEqual(['7 more and Address not found comes back'])
+  })
+
+  it('Silenced promises nothing of an ignored worker', async () => {
+    const w = world()
+    const said = async (...ignored: string[]) => {
+      w.status = { ...STATUS, ignore_services: ignored }
+      const host = await home('silenced', 'M', {}, w)
+      return [read(host, 'silenced').filter((t) => /not found|declined|ignored$/.test(t)), read(host, 'silenced-next')]
+    }
+    expect(await said('mailer')).toEqual([
+      ['Card declined by the bank', 'Address not found', 'its worker is ignored'],
+      ['288 more and Card declined by the bank comes back'],
+    ])
+    expect((await said('mailer', 'checkout'))[1]).toEqual(['Their workers are ignored now'])
+    Object.assign(w.groups.card.row, { status: 'resolved' })
+    expect((await said('mailer'))[1]).toEqual(['1 still counted, 1 of an ignored worker'])
   })
 
   it('Found has the last cause, and what it stands on', async () => {

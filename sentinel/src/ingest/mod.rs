@@ -454,12 +454,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
                     &mut redactions,
                 );
                 kept.worker = worker_of(event);
-                // A trace too big to read whole arrives as its error spans
-                // only; the rest is counted as left out rather than silently
-                // missing.
-                kept.truncated.spans +=
-                    u32::try_from(summary.span_count.saturating_sub(spans.len() as u64))
-                        .unwrap_or(u32::MAX);
+                kept.truncated.spans += left_out(&summary, &spans);
                 kept.fit_within(config.evidence.max_bytes as usize);
                 bundle = Some(kept);
             }
@@ -712,6 +707,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         if let Ok(previous) = serde_json::from_str::<EvidenceBundleV1>(&previous) {
             bundle.worker = previous.worker;
         }
+        bundle.truncated.spans += left_out(&summary, &spans);
         bundle.fit_within(config.evidence.max_bytes as usize);
         self.counters.add_redactions(redactions);
         self.refresh_evidence(&occurrence_id, &previous, &bundle)
@@ -1166,6 +1162,13 @@ impl Identity {
             fingerprint,
         }
     }
+}
+
+/// A trace too big to read whole arrives as its error spans only; the rest is
+/// counted as left out rather than silently missing.
+fn left_out(summary: &TraceSummary, spans: &[trace_adapter::SpanNode]) -> u32 {
+    let left = summary.span_count.saturating_sub(spans.len() as u64);
+    u32::try_from(left).unwrap_or(u32::MAX)
 }
 
 /// The worker the evidence is filed under: the one that owns the failure.

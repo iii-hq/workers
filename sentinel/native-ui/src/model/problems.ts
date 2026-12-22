@@ -189,7 +189,8 @@ export function today(cards: readonly Card[]): Today {
     noise: open.filter((c) => !c.problem.relevant).sort(last),
     silenced: cards
       .filter((c) => c.problem.status === 'ignored')
-      .sort((a, b) => near(b.problem) - near(a.problem) || last(a, b)),
+      // One of an ignored worker does not come back: it goes after those that can.
+      .sort((a, b) => Number(a.ignored) - Number(b.ignored) || near(b.problem) - near(a.problem) || last(a, b)),
     closed: cards
       .filter((c) => c.problem.status === 'resolved')
       .sort((a, b) => (b.problem.closedAt ?? 0) - (a.problem.closedAt ?? 0)),

@@ -255,8 +255,8 @@ function DeskRow(props: { card: ProblemCard }) {
       subtitleTone={props.card.going ? 'danger' : props.card.back ? 'warning' : 'muted'}
       selected={shownId() === p().id}
       trailing={
-        <Text role="code" tone={silent() && silentCount(p()).close ? 'warning' : 'muted'}>
-          {silent() ? silentCount(p()).text.replace(' of ', '/') : String(props.card.lately || p().count)}
+        <Text role="code" tone={silent() && silentCount(props.card).close ? 'warning' : 'muted'}>
+          {silent() ? silentCount(props.card).text.replace(' of ', '/') : String(props.card.lately || p().count)}
         </Text>
       }
       onPress={() => setPicked(p().id)}

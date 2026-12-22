@@ -2,7 +2,7 @@
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { DAY, HOUR, MINUTE } from '../src/model/time'
-import { look, NOW } from './data'
+import { look, NOW, STATUS } from './data'
 import { called, changed, fails, read, world } from './fake'
 import { isOpen, on, shown } from './kit'
 
@@ -52,6 +52,20 @@ describe('what needs a person', () => {
       '1',
     ])
     expect(read(host, 'silenced')).toEqual(['3 silenced', 'Address not found is close to coming back, 43 of 50'])
+  })
+
+  it('says apart how many silenced ones are of an ignored worker', async () => {
+    const w = world()
+    for (const [ignored, said] of [
+      [['mailer'], ['2 silenced, and 1 of an ignored worker', 'All still counted']],
+      [['checkout'], ['1 silenced, and 2 of an ignored worker', 'Address not found is close to coming back, 43 of 50']],
+      [['checkout', 'mailer'], ['Silenced: 3 of ignored workers']],
+    ]) {
+      w.status = { ...STATUS, ignore_services: ignored }
+      const host = await on('root', {}, w)
+      expect(read(host, 'silenced')).toEqual(said)
+      host.dispose()
+    }
   })
 
   it('does not call a proposal to look again a cause', async () => {
@@ -195,6 +209,14 @@ describe('the buttons of a problem', () => {
     expect(called(host, 'sentinel::groups::undo')).toEqual([{ group_id: 'grp_smtp' }])
     expect(read(host, 'hero')[0]).toBe('2 problems need you')
     expect(shown(host, 'done:grp_smtp')).toBe(false)
+  })
+
+  it('does not say that it counts one whose worker is ignored', async () => {
+    const w = world()
+    w.status = { ...STATUS, ignore_services: ['mailer'] }
+    const host = await on('root', {}, w)
+    await host.press('silence:grp_smtp')
+    expect(read(host, 'silence-sheet')).toContain('SMTP 421 too many connections. Its worker is ignored now.')
   })
 
   it('close one with those that came with it', async () => {
