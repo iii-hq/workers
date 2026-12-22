@@ -32,7 +32,7 @@ export function OnItButton({ status }: { status: Status }) {
           ? 'Your agent stopped'
           : state === 'waiting'
             ? 'Your agent waits'
-            : status.agent?.intent === 'investigate'
+            : status.agent?.intent === 'investigate' && !status.agent.studying
               ? 'Investigating'
               : status.agent?.intent === 'ask'
                 ? 'Questions only'

@@ -1,5 +1,5 @@
 // A failed deployment's one row of actions (Next card and failure page), the restart card without a window, its Fix
-// guard, a hand-off draft this tab lost, and the two sentences of the Next card that told a half-truth.
+// guard, its one press, a hand-off draft this tab lost, and the two sentences of the Next card that told a half-truth.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextAction } from '../EnvOverview'
 import { apiPath, base, ENV } from '../fixtures/base'
@@ -111,11 +111,10 @@ describe('the restart card has no window', () => {
     const watching = boards['next-watching']
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(WATCHING_AT)
-    const six = watching.status.deploys.find((d) => d.number === 6)
     const st: Status = {
       ...watching.status,
-      agent: { ...base.agent!, handoff_id: 'ho-r', session_id: 's-r', state: 'working', kind: 'deploy_fix' },
-      handoff_brief: { handoff_id: 'ho-r', kind: 'deploy_fix', deploy: { id: six?.id } } as Status['handoff_brief'],
+      agent: { ...base.agent!, handoff_id: 'ho-r', session_id: 's-r', state: 'working', kind: 'live_fix' },
+      handoff_brief: { handoff_id: 'ho-r', kind: 'live_fix' } as Status['handoff_brief'],
     }
     const h = await mount(st, ctx({ at: 'env', env: DEV.id }, 4), cloudAnswers(watching.cloud ?? {}))
     await settle()
@@ -130,16 +129,150 @@ describe('its Fix once the agent is done', () => {
     const watching = boards['next-watching']
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(WATCHING_AT)
-    const six = watching.status.deploys.find((d) => d.number === 6)
     const st: Status = {
       ...watching.status,
-      agent: { ...base.agent!, handoff_id: 'ho-r', session_id: 's-r', state: 'done', kind: 'deploy_fix' },
-      handoff_brief: { handoff_id: 'ho-r', kind: 'deploy_fix', deploy: { id: six?.id } } as Status['handoff_brief'],
+      agent: { ...base.agent!, handoff_id: 'ho-r', session_id: 's-r', state: 'done', kind: 'live_fix' },
+      handoff_brief: { handoff_id: 'ho-r', kind: 'live_fix' } as Status['handoff_brief'],
     }
     await mount(st, ctx({ at: 'env', env: DEV.id }, 5), cloudAnswers(watching.cloud ?? {}))
     await settle()
     expect(btn('Fix with your agent')).toBeNull()
     expect(btn('Open the check')).not.toBeNull()
+  })
+})
+
+describe('"Fix with your agent" is one press (D-90)', () => {
+  const p = diag.status.project
+  const target = { path: p?.path, cloud_project_id: p?.cloud_project?.id, environment_id: DEV.id }
+  const started = { id: 'ho-5', marker: '[m]', delivered: true, session_id: 's-5', reused: false, asks: false }
+  /** The console's chat, with what a draft would use: none of it may be touched. */
+  const press = async (answer: unknown, status = diag.status, more = {}) => {
+    const h = await mount(status, ctx({ at: 'env', env: DEV.id }, 6), {
+      ...cloudAnswers({ ...diag.cloud, ...other(), ...more }),
+      'iii-cloud::handoff': answer,
+    })
+    const chat = { openDraft: vi.fn(), openConversation: vi.fn() }
+    Object.assign(h.host.chat as object, chat)
+    await settle()
+    await click(btn('Fix with your agent'))
+    await settle()
+    return { h, chat, sent: h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload) }
+  }
+
+  it('a failed deployment: the worker starts the chat on the project, and it opens; nothing waits to be sent', async () => {
+    const { h, chat, sent } = await press(started)
+    expect(sent).toEqual([
+      { kind: 'deploy_fix', deployment_id: 'dep-8', text: expect.stringMatching(/failed at .+\. Fix it\.$/), target },
+    ])
+    expect(chat.openConversation).toHaveBeenCalledWith('s-5')
+    expect(chat.openDraft).not.toHaveBeenCalled()
+    expect(h.compose).not.toHaveBeenCalled()
+  })
+
+  it('the page says the agent is on it as soon as it is sent: the state is read again, not only waited for', async () => {
+    const agentOnIt = {
+      ...base.agent!,
+      handoff_id: 'ho-5',
+      session_id: 's-5',
+      state: 'working' as const,
+      kind: 'deploy_fix' as const,
+    }
+    let st: Status = diag.status
+    const h = await mount(() => st, ctx({ at: 'env', env: DEV.id }, 6), {
+      ...cloudAnswers({ ...diag.cloud, ...other() }),
+      'iii-cloud::handoff': () => {
+        st = {
+          ...st,
+          agent: agentOnIt,
+          handoff_brief: {
+            handoff_id: 'ho-5',
+            kind: 'deploy_fix',
+            agent_problems: [],
+            person_problems: [],
+            deploy: { id: 'dep-8', stage: null, worker: null, code: null, hint: null, log_tail: [] },
+          },
+        } as unknown as Status
+        return started
+      },
+    })
+    await settle()
+    await click(btn('Fix with your agent'))
+    await settle()
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::handoff')).toHaveLength(1)
+    expect(btn('Fix with your agent')).toBeNull()
+    expect(btn('Your agent is on it')).toBeTruthy()
+  })
+
+  it('what is live and keeps restarting: a fix of the live app, with that worker first', async () => {
+    const watching = boards['next-watching']
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(WATCHING_AT)
+    const { sent } = await press(started, watching.status, watching.cloud)
+    expect(sent).toEqual([
+      {
+        kind: 'live_fix',
+        text: expect.stringContaining('search keeps restarting since #6 went live on dev.'),
+        worker: 'search',
+        target: {
+          ...target,
+          path: watching.status.project?.path,
+          cloud_project_id: watching.status.project?.cloud_project?.id,
+        },
+      },
+    ])
+  })
+
+  it('no default model: says to set one up, and Ask again sends the same fix', async () => {
+    let model = false
+    const answer = () => {
+      if (model) return started
+      throw Object.assign(new Error('This machine has no default model.'), { code: 'NO_DEFAULT_MODEL' })
+    }
+    const { h, chat } = await press(answer)
+    expect(text()).toContain('Set up a model for your agent')
+    expect(chat.openConversation).not.toHaveBeenCalled()
+    model = true
+    await click(btn('Ask again'))
+    await settle()
+    const sent = h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
+    expect(chat.openConversation).toHaveBeenCalledWith('s-5')
+  })
+
+  it("a refusal is said in the worker's words, and no chat opens", async () => {
+    const { chat } = await press(() => {
+      throw Object.assign(new Error('#9 is live on dev, after #8.'), { code: 'ALREADY_FIXED' })
+    })
+    expect(text()).toContain('#9 is live on dev, after #8.')
+    expect(chat.openConversation).not.toHaveBeenCalled()
+  })
+
+  it('its first turn reads: "on it", with no "Continue the fix" and no word of a question', async () => {
+    const st: Status = {
+      ...diag.status,
+      agent: {
+        ...base.agent!,
+        handoff_id: 'ho-5',
+        session_id: 's-5',
+        state: 'working',
+        kind: 'deploy_fix',
+        intent: 'investigate',
+        studying: true,
+      },
+      handoff_brief: { handoff_id: 'ho-5', kind: 'deploy_fix', deploy: { id: 'dep-8' } } as Status['handoff_brief'],
+    }
+    await mount(st, ctx({ at: 'env', env: DEV.id }, 7), {
+      ...withCloud(other()),
+      'iii-cloud::agent::feed': { lines: [], asks: [] },
+    })
+    await settle()
+    expect(el.querySelector('.iii-cloud-mini-pill')?.textContent).toBe('Reading the failure')
+    await click(btn('Your agent is on it'))
+    await settle()
+    expect(text()).toContain('It reads the failure first and changes nothing.')
+    expect(text()).not.toContain('waits while you ask')
+    expect(btn('Continue the fix')).toBeNull()
   })
 })
 
@@ -163,9 +296,12 @@ describe('a hand-off draft this tab lost', () => {
     handoff_brief: { handoff_id: 'ho-lost', kind: 'deploy_fix', deploy: { id: 'dep-8' } } as Status['handoff_brief'],
   }
 
-  it('the bar and "Open chat" hand off again, into a new draft', async () => {
+  it('the bar\'s "Open it again" starts the fix itself: no second draft', async () => {
     expect(chatOf(lost.agent)).toBeNull()
-    const h = await mount(lost, ctx(diag.context), withCloud({ 'iii-cloud::handoff': {} }))
+    const h = await mount(lost, ctx(diag.context), {
+      ...withCloud({}),
+      'iii-cloud::handoff': { id: 'ho-9', marker: '[m]', delivered: true, session_id: 's-9' },
+    })
     await settle()
     const bar = el.querySelector('section[aria-label="Your agent"]')
     expect(bar?.textContent).toContain('waits in a chat this tab lost')
@@ -173,9 +309,13 @@ describe('a hand-off draft this tab lost', () => {
     await click(btn('Open it again'))
     await settle()
     const call = h.calls.find((c) => c.id === 'iii-cloud::handoff')
-    expect(call?.payload).toMatchObject({ kind: 'deploy_fix', deployment_id: 'dep-8', draft: true })
-    expect(call?.payload).not.toHaveProperty('text')
-    expect(h.compose).toHaveBeenCalled()
+    expect(call?.payload).toMatchObject({
+      kind: 'deploy_fix',
+      deployment_id: 'dep-8',
+      target: { environment_id: DEV.id },
+    })
+    expect(call?.payload).not.toHaveProperty('draft')
+    expect(h.compose).not.toHaveBeenCalled()
   })
 })
 

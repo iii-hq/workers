@@ -9,7 +9,7 @@ import { useCloud } from './api'
 import { clock, useLaunch } from './asked'
 import { type CheckLine, fixedDeploy, LineList, TextLink } from './CheckStage'
 import * as cl from './cloud'
-import { handOff } from './handoff'
+import { handOff, type LiveFix } from './handoff'
 import { useLocked } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
 import {
@@ -172,6 +172,7 @@ export function FixButton({
   go,
   to,
   text,
+  live,
   variant = 'primary',
   size,
   disabled = false,
@@ -181,8 +182,9 @@ export function FixButton({
 }: {
   host: Host
   status: Status
-  /** The deployment to fix; none (a card about what serves) when the serving one is not in the worker's records. */
+  /** The failed deployment to fix; none on a card about what is live (`live`). */
   deploy?: Deploy
+  live?: LiveFix
   go?: (r: Route) => void
   /** Where `go` goes after the hand-off; the failed deployment's page by default. */
   to?: Route
@@ -200,7 +202,8 @@ export function FixButton({
   const launching = useLaunch()?.kind === 'launching'
   const next = useNext()
   // Its chat only for the deployment it is on: another failure is handed off too (into the same agent).
-  if (deploy ? fixingThis(status, deploy) : activeSameKind(status, 'deploy_fix')) {
+  const kind = live ? 'live_fix' : 'deploy_fix'
+  if (deploy ? fixingThis(status, deploy) : activeSameKind(status, kind)) {
     return <OnItButton status={status} />
   }
   // Done: the page's action is the next one, until its work is merged or the person closes the window.
@@ -212,14 +215,14 @@ export function FixButton({
         size={size}
         disabled={disabled || launching || !host.chat?.compose}
         onClick={() => {
-          void handOff(host, status, 'deploy_fix', deploy, undefined, text).then((ok) => {
+          void handOff(host, status, kind, deploy, undefined, text, { live }).then((ok) => {
             if (ok && deploy) go?.(to ?? { at: 'deploy', env: deploy.environment_id, deploy: deploy.id })
             else if (ok && to) go?.(to)
           })
         }}
       >
         {icon}
-        {sendLabel(status, 'deploy_fix', label)}
+        {sendLabel(status, kind, label)}
       </Button>
       {note && !host.chat?.compose ? <span className="iii-cloud-desc">{NO_CHAT}</span> : null}
     </>

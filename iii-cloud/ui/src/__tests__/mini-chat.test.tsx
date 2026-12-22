@@ -771,7 +771,9 @@ describe("a call that waits for the person's OK (D-88)", () => {
     expect(labels()).toEqual(['Approve', 'Deny'])
   })
 
+  // The agent reads before it fixes, or answers a question: a held call waits all the same.
   it.each([
+    ['its first reading turn', { kind: 'live_fix', intent: 'investigate', studying: true }],
     ['a question', { kind: 'ask', intent: 'ask' }],
     ['a failed deployment', { kind: 'deploy_fix' }],
   ] as [string, Partial<AgentRun>][])('says so in %s too', async (_, run) => {

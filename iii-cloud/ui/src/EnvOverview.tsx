@@ -838,7 +838,7 @@ export function WatchWarn({
       <FixButton
         host={host}
         status={status}
-        deploy={servingDeploy(status, envId) ?? undefined}
+        live={{ env: envId, worker: first }}
         text={sentence}
         variant="secondary"
         disabled={locked}

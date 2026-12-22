@@ -201,14 +201,14 @@ export function fixedDeploy(s: Status, envId: string): Deploy | undefined {
   if (!agentOn(s) || (s.agent?.kind ?? s.handoff_brief?.kind) !== 'deploy_fix') return undefined
   const named = s.handoff_brief?.kind === 'deploy_fix' ? s.handoff_brief.deploy?.id : undefined
   return named
-    ? // Only a failed one: "keeps restarting" hands off the deployment that serves, which is no failure to fix.
+    ? // Only a failed one: one that went live since is no failure to fix.
       s.deploys.find((d) => d.id === named && (isFailedDeploy(d) || planHeld(d)))
     : s.deploys.find((d) => d.environment_id === envId && (isFailedDeploy(d) || planHeld(d)))
 }
 /** The agent is on the check's fixes (a ready or deploy-fix hand-off); stalled stays here. */
 const fixing = (s: Status) =>
   agentOn(s) &&
-  (!s.agent?.intent || s.agent.intent === 'fix') &&
+  (!s.agent?.intent || s.agent.intent === 'fix' || !!s.agent.studying) &&
   !['pull_request', 'ask'].includes(s.agent?.kind ?? s.handoff_brief?.kind ?? 'ready')
 const github = (s: Status, path: string) => `https://github.com/${s.project?.repository ?? ''}/${path}`
 

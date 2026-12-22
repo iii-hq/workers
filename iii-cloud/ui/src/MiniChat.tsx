@@ -29,7 +29,7 @@ import {
   useState,
 } from 'react'
 import { AgentControls } from './AgentRow'
-import { agentNudge, agentSteps, checkBar, failureBar, isFloating } from './agentView'
+import { agentNudge, agentSteps, checkBar, failureBar, isFloating, ofFailure } from './agentView'
 import { FOLDER_NOTE, useChatBeside, useFolderNote, useLaunch } from './asked'
 import { ChatPick, chatScope, scopeWords, usePickState } from './chatContext'
 import { StatePill } from './cloud'
@@ -1033,7 +1033,7 @@ function Active({
   const folder = useFolderNote(c?.id) ? FOLDER_NOTE : undefined
   const kind = a.kind ?? s.handoff_brief?.kind
   // A question, or a fix the person paused to ask one: the agent reads and changes nothing, so no fix steps show.
-  const asking = kind === 'ask' || (!!a.intent && a.intent !== 'fix')
+  const asking = kind === 'ask' || (!!a.intent && a.intent !== 'fix' && !a.studying)
   const held = heldCall(a)
   const f = findings(s)
   const left = f.agent.filter((i) => !i.fixed && i.severity === 'block')
@@ -1043,7 +1043,7 @@ function Active({
   const missing = needsYou(s).values.length
   const bar = asking
     ? null
-    : kind === 'deploy_fix'
+    : ofFailure(kind)
       ? failureBar(host, s, now)
       : checkBar({
           host,
@@ -1196,11 +1196,13 @@ function Active({
   const unread = !open && (waits || (!!newest && seen !== null && seen !== newest))
   const pillWords = stale
     ? "Can't reach your agent"
-    : mode === 'working' && bar?.phase === 'working' && at >= 0
-      ? `Working · step ${at + 1} of ${steps.length}`
-      : mode === 'done'
-        ? `Done${pr ? ` · PR #${pr.number}` : ''}`
-        : word
+    : mode === 'working' && a.studying
+      ? 'Reading the failure'
+      : mode === 'working' && bar?.phase === 'working' && at >= 0
+        ? `Working · step ${at + 1} of ${steps.length}`
+        : mode === 'done'
+          ? `Done${pr ? ` · PR #${pr.number}` : ''}`
+          : word
   if (!open) {
     return (
       <Pill want={want} words={pillWords} unread={unread} lead={<MiniDot mark={mark} />} onOpen={() => setOpen(true)} />
@@ -1348,7 +1350,13 @@ function Active({
               ))}
             </p>
           ) : null}
-          {asking ? null : stepList}
+          {a.studying ? (
+            <p className="iii-cloud-mini-note" role="status">
+              It reads the failure first and changes nothing. Then it fixes it, in its copy.
+            </p>
+          ) : asking ? null : (
+            stepList
+          )}
           {s.handoff_brief?.auto ? (
             <Checkbox
               className="iii-cloud-mini-askfirst"
@@ -1360,7 +1368,7 @@ function Active({
             />
           ) : null}
         </div>
-      ) : mode === 'asks' && !asking ? (
+      ) : mode === 'asks' && !asking && !a.studying ? (
         <div className="iii-cloud-mini-body">{stepList}</div>
       ) : mode === 'done' && noted.length ? (
         <div className="iii-cloud-mini-body">

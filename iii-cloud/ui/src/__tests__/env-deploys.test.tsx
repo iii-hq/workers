@@ -367,8 +367,9 @@ describe("a failed deployment's record (Env3)", () => {
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'deploy_fix',
       deployment_id: 'dep-2',
+      text: expect.stringContaining('failed at Workers'),
     })
-    expect(h.compose.mock.calls[0][0].text).toContain('failed at Workers')
+    expect(h.compose).not.toHaveBeenCalled()
     expect(path()).toBe('Home / registry · dev / #2')
     expect(lastCall(h.calls).id).not.toBe('iii-cloud::deploy')
   })

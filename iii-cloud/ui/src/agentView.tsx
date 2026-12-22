@@ -19,7 +19,7 @@ import {
   wantsTo,
   when,
 } from './model'
-import type { AgentRun, Status } from './types'
+import type { AgentRun, HandoffKind, Status } from './types'
 
 /** Where the agent is: what the bar and the window say, and which of them show it. */
 export type AgentPhase =
@@ -224,10 +224,13 @@ export function checkBar(x: {
   return null
 }
 
-/** A failed deployment's bar: your agent on that failure, its state, what it says or asks, its chat and Stop. */
+/** The kinds whose bar is about a failure, not about the check: a deployment that failed, or what is live. */
+export const ofFailure = (kind: HandoffKind | undefined) => kind === 'deploy_fix' || kind === 'live_fix'
+
+/** A failure's bar: your agent on it, its state, what it says or asks, its chat and Stop. */
 export function failureBar(host: Host, status: Status, now: number): AgentBarView | null {
   const a = status.agent
-  if (!a || (a.kind ?? status.handoff_brief?.kind) !== 'deploy_fix') return null
+  if (!a || !ofFailure(a.kind ?? status.handoff_brief?.kind)) return null
   if (a.unreachable) return unreachableBar(host, status, a)
   const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, status, a, phase, own)
   const held = heldCall(a)
@@ -248,7 +251,7 @@ export function failureBar(host: Host, status: Status, now: number): AgentBarVie
       return bar('starting', { sub: 'Opening its chat with this failure.' })
     case 'working':
       return bar('working', {
-        title: 'Your agent is fixing this failure',
+        title: a.studying ? 'Your agent is reading this failure' : 'Your agent is fixing this failure',
         sub: `working ${minutesLabel(now - Date.parse(a.started_at))}, ${whereWords(status)}${a.current ? ` · ${a.current}` : ''}`,
       })
     case 'waiting':

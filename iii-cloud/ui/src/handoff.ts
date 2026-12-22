@@ -47,6 +47,8 @@ export async function handOff(
     mode?: AutoMode
     /** Where the person is (the item they pressed it on): the worker says it to the agent. */
     context?: ChatContext
+    /** For `live_fix`: the environment, and the worker whose lines come first. */
+    live?: LiveFix
   } = {},
 ): Promise<boolean> {
   if (!hasAgentContext(status)) return false
@@ -65,6 +67,8 @@ export async function handOff(
     if (!more.auto) openAgentChat(host, status)
     return true
   }
+  if (kind === 'live_fix' || (kind === 'deploy_fix' && deploy && isFailedDeploy(deploy)))
+    return startFix(host, status, kind, deploy, text, more.live)
   // The pull request this asks for is open for the checked commit: the step is done, nothing is sent.
   if (!text && kind === 'pull_request' && usablePr(status)) return true
   const sentence =
@@ -163,6 +167,58 @@ export async function handOff(
   } catch {
     setLaunch({ kind: 'error', retry })
   }
+  return true
+}
+
+/** What of the live environment a `live_fix` is about. */
+export type LiveFix = { env: string; worker?: string }
+
+/** The worker makes the copy, reads the evidence and starts the chat before it answers: iii cloud waits this long too. */
+const FIX_TIMEOUT_MS = 120_000
+
+/**
+ * The fix of a failed deployment, or of what is live, in one press: the same request iii cloud sends (`target`). The
+ * worker starts the chat itself, in the project, reads the failure before anything changes, and follows the fix until
+ * it is ready to deploy ("Fix ready" in Needs you). No draft: there is nothing for the person to send.
+ */
+async function startFix(
+  host: Host,
+  status: Status,
+  kind: 'deploy_fix' | 'live_fix',
+  deploy: Deploy | undefined,
+  text: string | undefined,
+  live: LiveFix | undefined,
+): Promise<boolean> {
+  const p = status.project
+  const env = live?.env ?? deploy?.environment_id ?? p?.environment?.id
+  if (!p?.cloud_project || !env) return false
+  setLaunch({ kind: 'launching' })
+  let made: HandoffResult
+  try {
+    made = await host.iii.call<HandoffResult>(
+      'iii-cloud::handoff',
+      {
+        kind,
+        text: text ?? (deploy ? fixMessage(deploy, status) : undefined),
+        ...(kind === 'deploy_fix' ? { deployment_id: deploy?.id } : {}),
+        ...(live?.worker ? { worker: live.worker } : {}),
+        target: { path: p.path, cloud_project_id: p.cloud_project.id, environment_id: env },
+      },
+      { timeoutMs: FIX_TIMEOUT_MS },
+    )
+  } catch (e) {
+    const error = workerError(e, errorCode(e), errorMessage(e))
+    const retry = () => void startFix(host, status, kind, deploy, text, live)
+    setLaunch(error.code === 'NO_DEFAULT_MODEL' ? { kind: 'model', retry } : { kind: 'refused', error })
+    return false
+  }
+  // The person asked again: an agent they had stopped is on it now.
+  hubOf(host).markStopped(env, false)
+  // Read before the button is on again: the page says the agent is on it, and the same fix is not sent twice.
+  await hubOf(host).refresh(false)
+  if (made.session_id) openChatFor(host, made.session_id)
+  // Its question comes first; else the agent of this environment has the fix, now or after what it is on.
+  setLaunch({ kind: made.asks ? 'asks' : 'sent', check: status.check?.id })
   return true
 }
 
