@@ -497,8 +497,9 @@ number by policy; 3.13 has none unless a policy sets one. Browsing a DLQ, and
 finding one message in it by its id, returns every message on the way.
 
 This worker returns nothing where that counts. Up to RabbitMQ 4.2 a look
-publishes what it took to the DLQ again, as it was, and acks the old ones once
-the broker has the new ones: no message is ever counted. It then does the same
+publishes what it took to the DLQ again, as it was but for the user who sent it
+(`user_id`), and acks the old ones once the broker has the new ones: no message
+is ever counted. It then does the same
 with the ones it did not come to, up to 10,000, which keeps their order. From
 4.3 on a message that is handed back doesn't count, and only one that was
 returned by a cut look is published again. What is left:

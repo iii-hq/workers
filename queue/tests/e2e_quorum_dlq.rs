@@ -728,7 +728,8 @@ async fn a_look_at_some_that_were_returned_leaves_them_all() {
 }
 
 /// Nobody has to be allowed more than the queue worker's own names for a look
-/// at a named queue.
+/// at a named queue, and who sent a message doesn't matter: the broker takes
+/// none with another user's name on it.
 #[tokio::test]
 #[serial]
 async fn a_user_of_our_names_only_can_look() {
@@ -736,7 +737,8 @@ async fn a_user_of_our_names_only_can_look() {
         let broker = broker(&version, None).await;
         let url = broker.limited_user_url();
         let adapter = adapter_at(&url, Arc::new(FailingInvoker)).await;
-        let queue = many_dead(&broker, &adapter, DEAD).await;
+        let sent_by = BasicProperties::default().with_user_id("guest".into());
+        let queue = many_dead_with(&broker, &adapter, DEAD, sent_by).await;
         for n in 1..=25 {
             let there = look(&adapter, &queue).await;
             assert_eq!(there, many_ids(DEAD), "{version}, look {n}");

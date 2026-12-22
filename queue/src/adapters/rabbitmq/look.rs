@@ -225,13 +225,37 @@ fn counted(delivery: &Delivery, count: &str) -> bool {
     }
 }
 
+/// All it says but who sent it (`user_id`), which the broker takes only from
+/// that user.
 fn as_it_was(properties: &BasicProperties) -> BasicProperties {
-    let Some(headers) = properties.headers() else {
-        return properties.clone();
-    };
-    let mut kept = headers.inner().clone();
-    kept.retain(|name, _| !LEFT_OUT.contains(&name.as_str()));
-    properties.clone().with_headers(kept.into())
+    let mut again = BasicProperties::default();
+    macro_rules! keep {
+        ($($name:ident $with:ident),* $(,)?) => {
+            $(if let Some(value) = properties.$name() {
+                again = again.$with(value.to_owned());
+            })*
+        };
+    }
+    keep!(
+        content_type with_content_type,
+        content_encoding with_content_encoding,
+        delivery_mode with_delivery_mode,
+        priority with_priority,
+        correlation_id with_correlation_id,
+        reply_to with_reply_to,
+        expiration with_expiration,
+        message_id with_message_id,
+        timestamp with_timestamp,
+        kind with_type,
+        app_id with_app_id,
+        cluster_id with_cluster_id,
+    );
+    if let Some(headers) = properties.headers() {
+        let mut kept = headers.inner().clone();
+        kept.retain(|name, _| !LEFT_OUT.contains(&name.as_str()));
+        again = again.with_headers(kept.into());
+    }
+    again
 }
 
 /// Writes messages to their queue again, as they were and in this order, and
@@ -425,6 +449,34 @@ mod tests {
             multiple,
             settles,
         }
+    }
+
+    #[test]
+    fn a_message_is_written_again_as_it_was_but_for_who_sent_it() {
+        let with = |headers: &[&str]| {
+            let mut table = FieldTable::default();
+            for name in headers {
+                table.insert((*name).into(), AMQPValue::LongLongInt(2));
+            }
+            BasicProperties::default()
+                .with_content_type("application/json".into())
+                .with_content_encoding("gzip".into())
+                .with_headers(table)
+                .with_delivery_mode(2)
+                .with_priority(7)
+                .with_correlation_id("c-1".into())
+                .with_reply_to("answers".into())
+                .with_expiration("60000".into())
+                .with_message_id("m-1".into())
+                .with_timestamp(1_790_000_000)
+                .with_type("order".into())
+                .with_app_id("shop".into())
+                .with_cluster_id("one".into())
+        };
+        let had = with(&["x-death", RETURNED, ACQUIRED, "CC"]).with_user_id("shop".into());
+        assert_eq!(as_it_was(&had), with(&["x-death"]));
+        let none = BasicProperties::default();
+        assert_eq!(as_it_was(&none), none);
     }
 
     #[test]
