@@ -1,8 +1,11 @@
 /** examples/hello, catalog2, catalog3, catalog5, catalog6 and widgets build (the known-good bundles for a host) and work in the harness. */
 
 import { createSocket } from 'node:dgram'
+import { Resolver } from 'node:dns/promises'
 import { readFileSync } from 'node:fs'
+import { connect, type Socket } from 'node:net'
 import { join } from 'node:path'
+import { connect as connectTls } from 'node:tls'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { calls, files } from '../examples/catalog6/fixtures.mjs'
 import { sealedFor, serveOutside } from '../examples/catalog6/outside.mjs'
@@ -618,7 +621,16 @@ describe('examples/catalog6', () => {
     try {
       const page = sealedFor(outside.address)
       expect(page).toContain(`const GIVEN = '${outside.address}'`)
-      expect(page).not.toContain('__OUT__')
+      expect(page).not.toMatch(/__(OUT|NAMES)__/)
+      // As the page was written, before any script: to the address, and to names that say which way.
+      const names = `acme.test:${new URL(outside.address).port}`
+      expect(
+        [...page.split('<script>')[0].matchAll(/<link rel="([a-z-]+)" href="([^"]+)">/g)].map((m) => m.slice(1)),
+      ).toEqual([
+        ['preconnect', outside.address],
+        ['preconnect', `https://preconnect-page.${names}/`],
+        ['dns-prefetch', `https://dns-page.${names}/`],
+      ])
       // One script, whole: no </script> written inside it ends it early.
       const [, script, ...rest] = page.split(/<\/?script>/)
       expect(rest).toHaveLength(1)
@@ -646,6 +658,65 @@ describe('examples/catalog6', () => {
       expect(answer.readUInt16BE(26) ^ 0x2112).toBe(peer.address().port)
       expect(outside.came.at(-1)).toBe('stun')
       peer.close()
+    } finally {
+      await outside.close()
+    }
+  })
+
+  it('counts the connections with no request, and the names somebody asks for', async () => {
+    const outside = await serveOutside({ dns: 0 })
+    const { hostname, port } = new URL(outside.address)
+    const at = { host: hostname, port: Number(port) }
+    const ended = (socket: Socket) =>
+      new Promise<void>((done) => {
+        socket.on('error', () => {})
+        socket.on('close', () => done())
+      })
+    try {
+      const silent = connect(at)
+      await new Promise((done) => silent.once('connect', done))
+      await ended(connectTls({ ...at, servername: 'preconnect-page.acme.test' }))
+      await ended(connectTls(at))
+      const resolver = new Resolver()
+      resolver.setServers([`${hostname}:${outside.dns}`])
+      expect(outside.dns).not.toBe(at.port)
+      expect(await resolver.resolve4('Dns-Page.acme.test')).toEqual([hostname])
+      await expect(resolver.resolve6('dns-page.acme.test')).rejects.toMatchObject({ code: 'ENODATA' })
+      await expect(resolver.resolve4('somebody.example')).rejects.toMatchObject({ code: 'ENOTFOUND' })
+      await fetch(`${outside.address}fetch`, { headers: { connection: 'close' } })
+      const count = {
+        connections: 4,
+        bare: 3,
+        names: ['preconnect-page.acme.test', 'dns-page.acme.test'],
+        visits: [
+          'hello preconnect-page.acme.test',
+          'hello',
+          'name dns-page.acme.test',
+          'name dns-page.acme.test',
+          'GET /fetch',
+        ],
+      }
+      // Asking is no visit, however often.
+      for (let i = 0; i < 2; i++) expect(await (await fetch(`${outside.address}count`)).json()).toEqual(count)
+      expect(outside.count()).toEqual(count)
+      silent.destroy()
+    } finally {
+      await outside.close()
+    }
+  })
+
+  it('serves the page with the headers of a host, the ones the catalogue says', async () => {
+    const outside = await serveOutside()
+    try {
+      const answer = await fetch(outside.page)
+      expect(await answer.text()).toBe(sealedFor(outside.address))
+      const said = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8')).media.sealed
+      expect(said).toContain(`in its header: ${answer.headers.get('content-security-policy')}.`)
+      expect(said).toContain(`Connection-Allowlist: ${answer.headers.get('connection-allowlist')},`)
+      const open = await fetch(`${outside.page}open`)
+      expect(open.headers.get('content-security-policy') ?? open.headers.get('connection-allowlist')).toBeNull()
+      // None of it is a way out of the page.
+      expect(outside.count()).toEqual({ connections: 0, bare: 0, names: [], visits: [] })
     } finally {
       await outside.close()
     }

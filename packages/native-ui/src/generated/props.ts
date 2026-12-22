@@ -946,7 +946,7 @@ export interface VideoProps extends CommonProps {
   onReady?: (item?: any) => void
 }
 
-/** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed). It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. */
+/** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed), where on some devices the person can tap and not type. It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. */
 export interface HtmlViewProps extends CommonProps {
   /** The page, whole, at most limits.maxHtmlChars, counted as JavaScript's length; more is too_big. A new value loads it again. */
   html?: Prop<string>

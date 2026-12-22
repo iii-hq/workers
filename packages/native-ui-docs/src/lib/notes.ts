@@ -294,11 +294,12 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - One Video plays at a time, and none in the background. In a widget it is its poster. Not for a List template.
 `,
   HtmlView: `
-- **Sealed**: the page's own script and style run, and nothing else: no network, no cookies or storage, no camera, no files, no navigation, and no way to the iii app or its engine. What a page needs has to be in it (a data URI, an inline script).
+- **Sealed**: the page's own script and style run, and nothing else: no connection to anywhere, no cookies or storage, no camera, no files, no navigation, and no way to the iii app or its engine. What a page needs has to be in it (a data URI, an inline script).
 - \`onLink(href)\` is a link the person pressed, as the page wrote it; it goes nowhere by itself. Hand it to \`iii.openUrl\`, which asks first. A link to a place in the same page (\`#costs\`) scrolls there and says nothing.
 - \`html\` for a page the script has, \`src\` (a file of the worker) for one it doesn't need to read: at most ${catalog.limits.maxHtmlChars.toLocaleString('en-US')} characters either way.
 - \`onError\` says \`stopped\` when the page doesn't answer and \`crashed\` when it died: the app goes on, with a Try again in the box.
 - It is told the app's light or dark (\`prefers-color-scheme\`) and is white until it draws. It is 400 dp high with neither \`height\` nor \`weight\`.
+- **Don't count on typing in it**: on Android a page can still have a name looked up, which could carry a word out, so there it takes no text from the person. Buttons and filters by taps work everywhere; what the person writes goes in a [TextField](/text-field).
 - For text an agent wrote, [Markdown](/markdown) looks like the rest of the app and scrolls with it: keep this for pages with a script.
 `,
   Meter: `
