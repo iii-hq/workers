@@ -5,6 +5,10 @@
 //! to its log for each: 6,000 took one 35 s. A consumer is sent many at once:
 //! the same 6,000 come in half a second. It gets no more than it may hold
 //! unsettled, and that can't be raised while it runs, so one follows another.
+//!
+//! Each holds more than the last. What one consumer had goes back to a classic
+//! queue in one step, which takes longer the longer the queue is: 50,000 of
+//! 60,000 were back after 4.3 s when each had 200, and after 0.7 s with 2,000.
 
 #![cfg(feature = "rabbitmq")]
 
@@ -14,13 +18,25 @@ use futures::{FutureExt, StreamExt};
 use lapin::{Channel, Consumer, message::Delivery, options::*, types::FieldTable};
 use tokio::time::Instant;
 
-/// How many messages one consumer may hold, and about how many bytes: the
-/// broker counts only messages, so the largest one seen says how many fit.
+/// How many messages one consumer may hold: from so many up to so many.
 const WINDOW: u64 = 200;
+const LARGEST_WINDOW: u64 = 2_000;
+
+/// About how many bytes it may hold. The broker counts only messages, so the
+/// largest one seen says how many fit.
 const WINDOW_BYTES: u64 = 4 * 1024 * 1024;
 
 /// How many the first one may hold, when no size is known yet.
 const FIRST_WINDOW: u64 = 16;
+
+/// How many the next consumer may hold: as many as were given before it, so
+/// that a search which ends early has not taken many more than it needed.
+fn window(given: u64, largest: u64) -> u64 {
+    match largest {
+        0 => FIRST_WINDOW,
+        size => given.clamp(WINDOW, LARGEST_WINDOW).min(WINDOW_BYTES / size),
+    }
+}
 
 /// Nothing came for so long: there may be no more, and the broker is asked.
 const QUIET: Duration = Duration::from_millis(20);
@@ -123,6 +139,10 @@ impl Taker {
                 Ok(Some(delivery)) => {
                     self.arrived(delivery?);
                     self.room -= 1;
+                    // Much larger than the ones before it: no more like this one.
+                    if self.largest * self.room > 2 * WINDOW_BYTES {
+                        self.cancel().await?;
+                    }
                 }
                 // The broker ended it. If the queue is gone the next one says so.
                 Ok(None) => {
@@ -135,7 +155,7 @@ impl Taker {
     }
 
     fn arrived(&mut self, delivery: Delivery) {
-        self.largest = self.largest.max(delivery.data.len() as u64);
+        self.largest = self.largest.max(delivery.data.len() as u64).max(1);
         self.came.push_back(delivery);
     }
 
@@ -145,11 +165,9 @@ impl Taker {
         if !self.came.is_empty() {
             return Ok(());
         }
-        let fit = match self.largest {
-            0 => FIRST_WINDOW,
-            size => WINDOW_BYTES / size,
-        };
-        let window = fit.min(WINDOW).min(self.most - self.given).max(1);
+        let window = window(self.given, self.largest)
+            .min(self.most - self.given)
+            .max(1);
         self.channel
             .basic_qos(window as u16, BasicQosOptions::default())
             .await?;
@@ -219,5 +237,28 @@ impl Taker {
             given: self.given,
             beyond,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_grows_with_what_was_given_and_keeps_to_its_bytes() {
+        assert_eq!(window(0, 0), 16);
+        assert_eq!(window(16, 300), 200);
+        assert_eq!(window(900, 300), 900);
+        assert_eq!(window(250_000, 300), 2_000);
+        assert_eq!(window(250_000, 100_000), 41);
+        assert_eq!(window(250_000, 8 * 1024 * 1024), 0);
+
+        // What it took in small steps would go back in as many.
+        let (mut given, mut consumers) = (0, 0);
+        while given < 60_000 {
+            given += window(given, if given == 0 { 0 } else { 300 });
+            consumers += 1;
+        }
+        assert!(consumers < 40, "{consumers} consumers");
     }
 }
