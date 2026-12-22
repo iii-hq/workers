@@ -11,6 +11,8 @@ import { EmptyState, Skeleton, StatusDot } from '@iii-dev/console-ui'
 import { Activity, SearchX } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import type { WorkSnapshot } from './api'
+import { cloudView } from './cloud-line'
+import { type CloudHandlers, CloudRow } from './cloud-row'
 import { FilterBar } from './filters'
 import { machineCores } from './cores'
 import { countLine, countsOf } from './first'
@@ -91,6 +93,8 @@ export interface WorkViewProps {
   outsideProblem?: 'cant_list' | null
   /** Docker is installed and not answering. */
   dockerDown?: boolean
+  /** Where the line of iii cloud leads. */
+  cloudHandlers?: CloudHandlers | null
 }
 
 // --- the keyboard: one treegrid widget, no document listeners ------------------------------
@@ -217,7 +221,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, marks = null, line = null, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, marks = null, line = null, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false, cloudHandlers = null }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -267,6 +271,16 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     [summary],
   )
 
+  const project = filters.project !== 'all' ? filters.project : null
+  const cloud = useCallback(
+    (projectId: string | null) => {
+      // The invitation of a project with no link is only for who is looking at that project.
+      const view = projectId && cloudHandlers ? cloudView(summary?.projects.find((p) => p.project_id === projectId), projectId === project) : null
+      return view && cloudHandlers ? <CloudRow view={view} handlers={cloudHandlers} /> : null
+    },
+    [summary, project, cloudHandlers],
+  )
+
   const ctx: TreeCtx = {
     byId,
     all: active,
@@ -284,9 +298,9 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     onSelect,
     projectName,
     running,
+    cloud,
   }
 
-  const project = filters.project !== 'all' ? filters.project : null
   const counts = useMemo(() => {
     if (summary) return countsOf(summary, project)
     const rows = active.filter((a) => countsAsRunning(a) && (!project || a.project_id === project))
@@ -314,6 +328,8 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const schedulesOnly = filters.show === 'schedules'
   const lens = filters.show !== 'all'
   const outsideOnly = filters.startedBy === 'outside'
+  // A chosen project has its line though it has no panel here: nothing of it runs, or the rows are sorted.
+  const cloudAlone = !lens && project && (sorted || !shownGroups.some((g) => g.projectId === project)) ? cloud(project) : null
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
@@ -352,6 +368,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
         />
       )}
       {schedulesOnly && schedules}
+      {cloudAlone && <section className="cp-wk-panel">{cloudAlone}</section>}
       {lens ? null : idle && !filtering ? (
         <>
           <section className="cp-wk-panel">

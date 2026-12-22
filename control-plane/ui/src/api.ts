@@ -235,6 +235,11 @@ export function cloudConnection(iii: ExtensionIii): Promise<CloudConnection> {
   return iii.call<{ connection: CloudConnection }>('iii-cloud::status', {}).then((s) => s.connection)
 }
 
+/** The environments of the project the `iii-cloud` page has open. */
+export function openedEnvironments(iii: ExtensionIii): Promise<string[]> {
+  return iii.call<{ project?: { environments?: { id: string }[] } | null }>('iii-cloud::status', {}).then((s) => (s.project?.environments ?? []).map((e) => e.id))
+}
+
 // --- messages (A24, A26, A30) ------------------------------------------------------
 
 /** The thread of a message: the messages, and what the panel needs to answer it. */

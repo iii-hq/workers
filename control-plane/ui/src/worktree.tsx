@@ -98,6 +98,8 @@ export interface TreeCtx {
   projectName: (id: string | null) => string | null
   /** The machine's own count of a project's running work (`null` is what has no project): one number everywhere. */
   running: (projectId: string | null) => number | null
+  /** What iii cloud runs of a project, under its name; null without the `iii-cloud` worker. */
+  cloud: (projectId: string | null) => ReactNode
 }
 
 const START_ICON = { you: User, chat: MessageSquare, slack: Hash, telegram: Send, whatsapp: MessageCircle, email: Mail, ticket: Ticket, schedule: Calendar, cloud: Cloud, terminal: Terminal, parent: Bot, seen: Eye, iii: Server, outside: CircleDashed, docker: Container } as const
@@ -661,6 +663,7 @@ export function ProjectPanel({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {ctx.cloud(group.projectId)}
       {isOpen && (
         <Grid role="treegrid" label={group.title} columns={columns} tight={ctx.tight} narrow={ctx.narrow} carets={items.some((it) => it.type === 'row' && !it.leaf)}>
           {items.map((it) => {
