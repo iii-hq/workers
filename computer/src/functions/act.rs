@@ -12,8 +12,9 @@ use super::invalid;
 use crate::driver::{Driver, Screen};
 use crate::semantic::{MAX_SET_VALUE_CHARS, SemanticError, SemanticSession, Verb};
 use crate::session::Session;
+use crate::typed::{self, Press};
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, JsonSchema)]
 pub struct ActInput {
     pub session_id: String,
     /// By coordinate: `click`, `right_click`, `double_click`, `move`, `drag`,
@@ -42,11 +43,11 @@ pub struct ActInput {
     #[serde(default)]
     pub button: Option<String>,
     /// Text to type (`type`) or the value to set (`set_value`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "typed::text")]
     pub text: Option<String>,
     /// Keys for `press`/`hotkey`: a single key (`["enter"]`) or a chord
     /// (`["ctrl", "c"]`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "typed::keys")]
     pub keys: Option<Vec<String>>,
     /// Horizontal scroll amount for `action=scroll`. Default 0.
     #[serde(default)]
@@ -55,6 +56,24 @@ pub struct ActInput {
     /// Default 3.
     #[serde(default)]
     pub scroll_y: Option<i64>,
+}
+
+/// What is typed is printed as its length: see [`crate::typed`].
+impl std::fmt::Debug for ActInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActInput")
+            .field("session_id", &self.session_id)
+            .field("action", &self.action)
+            .field("ref", &self.r#ref)
+            .field("x", &self.x)
+            .field("y", &self.y)
+            .field(
+                "text",
+                &self.text.as_ref().map(|t| typed::count(t.chars().count())),
+            )
+            .field("keys", &self.keys.as_deref().map(Press::of))
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -211,7 +230,10 @@ async fn dispatch(driver: &Arc<dyn Driver>, p: Physical) -> Result<String, Error
         }
         Physical::Keys(keys) => {
             driver.keypress(&keys).await.map_err(Error::Handler)?;
-            format!("press {}", keys.join("+"))
+            match Press::of(&keys) {
+                Press::Keys(names) => format!("press {}", names.join("+")),
+                Press::Characters(n) => format!("press {}", typed::count(n)),
+            }
         }
     })
 }

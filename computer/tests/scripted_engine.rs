@@ -1,7 +1,8 @@
 //! computer's observable surface against a scripted engine, through the hooks
 //! the SDK runs: `computer::on-frame-changed` (its added, removed, match and
 //! deliver hooks, and the `is_observed_for` gate of the screencast pump) and
-//! the registration of `computer::run`, which cannot be observed.
+//! the registration of `computer::act` and `computer::run`, which cannot be
+//! observed.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -407,7 +408,7 @@ async fn frame_changes_reach_the_matching_observers_of_their_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn computer_run_cannot_be_observed() {
+async fn what_carries_typed_text_cannot_be_observed() {
     let (address, _wire, mut captured) = engine().await;
     let iii: Arc<IIIClient> = Arc::new(register_worker(&address, InitOptions::default()));
     let emitter = Arc::new(Emitter::new(Arc::new(IiiEventSink::new(iii.clone()))));
@@ -435,7 +436,7 @@ async fn computer_run_cannot_be_observed() {
 
     for id in ids {
         let registration = &registrations[id];
-        if id == functions::RUN_ID {
+        if [functions::ACT_ID, functions::RUN_ID].contains(&id) {
             assert_eq!(registration["observable"], false, "{registration}");
         } else {
             assert!(registration.get("observable").is_none(), "{registration}");

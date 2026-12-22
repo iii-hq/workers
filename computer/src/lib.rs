@@ -12,6 +12,7 @@ pub mod judge;
 pub mod manifest;
 pub mod semantic;
 pub mod session;
+pub mod typed;
 pub mod ui;
 
 #[cfg(test)]

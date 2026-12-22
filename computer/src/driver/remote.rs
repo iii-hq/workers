@@ -32,6 +32,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use super::{Driver, Screen, Shot, encode_jpeg, target_dims};
+use crate::typed::Press;
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -103,10 +104,16 @@ impl RemoteClient {
     /// server-initiated ping/pong; distinguishes transport failures (drop the
     /// socket) from logical `success:false` failures (keep it).
     async fn command(&self, command: &str, params: Value) -> Result<Value, String> {
+        self.send(command, params).await.map_err(|e| match e {
+            CommandError::Transport(msg) | CommandError::Logical(msg) => msg,
+        })
+    }
+
+    async fn send(&self, command: &str, params: Value) -> Result<Value, CommandError> {
         let mut guard = self.socket.lock().await;
-        let socket = guard
-            .as_mut()
-            .ok_or_else(|| format!("{command}: driver connection is closed"))?;
+        let socket = guard.as_mut().ok_or_else(|| {
+            CommandError::Transport(format!("{command}: driver connection is closed"))
+        })?;
         let frame = json!({ "command": command, "params": params }).to_string();
 
         let outcome: Result<Value, CommandError> = timeout(self.command_timeout, async {
@@ -151,22 +158,31 @@ impl RemoteClient {
             )))
         });
 
-        match outcome {
-            Ok(v) => Ok(v),
-            // A transport failure may leave the socket desynced; drop it so the
-            // next call fails fast instead of hanging on a stale connection.
-            Err(CommandError::Transport(msg)) => {
-                *guard = None;
-                Err(msg)
-            }
-            Err(CommandError::Logical(msg)) => Err(msg),
+        // A transport failure may leave the socket desynced; drop it so the
+        // next call fails fast instead of hanging on a stale connection.
+        if matches!(outcome, Err(CommandError::Transport(_))) {
+            *guard = None;
         }
+        outcome
     }
 
     /// A command whose reply carries nothing beyond success (pointer, keyboard,
     /// and file-write actions). Collapses the `.await?; Ok(())` boilerplate.
     async fn command_ok(&self, command: &str, params: Value) -> Result<(), String> {
         self.command(command, params).await.map(|_| ())
+    }
+
+    /// A command that types. A guest that refuses it can say what it could not
+    /// type, so its words stop here: see [`crate::typed`].
+    async fn typed(&self, command: &str, params: Value) -> Result<(), String> {
+        match self.send(command, params).await {
+            Ok(_) => Ok(()),
+            Err(CommandError::Transport(msg)) => Err(msg),
+            Err(CommandError::Logical(_)) => Err(format!(
+                "{command}: the desktop refused it (what it said is not repeated: it can hold \
+                 the text)"
+            )),
+        }
     }
 }
 
@@ -312,11 +328,15 @@ impl Driver for RemoteClient {
     }
 
     async fn type_text(&self, text: &str) -> Result<(), String> {
-        self.command_ok("type_text", json!({ "text": text })).await
+        self.typed("type_text", json!({ "text": text })).await
     }
 
     async fn keypress(&self, keys: &[String]) -> Result<(), String> {
-        self.command_ok("hotkey", json!({ "keys": keys })).await
+        let params = json!({ "keys": keys });
+        match Press::of(keys) {
+            Press::Keys(_) => self.command_ok("hotkey", params).await,
+            Press::Characters(_) => self.typed("hotkey", params).await,
+        }
     }
 
     async fn close(&self) -> Result<(), String> {

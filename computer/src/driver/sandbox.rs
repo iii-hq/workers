@@ -13,8 +13,13 @@
 //!
 //! A fixed virtual resolution means 1:1 coordinates and no HiDPI or
 //! multi-monitor ambiguity: the pixel the model reads is the pixel it clicks.
-//! Pointer/keyboard calls run as a raw argv (no shell), so caller text and
-//! coordinates are literal arguments and never shell-interpreted.
+//! Pointer and shortcut calls run as a raw argv (no shell), so coordinates are
+//! literal arguments and never shell-interpreted.
+//!
+//! Typed text never goes in a call: anybody may observe `sandbox::exec`, and
+//! its trace keeps the arguments (`stdin` too). It reaches the guest as a
+//! stream, in a file of a private folder that is removed before the first
+//! character is typed (see [`TYPE_SCRIPT`]).
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -22,9 +27,10 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use iii_sdk::{CallRequest, IIIClient};
+use iii_sdk::{CallRequest, IIIClient, InputStream};
 
 use super::{Driver, Screen, Shot};
+use crate::typed::Press;
 
 /// iii-sandbox is engine-owned: its functions exist only in `default`,
 /// whatever namespace this worker runs in (a Compose project's, say).
@@ -37,6 +43,20 @@ const BOOT_TIMEOUT_MS: u64 = 300_000;
 const DISPLAY: &str = ":0";
 /// Most wheel notches one scroll call will send.
 pub(crate) const MAX_WHEEL_NOTCHES: i64 = 50;
+
+/// Types what the file `$1/text` holds, `$2` saying how: `type` for a text,
+/// `key` for a character with Shift or Alt. The folder is gone once the file is
+/// open, before anything is typed: neither a failure nor a kill at the
+/// deadline leaves it behind. Without a UTF-8 locale xdotool stops at the
+/// first accent. `xdotool key` repeats a key it does not know, so
+/// its words are dropped.
+const TYPE_SCRIPT: &str = "export LC_ALL=C.UTF-8; exec 3<\"$1/text\" || exit 1; rm -rf \"$1\"; \
+     if [ \"$2\" = key ]; then \
+         IFS= read -r combo <&3; exec xdotool key --clearmodifiers \"$combo\" 2>/dev/null; \
+     fi; \
+     exec xdotool type --clearmodifiers --file - <&3";
+/// Where [`TYPE_SCRIPT`]'s folders are made.
+const TYPE_DIR: &str = "/tmp/.iii-computer.";
 
 /// One live desktop inside an iii-sandbox microVM.
 pub struct IiiSandboxHost {
@@ -248,6 +268,62 @@ impl IiiSandboxHost {
             .map_err(|e| e.to_string())
     }
 
+    /// Type `text` without any call holding it: see the module's notes.
+    async fn type_privately(&self, how: &str, text: &str) -> Result<(), String> {
+        let made = self
+            .exec_sh(&format!("umask 077; mktemp -d {TYPE_DIR}XXXXXXXXXX"))
+            .await?;
+        let dir = made.stdout.trim();
+        // It goes to `rm -rf`: nothing but the folder just made.
+        if !dir
+            .strip_prefix(TYPE_DIR)
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return Err("the sandbox could not make a private folder to type from".to_string());
+        }
+        let typed = async {
+            self.write_file(&format!("{dir}/text"), text).await?;
+            self.exec_argv(
+                "sh",
+                ["-c", TYPE_SCRIPT, "sh", dir, how]
+                    .map(str::to_string)
+                    .to_vec(),
+            )
+            .await
+        }
+        .await;
+        if typed.is_err() {
+            // The script may never have run.
+            let _ = self
+                .exec_argv("rm", vec!["-rf".to_string(), dir.to_string()])
+                .await;
+        }
+        typed.map(|_| ())
+    }
+
+    /// Write a guest file only its owner reads. The content goes on a stream:
+    /// the call holds the stream's reference, not the text.
+    async fn write_file(&self, path: &str, text: &str) -> Result<(), String> {
+        self.iii
+            .call(
+                CallRequest {
+                    function_id: "sandbox::fs::write".to_string(),
+                    payload: json!({
+                        "sandbox_id": self.sandbox_id,
+                        "path": path,
+                        "mode": "0600",
+                        "content": InputStream::from_bytes(text.as_bytes().to_vec()),
+                    }),
+                    action: None,
+                    timeout_ms: Some(self.command_timeout_ms + 5_000),
+                }
+                .namespace(SANDBOX_NAMESPACE),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("sandbox::fs::write failed: {e}"))
+    }
+
     /// Move the pointer, then click `button` `count` times.
     async fn click_at(&self, x: i64, y: i64, button: &str, count: u32) -> Result<(), String> {
         let mut args = vec![
@@ -363,17 +439,7 @@ impl Driver for IiiSandboxHost {
     }
 
     async fn type_text(&self, text: &str) -> Result<(), String> {
-        self.exec_argv(
-            "xdotool",
-            vec![
-                "type".to_string(),
-                "--clearmodifiers".to_string(),
-                "--".to_string(),
-                text.to_string(),
-            ],
-        )
-        .await
-        .map(|_| ())
+        self.type_privately("type", text).await
     }
 
     async fn keypress(&self, keys: &[String]) -> Result<(), String> {
@@ -382,6 +448,9 @@ impl Driver for IiiSandboxHost {
             .map(|k| map_key(k))
             .collect::<Vec<_>>()
             .join("+");
+        if let Press::Characters(_) = Press::of(keys) {
+            return self.type_privately("key", &combo).await;
+        }
         self.exec_argv(
             "xdotool",
             vec!["key".to_string(), "--clearmodifiers".to_string(), combo],

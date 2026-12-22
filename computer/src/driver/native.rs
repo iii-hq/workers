@@ -91,6 +91,11 @@ struct Grab {
     h: u32,
 }
 
+/// A key no name matches. It does not say which: it can be text put in `keys`.
+const UNKNOWN_KEY: &str = "unknown key (use a single character, or one of enter, tab, escape, \
+     backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1-f12, cmd, \
+     ctrl, alt, shift)";
+
 /// A mouse button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Btn {

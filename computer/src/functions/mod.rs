@@ -50,7 +50,7 @@ pub const ACT_DESC: &str = "Drive the desktop. By coordinates (pixels of the lat
      double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or \
      computer::find (native sessions): invoke, set_value (with text), toggle, select — no \
      mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. \
-     A coordinate action invalidates refs.";
+     A coordinate action invalidates refs. Cannot be observed: what is typed can be a password.";
 pub const RUN_ID: &str = "computer::run";
 pub const RUN_DESC: &str = "Drive one app toward a goal in one call, with the judge worker choosing each step by element \
      (invoke, set_value, toggle or select by ref; no mouse, keyboard, scrolling or menus). Needs a \
@@ -380,7 +380,11 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 act::handle(&session, req).await
             }
         })
-        .description(ACT_DESC),
+        .description(ACT_DESC)
+        // `text` and `keys` carry what is typed, passwords included: nobody
+        // may observe the calls (`NOT_OBSERVABLE`), and the engine leaves
+        // their payloads out of its debug log.
+        .observable(false),
     );
 }
 
