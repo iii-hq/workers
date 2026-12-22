@@ -18,7 +18,7 @@ import { PicturePage } from './pages/picture'
 import { RepoPage } from './pages/repo'
 import { ReposPage } from './pages/repos'
 import { screen } from './ui'
-import { waiting } from './widgets'
+import { agents, built, next, release, repositories, stopped, waiting } from './widgets'
 
 defineApp({
   catalog: 6,
@@ -32,5 +32,5 @@ defineApp({
     file: screen(FilePage),
   },
   // In the gallery's order.
-  widgets: { waiting },
+  widgets: { waiting, next, repositories, built, stopped, release, agents },
 })

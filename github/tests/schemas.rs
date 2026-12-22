@@ -87,6 +87,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::viewed",
             "github::pending",
             "github::repo::recent",
+            "github::repo::options",
             "github::repo::overview",
             "github::repo::choices",
             "github::item",

@@ -216,6 +216,8 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
                   testTag={`lines-${part.from}`}
                   text={part.rows.map((r: Line) => r.text).join('\n')}
                   language="diff"
+                  lineNumbers
+                  numbers={part.rows.map((r: Line) => r.after ?? r.before)}
                   highlight={on() === end ? [part.rows.length] : null}
                   onSelect={(n) => touch(part.from + n - 1)}
                 />

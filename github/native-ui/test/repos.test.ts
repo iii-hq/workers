@@ -83,7 +83,7 @@ describe('what waits', () => {
     await host.back()
     await touch(96)
     expect(read(host, 'peek')).toEqual(
-      expect.arrayContaining(['acme/mailer #96', 'Yours. Leo asked for a change. The 4 checks passed.', 'Send']),
+      expect.arrayContaining(['acme/mailer #96', 'Yours. Leo asks a question on line 31. The 4 checks passed.', 'Send']),
     )
     expect(host.prop('peek-do', 'enabled')).toBe(false)
     await host.type('peek-answer', '4 for all of them.')

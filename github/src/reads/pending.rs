@@ -21,6 +21,8 @@ pub const PENDING_DESC: &str = "Read-only. What waits for the signed-in person o
 
 pub const RECENT_ID: &str = "github::repo::recent";
 pub const RECENT_DESC: &str = "Read-only. The repositories the signed-in person works in, the last pushed to first, with how many pull requests and issues are open in each.";
+pub const OPTIONS_ID: &str = "github::repo::options";
+pub const OPTIONS_DESC: &str = "Read-only. The repositories of github::repo::recent as the choices of a widget's form: { options: [{ value, label, detail? }] }, value 'any' first, for whichever fits.";
 
 /// Found by each search.
 const EACH: u64 = 30;
@@ -99,6 +101,25 @@ pub struct RepoPending {
 pub struct RecentRequest {
     /// How many at most (30 by default, 100 at most).
     pub limit: Option<u32>,
+}
+
+/// Takes nothing.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct OptionsRequest {}
+
+/// `github::repo::options` response.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct OptionsResponse {
+    pub options: Vec<RepoOption>,
+}
+
+/// A choice of a widget's form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RepoOption {
+    /// `owner/name`, or `any`.
+    pub value: String,
+    pub label: String,
+    pub detail: Option<String>,
 }
 
 /// `github::repo::recent` response.
@@ -372,6 +393,23 @@ pub(crate) async fn recent(cfg: &Config, r: &RecentRequest) -> Result<RecentResp
                 })
             })
             .collect(),
+    })
+}
+
+pub(crate) async fn options(cfg: &Config) -> Result<OptionsResponse, Error> {
+    let known = recent(cfg, &RecentRequest::default()).await?;
+    let any = RepoOption {
+        value: "any".into(),
+        label: "Any repository".into(),
+        detail: None,
+    };
+    let each = known.repos.into_iter().map(|r| RepoOption {
+        label: r.repo.clone(),
+        detail: r.description,
+        value: r.repo,
+    });
+    Ok(OptionsResponse {
+        options: std::iter::once(any).chain(each).collect(),
     })
 }
 

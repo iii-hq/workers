@@ -3,10 +3,42 @@
  * store): a Home with all of them asks the worker once.
  */
 
-import { type Accessor, Column, defineWidget, type JSX, Meter, Show, Spinner, Text, Widget } from '@iii-dev/native-ui'
-import type { Pending } from './model/api'
-import { count, failureText } from './model/say'
-import { type Reading, usePending } from './store'
+import {
+  type Accessor,
+  Avatar,
+  Button,
+  Column,
+  createMemo,
+  defineWidget,
+  For,
+  Image,
+  iii,
+  type JSX,
+  List,
+  createList,
+  createEffect,
+  ListRow,
+  Meter,
+  param,
+  Row,
+  Show,
+  Spinner,
+  Text,
+  Timestamp,
+  type Tone,
+  useWidget,
+  Widget,
+} from '@iii-dev/native-ui'
+import { approve, open, runAgain, whole } from './actions'
+import type { Artifact, ArtifactCard, Card, Milestone, Overview, Pending, Person, Ref } from './model/api'
+import { keyOf } from './model/api'
+import { count, dueText, failureText, listed, opinionText, shortRepo, why } from './model/say'
+import { blocks, type Frame, fileOf, frames } from './model/text'
+import { leave, useQueue } from './pages/next'
+import { againState } from './pages/repos'
+import { nextOut } from './pages/repo'
+import { artifactSlot, artifactsSlot, itemSlot, overviewSlot, type Reading, rerunOf, reruns, usePending, useSlot } from './store'
+import { Who } from './ui'
 
 /** The widget's view once there is something to draw; before that, why not. */
 function Ready<T>(props: { of: Reading<T>; children: (v: Accessor<T>) => JSX.Element }) {
@@ -67,6 +99,531 @@ function WaitingView() {
               </Text>
             </Column>
           </Column>
+        )}
+      </Ready>
+    </Widget>
+  )
+}
+
+// ── A check that stops you ──────────────────────────────────────────────────
+
+export const stopped = defineWidget({
+  title: 'Stopped by a check',
+  icon: 'circle-alert',
+  blurb: 'The first of your pull requests with a failed check, and a way to run it again',
+  sizes: ['S', 'M'],
+  size: 'S',
+  view: StoppedView,
+})
+
+function StoppedView() {
+  const pending = usePending()
+  const all = createMemo(() => (pending.value()?.repos ?? []).flatMap((r) => r.items))
+  const broken = () => all().find((c) => c.waits?.reason === 'checks' && c.pr?.checks.broken.length)
+  const asked = () => reruns()[reruns().length - 1]
+  const which = (): Ref | null => asked() ?? broken() ?? null
+  const item = useSlot(() => (asked() ? itemSlot(asked()) : null))
+  const state = () => (asked() ? againState(asked(), item) : null)
+  const check = () => broken()?.pr?.checks.broken[0]
+  return (
+    <Widget
+      testTag="stopped"
+      title={which() ? `#${which()?.number}` : 'Checks'}
+      tone={broken() && !asked() ? 'danger' : 'default'}
+      open={which() ? 'item' : 'root'}
+      openParams={which() ? { repo: which()?.repo as string, number: which()?.number as number, tab: 'checks' } : undefined}
+    >
+      <Ready of={pending}>
+        {(p) => (
+          <Column weight={1} justify="spaceBetween" gap={8}>
+            <Column gap={2}>
+              <Text testTag="stopped-what" role="strong" maxLines={2}>
+                {asked()
+                  ? `${asked().name} ${state() === 'running' ? 'runs again' : state() === 'passed' ? 'passed' : 'failed again'}`
+                  : check()
+                    ? `${check()?.name} failed`
+                    : 'Nothing is stopped'}
+              </Text>
+              <Text role="small" tone="muted" maxLines={1}>
+                {broken()
+                  ? opinionText(broken() as Card, p().viewer).replace(/\.$/, '') || (broken()?.repo as string)
+                  : asked()
+                    ? whole(asked())
+                    : 'No check failed on yours'}
+              </Text>
+            </Column>
+            <Show when={asked()} fallback={
+              <Button
+                testTag="widget-again"
+                kind="outline"
+                small
+                icon="rotate-ccw"
+                width={-1}
+                visible={!!check()?.run}
+                onPress={() => {
+                  const [c, b] = [broken(), check()]
+                  if (c && b?.run) void runAgain(c, b.run, b.name)
+                }}
+              >
+                Run again
+              </Button>
+            }>
+              <Timestamp at={asked()?.at ?? null} style="elapsed" role="codeSmall" tone="muted" visible={state() === 'running'} />
+            </Show>
+          </Column>
+        )}
+      </Ready>
+    </Widget>
+  )
+}
+
+// ── Next for you ────────────────────────────────────────────────────────────
+
+export const next = defineWidget({
+  title: 'Next for you',
+  icon: 'git-pull-request',
+  blurb: 'What frees the most when you answer it, one at a time',
+  sizes: ['M', 'L'],
+  size: 'M',
+  view: NextView,
+})
+
+const VERB: Record<string, string> = { ready: 'Merge', checks: 'See why', conflicts: 'Open', reply: 'Answer', changes: 'Open', review: 'Read it', assigned: 'Open' }
+
+function NextView() {
+  const w = useWidget<typeof next>()
+  const { pending, all, me } = useQueue()
+  const now = () => all()[0]
+  return (
+    <Widget testTag="next-widget" badge={all().length ? `${all().length} left` : undefined} open="next">
+      <Ready of={pending}>
+        {() => (
+          <Show
+            when={now()}
+            fallback={
+              <Column weight={1} justify="center">
+                <Text role="title">Nothing waits for you</Text>
+                <Text role="small" tone="muted">
+                  New ones show here.
+                </Text>
+              </Column>
+            }
+          >
+            {(c: Accessor<Card>) => (
+              <Column weight={1} justify="spaceBetween" gap={8}>
+                <Row gap={12} align="start">
+                  <Who who={c().author} size={28} />
+                  <Column weight={1} gap={2}>
+                    <Text testTag="next-title" role="strong" maxLines={w.size() === 'M' ? 1 : 2}>
+                      {c().title}
+                    </Text>
+                    <Text role="small" tone={why(c(), me()).tone === 'default' ? 'muted' : why(c(), me()).tone} maxLines={1}>
+                      {`${c().repo}, ${why(c(), me()).text}`}
+                    </Text>
+                  </Column>
+                </Row>
+                <Show when={w.size() === 'L'}>
+                  <Column gap={8}>
+                    <For each={all().slice(1, 5)}>
+                      {(r) => (
+                        <Row gap={8}>
+                          <Text role="codeSmall" tone="faint">{`#${r.number}`}</Text>
+                          <Text role="small" tone="muted" maxLines={1} weight={1}>
+                            {r.title}
+                          </Text>
+                        </Row>
+                      )}
+                    </For>
+                  </Column>
+                </Show>
+                <Row gap={8}>
+                  <Button testTag="next-do" kind="primary" small onPress={() => void iii.nav.push('next', { key: keyOf(c()) })}>
+                    {VERB[c().waits?.reason ?? 'assigned']}
+                  </Button>
+                  <Button testTag="next-later" kind="outline" small visible={all().length > 1} onPress={() => leave(keyOf(c()))}>
+                    Later
+                  </Button>
+                </Row>
+              </Column>
+            )}
+          </Show>
+        )}
+      </Ready>
+    </Widget>
+  )
+}
+
+// ── What was built last ─────────────────────────────────────────────────────
+
+export const built = defineWidget({
+  title: 'New artifact',
+  icon: 'image',
+  blurb: 'The pictures of the last thing an agent built for you, before and after',
+  sizes: ['M', 'L'],
+  size: 'M',
+  view: BuiltView,
+})
+
+/** The newest artifact of the first pull requests that wait: one reading for each. */
+function useNewest(pending: Reading<Pending>) {
+  const from = createMemo(() =>
+    (pending.value()?.repos ?? [])
+      .flatMap((r) => r.items)
+      .filter((c) => c.kind === 'pr')
+      .sort((a, b) => Number(b.author.bot) - Number(a.author.bot))
+      .slice(0, 3),
+  )
+  const readings = [0, 1, 2].map((i) => useSlot(() => (from()[i] ? artifactsSlot(from()[i]) : null)))
+  const newest = createMemo(() => {
+    let best: { card: Card; artifact: ArtifactCard } | null = null
+    from().forEach((card, i) => {
+      for (const artifact of readings[i].value()?.artifacts ?? []) {
+        // With pictures first: this is a widget to look at.
+        const better =
+          !best ||
+          Number(artifact.media.length > 0) > Number(best.artifact.media.length > 0) ||
+          (artifact.media.length > 0 === best.artifact.media.length > 0 && (artifact.updated ?? 0) > (best.artifact.updated ?? 0))
+        if (better) best = { card, artifact }
+      }
+    })
+    return best as { card: Card; artifact: ArtifactCard } | null
+  })
+  return { newest, busy: () => from().some((_, i) => !readings[i].value() && !readings[i].error()) }
+}
+
+const Shot = (props: { at: Ref; url: string; name: string; width?: number }) => (
+  <Image
+    file={fileOf(props.at.repo, props.at.number, props.url)}
+    a11yLabel={props.name || 'Picture'}
+    fit="cover"
+    radius={8}
+    height={-1}
+    width={props.width}
+    weight={props.width ? 0 : 1}
+  />
+)
+
+function BuiltView() {
+  const w = useWidget<typeof built>()
+  const pending = usePending()
+  const { newest, busy } = useNewest(pending)
+  const large = () => w.size() === 'L'
+  // Before and after are in its text, which the list does not have.
+  const whole = useSlot<Artifact>(() => (large() && newest() ? artifactSlot(newest()?.card as Card, newest()?.artifact.number as number, null) : null))
+  const pair = createMemo<Frame | null>(() => frames(blocks(whole.value()?.body ?? '')).find((f) => f.before) ?? null)
+  const pictures = () => newest()?.artifact.media.filter((m) => m.kind === 'picture') ?? []
+  const made = (a: ArtifactCard) =>
+    a.kind === 'html'
+      ? 'a report'
+      : listed([a.pictures ? count(a.pictures, 'picture') : '', a.videos ? count(a.videos, 'video') : ''].filter(Boolean)) || 'a text'
+  return (
+    <Widget
+      testTag="built"
+      title={large() && newest() ? newest()?.artifact.name : 'New artifact'}
+      badge={newest() ? `#${newest()?.card.number}` : undefined}
+      open={newest() ? 'artifact' : 'root'}
+      openParams={newest() ? { repo: newest()?.card.repo as string, number: newest()?.card.number as number, artifact: newest()?.artifact.number as number } : undefined}
+    >
+      <Ready of={pending}>
+        {(p) => (
+          <Show
+            when={newest()}
+            fallback={
+              <Column weight={1} justify="center" align="center">
+                <Show when={busy()} fallback={<Text testTag="built-none" tone="muted" align="center">No artifacts on what waits for you</Text>}>
+                  <Spinner />
+                </Show>
+              </Column>
+            }
+          >
+            {(n: Accessor<{ card: Card; artifact: ArtifactCard }>) => (
+              <Show
+                when={large()}
+                fallback={
+                  <Row weight={1} gap={12} align="stretch">
+                    <For each={pictures().slice(0, (w.box().w ?? 0) > 300 ? 2 : 1)}>{(m) => <Shot at={n().card} url={m.url} name={m.alt} width={64} />}</For>
+                    <Column weight={1} justify="spaceBetween">
+                      <Text role="strong" maxLines={2}>
+                        {n().artifact.name}
+                      </Text>
+                      <Row gap={4} wrap>
+                        <Text role="small" tone="muted" maxLines={1}>
+                          {made(n().artifact)}
+                        </Text>
+                        <Timestamp at={n().artifact.updated} style="relative" role="small" tone="faint" />
+                      </Row>
+                    </Column>
+                  </Row>
+                }
+              >
+                <Column weight={1} gap={10}>
+                  <Row weight={1} gap={12} align="stretch">
+                    <Show
+                      when={pair()}
+                      fallback={<For each={pictures().slice(0, 2)}>{(m) => <Shot at={n().card} url={m.url} name={m.alt} />}</For>}
+                    >
+                      {(f: Accessor<Frame>) => (
+                        <>
+                          <Labelled name="Before">
+                            <Shot at={n().card} url={f().before?.url ?? ''} name="Before" />
+                          </Labelled>
+                          <Labelled name="After">
+                            <Shot at={n().card} url={f().url} name="After" />
+                          </Labelled>
+                        </>
+                      )}
+                    </Show>
+                  </Row>
+                  <Row gap={8}>
+                    <Button
+                      testTag="built-approve"
+                      weight={1}
+                      small
+                      kind="primary"
+                      visible={n().card.waits?.reason === 'review' || !n().card.pr?.opinions.some((o) => o.who.login === p().viewer.login)}
+                      onPress={() => void yes(n().card)}
+                    >
+                      Approve
+                    </Button>
+                    <Button testTag="built-open" weight={1} small kind="outline" onPress={() => open(n().card)}>
+                      Pull request
+                    </Button>
+                  </Row>
+                </Column>
+              </Show>
+            )}
+          </Show>
+        )}
+      </Ready>
+    </Widget>
+  )
+}
+const Labelled = (props: { name: string; children: JSX.Element }) => (
+  <Column weight={1} gap={6} align="stretch">
+    <Column weight={1}>{props.children}</Column>
+    <Text role="small" tone="muted" align="center">
+      {props.name}
+    </Text>
+  </Column>
+)
+const yes = (c: Card) => approve(c, c.pr?.head ?? '')
+
+// ── Repositories ────────────────────────────────────────────────────────────
+
+export const repositories = defineWidget({
+  title: 'Repositories',
+  icon: 'folder-git-2',
+  blurb: 'The repositories you follow, with how much waits in each and why',
+  sizes: ['M', 'L', 'XL'],
+  size: 'L',
+  view: RepositoriesView,
+})
+
+interface PlaceRow {
+  key: string
+  why: string
+  tone: Tone
+  many: string
+}
+
+function RepositoriesView() {
+  const pending = usePending()
+  const rows = createList<PlaceRow>({ key: 'key' })
+  createEffect(() => {
+    const p = pending.value()
+    rows.set(
+      (p?.repos ?? []).map((r) => {
+        const first = r.items[0]
+        const said = first ? why(first, p?.viewer as Person) : null
+        const which = first?.pr && said && said.tone !== 'default' ? ` on #${first.number}` : ''
+        return { key: r.repo, why: said ? `${said.text}${which}` : 'quiet', tone: said?.tone ?? 'default', many: r.items.length ? String(r.items.length) : '' }
+      }),
+    )
+  })
+  return (
+    <Widget testTag="repositories" badge={pending.value() ? `${pending.value()?.repos.length} that you follow` : undefined} open="root">
+      <Ready of={pending}>
+        {() => (
+          <List
+            weight={1}
+            fit
+            dividers
+            source={rows}
+            templates={[
+              (row) => (
+                <ListRow
+                  title={row.key}
+                  subtitle={row.why}
+                  subtitleTone={row.tone}
+                  leading={<Avatar name={row.key} shape="rounded" size={28} />}
+                  trailing={<Text role="heading" text={row.many} />}
+                  onPress={(r: PlaceRow) => void iii.nav.push('repo', { repo: r.key })}
+                />
+              ),
+            ]}
+          />
+        )}
+      </Ready>
+    </Widget>
+  )
+}
+
+// ── What goes out next ──────────────────────────────────────────────────────
+
+const ANY = 'any'
+export const release = defineWidget({
+  title: 'Next release',
+  icon: 'milestone',
+  blurb: 'How much of a milestone is in, and what holds the rest',
+  sizes: ['M', 'L'],
+  size: 'M',
+  params: { repo: param.from('github::repo::options', { label: 'Repository', default: ANY }) },
+  view: ReleaseView,
+})
+
+function ReleaseView() {
+  const w = useWidget<typeof release>()
+  const pending = usePending()
+  const picked = () => (w.params().repo === ANY ? null : w.params().repo)
+  // Any: the first of theirs that has one. A reading each, so not many.
+  const names = createMemo(() => (picked() ? [picked() as string] : (pending.value()?.repos ?? []).slice(0, 3).map((r) => r.repo)))
+  const readings = [0, 1, 2].map((i) => useSlot(() => (names()[i] ? overviewSlot(names()[i], {}) : null)))
+  const found = createMemo(() => {
+    for (const r of readings) {
+      const o = r.value()
+      const m = o && nextOut(o.milestones)
+      if (o && m) return { o, m }
+    }
+    return null
+  })
+  const first = (): Reading<unknown> => (picked() ? readings[0] : pending)
+  const busy = () => names().some((_, i) => !readings[i].value() && !readings[i].error())
+  return (
+    <Widget
+      testTag="release"
+      title={found()?.m.title ?? 'Next release'}
+      subtitle={found() ? found()?.o.repo : undefined}
+      badge={found()?.m.due ? dueText(found()?.m.due as number) : undefined}
+      open={found() ? 'repo' : 'root'}
+      openParams={found() ? { repo: found()?.o.repo as string, milestone: found()?.m.title as string } : undefined}
+    >
+      <Ready of={first()}>
+        {() => (
+          <Show
+            when={found()}
+            fallback={
+              <Column weight={1} justify="center" align="center">
+                <Show
+                  when={busy()}
+                  fallback={
+                    <Text testTag="release-none" tone="muted" align="center">
+                      {picked() ? `No milestone is open in ${picked()}` : 'No milestone is open'}
+                    </Text>
+                  }
+                >
+                  <Spinner />
+                </Show>
+              </Column>
+            }
+          >
+            {(f: Accessor<{ o: Overview; m: Milestone }>) => <Holds overview={f().o} milestone={f().m} most={w.size() === 'L' ? 6 : 2} />}
+          </Show>
+        )}
+      </Ready>
+    </Widget>
+  )
+}
+
+function Holds(props: { overview: Overview; milestone: Milestone; most: number }) {
+  const m = () => props.milestone
+  const left = createMemo(() => {
+    const all = [...props.overview.prs, ...props.overview.issues].filter((c) => c.milestone === m().title)
+    const worst = (c: Card) => ({ danger: 0, warning: 1 })[why(c, props.overview.viewer).tone as string] ?? 2
+    return all.map((c) => ({ c, said: why(c, props.overview.viewer) })).sort((a, b) => worst(a.c) - worst(b.c))
+  })
+  const stuck = () => left().filter((l) => l.said.tone === 'danger').length
+  return (
+    <Column weight={1} justify="spaceBetween" gap={6}>
+      <Text testTag="release-in" role="title">{`${m().closed} of ${m().open + m().closed} in`}</Text>
+      <Meter values={[m().closed, stuck()]} hues={['green', 'rose']} labels={['In', 'Stopped']} max={m().open + m().closed} thickness={8} />
+      <Column gap={2}>
+        <For each={left().slice(0, props.most)}>
+          {(l) => (
+            <Row gap={8} align="center">
+              <Text role="codeSmall" tone="muted">{`#${l.c.number}`}</Text>
+              <Text role="small" tone={l.said.tone === 'default' ? 'muted' : l.said.tone} maxLines={1} weight={1}>
+                {l.said.text || l.c.title}
+              </Text>
+            </Row>
+          )}
+        </For>
+      </Column>
+    </Column>
+  )
+}
+
+// ── From the agents ─────────────────────────────────────────────────────────
+
+export const agents = defineWidget({
+  title: 'From the agents',
+  icon: 'bot',
+  blurb: 'The open pull requests your agents made, and how each stands',
+  sizes: ['M', 'L'],
+  size: 'M',
+  view: AgentsView,
+})
+
+/** The repositories looked at: a reading each. */
+const LOOKED = 4
+
+function AgentsView() {
+  const pending = usePending()
+  const names = createMemo(() => (pending.value()?.repos ?? []).slice(0, LOOKED).map((r) => r.repo))
+  const readings = Array.from({ length: LOOKED }, (_, i) => useSlot(() => (names()[i] ? overviewSlot(names()[i], {}) : null)))
+  const all = createMemo(() => {
+    const seen = new Map<string, Card>()
+    for (const r of pending.value()?.repos ?? []) for (const c of r.items) if (c.kind === 'pr' && c.author.bot) seen.set(keyOf(c), c)
+    for (const r of readings) for (const c of r.value()?.prs ?? []) if (c.author.bot) seen.set(keyOf(c), c)
+    return [...seen.values()]
+  })
+  const rows = createList<PlaceRow & { title: string }>({ key: 'key' })
+  createEffect(() => {
+    const me = pending.value()?.viewer as Person
+    rows.set(
+      all().map((c) => {
+        const said = why(c, me)
+        return { key: keyOf(c), title: c.title, why: `${shortRepo(c.repo)} #${c.number} · ${said.text}`, tone: said.tone, many: '' }
+      }),
+    )
+  })
+  const card = (k: string) => all().find((c) => keyOf(c) === k)
+  return (
+    <Widget testTag="agents" badge={all().length ? `${all().length} open` : undefined} open="root">
+      <Ready of={pending}>
+        {() => (
+          <List
+            weight={1}
+            fit
+            source={rows}
+            templates={[
+              (row) => (
+                <ListRow
+                  title={row.title}
+                  subtitle={row.why}
+                  subtitleTone={row.tone}
+                  onPress={(r: PlaceRow) => {
+                    const c = card(r.key)
+                    if (c) open(c)
+                  }}
+                />
+              ),
+            ]}
+            empty={
+              <Text testTag="agents-none" tone="muted" align="center" padding={16}>
+                No agent has a pull request open
+              </Text>
+            }
+          />
         )}
       </Ready>
     </Widget>

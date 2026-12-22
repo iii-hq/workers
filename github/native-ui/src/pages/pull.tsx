@@ -249,8 +249,8 @@ export function Thumbs(props: { at: Ref; artifact: ArtifactCard; size: number; m
           <Show
             when={m.kind === 'picture'}
             fallback={
-              <Card a11yLabel="The recording" padding={0} onPress={() => show(m.url)}>
-                <Column width={props.size * 0.72} height={props.size} align="center" justify="center" gap={6}>
+              <Card a11yLabel="The recording" padding={0} width={props.size * 0.72} height={props.size} onPress={() => show(m.url)}>
+                <Column width={-1} height={-1} align="center" justify="center" gap={6}>
                   <Icon name="play" size={22} />
                   <Text role="small" tone="muted">
                     Video

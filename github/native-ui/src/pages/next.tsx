@@ -14,6 +14,7 @@ import {
   For,
   Icon,
   iii,
+  type JsonObject,
   ListRow,
   Page,
   Progress,
@@ -38,42 +39,52 @@ import { Hunk } from './shared'
 
 interface Did {
   key: string
+  /** Why it waited: once it waits for something else it is back. */
+  of: string
   title: string
   what: string
   icon: string
 }
 
-/** Of this visit, for as long as the app is open. */
+const reasonOf = (c: Card): string => `${c.waits?.reason} ${c.waits?.at ?? ''} ${c.pr?.head ?? ''}`
+/** Of this visit, for as long as the app is open; the widget on Home goes by the same order. */
 const [log, setLog] = createSignal<readonly Did[]>([])
+const [last, setLast] = createSignal<readonly string[]>([])
+const [first, setFirst] = createSignal<string | null>(null)
 
-export function NextPage() {
+/** What waits in the order to go through it, without what was answered here and with what was left for later at the end. */
+export function useQueue() {
   const pending = usePending()
-  const [last, setLast] = createSignal<readonly string[]>([])
-  const [first, setFirst] = createSignal<string | null>(null)
-  const me = () => pending.value()?.viewer as Person
   const all = createMemo<Card[]>(() => {
     const p = pending.value()
     if (!p) return []
     const cards = new Map(p.repos.flatMap((r) => r.items).map((c) => [keyOf(c), c]))
     const order = [...p.order.map(keyOf), ...cards.keys()].filter((k, i, a) => a.indexOf(k) === i)
-    const done = new Set(log().map((d) => d.key))
+    const done = new Set(log().map((d) => `${d.key} ${d.of}`))
     const place = (k: string) => (k === first() ? -1 : last().indexOf(k) + 1)
     return order
-      .filter((k) => cards.has(k) && !done.has(k))
+      .filter((k) => cards.has(k) && !done.has(`${k} ${reasonOf(cards.get(k) as Card)}`))
       .sort((a, b) => place(a) - place(b))
       .map((k) => cards.get(k) as Card)
   })
+  return { pending, all, me: () => pending.value()?.viewer as Person }
+}
+export const leave = (key: string): void => {
+  setLast([...last().filter((k) => k !== key), key])
+  setFirst(null)
+}
+
+export function NextPage(props: { params: JsonObject }) {
+  const { pending, all, me } = useQueue()
+  if (typeof props.params.key === 'string') setFirst(props.params.key)
   const now = () => all()[0]
   const key = () => (now() ? keyOf(now() as Card) : '')
   const total = () => log().length + all().length
   const did = (c: Card, what: string, icon = 'circle-check') => {
     setFirst(null)
-    setLog([...log(), { key: keyOf(c), title: c.title, what, icon }])
+    setLog([...log(), { key: keyOf(c), of: reasonOf(c), title: c.title, what, icon }])
   }
-  const later = () => {
-    setLast([...last().filter((k) => k !== key()), key()])
-    setFirst(null)
-  }
+  const later = () => leave(key())
   return (
     <Page
       title="One at a time"
@@ -249,7 +260,7 @@ function One(props: {
         />
       </Show>
 
-      <Row gap={10} wrap testTag="now-buttons">
+      <Row gap={10} wrap={!replies()} testTag="now-buttons">
         <Button testTag="later" kind="outline" enabled={!props.alone} onPress={props.later}>
           Later
         </Button>

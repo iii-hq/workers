@@ -89,6 +89,13 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
     register(
         iii,
         cell,
+        pending::OPTIONS_ID,
+        pending::OPTIONS_DESC,
+        |c, _: pending::OptionsRequest| async move { pending::options(&c).await },
+    );
+    register(
+        iii,
+        cell,
         overview::OVERVIEW_ID,
         overview::OVERVIEW_DESC,
         |c, r| async move { overview::overview(&c, &r).await },
@@ -154,6 +161,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<pending::RecentRequest, pending::RecentResponse>(
             pending::RECENT_ID,
             pending::RECENT_DESC,
+        ),
+        spec::<pending::OptionsRequest, pending::OptionsResponse>(
+            pending::OPTIONS_ID,
+            pending::OPTIONS_DESC,
         ),
         spec::<overview::OverviewRequest, overview::OverviewResponse>(
             overview::OVERVIEW_ID,
@@ -305,10 +316,17 @@ mod demo {
         let r = json!({});
         let got = pending::recent(cfg, &asked(r.clone())).await.unwrap();
         add(pending::RECENT_ID, r, whole(serde_json::to_value(got)));
+        let got = pending::options(cfg).await.unwrap();
+        assert_eq!(got.options[0].value, "any");
+        assert_eq!(got.options.len(), 5);
+        add(pending::OPTIONS_ID, json!({}), whole(serde_json::to_value(got)));
         for r in [
             json!({ "repo": "acme/shop" }),
             json!({ "repo": "acme/shop", "closed": true }),
             json!({ "repo": "acme/shop", "search": "address" }),
+            json!({ "repo": "acme/mailer" }),
+            json!({ "repo": "acme/billing" }),
+            json!({ "repo": "acme/docs" }),
         ] {
             let got = overview::overview(cfg, &asked(r.clone())).await.unwrap();
             add(overview::OVERVIEW_ID, r, whole(serde_json::to_value(got)));

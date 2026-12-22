@@ -81,7 +81,7 @@ const row = (c: GitHubCard, me: Person): ThingRow => {
 }
 
 /** The one that goes out next: open, with something in it, the nearest date first. */
-const nextOut = (all: readonly Milestone[]): Milestone | null =>
+export const nextOut = (all: readonly Milestone[]): Milestone | null =>
   [...all].filter((m) => m.open > 0).sort((a, b) => (a.due ?? Number.MAX_VALUE) - (b.due ?? Number.MAX_VALUE))[0] ?? null
 
 export function RepoPage(props: { params: JsonObject }) {

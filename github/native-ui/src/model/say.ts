@@ -136,8 +136,13 @@ export function sayCard(card: Card, me: Person): string {
   }
   const out: string[] = []
   if (isMe(card.author, me)) out.push('Yours.')
+  if (waits?.reason === 'reply' && who) {
+    out.push(waits.question ? `${who} asks a question${waits.line ? ` on line ${waits.line}` : ''}.` : `${who} wrote to you.`)
+  }
   if (waits?.reason === 'review') out.push(who ? `${who} asked for your review.` : 'It waits for your review.')
-  const said = opinionText(card, me)
+  // Their question says enough.
+  const theirs = waits?.reason === 'reply' && waits.question && (card.pr?.opinions ?? []).every((o) => same(o.who.login, waits.who?.login ?? ''))
+  const said = theirs ? '' : opinionText(card, me)
   if (said) out.push(said)
   if (pr.draft) out.push('It is a draft.')
   if (pr.conflicts) out.push('It has conflicts.')

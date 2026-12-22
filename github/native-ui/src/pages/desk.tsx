@@ -15,6 +15,7 @@ import {
   type Hue,
   IconButton,
   iii,
+  type JSX,
   List,
   ListDetail,
   ListRow,
@@ -244,7 +245,10 @@ function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
             <Scroll weight={1} testTag="one">
               <Column gap={20} padding={[20, 28]}>
                 <LateLine of={item} />
-                <Head item={i()} />
+                <Head
+                  item={i()}
+                  more={<IconButton testTag="item-more" ref={more} icon="ellipsis-vertical" label={`More for #${props.at.number}`} onPress={() => void itemMenu(more ?? null, i(), item)} />}
+                />
                 <Show when={i().pull}>
                   <Strip at={props.at} of={artifacts.value()} />
                 </Show>
@@ -261,9 +265,6 @@ function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
             <Divider vertical />
             <Scroll width={320} testTag="side">
               <Column gap={20} padding={16}>
-                <Row justify="end">
-                  <IconButton testTag="item-more" ref={more} icon="ellipsis-vertical" label={`More for #${props.at.number}`} onPress={() => void itemMenu(more ?? null, i(), item)} />
-                </Row>
                 <Show when={i().pull} fallback={<IssueSide item={i()} />}>
                   <Stands item={i()} reading={item} />
                   <PullFooter item={i()} stacked bind={props.bind} />
@@ -284,13 +285,16 @@ function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
   )
 }
 
-function Head(props: { item: Item }) {
+function Head(props: { item: Item; more: JSX.Element }) {
   const card = () => props.item.card
   return (
     <Column gap={8}>
-      <Text role="codeSmall" tone="muted">
-        {`${card().repo} #${card().number}`}
-      </Text>
+      <Row align="center">
+        <Text role="codeSmall" tone="muted" weight={1}>
+          {`${card().repo} #${card().number}`}
+        </Text>
+        {props.more}
+      </Row>
       <Text testTag="title" role="display" selectable>
         {card().title}
       </Text>

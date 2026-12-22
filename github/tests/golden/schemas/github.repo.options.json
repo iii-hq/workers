@@ -1,0 +1,52 @@
+{
+  "description": "Read-only. The repositories of github::repo::recent as the choices of a widget's form: { options: [{ value, label, detail? }] }, value 'any' first, for whichever fits.",
+  "function_id": "github::repo::options",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Takes nothing.",
+    "title": "OptionsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "RepoOption": {
+        "description": "A choice of a widget's form.",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "description": "`owner/name`, or `any`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::repo::options` response.",
+    "properties": {
+      "options": {
+        "items": {
+          "$ref": "#/definitions/RepoOption"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "title": "OptionsResponse",
+    "type": "object"
+  }
+}
