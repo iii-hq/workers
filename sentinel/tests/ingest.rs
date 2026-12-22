@@ -1941,8 +1941,11 @@ fn a_trace_whose_spans_form_a_loop_is_recorded_once_and_done_with() {
             };
             harness.ingest.handle(job, &harness.config).await.unwrap();
             settle(&harness.ingest, "t1", &harness.config).await;
-            let kept = "SELECT COUNT(*) FROM sentinel_occurrences WHERE settled = 1";
-            count(&harness.store, kept).await
+            let all = "SELECT COUNT(*) FROM sentinel_occurrences";
+            let settled = "SELECT COUNT(*) FROM sentinel_occurrences WHERE settled = 1";
+            let kept = count(&harness.store, all).await;
+            assert_eq!(count(&harness.store, settled).await, kept);
+            kept
         };
         let kept = runtime.block_on(async {
             // With its worker ignored, the way up looks for a caller to blame.
