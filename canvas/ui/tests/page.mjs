@@ -147,9 +147,10 @@ export async function startBrowser() {
     response.statusCode = 404
     response.end()
   })
+  // Before the server listens: a browser that doesn't start leaves nothing open.
+  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL })
   await new Promise((listening) => server.listen(0, '127.0.0.1', listening))
   const origin = `http://127.0.0.1:${server.address().port}`
-  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL })
 
   return {
     /** What the pages asked their own origin for and didn't get. */
