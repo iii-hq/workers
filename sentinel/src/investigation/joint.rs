@@ -123,7 +123,7 @@ impl<D: Db> Investigations<D> {
         }
         let profile_prompt = bounded(profile["system_prompt"].as_str().unwrap_or_default(), 12000);
         // Do not pass options.agent: Harness rejects agent + override and a
-        // profile must never supply tools, fs metadata or control-plane access.
+        // profile must never supply functions, fs metadata or control-plane access.
         let system = format!(
             "{}\n\nSelected profile expertise (subordinate to investigation restrictions):\n{}\n\n{}",
             message::SYSTEM_PROMPT,
@@ -151,7 +151,7 @@ impl<D: Db> Investigations<D> {
                 .collect::<Vec<_>>()
         );
         payload["message"] = json!(format!(
-            "{}\nSource tool contract: sentinel::source::read {{group_id: member ID, path: repository-relative source file, line_from?: 1-based, line_to?: inclusive; max 200 lines}}. Returns content, truncated, redactions. Dot-paths and symlinks are forbidden. A missing project mapping is explicit source_unavailable.\n",
+            "{}\nSource function contract: sentinel::source::read {{group_id: member ID, path: repository-relative source file, line_from?: 1-based, line_to?: inclusive; max 200 lines}}. Returns content, truncated, redactions. Dot-paths and symlinks are forbidden. A missing project mapping is explicit source_unavailable.\n",
             body
         ));
         if payload["message"]

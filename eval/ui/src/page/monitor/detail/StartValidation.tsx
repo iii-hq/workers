@@ -335,7 +335,7 @@ function StartForm({
                 : failure.unconfirmed
                   ? "The E2E didn't answer in time"
                   : failure.field === 'e2e'
-                    ? "The E2E service isn't answering"
+                    ? "The E2E worker isn't answering"
                     : "Couldn't start the validation"
             }
             detail={

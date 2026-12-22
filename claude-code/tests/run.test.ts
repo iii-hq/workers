@@ -326,7 +326,7 @@ describe('executeRun', () => {
     expect(sp).toMatchObject({ type: 'preset', preset: 'claude_code' });
   });
 
-  it('with mcp-server on the engine, appends the default profile and allows the iii tools', async () => {
+  it('with mcp-server on the engine, appends the default profile and allows the iii MCP tools', async () => {
     const { capture } = await runTurn({ prompt: 'x', session_id: 's1' }, fullTurn, {}, true);
     const sp = capture.options?.systemPrompt as { append?: string };
     // The default profile, not the CLI-only runtime text: that one says to act

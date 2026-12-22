@@ -2,12 +2,20 @@
   "function_id": "harness::accounts::set_default",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`set_default`'s request (contract §2.9): the families' own, with `now` (harness-hub D394), which only the facade reads.",
     "properties": {
       "account": {
         "type": "string"
       },
       "harness": {
         "type": "string"
+      },
+      "now": {
+        "description": "claude-code: when the switch waits for the Chat's conversations alone, also stop what holds it (an answer under way, sub-agents) in those conversations. When anything else holds it (a terminal, a window, a `claude --bg` started by hand, a conversation that went to work after that), nothing stops: the answer is `waiting`, with it.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "required": [

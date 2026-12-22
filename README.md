@@ -95,7 +95,7 @@ to the iii app.
 | [`context-manager`](context-manager/) | Rust | Model-ready context assembly — four `context::*` functions for token counting, function-result pruning, and history compaction over caller-supplied messages. Storage-agnostic; summarisation via `llm-router` when installed. |
 | [`database`](database/) | Rust | PostgreSQL, MySQL, and SQLite client — query, execute, transactions, prepared statements, and change feeds. |
 | [`vscode`](vscode/) | Node | VS Code as an iii worker — `vscode::*` runs the VS Code Server through the `code` CLI per workspace, and a Console page embeds the Workbench for the working directory. |
-| [`kanban`](kanban/) | Rust | File-backed kanban board — `kanban::*` tickets, threaded comments and agent assignment, the `kanban::on-change` / `kanban::on-comment` functions agents observe to wake, an injectable console board and ticket screen, and bundled Product Manager / Tech Lead / Backend / Frontend agent profiles with their skills. |
+| [`kanban`](kanban/) | Rust | File-backed kanban board — `kanban::*` tickets, threaded comments and agent assignment, the `kanban::on-change` / `kanban::on-comment` functions agents observe to be notified, an injectable console board and ticket screen, and bundled Product Manager / Tech Lead / Backend / Frontend agent profiles with their skills. |
 | [`stories`](stories/) | Rust | Component stories for any React project — builds CSF story files with the project's own Vite (monorepo-aware), indexes components and their states per git line, compares the working tree with a branch, a commit or a chat turn, renders deterministic screenshots and DOM/React trees through `browser`, and injects an explorer and compare page into the console. |
 | [`iii-directory`](iii-directory/) | Rust | Engine introspection, workers-registry proxy, filesystem-backed skills, system prompts, and agent profiles, plus one-shot lexical function search — `directory::search_functions` returns compact candidates for the relevant functions (BM25 + coverage pruning, installed + installable-from-registry) and directs callers to batch selected ids through `engine::functions::info`; its search hint is injected at most once per turn. |
 | [`judge`](judge/) | Rust | Provider-neutral Noul, Choice and Score evaluations through `judge::evaluate` and caller-scoped cancellation (plus the internal `judge::models::list` for tools that size requests), forwarded to the selected `judge-<provider>` worker. |
@@ -310,6 +310,12 @@ then routes:
 - Rust → `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --all-features`
 - Node → `biome ci` against [`biome.json`](biome.json) and `npm test`
 - Python → `ruff check` + `ruff format --check` against [`ruff.toml`](ruff.toml) and `pytest`
+
+The `terminology` job runs [`scripts/check-terminology.sh`](scripts/check-terminology.sh)
+over the whole repo: it fails on the retired observer wording ("arm a wake",
+"re-arm", `expects_wake`, ...); say observe / observer / observing / notify.
+Justified exceptions go in
+[`scripts/terminology-allowlist.txt`](scripts/terminology-allowlist.txt).
 
 The `pr-checks` job additionally enforces, per changed worker: `README.md`
 present, the private build entry and public `iii.worker.yaml` valid,

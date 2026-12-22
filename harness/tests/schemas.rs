@@ -166,6 +166,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::accounts::sign_in::input",
             "harness::accounts::sign_in::cancel",
             "harness::accounts::set_default",
+            "harness::accounts::switch_now",
             "harness::accounts::pin",
             "harness::accounts::update",
             "harness::accounts::remove",

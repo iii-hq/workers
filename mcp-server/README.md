@@ -313,7 +313,7 @@ The `initialize` instructions tell the agent, in this order, to:
 
 1. load the default profile with `iii_get_agent { activate: true }` (no id; it reads
    `directory::agents::get {"id": "default"}` from iii-directory) and
-   follow it, reading its harness tools as the MCP ones (`agent_call` as
+   follow it, reading its harness functions as the MCP tools (`agent_call` as
    `iii_call`, `harness::observe` as `iii_observe`, …) and ignoring its ban
    on the `iii` CLI;
 2. call functions with `iii_call` or, from a shell, `iii call`: whichever is

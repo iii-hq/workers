@@ -235,7 +235,7 @@ fn an_item_takes_its_tree() {
 }
 
 // Prevents: consumers missing a change (two changes with one revision) or
-// waking for nothing (an event when nothing changed).
+// notifying for nothing (an event when nothing changed).
 #[test]
 fn every_change_bumps_the_revision_once() {
     let index = NeedsYou::starting_at(40);

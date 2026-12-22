@@ -5,7 +5,7 @@ import type { ControlPlaneData, NeedsYouItem } from './types.js'
 export const SUMMARY_INTERVAL = 10 * 60_000
 export const SUMMARY_MAX_AGE = 30 * 60_000
 export const SUMMARY_SCHEMA = schema
-/** Detail reads only: the wake's digest carries the scope, so the writer never lists a whole board. */
+/** Detail reads only: the update message's digest carries the scope, so the writer never lists a whole board. */
 export const WRITER_READS = [
   'kanban::ticket::get',
   'kanban::activity::list',

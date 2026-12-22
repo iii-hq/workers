@@ -264,7 +264,7 @@ export function startMarkdownDownload(
  * The conversation with every message, for a reader that needs all of them.
  *
  * The chat holds a WINDOW of the transcript: opening a session loads the
- * newest page, scrolling up loads more, and collapsed tool-call runs arrive
+ * newest page, scrolling up loads more, and collapsed function-call runs arrive
  * as placeholders with no arguments or results (`unloaded`). An export from
  * that window would be a file with a hole at the top and empty calls in the
  * middle. When the window is partial — pages above it, or a placeholder in

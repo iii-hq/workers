@@ -28,11 +28,17 @@ pub(crate) struct Starting {
     for_ms: u64,
 }
 
+/// Whether a line of `<id>.running` tells when it is over.
+pub(crate) fn is_known(line: &str) -> bool {
+    serde_json::from_str::<Group>(line).is_ok_and(|group| group.pid > 1)
+        || serde_json::from_str::<Starting>(line).is_ok()
+}
+
 impl Starting {
-    pub fn now(limit: Duration) -> Self {
+    pub fn at(starting_at_ms: u64, limit: Duration) -> Self {
         Self {
             boot: boot(),
-            starting_at_ms: now_ms(),
+            starting_at_ms,
             for_ms: limit.as_millis() as u64,
         }
     }
@@ -103,6 +109,34 @@ pub(crate) const GONE: Duration = Duration::from_secs(2);
 pub(crate) fn signal(group: libc::pid_t, signal: libc::c_int) {
     // SAFETY: no pointer. `group` is a session leader's we started, above 1.
     unsafe { libc::kill(-group, signal) };
+}
+
+/// Whether the group's leader, a child of ours, ended. What is left of the
+/// group is ended with it, before anybody reaps the leader: until then its
+/// number can't be another group's.
+#[cfg(unix)]
+pub(crate) fn ended(leader: libc::pid_t) -> bool {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let without_reaping = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: the buffer is one `siginfo_t` and outlives the call.
+    let asked = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            leader as libc::id_t,
+            info.as_mut_ptr(),
+            without_reaping,
+        )
+    };
+    if asked != 0 {
+        // Reaped already, by somebody else.
+        return true;
+    }
+    // SAFETY: filled, or as it was: zero, while it runs.
+    if unsafe { info.assume_init().si_pid() } == 0 {
+        return false;
+    }
+    signal(leader, libc::SIGKILL);
+    true
 }
 
 /// Whether the group has a process left that runs. A dead one nobody reaped
@@ -293,13 +327,9 @@ mod tests {
 
     #[test]
     fn what_starts_is_over_in_the_end() {
-        let starting = Starting::now(Duration::from_secs(900));
+        let ago = |ms: u64| Starting::at(now_ms() - ms, Duration::from_secs(900));
+        let starting = ago(0);
         assert!(!starting.over());
-        let ago = |ms: u64| Starting {
-            boot: boot(),
-            starting_at_ms: now_ms() - ms,
-            ..Starting::now(Duration::from_secs(900))
-        };
         assert!(!ago(890_000).over() && ago(900_000).over());
         // The clock was set back since.
         let ahead = Starting {
@@ -315,6 +345,15 @@ mod tests {
         // Neither is taken for the other.
         let line = serde_json::to_string(&starting).unwrap();
         assert!(serde_json::from_str::<Group>(&line).is_err());
+        assert!(is_known(&line));
+        // Nobody can be asked about a group no sign-in has.
+        let group = |pid| Group {
+            pid,
+            boot: "this one".into(),
+            started: "4".into(),
+        };
+        let line = |pid| serde_json::to_string(&group(pid)).unwrap();
+        assert!(is_known(&line(4)) && !is_known(&line(1)) && !is_known(&line(-4)));
     }
 
     #[test]

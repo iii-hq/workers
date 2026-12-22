@@ -11,12 +11,14 @@ use crate::frames::FrameNotifier;
 use crate::semantic::SemanticSession;
 use crate::session::{Session, now_ms};
 
-/// Every screenshot is a distinct ~64 KB JPEG-looking buffer; `fail` makes
+/// Every screenshot is a distinct ~64 KB JPEG-looking buffer (the same one
+/// while `still` is set: a desktop where nothing moves); `fail` makes
 /// captures error; `inputs` counts every pointer/keyboard call on entry;
 /// `hold` keeps each input call pending until cleared; `fail_input` makes
 /// every input fail after it was counted.
 pub(crate) struct FakeDesktop {
     pub shots: AtomicU64,
+    pub still: AtomicBool,
     pub fail: AtomicBool,
     pub inputs: AtomicU64,
     pub hold: AtomicBool,
@@ -49,6 +51,11 @@ impl Driver for FakeDesktop {
             return Err("display went away".to_string());
         }
         let n = self.shots.fetch_add(1, Ordering::SeqCst);
+        let n = if self.still.load(Ordering::SeqCst) {
+            0
+        } else {
+            n
+        };
         let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE0];
         bytes.extend(std::iter::repeat_n((n % 251) as u8, 64 * 1024));
         Ok(Shot::new(bytes))
@@ -113,6 +120,7 @@ fn session_built(
 ) -> (Arc<Session>, Arc<FakeDesktop>) {
     let desktop = Arc::new(FakeDesktop {
         shots: AtomicU64::new(0),
+        still: AtomicBool::new(false),
         fail: AtomicBool::new(false),
         inputs: AtomicU64::new(0),
         hold: AtomicBool::new(false),

@@ -403,7 +403,7 @@ Conventions (hold these when adding functions to either surface):
   `shell::config-status` (reload health), `shell::workspace::*` (console
   working-directory picker and the explorer's chunked byte reads) and
   `shell::turns::*` (per-session change history and its `revert`) are
-  operator/console control plane, not agent tools.
+  operator/console control plane, not functions for agents to call.
 - **Sandbox**: `shell::fs::*`/`shell::exec` accept `target: sandbox`;
   `coder::*` is host-only.
 
@@ -474,7 +474,7 @@ One observer per consumer pattern:
 ```ts
 // each target receives the Observed envelope; the event is its `output`
 
-// wake on one background job, once
+// observe one background job, once
 iii.observe(
   { function_id: 'shell::on-job-finished', args: { job_id }, capture: ['output'] },
   'builds::on-job-finished',
@@ -547,7 +547,7 @@ receives the completion once.
 For a harness agent, generate a new ID, such as `job-` followed by a UUID.
 Call `harness::observe` with that ID and wait for it to return before starting
 the job. Save its returned `observer_id` for cleanup if execution cannot
-start. Omitting `target` wakes the calling session; sibling workers observe
+start. Omitting `target` notifies the calling session; sibling workers observe
 with their own function as the target, as above:
 
 ```json
@@ -579,8 +579,8 @@ with the saved observer ID:
 ```
 
 Set `expires_in_ms` to how long the job should take (one hour in this example):
-a one-shot wake without it expires after ten minutes. An expiry notification
-reports that the wake ended; it is not a job completion event, and the job may
+a one-shot observer without it expires after ten minutes. An expiry notification
+reports that the observer ended; it is not a job completion event, and the job may
 still be running. Observe again to keep waiting: a job that ended in the gap is
 replayed while its record remains in memory.
 
@@ -646,7 +646,7 @@ observer's own transcript. The workspace UI opts in to count them.
 
 The worker calls the function once per change, and iii delivers the call to
 the observers of the watch that saw it. The engine hands each target its
-observer's `metadata`; the harness matches a wake to its `__binding` that
+observer's `metadata`; the harness matches a notification to its `__binding` that
 way.
 
 Observers of one directory (and `include_ignored` setting) share one

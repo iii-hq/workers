@@ -2447,6 +2447,52 @@ mod tests {
         );
     }
 
+    /// The incident of 2026-12-21: a Chat conversation on Personal's folder,
+    /// its turn over for 47 minutes, with a command and a scheduled prompt
+    /// left in the background. `claude agents` lists it `busy`, `working`,
+    /// and the switch waited for it for ever (harness-hub D392).
+    #[tokio::test]
+    async fn a_session_with_only_a_command_left_does_not_hold_a_switch() {
+        let (home, accounts) = managed("bg-shell");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("busy", "working"));
+        let folder = home.paths.account_dir("personal");
+        let record = |status: &str| {
+            std::fs::create_dir_all(folder.join("sessions")).unwrap();
+            let pid = super::super::background::tests::claude_pid();
+            write(
+                &folder.join("sessions").join(format!("{pid}.json")),
+                &json!({"pid": pid, "sessionId": "ab12cd34-0000", "kind": "bg", "status": status}),
+            );
+        };
+        write(
+            &folder.join("jobs/ab12cd34/state.json"),
+            &json!({"state": "working", "tempo": "idle",
+                "inFlight": {"tasks": 2, "queued": 0, "kinds": ["local_bash", "session_cron"]}}),
+        );
+        // In its turn, with the command already in the background.
+        record("busy");
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.waiting);
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert_eq!(accounts.registry().global, "default");
+        // Its turn ends, the command goes on: the switch that waits is made.
+        record("shell");
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert_eq!(accounts.registry().global, "personal");
+        assert!(accounts.registry().pending_global.is_none());
+    }
+
     /// A busy row whose process is gone (a Claude Code killed before it
     /// cleared its record) holds nothing.
     #[tokio::test]

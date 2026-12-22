@@ -99,7 +99,7 @@ impl FakeHarness {
         self.state.lock().unwrap().status = Some(TurnStatus {
             turn_id: turn_id.map(str::to_string),
             status: status.into(),
-            expects_wake: false,
+            observing: false,
             error: error.map(str::to_string),
         });
     }
@@ -162,7 +162,7 @@ impl Harness for FakeHarness {
         state.status = Some(TurnStatus {
             turn_id: Some(turn_id.clone()),
             status: "running".into(),
-            expects_wake: false,
+            observing: false,
             error: None,
         });
         Ok(SendOutcome {

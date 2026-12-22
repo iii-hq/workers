@@ -16,10 +16,10 @@ Two wires, one direction each.
   whole brief. It arrives knowing only its own identity and that text;
   anything you leave out, it invents.
 - **Upstream is `state`.** The brief names one state key; the child writes
-  its result there when it finishes. You observed that key with a wake
+  its result there when it finishes. You observed that key with an observer
   before spawning, so the write starts your next turn with the result in it.
 
-The child does not look for a parent, does not wait for you, and arms nothing
+The child does not look for a parent, does not wait for you, and observes nothing
 for you. It reads its brief, does the work, writes the key it was given, and
 stops. Every answer you want to give it is another `harness::spawn` into the
 same `session_id`. The child's half of this is the `report` skill
@@ -48,10 +48,10 @@ the communication protocol is the same.
 
 Choose the child's `session_id`: a readable slug plus a short random suffix,
 `issue-board-backend-7f3a`. Its result key is that same slug in scope
-`results`, so one identifier names the session, the wake and the result.
+`results`, so one identifier names the session, the observer and the result.
 
-1. **Arm the wake.** Observe `state::on-changed` with filters on the result
-   key. No `target`; the empty target is what makes it a wake into your own
+1. **Observe the result key.** Observe `state::on-changed` with filters on the result
+   key. No `target`; the empty target is what makes it notify your own
    session (any `harness::*` target is refused).
 
    ```json
@@ -69,11 +69,11 @@ Choose the child's `session_id`: a readable slug plus a short random suffix,
 
    It returns `{ observer_id, once }`; keep the `observer_id`.
 
-   A wake is once by default: it parks you until the key is written, fires,
+   An observer is once by default: it parks you until the key is written, fires,
    and retires. `expires_in_ms` is the backstop for a child that never
    writes: the expiry lands as a `[notification]`, and
    `harness::status { "session_id": "<child>" }` says whether the child is
-   still running. Re-arm and wait, or re-spawn with a sharper brief.
+   still running. Observe again and wait, or re-spawn with a sharper brief.
 
 2. **Spawn.**
 
@@ -93,7 +93,7 @@ Choose the child's `session_id`: a readable slug plus a short random suffix,
      `options.system_prompt_strategy: "override"` when that prompt should
      be the child's whole identity instead of enriching the default.
    - `options: { "orchestrator": true }` only for a child that must spawn
-     children of its own. Everything else is a leaf: it may arm a wake for
+     children of its own. Everything else is a leaf: it may observe for
      its own work, and cannot spawn, send, or remove observers.
    - Omit `options.functions` and the child inherits your policy. Pass
      `options.functions.allow` only to narrow it, and then list every id
@@ -101,9 +101,9 @@ Choose the child's `session_id`: a readable slug plus a short random suffix,
    - It returns `{ child_session_id, child_turn_id, reused }` at once. That
      means the child started, nothing about it finishing.
 
-3. **Stop.** End the turn. The wake brings you back.
+3. **Stop.** End the turn. The notification brings you back.
 
-Independent children go out in one turn: a wake and a spawn per child, then
+Independent children go out in one turn: an observer and a spawn per child, then
 stop. Children whose work overlaps go out in sequence, the next one after the
 previous result was verified.
 
@@ -134,9 +134,9 @@ are blocked, write outcome "blocked" with the question, then stop.
 Out of scope is the cheapest line in the brief: it is what stops a child
 inventing work.
 
-## On the wake
+## On the notification
 
-The wake carries the `state::on-changed` event,
+The notification carries the `state::on-changed` event,
 `{ type: "state", event_type, scope, key, old_value, new_value }`;
 `new_value` is the child's result document: `outcome`, `summary`,
 `evidence`, `files`, `questions`.
@@ -147,7 +147,7 @@ The wake carries the `state::on-changed` event,
    works" is not evidence, and a check you cannot run is not met.
 2. **Accept**: dispatch the next child, or, if you were spawned yourself,
    write your own result upstream.
-3. **Send back**: re-arm the wake on the same key (step 1 above), then
+3. **Send back**: observe the same key again (step 1 above), then
    `harness::spawn` again with the same `session_id` and a brief naming the
    gap: what you expected, what you observed, what would make it pass. The
    child continues with its transcript intact (`reused: true`).
@@ -159,13 +159,13 @@ child may have written again since.
 
 ## Fan-in
 
-- N children are N wakes and N keys. Never observe scope `results` without
+- N children are N observers and N keys. Never observe scope `results` without
   a key filter: another orchestrator's children write there too.
 - `state::list { "scope": "results" }` shows which results have landed.
 - `harness::status { "session_id": "<child>" }` is one child's current
   turn; a child that wrote its result has stopped.
-- `harness::observers::list {}` audits what you still have armed. A
-  delivered wake is already gone; `harness::unobserve { "id": "<observer_id>" }`
+- `harness::observers::list {}` audits what you are still observing. A
+  delivered observer is already gone; `harness::unobserve { "id": "<observer_id>" }`
   removes one you no longer need.
 
 ## Traps
@@ -179,8 +179,8 @@ child may have written again since.
   invents `board::move { cell }` while the backend registers
   `board::play { row, col }`. The child that owns a function id's schema
   finishes before the child that calls it starts.
-- **The wake armed after the spawn.** A fast child writes before the
-  observer exists and the event is lost. Arm first, always.
+- **The observer created after the spawn.** A fast child writes before the
+  observer exists and the event is lost. Observe first, always.
 - **A tiny `options.max_turns`** strands a child mid-task with nothing
   written. Omit it.
 - **You wrote the implementation yourself.** Reaching for the keyboard
@@ -189,13 +189,13 @@ child may have written again since.
 ## Checklist
 
 - [ ] Spec or plan written to a file the brief names by path.
-- [ ] Per child: wake armed on `results` / `<session_id>` with
+- [ ] Per child: observer on `results` / `<session_id>` with
       `expires_in_ms`, then the spawn, then stop.
 - [ ] The brief names the deliverable, the paths, the scope, the out of
       scope, the checks, and the result key.
 - [ ] `options.orchestrator: true` only on a child that spawns.
 - [ ] Every result verified by running its checks before it is accepted.
 - [ ] Feedback goes down as a spawn into the same `session_id`, after
-      re-arming the wake.
+      observing the key again.
 - [ ] Every child stopped (`harness::status`) before you call the fan-out
       finished.

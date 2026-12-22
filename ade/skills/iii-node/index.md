@@ -71,13 +71,13 @@ Do not copy an example name into generated code, and replace every angle-bracket
 Never hand-write a new worker's package. The `ide` worker copies the `worker-node-ade` template from `iii-hq/templates`, which holds everything this file describes (Project shape).
 
 1. `coder::list-templates {}` lists the templates it can scaffold. Confirm `worker-node-ade` is among them. When `source.warning` is set, the list came from a stale cache: call it once more with `{ "refresh": true }` before you conclude a template is missing.
-2. Arm the operation wake (`harness::observe` of `compose::on-operation-progress`) on an `operation_id` you pick (Declare the worker with `compose::add` describes it), then scaffold and start the package in one call:
+2. Observe the operation (`harness::observe` of `compose::on-operation-progress`) on an `operation_id` you pick (Declare the worker with `compose::add` describes it), then scaffold and start the package in one call:
 
    ```json
    coder::scaffold-worker { "template": "worker-node-ade", "name": "<worker-name>", "operation_id": "<operation id>" }
    ```
 
-   It writes the files into `workers/<worker-name>`, relative to the session root, then adds the worker to the stack in the same call: `compose::add` with the worker and every `requires` container the stack lacks (`http`). Never pass `start_after` naming the console container (see Declare the worker with `compose::add`). Pass `directory` only when the architecture names another folder, and end it with `/<worker-name>`. The result is `{ directory, files, compose, compose_add, requires, operation_id, started, next_steps }`: `directory` and every `files[].path` are absolute, and the wake fires when `operation_id` ends. `next_steps` are written for people; follow this section instead, and never restart the project to start the worker.
+   It writes the files into `workers/<worker-name>`, relative to the session root, then adds the worker to the stack in the same call: `compose::add` with the worker and every `requires` container the stack lacks (`http`). Never pass `start_after` naming the console container (see Declare the worker with `compose::add`). Pass `directory` only when the architecture names another folder, and end it with `/<worker-name>`. The result is `{ directory, files, compose, compose_add, requires, operation_id, started, next_steps }`: `directory` and every `files[].path` are absolute, and the observer fires when `operation_id` ends. `next_steps` are written for people; follow this section instead, and never restart the project to start the worker.
 
    The call writes every file or none. It refuses an invalid name, an unknown template, a folder whose last segment is not the name, a folder outside the session's writable roots, a folder that exists and is not empty, and (C235, before any write) a name the stack already has a container for. Never delete a folder to retry: when it already holds this worker, edit it in place; otherwise choose another parent folder or name and say why. When the templates are unavailable (no cache and no network), report it and stop.
 3. When the result has a `start_error`, or a note that it was not started (its `compose::add` needs approval, for one), the files are written but the worker is not in the stack: declare it yourself, `compose::add` with `compose_add` whole and the step 2 `operation_id` (Declare the worker with `compose::add`).
@@ -494,7 +494,7 @@ Never write the worker's entry into `worker-compose.yaml` by hand. A running dae
 
 `compose::add` is asynchronous. Fetch its contract and `compose::operation`'s once (`engine::functions::info { "function_ids": ["compose::add", "compose::operation"] }`), then use this exact order:
 
-1. Arm the wake, with a fresh operation id that starts with your session id (`<session-id>:add-<worker-name>`). Operation ids are global to Compose and never reusable, so a fixed name collides with an earlier session's operation:
+1. Observe the operation, with a fresh operation id that starts with your session id (`<session-id>:add-<worker-name>`). Operation ids are global to Compose and never reusable, so a fixed name collides with an earlier session's operation:
 
    ```json
    harness::observe {
@@ -528,7 +528,7 @@ Never write the worker's entry into `worker-compose.yaml` by hand. A running dae
    - Declare a missing `http` with that object, the same form the templates use, so it reads its `http` configuration. A `requires` container the stack already declares is not added again.
    - The response `{ operation_id, requested, status }` is an acceptance, not readiness.
 
-3. Read `compose::operation { "operation_id": "<session-id>:add-issue-board" }` once. If `last_event.terminal` is true, remove the wake with `harness::unobserve { "id": "<observer_id>" }` and read the result; otherwise end the turn and let the terminal event wake you. Do not poll.
+3. Read `compose::operation { "operation_id": "<session-id>:add-issue-board" }` once. If `last_event.terminal` is true, remove the observer with `harness::unobserve { "id": "<observer_id>" }` and read the result; otherwise end the turn and let the terminal event notify you. Do not poll.
 
 4. On the terminal event, confirm: `compose::status` shows the worker's container and every added `requires` container `ready`, `engine::workers::info { "name": "<worker-name>" }` lists its functions and the observers it created, and, before you replace the example, `<worker-name>::hello` answers a real call. On `failed`, `compose::logs { "container": "<container key>", "tail": 100 }` has the real error. `restart: on-failure` also retries a failed start, so a worker that never registers reaches `failed` only after its retries. Later, a crash ends the dev loop: Compose retries it (`restarting`), and each retry runs the files as they are then, so a fix saved meanwhile is picked up; after five quick failures it is `failed`: fix the code, then `compose::restart { "container": "<container key>" }`. The container runs the worker's own install and start scripts, so the first run installs dependencies and restarts once or twice while the dev loop writes `dist/`; that is expected.
 
@@ -547,7 +547,7 @@ discovery.
    references are the `ade` skills named in Required references.
 3. Inspect the destination project's Compose shape, existing workers and coding conventions; reuse a registered capability instead of scaffolding a duplicate.
 4. Scaffold the package with `coder::scaffold-worker` (Scaffold a new worker).
-5. The scaffold already added it to the stack: on its `compose::on-operation-progress` wake, confirm with `compose::status`, `engine::workers::info` and a real `<worker-name>::hello` call. Only when the result has a `start_error` or says it was not started, declare it through `compose::add` with its `requires` containers first (Scaffold a new worker, step 3).
+5. The scaffold already added it to the stack: when its `compose::on-operation-progress` observer fires, confirm with `compose::status`, `engine::workers::info` and a real `<worker-name>::hello` call. Only when the result has a `start_error` or says it was not started, declare it through `compose::add` with its `requires` containers first (Scaffold a new worker, step 3).
 6. Replace the example `hello` with the domain (keep `info`: the ADE page's **Open public page** reads it; keep or replace `set-greeting` with the domain's own admin writes): backend modules, functions with complete contracts, tests, and the API allowlist in `src/web.ts` for the functions the public page calls.
 7. Add configuration integration if needed.
 8. Leave `ui/WorkerPage.tsx` and `web/App.tsx` building against the new functions (`host.iii` and `client`). Then build the admin page and the other ADE-only surfaces from console components, and the public page with its own design in `web/app.css`, after the backend/delivery contracts are verified.
@@ -555,7 +555,7 @@ discovery.
 
 ## Validation checklist
 
-These checks cover the complete delivery: service, configuration, package
+These checks cover the complete delivery: worker, configuration, package
 and asset checks, then rendered UI, interaction and accessibility checks. A
 backend shell is not a finished screen. Report the evidence for the checks you
 ran, and name the ones you did not run.

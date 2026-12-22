@@ -1,10 +1,10 @@
 //! `harness::observe` / `harness::unobserve` — the agent's observe surface
-//! (harness.md § Subscriptions). An agent observes a function and is woken
+//! (harness.md § Subscriptions). An agent observes a function and is notified
 //! with what it returns, or has a plain function called with it, instead of
 //! polling. The harness intercepts both calls (see [`invoke`]) so the trusted
 //! owning session is injected and teardown stays owner-checked — the agent
 //! can never supply those. Every observe becomes a durable binding whose
-//! delivery either notifies the owner session (a wake) or calls a plain,
+//! delivery either notifies the owner session or calls a plain,
 //! policy-checked function. A binding never starts an agent: `harness::spawn`
 //! is not a target, and spawning is a direct call the owner makes on its own
 //! turn.
@@ -42,12 +42,12 @@ use crate::subscriptions;
 use crate::types::content::ContentBlock;
 use crate::types::model::AgentFunction;
 
-/// The agent tool that observes a function for the calling session. The
+/// The agent function that observes a function for the calling session. The
 /// harness intercepts it so it can stamp the trusted session and aim the
 /// observer at the harness delivery hop.
 pub const OBSERVE_ID: &str = "harness::observe";
 
-/// The agent tool that removes an observer the calling session created. The
+/// The agent function that removes an observer the calling session created. The
 /// harness intercepts it so it resolves the caller's binding, enforces
 /// ownership, and disposes the observer.
 pub const UNOBSERVE_ID: &str = "harness::unobserve";
@@ -74,9 +74,9 @@ const FUNCTIONS_INFO_ID: &str = "engine::functions::info";
 /// it is waiting for its function's worker and activates on its own.
 const OBSERVE_READY_WAIT: Duration = Duration::from_secs(5);
 
-/// How long a one-shot wake with no `lifecycle.expires_in_ms` waits; see
-/// [`default_wake_deadline`].
-const DEFAULT_WAKE_EXPIRY_MS: i64 = 600_000;
+/// How long a one-shot observer with no `target` and no `lifecycle.expires_in_ms` waits; see
+/// [`default_observer_deadline`].
+const DEFAULT_OBSERVER_EXPIRY_MS: i64 = 600_000;
 
 /// Agent-facing observe contract.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -111,7 +111,7 @@ pub struct ObserveRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     /// Remove the observer after its first delivery; defaults to true for a
-    /// wake (no `target`) and `harness::on-timer`, false for a call target and
+    /// notifying observer (no `target`) and `harness::on-timer`, false for a call target and
     /// `cron::on-tick`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub once: Option<bool>,
@@ -147,12 +147,12 @@ pub struct LifecycleRequest {
     )]
     pub max_fires: Option<u64>,
     /// Relative deadline: the observer stops this many milliseconds after it
-    /// was created (the only deadline form). Set it on every wake except a
-    /// timer, to how long the work should take: if nothing fires by then, the
-    /// session is woken with a notice. A one-shot wake without it expires after
-    /// 10 minutes.
+    /// was created (the only deadline form). Set it on every observer without a
+    /// `target` except a timer, to how long the work should take: if nothing
+    /// fires by then, the session is notified with a notice. A one-shot observer
+    /// without a `target` or this expires after 10 minutes.
     // Absolute `expires_at` was retired after repeated stale-epoch guesses
-    // (verify-wake-fix-1/-4: models sent months-old round numbers);
+    // (two verification runs: models sent months-old round numbers);
     // `deny_unknown_fields` turns it into a field-naming error instead of a
     // silently dropped deadline.
     #[serde(
@@ -196,15 +196,15 @@ pub struct UnobserveResponse {
     pub removed: bool,
 }
 
-/// The contract agents get for the intercepted observe tools — shown as the
-/// native tool AND overlaid onto `engine::functions::info/list` responses, so
+/// The contract agents get for the intercepted observe functions — shown as the
+/// native provider tool AND overlaid onto `engine::functions::info/list` responses, so
 /// discovery describes exactly what the intercept accepts.
 pub const OBSERVE_TOOL_DESC: &str = "Observe a function for the current harness session: each time it runs, omit `target` to be \
      notified in this session with what it returned, or name a non-harness `target.function_id` \
      to call with it. Pass the function's `args` when it takes them and `filters` on its \
-     `input.<field>` to choose calls. Set `lifecycle.expires_in_ms` on every wake except a timer, \
-     to how long the work should take; a one-shot wake without it expires after 10 minutes with a \
-     notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
+     `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a \
+     timer) to how long the work should take; a one-shot observer without it expires after 10 \
+     minutes with a notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was \
      created either way. Call-target results are discarded and do not return to this session.";
 pub const UNOBSERVE_TOOL_DESC: &str = "Remove an observer the current harness session created (`id` is the observer_id \
      harness::observe returned).";
@@ -265,11 +265,11 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
 /// loop's intercept (the iii CLI, a worker, another harness's agent).
 pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness session named in `session_id` (required outside a \
      turn: an existing session of this harness). Each time the function runs, omit `target` to \
-     wake that session with what it returned (a session another harness runs gets it as a new \
+     notify that session with what it returned (a session another harness runs gets it as a new \
      turn there), or name a non-harness `target.function_id` to call with it. Pass the \
      function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. \
-     Set `lifecycle.expires_in_ms` on every wake except a timer; a one-shot wake without it \
-     expires after 10 minutes with a notice. The session's last turn policy, or \
+     Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
+     without it expires after 10 minutes with a notice. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
      `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
 pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
@@ -342,11 +342,11 @@ pub async fn direct_observe(
             crate::hooks::ON_POST_TURN_FN
         )));
     }
-    // An iii wake runs on the last turn's model and options: with none it
+    // An iii session notified by an observer runs on the last turn's model and options: with none it
     // could only fail at delivery.
     if record.is_none() && !foreign && req.observe.target.is_none() {
         return Err(HarnessError::InvalidRequest(format!(
-            "session `{session_id}` has never run a turn, so a wake has no model to run on: \
+            "session `{session_id}` has never run a turn, so an observer that notifies it has no model to run on: \
              send it a first message, or name a `target` to call instead"
         )));
     }
@@ -498,7 +498,7 @@ pub async fn invoke(
     };
     // A timeout or broken transport does not cancel the remote invocation.
     // Keep its witness until an operator can establish completion; deletion
-    // fails closed instead of treating the local error result as tool exit.
+    // fails closed instead of treating the local error result as the call's exit.
     // The flag is classified by the harness from the structured SDK error,
     // never from the target-controlled result text.
     if !outcome_unknown
@@ -555,7 +555,7 @@ pub fn is_harness_control(function_id: &str) -> bool {
 /// `harness::on-session-deleted`, `harness::hook::on-pre-call`, ...). Its
 /// handler trusts its input, and an agent call carries the harness worker's
 /// authority, so a direct call would forge the event for every session that
-/// reacts to it (a forged timer fires other sessions' wakes). Agents may
+/// reacts to it (a forged timer fires other sessions' observers). Agents may
 /// observe these; they never call them.
 fn is_harness_event(function_id: &str) -> bool {
     function_id.starts_with("harness::")
@@ -769,8 +769,9 @@ fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
 /// * `harness::on-timer` is once by definition (a deadline that repeats is a
 ///   cron);
 /// * `cron::on-tick` is recurring by definition;
-/// * a WAKE (no target function) is once: it parks its session, and a park
-///   that silently re-arms forever is the worse surprise;
+/// * an observer that NOTIFIES (no target function) is once: it parks its
+///   session, and a park that silently observes again forever is the worse
+///   surprise;
 /// * a CALL binding is STANDING: "handle every arrival" is what agents mean
 ///   when they bind work to an event stream — runs 1 and 5 both created
 ///   intended-standing handlers, got the old once default, and silently lost
@@ -788,13 +789,13 @@ fn effective_once(req: &ObserveRequest) -> bool {
     match req.function_id.as_str() {
         crate::timer::ON_TIMER_FN => true,
         CRON_ON_TICK_FN => false,
-        _ => is_wake_shape(req),
+        _ => is_notify_shape(req),
     }
 }
 
-/// Whether the observe is a wake — no explicit target function, so each
+/// Whether the observer notifies — no explicit target function, so each
 /// delivery is a notification into the observing session.
-fn is_wake_shape(req: &ObserveRequest) -> bool {
+fn is_notify_shape(req: &ObserveRequest) -> bool {
     req.target.is_none()
 }
 
@@ -850,7 +851,7 @@ fn filter_eq<'a>(filters: &'a Value, path: &str) -> Option<&'a Value> {
 /// one meant it as a deadline or a bounded sweep (rctest7's 69 fires; both
 /// discovery runs left one firing past their own teardown claim).
 ///
-/// A wake is one-shot by default, so a standing one was asked for with
+/// An observer that notifies is one-shot by default, so a standing one was asked for with
 /// `once: false`: it has no call to re-run, and the cost is a new paid turn
 /// in the observing session per event (MOT-5449).
 fn standing_binding_advisory(req: &ObserveRequest, once: bool) -> Option<String> {
@@ -861,15 +862,15 @@ fn standing_binding_advisory(req: &ObserveRequest, once: bool) -> Option<String>
         .lifecycle
         .as_ref()
         .is_some_and(|l| l.max_fires.is_some() || l.expires_in_ms.is_some());
-    if is_wake_shape(req) && req.function_id != CRON_ON_TICK_FN {
+    if is_notify_shape(req) && req.function_id != CRON_ON_TICK_FN {
         if bounded {
             return None;
         }
         return Some(
-            "note: this WAKE is STANDING (`once: false`) — every future matching event wakes \
-             this session with a new paid turn until unobserved. Bound it with lifecycle \
-             { max_fires | expires_in_ms } or unobserve it in your teardown so it cannot wake \
-             you forever."
+            "note: this observer NOTIFIES and is STANDING (`once: false`) — every future matching \
+             event notifies this session with a new paid turn until unobserved. Bound it with \
+             lifecycle { max_fires | expires_in_ms } or unobserve it in your teardown so it \
+             cannot notify you forever."
                 .to_string(),
         );
     }
@@ -884,7 +885,7 @@ fn standing_binding_advisory(req: &ObserveRequest, once: bool) -> Option<String>
             .unwrap_or("?");
         return Some(format!(
             "warning: this cron is UNBOUNDED — `{expr}` fires at every boundary FOREVER until \
-             unobserved, and each tick delivers its own paid reaction (a woken turn or a \
+             unobserved, and each tick delivers its own paid reaction (a notified turn or a \
              dispatched call). This observer was still CREATED. A deadline wants \
              `harness::on-timer` with args {{ \"in_ms\": <ms> }} (fires once, exactly on time) — \
              or keep this cron and pass `once: true`; a bounded run sets lifecycle \
@@ -925,7 +926,7 @@ fn prewritten_key_note(scope: &str, key: &str) -> String {
 }
 
 /// Advisory for a state observer on a key somebody already wrote. Discovery
-/// run 2: the finish gate — a barrier over three suppliers — was armed
+/// run 2: the finish gate — a barrier over three suppliers — was created
 /// mid-setup, AFTER the first supplier's done event had happened; it starved
 /// at 2/3 forever and only the deadline path saved the run. The stale value
 /// is detectable when the observer is created, so say so. Fail-open: a lookup
@@ -960,28 +961,28 @@ fn state_catchall_advisory(req: &ObserveRequest, once: bool) -> Option<String> {
     };
     match (scope, once) {
         // The fan-in wave (MOT-5408): a one-shot gated by a barrier that
-        // names its arrivals wakes once, on the writes it names, so no stray
+        // names its arrivals notifies once, on the writes it names, so no stray
         // key wins and nothing fans out.
         (Some(_), true) if names_its_arrivals(req) => None,
         // Any other one-shot is removed on the FIRST write that reaches it,
         // so the risk is the wrong write winning (a count barrier counts any
         // key).
         (Some(scope), true) => Some(format!(
-            "note: this one-shot state wake has no `input.key` filter, so the FIRST write of ANY \
-             key in scope \"{scope}\"{gated} (a progress or done marker included) wakes it and \
-             removes it. If only specific writes should wake it, add an `input.key` filter, or \
+            "note: this one-shot state observer has no `input.key` filter, so the FIRST write of \
+             ANY key in scope \"{scope}\"{gated} (a progress or done marker included) fires it and \
+             removes it. If only specific writes should fire it, add an `input.key` filter, or \
              list their keys in a state::barrier `expect` array."
         )),
         // No scope: every state write anywhere (the harness's own records
         // included) reaches it, conditions or not.
         (None, true) => Some(format!(
-            "warning: this one-shot state wake filters on neither `input.scope` nor `input.key`, \
-             so the first state write in ANY scope{gated}, other runs' traffic included, wakes \
-             it. Filter it to this run's scope at minimum."
+            "warning: this one-shot state observer filters on neither `input.scope` nor \
+             `input.key`, so the first state write in ANY scope{gated}, other runs' traffic \
+             included, fires it. Filter it to this run's scope at minimum."
         )),
         // Scope-only is CORRECT for the per-event-unique-key shape (producers
         // writing `item-1`, `item-2`, … so nothing overwrites) — discovery
-        // run 7 armed exactly that, read the old "add a `key`" push as an
+        // run 7 created exactly that, read the old "add a `key`" push as an
         // instruction, pinned `key: "shipment"`, and its producers' unique
         // keys then matched nothing at all. State the trade-off; do not pick
         // a side.
@@ -1088,7 +1089,7 @@ async fn unobserve(
 }
 
 /// Build the durable binding an observe describes, create ONE observer aimed
-/// at the delivery hop, and hand the id back. Both shapes — wake, mechanical
+/// at the delivery hop, and hand the id back. Both shapes — notify, mechanical
 /// call — produce the same record; only the target differs.
 async fn handle(
     deps: &Deps,
@@ -1136,7 +1137,7 @@ async fn handle(
     let requested_deadline = resolved_expires_at(req.lifecycle.as_ref(), now_ms);
     let default_deadline = requested_deadline
         .is_none()
-        .then(|| default_wake_deadline(&req, once, now_ms))
+        .then(|| default_observer_deadline(&req, once, now_ms))
         .flatten();
     let expires_at = requested_deadline.or(default_deadline);
 
@@ -1153,7 +1154,7 @@ async fn handle(
         has_parent,
         req.target.as_ref().map(|t| t.function_id.as_str()),
     )?;
-    let expires_at = leaf_wake_deadline(
+    let expires_at = leaf_observer_deadline(
         policy,
         has_parent,
         expires_at,
@@ -1216,7 +1217,7 @@ async fn handle(
     require_reserved(store.reserve(&binding).await?)?;
     // The deadline is a timer from the moment the record is durable; every
     // later delete of the record (rollback below included) cancels it.
-    crate::bindings::expiry::arm(deps, &binding);
+    crate::bindings::expiry::schedule_deadline(deps, &binding);
 
     let Some(handle) = crate::bindings::observe_binding(deps, &binding) else {
         let _ = store.delete(&binding.id).await;
@@ -1266,10 +1267,10 @@ async fn handle(
         }
     };
 
-    // A wake of its own on the work: this turn's children report only failures.
+    // An observer of its own on the work: this turn's children report only failures.
     // shortcut: a child ending during the readiness wait still reports success, accepted as one extra report.
-    if crate::bindings::is_armed_wake(&binding, 0)
-        && crate::child_report::is_own_wake(&binding)
+    if crate::bindings::is_active_observer(&binding, 0)
+        && crate::child_report::is_own_observer(&binding)
         && let Some(turn) = &turn
     {
         crate::child_report::report_failures_only(deps, session_id, turn.created_at).await;
@@ -1396,28 +1397,28 @@ fn compose_note(notes: Vec<String>, can_unobserve: bool) -> Option<String> {
 /// Turn events (and every other harness function but the timer; the post-turn
 /// validator is handled before this guard) are not agent-observable in ANY
 /// shape: a child's end reaches its parent through the harness-owned
-/// `harness::child-report` wake, never through an observer on its turns. Runs before target
-/// resolution, so wake, call, and would-be spawn shapes all hit it.
+/// `harness::child-report` observer, never through an observer on its turns. Runs before target
+/// resolution, so notify, call, and would-be spawn shapes all hit it.
 fn reject_forbidden_source(function_id: &str) -> Result<(), HarnessError> {
     if subscriptions::is_forbidden_source(function_id) {
         return Err(HarnessError::InvalidRequest(format!(
             "cannot observe harness function `{function_id}`: turn events are not \
-             agent-observable. Watch what the work WRITES instead — observe the state keys or \
-             database rows the tasks update (omit `target` for a wake). A spawned child's end \
-             already wakes you, except a success when its spawn result said only a failed end \
-             wakes you, or at all when it said no report will come; to wait on \
-             what a child writes, arm this BEFORE \
+             agent-observable. Observe what the work WRITES instead: the state keys or \
+             database rows the tasks update (omit `target` to be notified). A spawned child's end \
+             already notifies you, except a success when its spawn result said only a failed end \
+             notifies you, or at all when it said no report will come; to wait on \
+             what a child writes, observe this BEFORE \
              `harness::spawn`: `harness::observe {{ \"function_id\": \
              \"state::on-changed\", \"filters\": {{ \"input.scope\": {{ \"$eq\": \"<scope>\" }}, \
-             \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. To be woken when \
+             \"input.key\": {{ \"$eq\": \"<key the child writes>\" }} }} }}`. To be notified when \
              another iii session's turn ends (success or error; not a child you spawn, whose \
-             report wakes you), observe `session::on-status-changed` with `\"filters\": {{ \
+             report notifies you), observe `session::on-status-changed` with `\"filters\": {{ \
              \"input.session_id\": {{ \"$eq\": \"<session>\" }}, \"input.previous_status\": \
              {{ \"$eq\": \"working\" }}, \"input.status\": {{ \"$in\": [\"done\", \"error\"] }} }}`, \
              then read its reply with `harness::status` and `verbose: true` (a failed turn's \
              reason is in `result_error` and `failure`); it is final only when its `status` is \
-             terminal and `expects_wake` is false, else observe again; when the read right after \
-             arming is already final, `harness::unobserve` that observer. Of \
+             terminal and `observing` is false, else observe again; when the read right after \
+             observing is already final, `harness::unobserve` that observer. Of \
              harness functions, an agent observes only \
              `{}`, and `{}` with a validator `target` scoped to its own session or to \
              the children it names under the `<session_id>-` prefix.",
@@ -1436,7 +1437,7 @@ fn compose_operation_id(req: &ObserveRequest) -> Option<&str> {
     filter_eq(&req.filters, "input.operation_id").and_then(Value::as_str)
 }
 
-/// Refuse a wake when the operation is already settled at preflight: its result
+/// Refuse an observer that notifies when the operation is already settled at preflight: its result
 /// is available now, so direct the caller to read it instead of parking.
 /// Completion after this read is recovered from Compose's persisted terminal
 /// event after the observe and by the binding sweep. An unknown status or an
@@ -1471,7 +1472,7 @@ async fn reject_settled_compose_operation(
     // reused the same fixed name (MOT-5334): say both readings.
     Err(HarnessError::InvalidRequest(format!(
         "operation `{operation_id}` already reached `{status}`. If you started it, read the \
-         result with `compose::operation` now instead of arming a wake, and observe it BEFORE \
+         result with `compose::operation` now instead of observing it, and observe it BEFORE \
          starting the operation next time, in the same message. If you have NOT started it yet, \
          the id belongs to an earlier operation: pick a fresh id that starts with your session \
          id and observe again."
@@ -1479,15 +1480,15 @@ async fn reject_settled_compose_operation(
 }
 
 /// A compose operation reaches one of these exactly once, and never leaves it —
-/// so a wake armed afterwards has nothing left to wait for. Anything else
+/// so an observer created afterwards has nothing left to wait for. Anything else
 /// (`running`, or a status this harness does not know) is still in flight and
-/// observes normally: an unknown status must not silently swallow a wake.
+/// observes normally: an unknown status must not silently swallow an observer.
 fn is_settled_operation(status: &str) -> bool {
     matches!(status, "succeeded" | "failed" | "cancelled")
 }
 
-/// A leaf may arm its own wake, but may not install a mechanical call it cannot
-/// remove. The deadline half lives in [`leaf_wake_deadline`]: a leaf's wake is
+/// A leaf may observe for its own session, but may not install a mechanical call it
+/// cannot remove. The deadline half lives in [`leaf_observer_deadline`]: a leaf's observer is
 /// stamped rather than refused, because a leaf with no way to wait is the
 /// problem this set out to fix.
 fn reject_leaf_control_plane(
@@ -1501,7 +1502,7 @@ fn reject_leaf_control_plane(
     if let Some(target) = explicit_target {
         return Err(HarnessError::InvalidRequest(format!(
             "a sub-agent cannot bind a mechanical call to `{target}`: that installs durable \
-             machinery it does not own and cannot remove. Omit `target` to observe as a wake for \
+             machinery it does not own and cannot remove. Omit `target` to be notified in \
              your own session instead — the event comes back to you as a message and you make the \
              call yourself."
         )));
@@ -1509,20 +1510,20 @@ fn reject_leaf_control_plane(
     Ok(())
 }
 
-/// Give a leaf's wake a deadline when it asked for none.
+/// Give a leaf's observer a deadline when it asked for none.
 ///
 /// `once: true` is NOT one. It caps how many times a binding may fire, not how
-/// long it waits, so a `once` wake that never fires is exactly as eternal as an
-/// open-ended one — and a leaf cannot remove it. A child that armed two `once`
-/// Compose wakes and ended its turn hung forever, and because an incomplete
+/// long it waits, so a `once` observer that never fires is exactly as eternal as an
+/// open-ended one — and a leaf cannot remove it. A child that created two `once`
+/// Compose observers and ended its turn hung forever, and because an incomplete
 /// child keeps `tree_complete` false it hung the whole run with it: 15 idle
 /// minutes and a RESOURCE LIMIT on a run whose work was done (MOT-4766).
 ///
-/// A root keeps its own deadline, or the one [`default_wake_deadline`] gave it —
+/// A root keeps its own deadline, or the one [`default_observer_deadline`] gave it —
 /// it can unobserve, and whoever drives it has its own timeout. The leaf's cap is
 /// the harness's existing patience
-/// for pending work, so its wake can never outlive that.
-fn leaf_wake_deadline(
+/// for pending work, so its observer can never outlive that.
+fn leaf_observer_deadline(
     policy: &CompiledPolicy,
     has_parent: bool,
     requested: Option<i64>,
@@ -1537,7 +1538,7 @@ fn leaf_wake_deadline(
 }
 
 /// Resolve and VALIDATE the target an observe asks for. Two shapes (omitted
-/// `target` = wake, anything else = mechanical call); past this point they
+/// `target` = notify, anything else = mechanical call); past this point they
 /// are one record. A binding never starts an agent — `harness::spawn` falls
 /// into the call arm and is refused there with the direct-spawn migration in
 /// the error.
@@ -1548,7 +1549,7 @@ async fn resolve_target(
     policy: &CompiledPolicy,
 ) -> Result<BindingTarget, HarnessError> {
     match req.target.as_ref() {
-        // A wake: each event is injected into the owner session as a message.
+        // Notify: each event is injected into the owner session as a message.
         None => {
             let mut target = BindingTarget::new(crate::functions::SEND_ID);
             target.payload = Some(json!({
@@ -1643,25 +1644,25 @@ fn validate_event_into(pointer: Option<&str>) -> Result<(), HarnessError> {
     Ok(())
 }
 
-/// The deadline a one-shot wake gets when it asked for none. `once` bounds
-/// deliveries, not time: without this, a wake on an event that never comes
+/// The deadline a one-shot observer that notifies gets when it asked for none.
+/// `once` bounds deliveries, not time: without this, an observer on an event that never comes
 /// (the command it watches died, the writer was never told the key) parks its
 /// session forever. A timer or cron tick fires by itself, possibly later than
 /// this default, so neither gets one.
-fn default_wake_deadline(req: &ObserveRequest, once: bool, now_ms: i64) -> Option<i64> {
+fn default_observer_deadline(req: &ObserveRequest, once: bool, now_ms: i64) -> Option<i64> {
     let fires_by_itself = matches!(
         req.function_id.as_str(),
         crate::timer::ON_TIMER_FN | CRON_ON_TICK_FN
     );
-    (once && is_wake_shape(req) && !fires_by_itself)
-        .then(|| now_ms.saturating_add(DEFAULT_WAKE_EXPIRY_MS))
+    (once && is_notify_shape(req) && !fires_by_itself)
+        .then(|| now_ms.saturating_add(DEFAULT_OBSERVER_EXPIRY_MS))
 }
 
-/// Tell the agent its wake got the default deadline, and how to choose its own.
-/// A state-key wake also hears the observed way to miss it. rctest postmortem:
-/// an orchestrator armed `report_ready` while its finalizer's task never
+/// Tell the agent its observer got the default deadline, and how to choose its own.
+/// A state-key observer also hears the observed way to miss it. rctest postmortem:
+/// an orchestrator observed `report_ready` while its finalizer's task never
 /// mentioned the key, and a finisher wrote a DATABASE table named like the state
-/// scope: same word, disjoint worlds, the wake never fired.
+/// scope: same word, disjoint worlds, the observer never fired.
 fn default_deadline_advisory(
     req: &ObserveRequest,
     expires_in_ms: i64,
@@ -1673,10 +1674,10 @@ fn default_deadline_advisory(
         ""
     } else {
         " The deadline must outlast the whole fan-in: a condition such as state::barrier never \
-         sees a write made while no observer is armed."
+         sees a write made while nothing is observing."
     };
-    // Observing again without removing this one would leave two wakes armed, and
-    // removing it first would miss whatever happens before the new one is armed.
+    // Observing again without removing this one would leave two active observers, and
+    // removing it first would miss whatever happens before the new one exists.
     let extend = if can_unobserve {
         " If the work should take longer, observe again with `expires_in_ms` set to how long it \
          should take, then unobserve this observer."
@@ -1684,8 +1685,8 @@ fn default_deadline_advisory(
         ""
     };
     let expiry = format!(
-        "note: no `lifecycle.expires_in_ms` was set, so this one-shot wake expires in {minutes} \
-         minutes and wakes this session with a notice if nothing fired.{extend}{fan_in}"
+        "note: no `lifecycle.expires_in_ms` was set, so this one-shot observer expires in {minutes} \
+         minutes and notifies this session with a notice if nothing fired.{extend}{fan_in}"
     );
     if req.function_id != STATE_ON_CHANGED_FN {
         return expiry;
@@ -1697,7 +1698,7 @@ fn default_deadline_advisory(
         .and_then(Value::as_str)
         .unwrap_or("*");
     // With a condition (a `state::barrier`), only a write that passes it
-    // wakes the session.
+    // notifies the session.
     let gated = if req.conditions.is_empty() {
         ""
     } else {
@@ -1705,7 +1706,7 @@ fn default_deadline_advisory(
     };
     format!(
         "{expiry} Only a state write (state::set, state::update, a swapping \
-         state::compare-and-set or state::delete) on {scope}/{key}{gated} wakes it — a database \
+         state::compare-and-set or state::delete) on {scope}/{key}{gated} fires it — a database \
          table or row with the same name does NOT. Double-check that a task you spawned \
          (worker/finalizer) EXPLICITLY sets that exact scope/key when its condition is met."
     )
@@ -1772,8 +1773,8 @@ async fn observe_post_turn(
 ) -> Result<ObserveResponse, HarnessError> {
     let Some(validator) = req.target.as_ref().map(|t| t.function_id.clone()) else {
         return Err(HarnessError::InvalidRequest(format!(
-            "{} needs `target.function_id` — the validator function (e.g. fp::pipe); a wake \
-             shape is meaningless for a hook",
+            "{} needs `target.function_id` — the validator function (e.g. fp::pipe); an observer \
+             that notifies is meaningless for a hook",
             crate::hooks::ON_POST_TURN_FN
         )));
     };
@@ -1892,7 +1893,7 @@ fn validate_post_turn_scope(
 }
 
 /// Gate a call binding's target. `harness::*` is refused outright — a binding
-/// can wake its owner or call a plain function, never start an agent or
+/// can notify its owner or call a plain function, never start an agent or
 /// re-enter the harness control plane (the observe controls included) — and
 /// everything else must be callable by the OBSERVER: the delivered call runs
 /// with worker authority outside the turn loop, so without this a narrowed
@@ -1903,7 +1904,7 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     }
     if target.starts_with("harness::") {
         return Err(format!(
-            "`{target}` is not a binding target: a binding can wake you (omit `target`) or \
+            "`{target}` is not a binding target: a binding can notify you (omit `target`) or \
              call a plain non-harness function — it never starts an agent. Spawn children \
              directly from a turn and observe what they write."
         ));
@@ -1960,7 +1961,7 @@ pub(crate) async fn approval_allows_unattended(
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
             "`{target}` is `{verdict}` for this session: {reason}. A call an observer delivers \
              runs outside any turn and cannot ask for approval, so it cannot be bound. Call it \
-             yourself on a woken turn, or have an operator allow it."
+             yourself on a turn its notification starts, or have an operator allow it."
         )),
         Err(problem) => {
             tracing::warn!(target, error = %problem, "approval probe failed; refusing the binding");
@@ -2410,7 +2411,7 @@ pub(crate) mod tests {
 
     /// Turn events are not agent-observable in ANY shape — a child's end
     /// reaches its parent through the harness-owned `harness::child-report`
-    /// wake, never through an observer on its turns. The guard runs before target resolution, so wake, call,
+    /// observer, never through an observer on its turns. The guard runs before target resolution, so notify, call,
     /// and would-be spawn shapes all hit it. The timer is the one exception.
     #[test]
     fn turn_events_are_not_observable_in_any_shape() {
@@ -2429,7 +2430,7 @@ pub(crate) mod tests {
                 "{id}: {err}"
             );
             assert!(
-                err.contains("observe the state keys"),
+                err.contains("Observe what the work WRITES instead: the state keys"),
                 "{id} must point at the medium instead: {err}"
             );
             assert!(
@@ -2438,9 +2439,9 @@ pub(crate) mod tests {
                     && err.contains("\"input.previous_status\": { \"$eq\": \"working\" }")
                     && err.contains("\"input.status\": { \"$in\": [\"done\", \"error\"] }")
                     && err.contains("`verbose: true`")
-                    && err.contains("`expects_wake` is false")
+                    && err.contains("`observing` is false")
                     && err.contains("`result_error` and `failure`")
-                    && err.contains("when the read right after arming is already final, `harness::unobserve` that observer"),
+                    && err.contains("when the read right after observing is already final, `harness::unobserve` that observer"),
                 "{id} must name the status change that ends another session's turn: {err}"
             );
             assert!(
@@ -2490,12 +2491,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// The fan-in wave shape (MOT-5408): a scope-only one-shot wake gated by
+    /// The fan-in wave shape (MOT-5408): a scope-only one-shot observer gated by
     /// `state::barrier` with a lifecycle deadline. It delivers one reaction,
     /// on the write the barrier allows, and the deadline already turns
     /// silence into a notice, so neither advisory has anything true to say.
     #[test]
-    fn a_barrier_gated_one_shot_wake_with_a_deadline_gets_no_advisory() {
+    fn a_barrier_gated_one_shot_observer_with_a_deadline_gets_no_advisory() {
         let wave = req(json!({
             "function_id": STATE_ON_CHANGED_FN,
             "filters": state_filters(Some("run-r1-w1"), None),
@@ -2506,14 +2507,14 @@ pub(crate) mod tests {
             "lifecycle": { "expires_in_ms": 1_260_000 }
         }));
         let once = effective_once(&wave);
-        assert!(once, "a wake defaults to one-shot");
+        assert!(once, "an observer that notifies defaults to one-shot");
         let has_deadline = resolved_expires_at(wave.lifecycle.as_ref(), 0).is_some();
         assert!(has_deadline, "expires_in_ms resolves to a deadline");
         assert!(state_catchall_advisory(&wave, once).is_none());
     }
 
     #[test]
-    fn a_keyless_one_shot_state_wake_is_told_which_write_wins() {
+    fn a_keyless_one_shot_state_observer_is_told_which_write_wins() {
         let barrier = |expect: serde_json::Value| json!([{ "function_id": "state::barrier", "config": { "id": "b", "expect": expect } }]);
         let with_conditions = |scope: Option<&str>, conditions: Value| {
             let mut body = state(scope, None);
@@ -2556,12 +2557,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_one_shot_wake_that_can_wait_forever_gets_the_default_deadline() {
+    fn only_a_one_shot_observer_that_can_wait_forever_gets_the_default_deadline() {
         let now = 1_000;
-        let default = Some(now + DEFAULT_WAKE_EXPIRY_MS);
+        let default = Some(now + DEFAULT_OBSERVER_EXPIRY_MS);
         let deadline = |body: Value| {
             let request = req(body);
-            default_wake_deadline(&request, effective_once(&request), now)
+            default_observer_deadline(&request, effective_once(&request), now)
         };
         assert_eq!(deadline(state(Some("run"), Some("done"))), default);
         assert_eq!(
@@ -2598,11 +2599,18 @@ pub(crate) mod tests {
 
     #[test]
     fn the_tool_contract_states_the_default_deadline() {
-        assert_eq!(DEFAULT_WAKE_EXPIRY_MS, 600_000, "10 minutes in the text");
+        assert_eq!(
+            DEFAULT_OBSERVER_EXPIRY_MS, 600_000,
+            "10 minutes in the text"
+        );
         assert!(OBSERVE_TOOL_DESC.contains("expires after 10 minutes"));
         assert!(
-            default_deadline_advisory(&req(state(None, Some("k"))), DEFAULT_WAKE_EXPIRY_MS, true)
-                .contains("10 minutes")
+            default_deadline_advisory(
+                &req(state(None, Some("k"))),
+                DEFAULT_OBSERVER_EXPIRY_MS,
+                true
+            )
+            .contains("10 minutes")
         );
         // A leaf's cap below the default is what the note must state, and a leaf
         // cannot unobserve, so it must not be told to.
@@ -2612,21 +2620,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn default_deadline_advisory_names_the_exact_key_for_state_wakes() {
+    fn default_deadline_advisory_names_the_exact_key_for_state_observers() {
         let note = default_deadline_advisory(
             &req(state(Some("run-1"), Some("report_ready"))),
-            DEFAULT_WAKE_EXPIRY_MS,
+            DEFAULT_OBSERVER_EXPIRY_MS,
             true,
         );
         assert!(note.contains("run-1/report_ready"), "got: {note}");
         // The discovery-run failure mode, named: a DATABASE table with the
-        // watched name does not wake a state observer.
+        // watched name does not fire a state observer.
         assert!(
             note.contains("database table or row with the same name does NOT"),
             "the medium sentence is the advisory's whole point: {note}"
         );
         assert!(note.contains("expires_in_ms"), "got: {note}");
-        // Every state write wakes it, compare-and-set and update included
+        // Every state write fires it, compare-and-set and update included
         // (the state worker calls state::on-changed for each of them).
         for write in [
             "state::set",
@@ -2640,22 +2648,22 @@ pub(crate) mod tests {
             !note.contains("passes its conditions"),
             "no condition, no gate: {note}"
         );
-        // A condition gates the wake: say so.
+        // A condition gates the notification: say so.
         let mut gated = state(Some("run-1"), Some("report_ready"));
         gated["conditions"] =
             json!([{ "function_id": "state::barrier", "config": { "id": "b", "expect": ["a"] } }]);
-        let gated = default_deadline_advisory(&req(gated), DEFAULT_WAKE_EXPIRY_MS, true);
+        let gated = default_deadline_advisory(&req(gated), DEFAULT_OBSERVER_EXPIRY_MS, true);
         assert!(gated.contains("that passes its conditions"));
         assert!(
             gated.contains("outlast the whole fan-in"),
-            "a barrier misses writes while nothing is armed: {gated}"
+            "a barrier misses writes while nothing is observing: {gated}"
         );
-        // Following the note must not leave a twin armed.
+        // Following the note must not leave a twin observer.
         assert!(note.contains("unobserve this observer"), "got: {note}");
-        // Any other wake hears only about its deadline.
+        // Any other observer hears only about its deadline.
         let job = default_deadline_advisory(
             &req(json!({ "function_id": "shell::on-job-finished" })),
-            DEFAULT_WAKE_EXPIRY_MS,
+            DEFAULT_OBSERVER_EXPIRY_MS,
             true,
         );
         assert!(job.contains("expires_in_ms"), "got: {job}");
@@ -2678,11 +2686,11 @@ pub(crate) mod tests {
         assert!(standing_binding_advisory(&mk(CRON_ON_TICK_FN), true).is_none());
     }
 
-    /// MOT-5449: a wake asked to stand (`once: false`) has no call to re-run;
+    /// MOT-5449: an observer that notifies and is asked to stand (`once: false`) has no call to re-run;
     /// its cost is a paid turn per event, and one-shot is its default, not
     /// something to tell it to pass.
     #[test]
-    fn a_standing_wake_is_not_told_it_is_a_call_binding() {
+    fn a_standing_notifying_observer_is_not_told_it_is_a_call_binding() {
         let mk = |lifecycle: Value| {
             let mut v = state(Some("run-1"), None);
             if !lifecycle.is_null() {
@@ -2692,10 +2700,13 @@ pub(crate) mod tests {
         };
         let note = standing_binding_advisory(&mk(Value::Null), false);
         let note = note.as_deref().unwrap_or("");
-        assert!(note.contains("WAKE is STANDING"), "got: {note}");
+        assert!(note.contains("NOTIFIES and is STANDING"), "got: {note}");
         assert!(note.contains("paid turn"), "got: {note}");
-        assert!(!note.contains("call"), "a wake has no call: {note}");
-        // A lifecycle bound already stops it waking forever.
+        assert!(
+            !note.contains("call"),
+            "a notifying observer has no call: {note}"
+        );
+        // A lifecycle bound already stops it notifying forever.
         assert!(standing_binding_advisory(&mk(json!({ "max_fires": 3 })), false).is_none());
         assert!(
             standing_binding_advisory(&mk(json!({ "expires_in_ms": 60_000 })), false).is_none()
@@ -2769,7 +2780,7 @@ pub(crate) mod tests {
             .to_string();
         assert!(err.contains("exactly once"), "got: {err}");
 
-        // Epoch-seconds (1000× off) reads as deep past — named, not armed.
+        // Epoch-seconds (1000× off) reads as deep past — named, not scheduled.
         let err = resolve_timer_request(&mut mk(json!({ "at": now / 1000 }), None))
             .unwrap_err()
             .to_string();
@@ -2829,7 +2840,7 @@ pub(crate) mod tests {
         assert!(!leaf.contains("unobserve"), "got: {leaf}");
     }
 
-    /// The barrier-armed-late shape: a keyed state observer is checkable for
+    /// The barrier-observed-late shape: a keyed state observer is checkable for
     /// a pre-existing value when it is created; the note explains no-replay.
     #[test]
     fn prewritten_key_advisory_targets_keyed_state_observers() {
@@ -2857,14 +2868,14 @@ pub(crate) mod tests {
     }
 
     /// The default-by-shape matrix — the semantic that killed three of five
-    /// discovery runs when one rule covered everything. A wake parks and must
-    /// not silently re-arm; a call binding is per-event and must not silently
+    /// discovery runs when one rule covered everything. An observer that notifies parks and
+    /// must not silently observe again; a call binding is per-event and must not silently
     /// retire at delivery one.
     #[test]
     fn once_defaults_by_shape() {
         let call = json!({ "function_id": "state::set" });
 
-        // Wakes (no target): once.
+        // Notifying observers (no target): once.
         assert!(effective_once(&req(state(None, None))));
         assert!(effective_once(&req(json!({
             "function_id": "database::on-row-changed",
@@ -3054,8 +3065,8 @@ pub(crate) mod tests {
         let mut walled = policy_allowing(&["*"]);
         assert!(native_control_tools(&walled).len() == 2);
         // Under the leaf wall the toolset keeps observe and loses unobserve:
-        // a leaf arms its own wake but cannot retract anyone's observer, which
-        // is why its wake must be self-limiting (MOT-4766).
+        // a leaf observes for itself but cannot retract anyone's observer, which
+        // is why its observer must be self-limiting (MOT-4766).
         walled = CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
             allow: vec!["*".into()],
             deny: crate::policy::CONTROL_PLANE_DENY
@@ -3084,21 +3095,21 @@ pub(crate) mod tests {
 
     // The half a leaf keeps: park on your own work instead of polling for it.
     #[test]
-    fn a_leaf_may_arm_a_wake_for_itself() {
+    fn a_leaf_may_observe_for_itself() {
         assert!(reject_leaf_control_plane(&leaf_policy(), true, None).is_ok());
     }
 
     // A root under a narrow allow-list cannot spawn either, and reading that
     // as leafness refused its mechanical-call bindings — which is how this
-    // change first broke INT-016's standing wake.
+    // change first broke INT-016's standing observer.
     #[test]
     fn a_parentless_session_keeps_both_shapes_however_narrow_its_policy() {
         let narrow = leaf_policy();
         assert!(reject_leaf_control_plane(&narrow, false, Some("database::execute")).is_ok());
         assert!(reject_leaf_control_plane(&narrow, false, None).is_ok());
-        // ...and its standing wake keeps the open end it asked for.
+        // ...and its standing observer keeps the open end it asked for.
         assert_eq!(
-            leaf_wake_deadline(&narrow, false, None, 1_000, 1_800_000),
+            leaf_observer_deadline(&narrow, false, None, 1_000, 1_800_000),
             None
         );
     }
@@ -3120,8 +3131,8 @@ pub(crate) mod tests {
     }
 
     // Which statuses mean "nothing left to wait for". Getting this wrong in
-    // either direction is silent: too narrow and the wake still strands, too
-    // wide and a live operation's wake is refused. An unknown status must read
+    // either direction is silent: too narrow and the observer still strands, too
+    // wide and a live operation's observer is refused. An unknown status must read
     // as in-flight (MOT-4766).
     #[test]
     fn only_the_three_terminal_operation_statuses_are_settled() {
@@ -3156,32 +3167,35 @@ pub(crate) mod tests {
     }
 
     // `once: true` caps deliveries, not time: the run-30 hang was two `once`
-    // Compose wakes that never fired, on a child that cannot unobserve. Every
-    // leaf wake gets a deadline whether it asked or not.
+    // Compose observers that never fired, on a child that cannot unobserve. Every
+    // leaf observer gets a deadline whether it asked or not.
     #[test]
-    fn a_leaf_wake_always_carries_a_deadline() {
+    fn a_leaf_observer_always_carries_a_deadline() {
         let leaf = leaf_policy();
         let now = 1_000_000;
         let cap = now + 1_800_000;
 
         assert_eq!(
-            leaf_wake_deadline(&leaf, true, None, now, 1_800_000),
+            leaf_observer_deadline(&leaf, true, None, now, 1_800_000),
             Some(cap)
         );
         // A shorter request is honoured; a longer one is capped.
         assert_eq!(
-            leaf_wake_deadline(&leaf, true, Some(now + 5_000), now, 1_800_000),
+            leaf_observer_deadline(&leaf, true, Some(now + 5_000), now, 1_800_000),
             Some(now + 5_000)
         );
         assert_eq!(
-            leaf_wake_deadline(&leaf, true, Some(now + 9_000_000), now, 1_800_000),
+            leaf_observer_deadline(&leaf, true, Some(now + 9_000_000), now, 1_800_000),
             Some(cap)
         );
         // A root is left exactly as it asked, open-ended included.
         let root = policy_allowing(&["*"]);
-        assert_eq!(leaf_wake_deadline(&root, true, None, now, 1_800_000), None);
         assert_eq!(
-            leaf_wake_deadline(&root, true, Some(now + 9_000_000), now, 1_800_000),
+            leaf_observer_deadline(&root, true, None, now, 1_800_000),
+            None
+        );
+        assert_eq!(
+            leaf_observer_deadline(&root, true, Some(now + 9_000_000), now, 1_800_000),
             Some(now + 9_000_000)
         );
     }
@@ -3230,7 +3244,7 @@ pub(crate) mod tests {
         "provider::openai-codex::login::future-operation",
         "provider::openai-codex::auth::future-operation",
         // Re-entering the pipeline for the caller's own session would wait on
-        // the session lock the running step holds across tool execution.
+        // the session lock the running step holds across function execution.
         crate::functions::FUNCTION_CALL_ID,
         crate::functions::FUNCTION_RESOLVE_ID,
         "provider-openai-codex::state::future-operation",
@@ -3293,7 +3307,7 @@ pub(crate) mod tests {
     }
 
     /// A harness event's handler trusts its input: a direct agent call would
-    /// forge it for every session (a forged timer fires their wakes, a forged
+    /// forge it for every session (a forged timer fires their observers, a forged
     /// session deletion drops another session's bindings).
     #[tokio::test]
     async fn harness_events_are_never_called_directly() {
@@ -3787,7 +3801,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A running step holds its session lock across tool execution and
+    /// A running step holds its session lock across function execution and
     /// `harness::function::call` takes that lock: an agent reaching it for
     /// its own session would deadlock, even with an allow-all policy.
     #[tokio::test]
@@ -3952,7 +3966,7 @@ pub(crate) mod tests {
     }
 
     /// A call re-entering the harness's control plane is refused even when the
-    /// policy would allow it — a binding can wake its owner or call a plain
+    /// policy would allow it — a binding can notify its owner or call a plain
     /// function, never start an agent. `harness::spawn` lands here too, with
     /// the direct-spawn migration named in the error.
     #[test]
@@ -4168,7 +4182,7 @@ pub(crate) mod tests {
     #[test]
     fn stringified_args_and_filters_are_parsed_back_into_objects() {
         // deepwork leads sent objects as JSON strings; the worker refused
-        // them and the wake never fired. Reconciliation repairs both.
+        // them and the observer never fired. Reconciliation repairs both.
         let (_, schema) = control_contract(OBSERVE_ID).unwrap();
         let reconciled = crate::reconcile::coerce(
             &schema,

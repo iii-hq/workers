@@ -1,15 +1,15 @@
-//! Recover one-shot Compose wakes whose terminal event preceded their
+//! Recover one-shot Compose observers whose terminal event preceded their
 //! observer's activation. The canonical watch and fire count already live in
 //! the binding.
 //!
 //! `observe` only queues a request, and an observer is active only once
 //! Compose has accepted it. An immediate read is therefore not a readiness
-//! barrier. Still-armed watches are retried on events, never on a clock:
+//! barrier. Still-active watches are retried on events, never on a clock:
 //!
 //! * the harness's own standing observer of `compose::on-operation-progress`
 //!   ([`observe_terminal_operations`], every operation, terminal events only)
 //!   — an operation finishing inside a binding's activation window still
-//!   reaches the harness, which recovers every armed wake on that operation;
+//!   reaches the harness, which recovers every active observer on that operation;
 //! * every binding pass ([`super::expiry::sweep`]): boot and each engine
 //!   worker connect/disconnect/announce, which covers Compose itself
 //!   (re)activating.
@@ -148,7 +148,7 @@ pub struct ComposeOperationAck {
 /// Observe every Compose operation's terminal event. A per-binding observer
 /// created just before its operation finished may have become active too late
 /// to see that event; this standing observer was active long before, so the
-/// completion still arrives and recovers the wake through the snapshot path.
+/// completion still arrives and recovers the observer through the snapshot path.
 /// Stays `pending` harmlessly while Compose is not connected.
 pub fn observe_terminal_operations(deps: &Arc<Deps>) {
     let worker = deps.clone();
@@ -164,7 +164,7 @@ pub fn observe_terminal_operations(deps: &Arc<Deps>) {
             }
         })
         .description(
-            "Internal: recover armed Compose wakes when any Compose operation reaches a \
+            "Internal: recover active Compose observers when any Compose operation reaches a \
              terminal state (an observer of compose::on-operation-progress).",
         )
         .metadata(json!({ "internal": true })),
@@ -192,12 +192,12 @@ fn terminal_watch_source() -> Source {
     }
 }
 
-/// An operation finished: retry recovery for every armed wake watching it.
+/// An operation finished: retry recovery for every active observer watching it.
 pub async fn recover_operation(deps: &Deps, operation_id: &str) {
     let bindings = match deps.bindings().await.list().await {
         Ok(bindings) => bindings,
         Err(error) => {
-            tracing::warn!(%error, operation_id, "Compose wake recovery skipped: binding store unreadable");
+            tracing::warn!(%error, operation_id, "Compose observer recovery skipped: binding store unreadable");
             return;
         }
     };
@@ -259,12 +259,12 @@ async fn recover(deps: &Deps, binding_id: &str, operation_id: &str) {
     )
     .await
     {
-        tracing::warn!(binding = %binding_id, %error, "Compose wake recovery failed");
+        tracing::warn!(binding = %binding_id, %error, "Compose observer recovery failed");
     }
 }
 
 fn operation_id(binding: &Binding, now_ms: i64) -> Option<&str> {
-    if !super::is_armed_wake(binding, now_ms)
+    if !super::is_active_observer(binding, now_ms)
         || binding.is_exhausted(now_ms)
         || binding.observer_id.is_none()
     {
@@ -306,7 +306,7 @@ mod tests {
     use crate::bindings::{BindingTarget, Lifecycle, OwnerScope, SourceSpec};
     use serde_json::json;
 
-    fn wake() -> Binding {
+    fn observer() -> Binding {
         Binding {
             id: "sub_compose".into(),
             observer_id: Some("sub_compose".into()),
@@ -358,8 +358,8 @@ mod tests {
 
     #[test]
     fn a_later_snapshot_recovers_completion_after_the_first_probe() {
-        let binding = wake();
-        let id = operation_id(&binding, 1).expect("an unfired Compose wake needs catch-up");
+        let binding = observer();
+        let id = operation_id(&binding, 1).expect("an unfired Compose observer needs catch-up");
         let running = json!({
             "operation_id": id,
             "status": "running",
@@ -378,8 +378,8 @@ mod tests {
     }
 
     #[test]
-    fn only_live_unfired_one_shot_wakes_with_an_operation_id_are_recovered() {
-        let original = wake();
+    fn only_live_unfired_one_shot_observers_with_an_operation_id_are_recovered() {
+        let original = observer();
         assert_eq!(operation_id(&original, 1), Some("compose:watched"));
         let mut variants = Vec::new();
         let mut claimed = original.clone();

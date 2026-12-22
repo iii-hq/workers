@@ -154,9 +154,19 @@ pub(crate) async fn copy_through_worker(
         })
         .await
         .map_err(reading)?;
-    let metadata = match &copy.metadata {
-        Some(metadata) => metadata.clone(),
-        None => {
+    let (metadata, cache_control) = match (&copy.metadata, read.headers) {
+        (Some(metadata), _) => (metadata.clone(), copy.cache_control.clone()),
+        // As the providers' own copies: all the source's headers when the
+        // request overrides none, else only what it names.
+        (None, Some(headers)) => (
+            headers.metadata,
+            if copy.keeps_headers() {
+                headers.cache_control
+            } else {
+                copy.cache_control.clone()
+            },
+        ),
+        (None, None) => {
             let head = source
                 .head(HeadReq {
                     key: copy.source_key.clone(),
@@ -169,7 +179,12 @@ pub(crate) async fn copy_through_worker(
             if head.etag != read.etag {
                 return Err(reading(crate::backend::source_changed()));
             }
-            head.metadata.unwrap_or_default()
+            let cache_control = if copy.keeps_headers() {
+                head.cache_control
+            } else {
+                copy.cache_control.clone()
+            };
+            (head.metadata.unwrap_or_default(), cache_control)
         }
     };
     let written = target
@@ -177,7 +192,7 @@ pub(crate) async fn copy_through_worker(
             key: copy.key.clone(),
             body: read.body,
             content_type: copy.content_type.clone().unwrap_or(read.content_type),
-            cache_control: copy.cache_control.clone(),
+            cache_control,
             metadata,
             if_none_match: copy.if_none_match,
         })
@@ -208,6 +223,7 @@ mod tests {
             last_modified: Utc::now(),
             size: body.len() as u64,
             offset: 0,
+            headers: None,
         }
     }
 
@@ -217,6 +233,7 @@ mod tests {
             checksum_sha256: None,
             checksum_type: None,
             content_type: "application/gzip".into(),
+            cache_control: None,
             etag: "\"src\"".into(),
             last_modified: Utc::now(),
             size: 5,
@@ -276,6 +293,36 @@ mod tests {
             MockCall::Get(get) => assert_eq!(get.max_inline_bytes, Some(COPY_THROUGH_WORKER_CAP)),
             other => panic!("expected a capped get, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn headers_that_came_with_the_bytes_are_not_asked_for_again() {
+        let (st, source, target) = state();
+        let mut read = object(b"hello");
+        read.headers = Some(crate::backend::ObjectHeaders {
+            cache_control: Some("private".into()),
+            metadata: HashMap::from([("sha256".to_string(), "abc".to_string())]),
+        });
+        source.responses.lock().unwrap().get = Some(Ok(read));
+        // Written since, with the same bytes and so, on S3, the same ETag.
+        let mut later = head(None);
+        later.cache_control = Some("public".into());
+        source.responses.lock().unwrap().head = Some(Ok(later));
+        handle(
+            &st,
+            req(json!({ "source_bucket": "staging", "source_key": "a",
+                        "bucket": "cdn", "key": "a" })),
+        )
+        .await
+        .unwrap();
+        let calls = target.calls.lock().unwrap();
+        let [MockCall::Put(put)] = &calls[..] else {
+            panic!("expected one put, got {calls:?}");
+        };
+        assert_eq!(put.cache_control.as_deref(), Some("private"));
+        assert_eq!(put.metadata["sha256"], "abc");
+        let calls = source.calls.lock().unwrap();
+        assert!(matches!(&calls[..], [MockCall::Get(_)]), "{calls:?}");
     }
 
     /// A stub engine for a worker bucket: answers nothing, records calls.

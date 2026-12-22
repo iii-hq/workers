@@ -51,39 +51,48 @@ function setup() {
 }
 
 describe('touch recognizer', () => {
-  it('a tap is a click once the double-tap window passes', () => {
+  it('a tap clicks the moment the finger lifts', () => {
     const { clock, out, r } = setup()
     r.down(1, { x: 100, y: 100 })
     clock.advance(80)
-    r.up(1, { x: 103, y: 101 })
     assert.deepEqual(out, [])
-    clock.advance(DOUBLE_TAP_MS)
+    r.up(1, { x: 103, y: 101 })
     assert.deepEqual(out, [{ kind: 'click', at: { x: 100, y: 100 } }])
+    clock.advance(DOUBLE_TAP_MS * 2)
+    assert.equal(out.length, 1)
   })
 
-  it('two quick taps on the same spot are one double click', () => {
+  it('a quick second tap nearby clicks on the first spot, for the desktop to read a double click', () => {
     const { clock, out, r } = setup()
     r.down(1, { x: 100, y: 100 })
     r.up(1, { x: 100, y: 100 })
     clock.advance(120)
     r.down(2, { x: 108, y: 104 })
     r.up(2, { x: 108, y: 104 })
-    clock.advance(DOUBLE_TAP_MS * 2)
-    assert.deepEqual(out, [{ kind: 'double_click', at: { x: 100, y: 100 } }])
+    clock.advance(120)
+    r.down(3, { x: 95, y: 98 })
+    r.up(3, { x: 95, y: 98 })
+    assert.deepEqual(out, [
+      { kind: 'click', at: { x: 100, y: 100 } },
+      { kind: 'click', at: { x: 100, y: 100 }, repeat: true },
+      { kind: 'click', at: { x: 100, y: 100 }, repeat: true },
+    ])
   })
 
-  it('two quick taps far apart are two clicks, in order', () => {
+  it('taps far apart, or slow, each click where they land', () => {
     const { clock, out, r } = setup()
     r.down(1, { x: 10, y: 10 })
     r.up(1, { x: 10, y: 10 })
     clock.advance(100)
     r.down(2, { x: 200, y: 200 })
-    assert.deepEqual(out, [{ kind: 'click', at: { x: 10, y: 10 } }])
     r.up(2, { x: 200, y: 200 })
-    clock.advance(DOUBLE_TAP_MS)
+    clock.advance(DOUBLE_TAP_MS + 1)
+    r.down(3, { x: 204, y: 203 })
+    r.up(3, { x: 204, y: 203 })
     assert.deepEqual(out, [
       { kind: 'click', at: { x: 10, y: 10 } },
       { kind: 'click', at: { x: 200, y: 200 } },
+      { kind: 'click', at: { x: 204, y: 203 } },
     ])
   })
 
@@ -172,17 +181,45 @@ describe('touch recognizer', () => {
     assert.deepEqual(out, [])
     r.down(2, { x: 30, y: 30 })
     r.up(2, { x: 30, y: 30 })
-    clock.advance(DOUBLE_TAP_MS)
     assert.deepEqual(out, [{ kind: 'click', at: { x: 30, y: 30 } }])
   })
 
-  it('dispose drops a waiting tap', () => {
+  it('dispose drops a held press, and forgets the last tap', () => {
     const { clock, out, r } = setup()
     r.down(1, { x: 10, y: 10 })
     r.up(1, { x: 10, y: 10 })
+    r.down(2, { x: 60, y: 60 })
     r.dispose()
-    clock.advance(DOUBLE_TAP_MS * 2)
-    assert.deepEqual(out, [])
+    clock.advance(LONG_PRESS_MS * 2)
+    r.down(3, { x: 12, y: 12 })
+    r.up(3, { x: 12, y: 12 })
+    assert.deepEqual(out, [
+      { kind: 'click', at: { x: 10, y: 10 } },
+      { kind: 'click', at: { x: 12, y: 12 } },
+    ])
+  })
+
+  it('a pinch zooms, following the fingers, and its steps multiply to the whole spread change', () => {
+    const { out, r } = setup()
+    r.down(1, { x: 150, y: 200 })
+    r.down(2, { x: 170, y: 200 })
+    for (let d = 0; d <= 3 * PINCH_SLOP_PX; d += 5) {
+      r.move(1, { x: 150 - d, y: 200 + d })
+      r.move(2, { x: 170 + d, y: 200 + d })
+    }
+    const zooms = out.filter((g) => g.kind === 'zoom')
+    assert.equal(zooms.length, out.length)
+    assert.ok(zooms.length > 1)
+    const total = zooms.reduce((product, g) => product * (g.kind === 'zoom' ? g.factor : 1), 1)
+    const spread = 20 + 2 * 3 * PINCH_SLOP_PX
+    assert.ok(Math.abs(total - spread / 20) < 1e-9)
+    // The first step starts where the fingers rested; each next one where
+    // the last left off, and the last ends where the fingers are.
+    const first = zooms[0]
+    const last = zooms[zooms.length - 1]
+    assert.ok(first.kind === 'zoom' && last.kind === 'zoom')
+    assert.deepEqual(first.from, { x: 160, y: 200 })
+    assert.deepEqual(last.to, { x: 160, y: 200 + 3 * PINCH_SLOP_PX })
   })
 })
 
@@ -198,7 +235,7 @@ describe('touch recognizer: what it must not do', () => {
     r.up(1, { x: 150 - 3 * PINCH_SLOP_PX, y: 200 })
     r.up(2, { x: 170 + 3 * PINCH_SLOP_PX, y: 200 })
     clock.advance(LONG_PRESS_MS * 2)
-    assert.deepEqual(out, [])
+    assert.ok(out.length > 0 && out.every((g) => g.kind === 'zoom'))
   })
 
   it('a fast swipe, one finger reported ahead of the other, still scrolls', () => {
@@ -221,7 +258,7 @@ describe('touch recognizer: what it must not do', () => {
     r.up(2, { x: 120, y: 60 })
     r.up(1, { x: 100, y: 300 })
     clock.advance(LONG_PRESS_MS * 2)
-    assert.deepEqual(out, [])
+    assert.ok(out.length > 0 && out.every((g) => g.kind === 'zoom'))
   })
 
   it('two fingers resting past the tap window lift without a right click', () => {
@@ -286,7 +323,7 @@ describe('touch recognizer: what it must not do', () => {
     // its lift never arrived
     r.down(1, { x: 500, y: 400 })
     r.up(1, { x: 500, y: 400 })
-    clock.advance(DOUBLE_TAP_MS)
+    clock.advance(LONG_PRESS_MS)
     assert.deepEqual(out, [{ kind: 'click', at: { x: 500, y: 400 } }])
   })
 

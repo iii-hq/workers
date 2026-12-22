@@ -179,7 +179,7 @@ const items: ControlPlaneData['items'] = [
     title: 'deepwork: flaky tests is stalled',
     card: flaky,
     lastProgress: ago(46),
-    armedWakes: [{ created_at: ago(46) }],
+    observers: [{ created_at: ago(46) }],
     blockedCards: 0,
     createdAt: ago(46),
   },
@@ -212,7 +212,7 @@ const run = (id: string, title: string, state: ControlPlaneRun['state'], linked?
     session_id: id,
     status: state === 'working' ? 'running' : 'completed',
     children: [],
-    expects_wake: state === 'stalled',
+    observing: state === 'stalled',
     open_asks: state === 'waiting' ? 1 : 0,
   },
   descendantSessionIds: [],
@@ -264,7 +264,7 @@ const run = (id: string, title: string, state: ControlPlaneRun['state'], linked?
       : state === 'waiting'
         ? 'Asks whether to accept semicolon-separated files.'
         : state === 'stalled'
-          ? 'Its turn ended with a wake armed, and nothing it observes has fired.'
+          ? 'Its turn ended while observing, and no observer has fired.'
           : 'Opened its pull request and moved the card to In review.',
   profile: linked ? 'deepwork' : 'default',
   startedBy: linked ? 'board dispatch' : 'chat',

@@ -22,7 +22,7 @@ impl ScenarioRunner<'_> {
         let phase = RunPhase::Await;
         let deadline = active.deadline;
 
-        // The event only wakes collection; trace evidence verifies the
+        // The event only prompts collection; trace evidence verifies the
         // lifecycle delivery itself. Status remains the durable-state check.
         //
         // A single send can still produce more than one terminal turn when the
@@ -109,7 +109,7 @@ impl ScenarioRunner<'_> {
         };
         // Evidence binds to the LATEST terminal turn whenever the run has
         // more completions than the send's own turn: harness-seeded follow-on
-        // turns (expected > 1), and equally a PARKED send turn whose woken
+        // turns (expected > 1), and equally a PARKED send turn whose notified
         // successor is the single terminal one — there Send's turn id is the
         // first completion, never the terminal it must bind to.
         //
@@ -458,7 +458,7 @@ async fn gate_probe_action(
 }
 
 /// Poll the payload session's status until it is parked (`completed` with
-/// `expects_wake: true`), then make the payload's `call`
+/// `observing: true`), then make the payload's `call`
 /// ([`crate::fixtures::CALL_WHEN_PARKED_ACTION`]).
 async fn call_when_parked_probe_action(
     services: &RunServices,
@@ -482,7 +482,7 @@ async fn call_when_parked_probe_action(
             )
             .await
             .map_err(|error| failed(anyhow::anyhow!(error)))?;
-        if status["status"].as_str() == Some("completed") && status["expects_wake"] == json!(true) {
+        if status["status"].as_str() == Some("completed") && status["observing"] == json!(true) {
             break;
         }
         if deadline.is_expired() {

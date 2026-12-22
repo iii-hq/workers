@@ -65,7 +65,7 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
         ) else {
             continue;
         };
-        // A notification the harness put in the chat (a wake, an observer firing) is not the person's words.
+        // A notification the harness put in the chat (an observer firing) is not the person's words.
         if item
             .pointer("/origin/notification")
             .and_then(Value::as_bool)

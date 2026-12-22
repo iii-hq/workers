@@ -1,14 +1,14 @@
 //! `multi_subagent_validation` — parallel fan-out of VALIDATED sub-agents:
 //! the parent registers one `harness::hook::on-post-turn` validator per child
 //! (disjoint session scopes, disjoint SQL predicates over a shared table,
-//! per-child `retry_prompt`), arms one verdict wake per child, spawns both
-//! children in the same turn, and tallies verdict wakes until every child
+//! per-child `retry_prompt`), observes one verdict key per child, spawns both
+//! children in the same turn, and tallies verdict notifications until every child
 //! has passed its own gate.
 //!
 //! Exercises what the single-child scenario cannot: multiple validators
 //! coexisting on the same hook point without cross-talk, concurrent child
-//! correction loops, and multi-wake fan-in (wakes may merge into one parent
-//! turn — the tally must count distinct writers, not wake deliveries).
+//! correction loops, and multi-observer fan-in (notifications may merge into one
+//! parent turn — the tally must count distinct writers, not notification deliveries).
 
 use serde_json::{Value, json};
 
@@ -33,7 +33,7 @@ const CHILDREN_GOAL: AssessmentSpec = AssessmentSpec::hard_gated(
 const ORCHESTRATION_DISCIPLINE: AssessmentSpec = AssessmentSpec::hard_gated(
     "orchestration_discipline",
     35,
-    "Two child-scoped validators and two wakes registered before any spawn; both children looped under their own gate.",
+    "Two child-scoped validators and two verdict observers registered before any spawn; both children looped under their own gate.",
 );
 const FAN_IN_REPORT: AssessmentSpec = AssessmentSpec::hard_gated(
     "fan_in_report",
@@ -49,11 +49,11 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
     let child_2 = child_session(run_id, 2);
     ScenarioSpec {
         id: ID,
-        version: 3,
+        version: 4,
         prompt: format!(
             "You orchestrate TWO validated sub-agents in parallel. You never poll and never judge \
-             work yourself: per-child validators gate every child reply, and verdict wakes drive \
-             you. Follow the steps exactly.\n\n\
+             work yourself: per-child validators gate every child reply, and verdict notifications \
+             drive you. Follow the steps exactly.\n\n\
              Step 1 — prepare the table. database::execute (db \"primary\") twice: sql \"CREATE \
              TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY AUTOINCREMENT, writer TEXT, note \
              TEXT)\", then sql \"DELETE FROM {table}\".\n\n\
@@ -74,7 +74,7 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
              with the matching writer; keep the single quotes around wN in the SQL). The \
              state::set tail runs ONLY when the guard passes, so verdict-wN is written exactly \
              when child N's work is accepted. Remember both observer_ids.\n\n\
-             Step 3 — arm TWO once-wakes BEFORE spawning: for each wN, harness::observe \
+             Step 3 — create TWO once observers BEFORE spawning: for each wN, harness::observe \
              with function_id \"state::on-changed\", filters {{\"input.scope\": {{\"$eq\": \
              \"{scope}\"}}, \"input.key\": {{\"$eq\": \"verdict-wN\"}}}}, label \
              \"wN-validated\", and NO target.\n\n\
@@ -88,8 +88,8 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
              [\"database::execute\"]}}, \"max_validation_retries\": 5}}. Spawn returns child ids \
              immediately — normal; do NOT wait for or judge children.\n\n\
              Step 5 — END YOUR TURN.\n\n\
-             Step 6 — each verdict wake carries the accepted row count for one writer. Count \
-             DISTINCT writers validated so far across this whole conversation (one wake may \
+             Step 6 — each verdict notification carries the accepted row count for one writer. Count \
+             DISTINCT writers validated so far across this whole conversation (one notification may \
              report while another is still pending). If fewer than 2, END YOUR TURN and wait. \
              When BOTH writers are validated: call harness::unobserve for both validator \
              observer_ids from Step 2, then reply exactly: ALL CHILDREN VALIDATED: w1=<n1> \
@@ -166,7 +166,7 @@ fn evaluate<'a>(
                 .count(),
             None => 0,
         };
-        // Two validators + two wakes must all precede the first spawn.
+        // Two validators + two verdict observers must all precede the first spawn.
         let ordered = first_spawn.is_some() && registrations_before_spawn >= 4;
 
         let goal = rows.iter().all(|count| *count > THRESHOLD)

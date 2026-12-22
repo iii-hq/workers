@@ -37,7 +37,7 @@
 // verdict therefore sticks; only unknown traces start at `false` and flip
 // the moment a surviving span arrives (the first frames of a turn are all
 // dispatch plumbing). Without the stick, a long run would vanish mid-way:
-// the feed retains ~2min, so a quiet stretch (one long LLM/tool call)
+// the feed retains ~2min, so a quiet stretch (one long LLM or function call)
 // prunes the visible bars while hidden bookkeeping keeps the trace in the
 // feed — and a feed-only recompute would flip the row back to hidden.
 // Fetched verdicts land in the same cache. The cache resets when the
