@@ -8860,7 +8860,10 @@ mod tests {
         use crate::side_chat::voice::{SpokenMessage, VOICE_KEY};
         let mut record = crate::types::turn::tests::record();
         let typed = queued(AgentMessage::user_text("And the last one?"));
-        assert!(!super::note_delivered(&mut record, &[typed.clone()]));
+        assert!(!super::note_delivered(
+            &mut record,
+            std::slice::from_ref(&typed)
+        ));
         let spoken = crate::state::QueuedMessage {
             entry_id: "e_said".into(),
             voice: Some(SpokenMessage {
