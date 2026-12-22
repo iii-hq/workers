@@ -240,15 +240,20 @@ async fn an_event_during_the_snapshot_wins_over_the_older_record() {
     runtime.emit_upsert(record(ObservedState::Completed)).await;
     wait_ready(&caller).await;
     let id = iii_activity::activity_id("default", "slow", "slow.job", "j1");
-    let got = call(
-        &caller,
-        "control-plane::activities::get",
-        json!({ "activity_id": id }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        got["activity"]["observed_state"], "completed",
+    // The event may still be on its way, but what it says is the last word.
+    let done = until(10, || async {
+        let got = call(
+            &caller,
+            "control-plane::activities::get",
+            json!({ "activity_id": id }),
+        )
+        .await
+        .ok()?;
+        (got["activity"]["observed_state"] == "completed").then_some(())
+    })
+    .await;
+    assert!(
+        done.is_some(),
         "the newer event survived the older snapshot"
     );
 }

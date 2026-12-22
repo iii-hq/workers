@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -17,10 +17,22 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{CallRequest, Error, IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 
+/// A port no other test of this machine gets while this process lives: the clients a test leaves
+/// behind connect again on their own, and would join the engine of the next one. Whoever takes a
+/// port keeps the UDP port of the same number, and the others pass over it. They are below the ones
+/// the system hands out, since an engine whose port is taken does not exit: its test would talk to
+/// whoever has it.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
+    let first = std::process::id() as u16;
+    (0..20_000)
+        .map(|n: u16| 10_000 + first.wrapping_add(n) % 20_000)
+        .find(|port| {
+            let Ok(kept) = UdpSocket::bind(("127.0.0.1", *port)) else {
+                return false;
+            };
+            std::mem::forget(kept);
+            TcpListener::bind(("127.0.0.1", *port)).is_ok()
+        })
         .expect("a free port")
 }
 
