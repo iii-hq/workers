@@ -181,7 +181,11 @@ function harnessesWithAll(
 const WATCH_FN = 'ade::chat-capabilities-watch'
 /** Internal functions included: the control plane is internal (D37). */
 export const CATALOG_REQUEST = { include_internal: true } as const
-const SETTLE_MS = 300
+/**
+ * A page that opens registers its own handlers for a second or two, and each
+ * burst is a change of the list: one read follows the last of them.
+ */
+const SETTLE_MS = 1_000
 
 let current: ChatCapabilities = NO_CHAT_CAPABILITIES
 let started = false
@@ -286,7 +290,11 @@ export function startChatCapabilities(): void {
       const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
       client.on(localFnId, () => scheduleRefresh())
       const target = `${localFnId}::${client.browserId}`
-      client.observe('engine::on-functions-changed', target)
+      // Without its content: the event carries every function of the engine.
+      client.observe(
+        { function_id: 'engine::on-functions-changed', capture: [] },
+        target,
+      )
       client.observe('engine::on-workers-changed', target)
     } catch {
       // No engine yet: the next start (a reconnect remounts) tries again.

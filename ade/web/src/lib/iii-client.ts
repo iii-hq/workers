@@ -267,6 +267,24 @@ export function wrapSdk(
 
   const DEFAULT_CALL_TIMEOUT_MS = 5 * 60 * 1000
 
+  // The full function list is the largest answer of the engine, and several
+  // parts of the page ask for it in the same moment: they share one call. A
+  // later call reads again, since the list may have changed meanwhile.
+  const functionLists = new Map<string, Promise<unknown>>()
+
+  function sharedFunctionList<T>(
+    payload: Record<string, unknown>,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    const key = JSON.stringify(payload)
+    const shared = functionLists.get(key)
+    if (shared) return shared as Promise<T>
+    const answer = read()
+    functionLists.set(key, answer)
+    setTimeout(() => functionLists.delete(key), SHARE_LIST_MS)
+    return answer
+  }
+
   // Corrected once from the engine's answer when a `compose::*` call misses
   // (an ADE worker too old to report it, or a daemon that moved).
   let composeNamespace = connection.composeNamespace
@@ -282,12 +300,16 @@ export function wrapSdk(
     timeoutMs: number,
     namespace: string | undefined,
   ): Promise<T> {
-    return sdk.call<unknown, T>({
-      function_id: functionId,
-      payload,
-      timeoutMs,
-      ...(namespace === undefined ? {} : { namespace }),
-    })
+    const read = () =>
+      sdk.call<unknown, T>({
+        function_id: functionId,
+        payload,
+        timeoutMs,
+        ...(namespace === undefined ? {} : { namespace }),
+      })
+    return functionId === FUNCTIONS_LIST_FN
+      ? sharedFunctionList(payload, read)
+      : read()
   }
 
   async function call<T>(
@@ -463,6 +485,10 @@ export function wrapSdk(
     dispose,
   }
 }
+
+const FUNCTIONS_LIST_FN = 'engine::functions::list'
+/** Shorter than any wait before a read that follows a change of the list. */
+const SHARE_LIST_MS = 100
 
 /**
  * Resolve the engine WebSocket URL. Browser preference order:
