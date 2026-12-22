@@ -94,6 +94,7 @@ export interface AddProviderPanelProps {
   providers?: ProviderListEntry[]
   /** Deterministic registry rows for stories/tests; omitted loads the registry. */
   registryWorkers?: RegistryWorker[] | null
+  onManualResult?: (workers: RegistryWorker[]) => void
   /** Engine worker names already connected; omitted probes the engine. */
   installedWorkerNames?: readonly string[]
   /** Jump to a present provider's configuration once it is installed. */
@@ -131,6 +132,7 @@ export interface AddProviderPanelProps {
 export function AddProviderPanel({
   providers,
   registryWorkers,
+  onManualResult,
   installedWorkerNames,
   onConfigureProvider,
   query,
@@ -142,7 +144,10 @@ export function AddProviderPanel({
   const ctx = useConversationsCtxOptional()
   const live = ctx?.backend.id === 'real'
   const presentProviders = providers ?? ctx?.presentProviders ?? []
-  const registry = useRegistryProviders({ provided: registryWorkers })
+  const registry = useRegistryProviders({
+    provided: registryWorkers,
+    onManualResult,
+  })
   const [installed, setInstalled] = useState<ReadonlySet<string>>(
     () => new Set(installedWorkerNames ?? []),
   )
@@ -443,13 +448,16 @@ export function AddProviderPanel({
     </ul>
   )
 
-  if (registry.manual) {
+  if (registry.manual || registry.searching) {
     return (
-      <RegistrySearch
-        searchOnce={registry.searchOnce}
-        failed={registry.error}
-        disabled={disabled}
-      />
+      <div className={cn('min-w-0', searchMode && 'col-span-full', className)}>
+        <RegistrySearch
+          searching={registry.searching}
+          searchOnce={registry.searchOnce}
+          failed={registry.error}
+          disabled={disabled}
+        />
+      </div>
     )
   }
 

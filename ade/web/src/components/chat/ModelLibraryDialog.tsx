@@ -152,6 +152,16 @@ export function ModelLibraryDialog({
   const [dragId, setDragId] = useState<ModelId | null>(null)
   const [overSlot, setOverSlot] = useState<number | null>(null)
   const [query, setQuery] = useState('')
+  // Clearing a query unmounts its panel. Keep a deliberate lookup until close.
+  const [manualRows, setManualRows] =
+    useState<AddProviderPanelProps['registryWorkers']>()
+  useEffect(() => {
+    if (!open) setManualRows(undefined)
+  }, [open])
+  const discovery = {
+    registryWorkers: manualRows ?? registryWorkers,
+    onManualResult: setManualRows,
+  }
   // Registry providers matching the search (`null` while it loads), so
   // "No match" waits for them.
   const [registryMatches, setRegistryMatches] = useState<number | null>(null)
@@ -705,7 +715,7 @@ export function ModelLibraryDialog({
                 {searching ? (
                   <AddProviderPanel
                     query={query}
-                    registryWorkers={registryWorkers}
+                    {...discovery}
                     providers={providers}
                     onMatchCount={setRegistryMatches}
                     onBusyChange={setAddBusy}
@@ -774,6 +784,7 @@ export function ModelLibraryDialog({
                 />
               ) : (
                 <AddProviderPanel
+                  {...discovery}
                   disabled={disabled}
                   onBusyChange={setAddBusy}
                   onConfigureProvider={(id) =>

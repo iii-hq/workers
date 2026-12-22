@@ -110,7 +110,14 @@ export function ProviderChooser({
 }) {
   const { snapshot, scanning, refresh, activity, running, run, signInNeeded } =
     onboarding
-  const registry = useRegistryProviders()
+  const registry = useRegistryProviders({ active: snapshot.tools !== null })
+  // The Directory can still be starting when the first scan finishes.
+  const lastScan = useRef(snapshot)
+  useEffect(() => {
+    if (lastScan.current === snapshot) return
+    lastScan.current = snapshot
+    if (registry.manual && !registry.error) registry.recheck()
+  }, [snapshot, registry])
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map())
   // The key provider the person just ticked: its key field takes the focus.
   const [justTicked, setJustTicked] = useState<string | null>(null)
@@ -464,10 +471,11 @@ export function ProviderChooser({
             </div>
           </Section>
 
-          {registry.manual || registry.error ? (
+          {registry.manual || registry.error || registry.searching ? (
             <RegistrySearch
               searchOnce={registry.searchOnce}
               failed={registry.error}
+              searching={registry.searching}
               disabled={busy}
             />
           ) : null}

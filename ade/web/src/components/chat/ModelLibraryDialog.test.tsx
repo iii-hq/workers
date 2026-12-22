@@ -6,8 +6,9 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { PinnedModel } from '@/lib/pinned-models'
 import { ModelLibraryDialog } from './ModelLibraryDialog'
 
+const automatic = vi.hoisted(() => vi.fn(async () => true))
 vi.mock('@/lib/registry-search', () => ({
-  automaticRegistrySearch: async () => true,
+  automaticRegistrySearch: automatic,
 }))
 vi.mock('@/lib/workers-registry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/workers-registry')>()),
@@ -134,6 +135,28 @@ describe('ModelLibraryDialog', () => {
       )
     } finally {
       view.cleanup()
+    }
+  })
+
+  it('keeps a deliberate lookup when the model query is cleared and retyped', async () => {
+    automatic.mockResolvedValue(false)
+    const view = render([])
+    try {
+      search('deep')
+      await act(async () => {})
+      const once = [...document.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Search registry once',
+      )
+      await act(async () => once?.click())
+      search('')
+      search('deepseek')
+      await act(async () => {})
+      expect(
+        document.querySelector('[data-registry-provider="provider-deepseek"]'),
+      ).not.toBeNull()
+    } finally {
+      view.cleanup()
+      automatic.mockResolvedValue(true)
     }
   })
 

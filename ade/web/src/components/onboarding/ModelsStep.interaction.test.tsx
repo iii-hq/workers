@@ -12,8 +12,9 @@ import type {
 } from './use-onboarding'
 
 const fetchProviders = vi.hoisted(() => vi.fn(async () => []))
+const automatic = vi.hoisted(() => vi.fn(async () => false))
 vi.mock('@/lib/registry-search', () => ({
-  automaticRegistrySearch: async () => false,
+  automaticRegistrySearch: automatic,
 }))
 vi.mock('@/lib/workers-registry', () => ({
   fetchRegistryProviders: fetchProviders,
@@ -136,6 +137,27 @@ describe('ModelsStep choices', () => {
     await act(async () => button(/Search registry once/).click())
     expect(fetchProviders).toHaveBeenCalledTimes(1)
   })
+  it('checks again when the Directory comes up after the first scan', async () => {
+    fetchProviders.mockClear()
+    const noop = () => undefined
+    const scan = () =>
+      act(async () =>
+        root.render(
+          <ModelsStep
+            onboarding={controller({})}
+            onBack={noop}
+            onNext={noop}
+          />,
+        ),
+      )
+    await scan()
+    expect(container.textContent).toContain('Registry search is off')
+    automatic.mockResolvedValueOnce(true)
+    await scan()
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+    expect(container.textContent).not.toContain('Registry search is off')
+  })
+
   it('keeps every checked provider checked when another one connects from here', () => {
     const noop = () => undefined
     act(() =>

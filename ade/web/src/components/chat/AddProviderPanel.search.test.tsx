@@ -49,6 +49,7 @@ describe('AddProviderPanel search results', () => {
   })
   it('says the registry is unreachable, never that nothing matches', async () => {
     fetchRegistry.mockRejectedValueOnce(new Error('offline'))
+    fetchRegistry.mockRejectedValueOnce(new Error('still offline'))
     fetchRegistry.mockResolvedValueOnce([
       {
         name: 'provider-deepseek',
@@ -80,6 +81,13 @@ describe('AddProviderPanel search results', () => {
         (button) => button.textContent === 'Retry',
       )
       await act(async () => retry?.click())
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'registry is unreachable',
+      )
+      const again = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Retry',
+      )
+      await act(async () => again?.click())
       expect(
         container.querySelector('[data-registry-provider="provider-deepseek"]'),
       ).not.toBeNull()

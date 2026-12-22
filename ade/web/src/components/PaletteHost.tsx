@@ -565,10 +565,11 @@ export function PaletteHost({
         open={open}
         onClose={() => onOpenChange(false)}
         registryNotice={
-          live && (registry.manual || registry.error) ? (
+          live && (registry.manual || registry.error || registry.searching) ? (
             <RegistrySearch
               searchOnce={registry.searchOnce}
               failed={registry.error}
+              searching={registry.searching}
             />
           ) : null
         }

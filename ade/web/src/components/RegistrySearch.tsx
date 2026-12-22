@@ -10,9 +10,15 @@ type Registry = {
   workers: RegistryWorker[] | null
   error: boolean
   manual: boolean
+  searching: boolean
 }
 
-const loading: Registry = { workers: null, error: false, manual: false }
+const loading: Registry = {
+  workers: null,
+  error: false,
+  manual: false,
+  searching: false,
+}
 
 /** Check the setting on each opening. A manual search is scoped to the
  * current view and never changes the preference or the automatic cache. */
@@ -20,22 +26,28 @@ export function useRegistryProviders({
   active = true,
   provided,
   cache = false,
+  onManualResult,
 }: {
   active?: boolean
   provided?: RegistryWorker[] | null
   cache?: boolean
+  onManualResult?: (workers: RegistryWorker[]) => void
 } = {}) {
-  const [registry, setRegistry] = useState<Registry>(loading)
+  const [registry, setRegistry] = useState<Registry>({
+    ...loading,
+    workers: provided ?? null,
+  })
   const current = useRef<AbortController | null>(null)
   const cached = useRef<RegistryWorker[] | null>(null)
   const load = useCallback(
-    async (manual: boolean) => {
+    async (mode: 'automatic' | 'once' | 'retry') => {
+      const manual = mode === 'once'
       current.current?.abort()
       const controller = new AbortController()
       current.current = controller
       const { signal } = controller
-      setRegistry(loading)
-      if (!manual) {
+      setRegistry({ ...loading, searching: mode !== 'automatic' })
+      if (mode === 'automatic') {
         const enabled = await automaticRegistrySearch()
         if (signal.aborted) return
         if (!enabled) {
@@ -50,49 +62,61 @@ export function useRegistryProviders({
           (await fetchRegistryProviders({ signal }))
         if (signal.aborted) return
         if (!manual && cache) cached.current = workers
-        setRegistry({ workers, error: false, manual: false })
+        if (manual) onManualResult?.(workers)
+        setRegistry({ ...loading, workers })
       } catch {
-        if (!signal.aborted) setRegistry({ workers: [], error: true, manual })
+        if (!signal.aborted)
+          setRegistry({ ...loading, workers: [], error: true, manual })
       }
     },
-    [cache],
+    [cache, onManualResult],
   )
   useEffect(() => {
     if (!active || provided !== undefined) {
       setRegistry({ ...loading, workers: provided ?? null })
       return
     }
-    void load(false)
+    void load('automatic')
     return () => current.current?.abort()
   }, [active, provided, load])
-  return { ...registry, searchOnce: () => void load(true) }
+  return {
+    ...registry,
+    searchOnce: () => void load(registry.manual ? 'once' : 'retry'),
+    recheck: () => void load('automatic'),
+  }
 }
 
 export function RegistrySearch({
   searchOnce,
   failed,
   disabled,
+  searching,
 }: {
   searchOnce: () => void
   failed: boolean
   disabled?: boolean
+  searching?: boolean
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 px-3 py-2 text-sm text-ink-faint">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm text-ink-faint">
       <span role="status">
-        {failed
-          ? 'The workers registry is unreachable.'
-          : 'Registry search is off.'}
+        {searching
+          ? 'Searching the registry…'
+          : failed
+            ? 'The workers registry is unreachable.'
+            : 'Registry search is off.'}
       </span>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={disabled}
-        onClick={searchOnce}
-      >
-        Search registry once
-      </Button>
+      {!searching ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          onClick={searchOnce}
+        >
+          Search registry once
+        </Button>
+      ) : null}
     </div>
   )
 }

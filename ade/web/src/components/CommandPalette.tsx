@@ -692,6 +692,8 @@ export function CommandPalette({
     if (noticeRef.current?.contains(event.target as Node)) {
       if (event.key === 'Tab') {
         event.preventDefault()
+        setFilter(event.shiftKey ? FILTERS[FILTERS.length - 1].id : 'all')
+        restart()
         inputRef.current?.focus()
       }
       return
@@ -717,11 +719,11 @@ export function CommandPalette({
       const step = event.shiftKey ? -1 : 1
       const index = FILTERS.findIndex((option) => option.id === filter)
       if (
-        registryNotice &&
+        noticeRef.current?.querySelector('button') &&
         ((index === 0 && step < 0) ||
           (index === FILTERS.length - 1 && step > 0))
       ) {
-        setFilter(FILTERS[(index + step + FILTERS.length) % FILTERS.length].id)
+        setFilter('all')
         restart()
         noticeRef.current?.querySelector('button')?.focus()
         return
@@ -904,7 +906,11 @@ export function CommandPalette({
           </div>
         ) : null}
 
-        {registryNotice ? <div ref={noticeRef}>{registryNotice}</div> : null}
+        {registryNotice ? (
+          <div ref={noticeRef} onClickCapture={() => inputRef.current?.focus()}>
+            {registryNotice}
+          </div>
+        ) : null}
         <div
           ref={listRef}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"

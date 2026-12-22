@@ -28,7 +28,7 @@ describe('automatic provider lookup', () => {
       expect(call).toHaveBeenNthCalledWith(
         2,
         'configuration::get',
-        { id: renamed.id, raw: true },
+        { id: renamed.id },
         expect.anything(),
       )
     },

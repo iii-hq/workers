@@ -13,7 +13,7 @@ export async function automaticRegistrySearch(): Promise<boolean> {
     if (entry.kind !== 'resolved') return false
     const { value } = await client.call<{ value: unknown }>(
       'configuration::get',
-      { id: entry.id, raw: true },
+      { id: entry.id },
       { timeoutMs: 3000 },
     )
     if (!value || typeof value !== 'object' || Array.isArray(value))
