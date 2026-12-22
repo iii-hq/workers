@@ -2425,8 +2425,10 @@ export function ChatView({
       namespace?: string,
       pendingAt?: number,
     ) => {
-      await approvalSettings.approveAlways(functionId, namespace)
+      // Rejects when nothing was decided: only a decision that counted
+      // makes the rule.
       await resolveFn(sId, functionCallId, 'allow', { namespace, pendingAt })
+      await approvalSettings.approveAlways(functionId, namespace)
       announcer.announce(approvedAlwaysText(functionId, namespace))
     }
   }, [backend, approvalSettings, announcer])

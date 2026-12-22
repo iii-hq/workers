@@ -327,7 +327,10 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
                 continue;
             }
         };
-        if action.action_id == "slack_approve_always"
+        // Only an answer that counted makes the rule.
+        let mut rule_failed = false;
+        if counted
+            && action.action_id == "slack_approve_always"
             && let Err(e) = approval::approve_always(
                 &deps.iii,
                 &cb.session_id,
@@ -338,10 +341,12 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
             .await
         {
             tracing::warn!(error = %e, "approve always failed");
+            rule_failed = true;
         }
         // What was approved may still run.
         let said = match (counted, action.action_id.as_str()) {
             (false, _) => "Nothing was decided: this request was already answered, or changed.",
+            _ if rule_failed => "Approved. The rule was not saved: the next call asks again.",
             (_, "slack_approve_always") => "Approved always",
             (_, "slack_approve") => "Approved",
             _ => "Rejected",

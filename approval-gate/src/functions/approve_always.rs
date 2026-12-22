@@ -1,7 +1,8 @@
 //! `approval::approve-always` — record a per-session "approve always"
 //! grant (honoured in **every** mode). Typically called by the console
-//! from an approval prompt, immediately before
-//! `approval::resolve { decision: "allow" }`.
+//! from an approval prompt, once `approval::resolve { decision: "allow" }`
+//! answered `resolved: true`: a prompt that is no longer the one waiting
+//! makes no rule.
 
 use super::Deps;
 use crate::error::ApprovalError;

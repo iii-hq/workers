@@ -98,7 +98,7 @@ approval-gate calls approval::on-pending-created ─► on-pending-created:
 user taps a button ─► webhook handle_callback:
      a: → approval::resolve(Allow)
      d: → approval::resolve(Deny, reason)
-     w: → approval::approve-always(function_id) THEN approval::resolve(Allow)
+     w: → approval::resolve(Allow) THEN, when it counted, approval::approve-always(function_id)
      answerCallbackQuery(toast); delete cb token
 
 approval-gate calls approval::on-pending-resolved ─► on-pending-resolved:

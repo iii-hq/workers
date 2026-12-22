@@ -750,6 +750,42 @@ async fn an_answer_that_failed_is_not_shown_as_given() {
     assert_eq!(answered_with(&rig), "Approved always");
 }
 
+/// "Approve always" becomes a rule only when the decision counted.
+#[tokio::test]
+async fn only_an_answer_that_counted_makes_a_rule() {
+    let rig = rig(true, polling()).await;
+    rig.store("session:s_9:chat", json!(PAIRED));
+    let press_always = async |pending_at: i64| {
+        rig.store(
+            "cb:t1",
+            json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
+                    "pending_at": pending_at }),
+        );
+        let _ = webhook::process_update(&rig.deps, press(PAIRED, "w:t1")).await;
+        answered_with(&rig)
+    };
+    let rules = || rig.calls_of("approval::approve-always");
+
+    // The gate holds the call since 1800, for something else than this shows.
+    let said = press_always(1_700).await;
+    assert!(said.starts_with("Nothing was decided"), "{said}");
+    assert!(rules().is_empty(), "nothing was allowed");
+
+    rig.missing(&["approval::resolve"]);
+    press_always(1_800).await;
+    assert_eq!(rig.calls_of("approval::resolve").len(), 2);
+    assert!(rules().is_empty(), "nobody took the answer");
+
+    rig.missing(&[]);
+    assert_eq!(press_always(1_800).await, "Approved always");
+    assert_eq!(rules().len(), 1);
+    assert_eq!(rules()[0].data["function_id"], "shell::exec");
+
+    rig.missing(&["approval::approve-always"]);
+    let said = press_always(1_800).await;
+    assert!(said.contains("The rule was not saved"), "{said}");
+}
+
 #[tokio::test]
 async fn the_session_a_chat_opens_says_where_it_came_from_by_an_opaque_ref() {
     let rig = rig(true, polling()).await;

@@ -751,6 +751,51 @@ fn session_init(cwd: &str) -> Value {
     json!({ "metadata": { "surface": "tui", "fs_scope": { "root": cwd } } })
 }
 
+/// Give the gate the person's decision and say what came of it. "For this
+/// session" becomes a rule only once the decision counted: a card that is no
+/// longer the one waiting allows nothing.
+async fn answer<F>(
+    call: impl Fn(&'static str, Value) -> F,
+    approval: &Approval,
+    decision: Decision,
+) -> Result<String, String>
+where
+    F: Future<Output = anyhow::Result<Value>>,
+{
+    let (session_id, function_id) = (&approval.session_id, &approval.function_id);
+    let mut resolve = json!({
+        "session_id": session_id,
+        "function_call_id": approval.function_call_id,
+        "decision": if decision == Decision::Deny { "deny" } else { "allow" },
+    });
+    // The hold on the card: the gate settles no other.
+    if let Some(pending_at) = approval.pending_at {
+        resolve["pending_at"] = json!(pending_at);
+    }
+    let answer = call("approval::resolve", resolve).await.map_err(err)?;
+    if answer["resolved"] == false {
+        return Err(format!(
+            "Nothing was decided: {function_id} was already answered, or changed since you read it"
+        ));
+    }
+    match decision {
+        Decision::Allow => Ok(format!("Allowed {function_id}")),
+        Decision::Deny => Ok(format!(
+            "Denied {function_id}: tell the agent what to do instead"
+        )),
+        Decision::AllowForSession => {
+            let rule = json!({ "session_id": session_id, "function_id": function_id });
+            match call("approval::approve-always", rule).await {
+                Ok(_) => Ok(format!("Allowed {function_id} for this session")),
+                Err(e) => Err(format!(
+                    "Allowed {function_id} this once; the rule was not saved: {}",
+                    err(e)
+                )),
+            }
+        }
+    }
+}
+
 fn err(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
@@ -1285,46 +1330,10 @@ impl App {
         let key = approval_key(&approval);
         self.record_approval_event(ApprovalEvent::Decided(key.clone()));
         self.deciding.insert(key.clone());
-        let mut resolve = json!({
-            "session_id": approval.session_id,
-            "function_call_id": approval.function_call_id,
-            "decision": if decision == Decision::Deny { "deny" } else { "allow" },
-        });
-        // The hold on the card: the gate settles no other.
-        if let Some(pending_at) = approval.pending_at {
-            resolve["pending_at"] = json!(pending_at);
-        }
-        let always = (decision == Decision::AllowForSession).then(
-            || json!({ "session_id": approval.session_id, "function_id": approval.function_id }),
-        );
-        let function_id = approval.function_id;
         let engine = self.engine.clone();
         self.spawn(async move {
-            if let Some(payload) = always
-                && let Err(e) = engine.call("approval::approve-always", payload).await
-            {
-                return Reply::Decided {
-                    key,
-                    result: Err(err(e)),
-                };
-            }
-            let result = match engine.call("approval::resolve", resolve).await {
-                Ok(answer) if answer["resolved"] == false => Err(format!(
-                    "Nothing was decided: {function_id} was already answered, or changed since you read it"
-                )),
-                Ok(_) => Ok(match decision {
-                    Decision::Allow => format!("Allowed {function_id}"),
-                    Decision::AllowForSession => format!("Allowed {function_id} for this session"),
-                    Decision::Deny => {
-                        format!("Denied {function_id}: tell the agent what to do instead")
-                    }
-                }),
-                // The rule is stored; only this call is still undecided.
-                Err(e) if decision == Decision::AllowForSession => {
-                    Err(format!("Saved the allow rule, but {}", err(e)))
-                }
-                Err(e) => Err(err(e)),
-            };
+            let call = |function_id, payload| engine.call(function_id, payload);
+            let result = answer(call, &approval, decision).await;
             Reply::Decided { key, result }
         });
     }
@@ -4014,6 +4023,50 @@ mod tests {
         }
         .apply(&mut list);
         assert!(list.is_empty(), "the gate settled the call");
+    }
+
+    /// Allow `shell::exec` for the session on a gate that answers `resolve`,
+    /// then `rule`: what the person reads, and the functions called.
+    async fn allow_for_session(
+        resolve: Result<Value, &str>,
+        rule: Result<Value, &str>,
+    ) -> (Result<String, String>, Vec<&'static str>) {
+        let called = std::cell::RefCell::new(vec![]);
+        let call = |function_id: &'static str, _: Value| {
+            called.borrow_mut().push(function_id);
+            let answer = if function_id == "approval::resolve" {
+                resolve.clone()
+            } else {
+                rule.clone()
+            };
+            async move { answer.map_err(|e| anyhow::anyhow!("{e}")) }
+        };
+        let said = answer(call, &approval("s", "c1"), Decision::AllowForSession).await;
+        (said, called.into_inner())
+    }
+
+    #[tokio::test]
+    async fn only_a_decision_that_counted_becomes_a_rule() {
+        let (resolve, rule) = ("approval::resolve", "approval::approve-always");
+        let ok = || Ok(json!({}));
+
+        let (said, called) = allow_for_session(Ok(json!({ "resolved": true })), ok()).await;
+        assert_eq!(said.unwrap(), "Allowed shell::exec for this session");
+        assert_eq!(called, [resolve, rule]);
+
+        let (said, called) = allow_for_session(Ok(json!({ "resolved": false })), ok()).await;
+        assert!(said.unwrap_err().starts_with("Nothing was decided"));
+        assert_eq!(called, [resolve]);
+
+        let (said, called) = allow_for_session(Err("gate down"), ok()).await;
+        assert_eq!(said.unwrap_err(), "gate down");
+        assert_eq!(called, [resolve]);
+
+        let (said, _) = allow_for_session(ok(), Err("state down")).await;
+        assert_eq!(
+            said.unwrap_err(),
+            "Allowed shell::exec this once; the rule was not saved: state down"
+        );
     }
 
     #[test]

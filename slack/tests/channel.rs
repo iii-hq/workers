@@ -51,6 +51,8 @@ struct Bus {
     sends_to: Option<&'static str>,
     /// The approval gate does not answer.
     gate_down: bool,
+    /// The approval gate saves no rule.
+    rules_down: bool,
     /// The callback a newer card stores while the gate is asked.
     newer_card: Option<Value>,
 }
@@ -198,6 +200,7 @@ async fn rig(pair_ok: bool) -> Rig {
             "approval::resolve" if !bus.gate_down => {
                 Ok(json!({ "resolved": data["pending_at"] != 1_900 }))
             }
+            "approval::approve-always" if !bus.rules_down => Ok(json!({})),
             "approval::resolve" => {
                 if let Some(card) = bus.newer_card.take() {
                     bus.kv.insert("cb:c_1".into(), card);
@@ -790,6 +793,43 @@ async fn an_answer_that_failed_is_not_shown_as_given() {
     assert_eq!(rig.calls_of("approval::resolve").len(), 3);
     assert_eq!(rig.slack_calls("chat.update")[0]["text"], "Approved always");
     assert!(rig.stored("cb:c_1").is_none());
+}
+
+/// "Approve always" becomes a rule only when the decision counted.
+#[tokio::test]
+async fn only_an_answer_that_counted_makes_a_rule() {
+    let rig = rig(true).await;
+    // The gate refuses the hold of 1900: it waits for something else by now.
+    let press = async |pending_at: i64| {
+        rig.store(
+            "cb:c_1",
+            json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
+                    "pending_at": pending_at, "channel": "C9", "message_ts": "5.5" }),
+        );
+        let click = click("UANA", "slack_approve_always", &format!("c_1@{pending_at}"));
+        slack::dispatch::process_interaction(&rig.deps, click).await;
+        let told = rig.slack_calls("chat.update").pop();
+        told.map(|t| t["text"].as_str().unwrap().to_owned())
+    };
+    let rules = || rig.calls_of("approval::approve-always");
+
+    let said = press(1_900).await.unwrap();
+    assert!(said.starts_with("Nothing was decided"), "{said}");
+    assert!(rules().is_empty(), "nothing was allowed");
+
+    rig.bus.lock().unwrap().gate_down = true;
+    press(1_800).await;
+    assert_eq!(rig.calls_of("approval::resolve").len(), 2);
+    assert!(rules().is_empty(), "nobody took the answer");
+
+    rig.bus.lock().unwrap().gate_down = false;
+    assert_eq!(press(1_800).await.unwrap(), "Approved always");
+    assert_eq!(rules().len(), 1);
+    assert_eq!(rules()[0].data["function_id"], "shell::exec");
+
+    rig.bus.lock().unwrap().rules_down = true;
+    let said = press(1_800).await.unwrap();
+    assert!(said.contains("The rule was not saved"), "{said}");
 }
 
 #[tokio::test]

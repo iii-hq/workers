@@ -537,8 +537,8 @@ async fn handle_callback(
             telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
             return Ok(());
         }
-        let counted = match resolve_callback(deps, token, decision, always, &cfg).await {
-            Ok(counted) => counted,
+        let taken = match resolve_callback(deps, token, decision, always, &cfg).await {
+            Ok(taken) => taken,
             // The request still waits, and its buttons still answer.
             Err(e) => {
                 let said = "Your answer was not recorded. Try again.";
@@ -548,12 +548,13 @@ async fn handle_callback(
         };
         // Its buttons decide nothing any more; a newer message, if the call
         // is held for something else, keeps its own.
-        if let (false, Some(message)) = (counted, &cb.message) {
+        if let (Taken::No, Some(message)) = (&taken, &cb.message) {
             let _ = telegram::edit_message_reply_markup(deps, chat_id, message.message_id).await;
         }
-        let said = match counted {
-            true => word,
-            false => "Nothing was decided: this request was already answered, or changed.",
+        let said = match taken {
+            Taken::Yes => word,
+            Taken::WithoutItsRule => "Approved. The rule was not saved: the next call asks again.",
+            Taken::No => "Nothing was decided: this request was already answered, or changed.",
         };
         telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
         return Ok(());
@@ -563,31 +564,31 @@ async fn handle_callback(
     Ok(())
 }
 
-/// Whether the decision counted: `false` when there is nothing left to
-/// decide, or the call is held for something else than the message shows.
+/// What came of a pressed button.
+enum Taken {
+    Yes,
+    /// The call was approved, and the "always" was not saved.
+    WithoutItsRule,
+    /// There is nothing left to decide, or the call is held for something else
+    /// than the message shows.
+    No,
+}
+
 async fn resolve_callback(
     deps: &Deps,
     token: &str,
     decision: ResolveDecision,
     approve_always: bool,
     cfg: &WorkerConfig,
-) -> Result<bool, Error> {
+) -> Result<Taken, Error> {
     if !deps.approval_gate.is_available() {
-        return Ok(false);
+        return Ok(Taken::No);
     }
     let Some(data) = kv::load_approval_callback(deps, token).await else {
-        return Ok(false);
+        return Ok(Taken::No);
     };
-    if approve_always {
-        approval::approve_always(
-            &deps.iii,
-            &data.session_id,
-            &data.function_id,
-            data.namespace.as_deref(),
-            cfg.timeout_ms,
-        )
-        .await?;
-    }
+    let (session_id, function_id) = (data.session_id.clone(), data.function_id);
+    let namespace = data.namespace.clone();
     let reason = if decision == ResolveDecision::Deny {
         Some("rejected via telegram".into())
     } else {
@@ -607,7 +608,24 @@ async fn resolve_callback(
     )
     .await?;
     kv::delete_approval_callback(deps, token).await;
-    Ok(answer.resolved)
+    if !answer.resolved {
+        return Ok(Taken::No);
+    }
+    // Only an answer that counted makes the rule.
+    if approve_always
+        && let Err(e) = approval::approve_always(
+            &deps.iii,
+            &session_id,
+            &function_id,
+            namespace.as_deref(),
+            cfg.timeout_ms,
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "approve always failed");
+        return Ok(Taken::WithoutItsRule);
+    }
+    Ok(Taken::Yes)
 }
 
 pub async fn send_user_message(
