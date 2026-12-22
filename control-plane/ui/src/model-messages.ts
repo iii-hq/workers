@@ -5,9 +5,9 @@
  * Every field the control plane may not send yet is read as absent.
  */
 
-import { channelState, channelWord } from './company'
+import { channelState, channelWord, ticketKey } from './company'
 import { resolverText } from './model'
-import { minutesWord } from './model-work'
+import { type DotTone, minutesWord, nameIn, type RowKind, rowKindIn, statusOf } from './model-work'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageChange, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
 /**
@@ -453,32 +453,42 @@ export function marked(text: string, words: readonly string[] | undefined): { te
 
 export interface NowRow {
   key: string
-  /** `ended` is work that finished; anything new the worker says reads as it. */
-  kind: 'work' | 'ticket' | 'pr' | 'worktree' | 'ended'
-  /** The activity, for its icon. */
-  id?: string
+  /** Anything new the worker says reads as `other`. */
+  kind: 'work' | 'ticket' | 'pr' | 'worktree' | 'other'
+  /** What kind of work it is, for its icon. */
+  work?: RowKind
   label: string
-  tone: 'accent' | 'warn' | 'alert' | 'ok' | 'ghost'
+  tone: DotTone
   word: string
   /** Whether a change is live; absent when nobody knows. */
   up?: string
 }
 
-const RUN_STATE: Record<string, Pick<NowRow, 'tone' | 'word'>> = {
-  waiting: { tone: 'warn', word: 'Waits for you' },
-  failed: { tone: 'alert', word: 'Failed' },
-}
-const NOW_ORDER: Record<string, number> = { waiting: 0, failed: 1 }
+const NOW_ORDER: Partial<Record<DotTone, number>> = { alert: 0, warn: 0, accent: 1 }
 
-/** "Project X now": what waits, what failed, what runs, then its tickets and what changed last. */
-export function nowRows(context: MessageContext, now: number, up: (live: MessageChange['live']) => string | null = () => null): NowRow[] {
-  const work = [...(context.running ?? [])].sort((a, b) => (NOW_ORDER[a.state] ?? 2) - (NOW_ORDER[b.state] ?? 2))
+/**
+ * "Project X now": the work that lives, named and worded as in Work (what waits for the person first, what rests
+ * last), then its tickets and what changed. The machine's list is from when the message was read: `activities` says
+ * what is still there.
+ */
+export function nowRows(context: MessageContext, activities: readonly ActivitySummary[], now: number, up: (live: MessageChange['live']) => string | null = () => null): NowRow[] {
+  const byId = new Map(activities.map((a) => [a.id, a]))
+  const tickets = context.tickets ?? []
+  const work = (context.running ?? []).flatMap(({ id }): NowRow[] => {
+    const a = byId.get(id)
+    if (!a) return []
+    const kind = rowKindIn(a, byId)
+    if (kind === 'ticket' && tickets.some((t) => t.key === ticketKey(a))) return []
+    const { dot, word } = statusOf(a, kind, { orphan: false, heavy: null, waitsOn: null, terminalWaits: a.attention_count > 0, noAgent: false, now })
+    return [{ key: `work:${id}`, kind: 'work', work: kind, label: nameIn(a, byId), tone: dot, word }]
+  })
   return [
-    ...work.map((r): NowRow => ({ key: `work:${r.id}`, kind: 'work', id: r.id, label: r.label, ...(RUN_STATE[r.state] ?? { tone: 'accent', word: 'Running' }) })),
-    ...(context.tickets ?? []).map((k): NowRow => ({ key: `ticket:${k.key}`, kind: 'ticket', label: k.title || k.key, tone: 'ghost', word: ticketColumnWord(k.status) })),
-    ...(context.changes ?? []).map((c): NowRow => {
+    ...work.sort((a, b) => (NOW_ORDER[a.tone] ?? 2) - (NOW_ORDER[b.tone] ?? 2)),
+    ...tickets.map((k): NowRow => ({ key: `ticket:${k.key}`, kind: 'ticket', label: k.title || k.key, tone: 'ghost', word: ticketColumnWord(k.status) })),
+    // Work that ended is in Work's Finished.
+    ...(context.changes ?? []).filter((c) => c.kind !== 'activity').map((c): NowRow => {
       const at = toMs(c.at)
-      return { key: `change:${c.kind}:${c.ref}`, kind: c.kind === 'pr' || c.kind === 'worktree' ? c.kind : 'ended', label: c.label, tone: 'ok', word: at == null ? '' : `${minutesWord(at, now)} ago`, up: up(c.live) ?? undefined }
+      return { key: `change:${c.kind}:${c.ref}`, kind: c.kind === 'pr' || c.kind === 'worktree' ? c.kind : 'other', label: c.label, tone: 'ok', word: at == null ? '' : `${minutesWord(at, now)} ago`, up: up(c.live) ?? undefined }
     }),
   ]
 }

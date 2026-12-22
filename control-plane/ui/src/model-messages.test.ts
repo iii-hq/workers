@@ -210,29 +210,49 @@ describe('the context column', () => {
     expect(briefState(thread({ brief_state: 'skipped' }))).toBe('skipped')
     expect(briefState(thread())).toBe('none')
   })
-  it('lists what waits, what failed and what runs, then tickets and changes', () => {
+  // D-84: the machine's list has kinds for names ("Agent session" three times), and what ended since.
+  it('lists the work that lives by its name in Work, what waits first, then tickets and changes', () => {
+    const work = (id: string, over: Partial<ActivitySummary>) => ({ id, kind: 'agent.session', label: 'Agent session', name: id, observed_state: 'waiting', attention_count: 0, provider: 'harness', project_id: 'p', parent_id: null, reason: null, management: 'managed', ...over }) as ActivitySummary
+    const activities = [
+      work('rests', { name: 'Review the texts' }),
+      work('runs', { name: 'Write the tests', observed_state: 'running' }),
+      work('asks', { name: 'New checkout', attention_count: 1 }),
+      work('term', { kind: 'terminal.agent', label: 'Terminal agent', name: 'Claude Code · shop', observed_state: 'running', reason: 'idle' }),
+      work('cron', { kind: 'schedule', label: 'Schedule', name: 'Nightly report' }),
+      work('kan-1', { kind: 'ticket', label: 'KAN-1', name: 'KAN-1 · Pay by card', observed_state: 'running' }),
+      work('kan-2', { kind: 'ticket', label: 'KAN-2', name: 'KAN-2 · Refunds', observed_state: 'running' }),
+    ]
     const rows = nowRows(
       {
-        running: [{ id: 'a', label: 'Agent', state: 'running' }, { id: 'r', label: 'Release', state: 'failed' }, { id: 'w', label: 'Checkout', state: 'waiting' }],
-        tickets: [{ key: 'KAN-1', title: 'New checkout', status: 'in_review' }],
-        changes: [{ kind: 'pr', ref: '#12', label: 'Checkout flow', at: 0 }, { kind: 'worktree', ref: 'w1', label: 'feature/checkout', at: null }],
+        running: [...activities, { id: 'gone' }].map(({ id }) => ({ id, label: 'Agent session', state: 'waiting' })),
+        tickets: [{ key: 'KAN-1', title: 'Pay by card', status: 'in_review' }],
+        changes: [
+          { kind: 'activity', ref: 'old', label: 'Process (stopped)', at: 0 },
+          { kind: 'pr', ref: '#12', label: 'Checkout flow', at: 0 },
+          { kind: 'worktree', ref: 'w1', label: 'feature/checkout', at: null },
+        ],
       },
+      activities,
       3 * 3_600_000,
     )
     expect(rows.map((r) => [r.label, r.tone, r.word])).toEqual([
-      ['Checkout', 'warn', 'Waits for you'],
-      ['Release', 'alert', 'Failed'],
-      ['Agent', 'accent', 'Running'],
-      ['New checkout', 'ghost', 'In review'],
+      ['New checkout', 'warn', 'Waits for you'],
+      ['Write the tests', 'accent', 'Running'],
+      ['Refunds', 'accent', expect.any(String)],
+      ['Review the texts', 'ghost', 'Idle'],
+      ['Claude Code · shop', 'ghost', 'Idle'],
+      ['Nightly report', 'ink', 'Scheduled'],
+      ['Pay by card', 'ghost', 'In review'],
       ['Checkout flow', 'ok', '3 h ago'],
       ['feature/checkout', 'ok', ''],
     ])
-    expect(nowRows({}, 0)).toEqual([])
+    expect(rows.map((r) => r.work).slice(0, 6)).toEqual(['agent', 'agent', 'ticket', 'agent', 'terminal', 'schedule'])
+    expect(nowRows({}, activities, 0)).toEqual([])
   })
   it('says whether a change is live only where somebody knows', () => {
     const changes = [{ kind: 'pr', ref: '#12', label: 'A', at: null, live: { project: 'shop', deployment: 41 } }, { kind: 'pr', ref: '#13', label: 'B', at: null }]
-    expect(nowRows({ changes }, 0, (live) => (live ? `Live in #${live.deployment}` : null)).map((r) => r.up)).toEqual(['Live in #41', undefined])
-    expect(nowRows({ changes }, 0).map((r) => r.up)).toEqual([undefined, undefined])
+    expect(nowRows({ changes }, [], 0, (live) => (live ? `Live in #${live.deployment}` : null)).map((r) => r.up)).toEqual(['Live in #41', undefined])
+    expect(nowRows({ changes }, [], 0).map((r) => r.up)).toEqual([undefined, undefined])
   })
   it('says how the project was linked', () => {
     expect(howWords({ by: 'ticket', ref: 'MOT-12' })).toBe('Linked by ticket MOT-12')

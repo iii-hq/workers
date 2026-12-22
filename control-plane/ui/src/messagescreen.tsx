@@ -65,7 +65,6 @@ import {
 } from './model-messages'
 import { LIVE_EVENTS } from './api'
 import { KIND_ICON } from './kinds'
-import { rowKindOf } from './model-work'
 import type { ActivitySummary, ProjectRow, RefusalCode, ThreadAnswer } from './types'
 import { Age } from './ui'
 
@@ -488,7 +487,7 @@ function Brief({ t, who, chip, reply, onUse }: { t: ThreadAnswer; who: string; c
   )
 }
 
-const NOW_ICON = { work: Activity, ticket: Ticket, pr: GitPullRequest, worktree: GitBranch, ended: History } as const
+const NOW_ICON = { work: Activity, ticket: Ticket, pr: GitPullRequest, worktree: GitBranch, other: History } as const
 
 /** "Project X now": its work, its tickets and what changed, with a way to all of it. The name changes the project. */
 function ProjectNow({
@@ -515,7 +514,7 @@ function ProjectNow({
   const held = useHeld()
   const state = contextState(t)
   const project = t.project
-  const rows = t.context ? nowRows(t.context, now, (live) => upWord(live, cloud, t.context)) : []
+  const rows = t.context ? nowRows(t.context, activities, now, (live) => upWord(live, cloud, t.context)) : []
   const name = project?.name ?? 'the project'
   return (
     <section className="cp-ms-now" aria-label={project ? `${project.name} now` : 'The project'}>
@@ -565,8 +564,7 @@ function ProjectNow({
       ) : (
         <ul className="cp-ms-rows">
           {rows.map((r) => {
-            const work = r.id ? activities.find((a) => a.id === r.id) : null
-            const Icon = work ? KIND_ICON[rowKindOf(work, null)] : NOW_ICON[r.kind]
+            const Icon = r.work ? KIND_ICON[r.work] : NOW_ICON[r.kind]
             return (
               <li key={r.key}>
                 <Icon size={16} aria-hidden="true" />
