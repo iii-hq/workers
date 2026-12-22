@@ -570,6 +570,7 @@ export function PaletteHost({
               searchOnce={registry.searchOnce}
               failed={registry.error}
               searching={registry.searching}
+              disabled={registry.searching}
             />
           ) : null
         }

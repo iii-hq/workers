@@ -170,6 +170,10 @@ describe('ModelsStep choices', () => {
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
       )
       expect(enter).not.toHaveBeenCalled()
+      // Pointer down moves focus before the click. Keep the tile in place.
+      const result = document.activeElement
+      act(() => checkbox('Claude Code').focus())
+      expect(result?.isConnected).toBe(true)
     } finally {
       document.removeEventListener('keydown', enter)
     }

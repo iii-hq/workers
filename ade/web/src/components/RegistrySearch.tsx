@@ -102,10 +102,7 @@ export function useRegistryProviders({
     ...registry,
     trigger,
     result: announce ? (
-      <RegistryResult
-        empty={!registry.workers?.length}
-        dismiss={() => setAnnounce(false)}
-      />
+      <RegistryResult empty={!registry.workers?.length} />
     ) : null,
     searchOnce: () => void load(registry.manual ? 'once' : 'retry'),
     recheck: () => void load('automatic'),
@@ -114,13 +111,9 @@ export function useRegistryProviders({
 
 // Enter on the wizard background runs the step's primary action. Keep it
 // on the result until the user tabs to a choice, even for an empty list.
-function RegistryResult({
-  empty,
-  dismiss,
-}: {
-  empty: boolean
-  dismiss: () => void
-}) {
+// Keep the line on blur. Removing it on pointer down moves the rows
+// before the click lands.
+function RegistryResult({ empty }: { empty: boolean }) {
   const status = useRef<HTMLParagraphElement>(null)
   useLayoutEffect(() => {
     status.current?.focus()
@@ -130,7 +123,6 @@ function RegistryResult({
       ref={status}
       role="status"
       tabIndex={-1}
-      onBlur={dismiss}
       onKeyDown={(event) => {
         if (event.key === 'Enter') event.stopPropagation()
       }}
