@@ -338,6 +338,9 @@ pub struct FixStatus {
     /// When the fix's commit last passed the check.
     pub checked_at: Option<String>,
     pub pull_url: Option<String>,
+    /// What it is about: the deployment, the incident, `errors` or `unpublished`.
+    #[serde(default)]
+    pub about: String,
     /// Why it asks before it fixes: `prompt_injection`, `asks_for_secrets` or `destructive`.
     #[serde(default)]
     pub risk: Option<String>,
@@ -347,6 +350,9 @@ pub struct FixStatus {
     pub check_id: Option<String>,
     #[serde(default)]
     pub pull_request: Option<u64>,
+    /// When `ready`, the commit that passed.
+    #[serde(default)]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

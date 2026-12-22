@@ -98,10 +98,8 @@ async fn world(lines: &[&str]) -> World {
     world_with(lines, "degraded", "ada/hello-iii").await
 }
 
-async fn world_with(lines: &[&str], healthy: &str, repository: &str) -> World {
-    let server = MockServer::start().await;
-    let repo = repo();
-    let live = git(&repo.checkout, &["rev-parse", "HEAD"]);
+/// The project, its environments and how it is; not its deployments nor its log.
+async fn cloud(server: &MockServer, healthy: &str, repository: &str) {
     let environments = json!([
         {"id": PROD, "name": "production", "production": true, "branch": "main",
          "manifest": "worker-compose.yaml", "url": null, "status": "active", "settings": {}},
@@ -109,13 +107,13 @@ async fn world_with(lines: &[&str], healthy: &str, repository: &str) -> World {
          "manifest": "worker-compose.yaml", "url": null, "status": "active", "settings": {}},
     ]);
     get(
-        &server,
+        server,
         "/me",
         json!({"id": "u1", "teams": [{"id": ACME, "name": "Acme", "slug": "acme"}]}),
     )
     .await;
     get(
-        &server,
+        server,
         &format!("/teams/{ACME}/projects/summary"),
         json!({"projects": [{
             "id": SHOP, "name": "Shop", "endpoint_slug": "shop", "environments": environments,
@@ -124,7 +122,7 @@ async fn world_with(lines: &[&str], healthy: &str, repository: &str) -> World {
     )
     .await;
     get(
-        &server,
+        server,
         &format!("/teams/{ACME}/projects/{SHOP}/environments"),
         json!({ "environments": environments }),
     )
@@ -133,14 +131,28 @@ async fn world_with(lines: &[&str], healthy: &str, repository: &str) -> World {
         let id = environment["id"].as_str().unwrap();
         let mut one = environment.clone();
         one["project_id"] = json!(SHOP);
-        get(&server, &format!("/teams/{ACME}/environments/{id}"), one).await;
+        get(server, &format!("/teams/{ACME}/environments/{id}"), one).await;
         get(
-            &server,
+            server,
             &format!("/teams/{ACME}/environments/{id}/plan"),
             json!({"can_deploy": true, "fingerprint": "fp", "plan": {"settings": {}, "resources": [], "issues": [], "deploy_issues": []}}),
         )
         .await;
     }
+    health(server, healthy).await;
+    get(
+        server,
+        "/support-matrix",
+        json!({"engine": "0.27.0", "minimum_sdk": "0.26"}),
+    )
+    .await;
+}
+
+async fn world_with(lines: &[&str], healthy: &str, repository: &str) -> World {
+    let server = MockServer::start().await;
+    let repo = repo();
+    let live = git(&repo.checkout, &["rev-parse", "HEAD"]);
+    cloud(&server, healthy, repository).await;
     let of = |id: &str| format!("/teams/{ACME}/environments/{PROD}/deployments/{id}");
     get(
         &server,
@@ -166,13 +178,6 @@ async fn world_with(lines: &[&str], healthy: &str, repository: &str) -> World {
     )
     .await;
     log(&server, PROD, lines).await;
-    health(&server, healthy).await;
-    get(
-        &server,
-        "/support-matrix",
-        json!({"engine": "0.27.0", "minimum_sdk": "0.26"}),
-    )
-    .await;
 
     let h = harness(
         &server.uri(),
@@ -597,6 +602,63 @@ async fn a_first_turn_with_no_answer_never_becomes_a_fix() {
     w.agent.lock().unwrap().status = "cancelled".into();
     w.until("stopped", |f| f.state == FixState::Stopped).await;
     assert_eq!(w.sent().len(), 1);
+}
+
+/// #42 served, orders crashed in it, and the person went back to #40: the environment is well and
+/// a newer deployment is live, and the code of #42 still needs the fix.
+#[tokio::test]
+async fn a_deployment_the_person_rolled_back_can_be_fixed_until_newer_code_is_live() {
+    let deployments = |newest: Value| {
+        let mut served = deployment(OTHER_FAILED, 42, "bad2", "replaced");
+        served["error"] = Value::Null;
+        json!({"deployments": [newest, served, deployment(LIVE, 40, "good", "replaced")]})
+    };
+    let list = format!("/teams/{ACME}/environments/{PROD}/deployments");
+    let one = format!("{list}/{OTHER_FAILED}");
+    let rolled_back = |to: &str| {
+        let mut d = deployment("d3000000-0000-4000-8000-000000000043", 43, "good", "ready");
+        (d["type"], d["rollback_of"]) = (json!("rollback"), json!(to));
+        d
+    };
+    let serve = async |w: &World, newest: Value| {
+        w.server.reset().await;
+        let all = deployments(newest);
+        get(&w.server, &one, all["deployments"][1].clone()).await;
+        get(&w.server, &list, all).await;
+        cloud(&w.server, "healthy", "ada/hello-iii").await;
+        log(&w.server, PROD, &["order 7 crashed"]).await;
+    };
+    let w = world(&[]).await;
+    serve(
+        &w,
+        deployment("d3000000-0000-4000-8000-000000000043", 43, "new", "ready"),
+    )
+    .await;
+    assert_eq!(w.refused(w.deploy_fix(OTHER_FAILED)).await, "ALREADY_FIXED");
+    serve(
+        &w,
+        deployment(
+            "d3000000-0000-4000-8000-000000000043",
+            43,
+            "new",
+            "in_progress",
+        ),
+    )
+    .await;
+    assert_eq!(w.refused(w.deploy_fix(OTHER_FAILED)).await, "NOT_FAILED");
+    serve(&w, rolled_back(LIVE)).await;
+    w.ask(w.deploy_fix(OTHER_FAILED)).await;
+    let evidence =
+        w.h.ctx
+            .store
+            .read(|s| s.handoffs[0].fix.clone().unwrap().evidence);
+    assert_eq!(evidence, ["[api] order 7 crashed"]);
+    let asked = w.server.received_requests().await.unwrap();
+    assert!(
+        asked.iter().any(|r| r.url.path().ends_with("/logs")
+            && r.url.query().is_some_and(|q| q.contains(OTHER_FAILED))),
+        "only the lines of that deployment"
+    );
 }
 
 #[tokio::test]

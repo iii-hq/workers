@@ -12,7 +12,7 @@
 //! `control-plane::on-federation-changed`, on a timer, and after a failure; the
 //! commands stream is a second task that `reconcile` opens and closes.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,8 @@ pub const EXECUTE_FN: &str = "control-plane::remote::execute";
 pub const CHANGED_FN: &str = "control-plane::on-federation-changed";
 pub const OTHERS_FN: &str = "control-plane::federation::others";
 pub const CHAT_KEYS_FN: &str = "control-plane::federation::chat_keys";
+/// What a command may take: an order to fix something makes a worktree first.
+const EXECUTE_MS: u64 = 150_000;
 /// The control plane's private event with frames sealed for the browsers.
 pub const CHAT_FRAMES_FN: &str = "control-plane::on-chat-frames";
 /// The internal handler that observes `CHAT_FRAMES_FN`.
@@ -105,6 +107,8 @@ struct Inner {
     /// The commands stream's last event id, with the machine it belongs to.
     last_event: Option<(String, String)>,
     answered: VecDeque<(String, Value)>,
+    /// Commands that run now: one sent again meanwhile is answered when it ends.
+    running: HashSet<String>,
     failures: u32,
     /// The newest browser key list from the stream that the control plane has not taken yet.
     chat_keys: Option<Value>,
@@ -122,6 +126,8 @@ struct Inner {
 pub struct Fleet {
     keepalive: Mutex<Duration>,
     wake: Notify,
+    /// Held while an order for work starts.
+    offers: tokio::sync::Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -134,6 +140,7 @@ impl Fleet {
         Self {
             keepalive: Mutex::new(keepalive),
             wake: Notify::new(),
+            offers: tokio::sync::Mutex::default(),
             inner: Mutex::new(Inner::default()),
         }
     }
@@ -786,6 +793,15 @@ async fn run_stream(ctx: Arc<Ctx>, id: String) {
 
 async fn on_event(ctx: &Arc<Ctx>, machine_id: &str, event: SseEvent) {
     match event.kind() {
+        // Work that starts may take as long as a clone of the repository: the chat does not wait.
+        "command" if str_of(&event.data, "kind") == Some("work.offer") => {
+            let (ctx, machine_id) = (ctx.clone(), machine_id.to_owned());
+            tokio::spawn(async move {
+                // One at a time, as each is judged by what already runs here.
+                let _one = ctx.fleet.offers.lock().await;
+                command(&ctx, &machine_id, event.data).await;
+            });
+        }
         "command" => command(ctx, machine_id, event.data).await,
         "budgets" => {
             if let Some(allowance) = event.data.get("allowance") {
@@ -997,11 +1013,17 @@ async fn command(ctx: &Arc<Ctx>, machine_id: &str, data: Value) {
     let answer = match known {
         Some(answer) => answer,
         None => {
+            if !ctx.fleet.inner().running.insert(id.clone()) {
+                return;
+            }
             let mut cmd = data;
             if let Some(map) = cmd.as_object_mut() {
                 map.remove("type");
             }
-            let answer = match ctx.plat.call(EXECUTE_FN, json!({ "command": cmd })).await {
+            let run = ctx
+                .plat
+                .call_within(EXECUTE_FN, json!({ "command": cmd }), EXECUTE_MS);
+            let answer = match run.await {
                 Ok(done) => result_of(&done),
                 Err(e) => {
                     tracing::debug!(code = %e.code, command = %id, "control plane did not run the command");
@@ -1010,6 +1032,7 @@ async fn command(ctx: &Arc<Ctx>, machine_id: &str, data: Value) {
             };
             {
                 let mut inner = ctx.fleet.inner();
+                inner.running.remove(&id);
                 inner.answered.push_back((id.clone(), answer.clone()));
                 while inner.answered.len() > ANSWERED_KEPT {
                     inner.answered.pop_front();

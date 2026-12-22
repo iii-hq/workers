@@ -561,35 +561,33 @@ async fn of_deployment(
 ) -> Res<(Vec<String>, u64)> {
     let env = &sel.env.name;
     let (mut deploy, _) = crate::watch::read(ctx, sel, id).await?;
-    match deploy.outcome {
-        Outcome::Failed | Outcome::NoRoute => {}
-        Outcome::Ready => return Err(already_fixed(format!("#{} is live.", deploy.number))),
-        _ => {
-            return Err(CloudError::new(
-                "NOT_FAILED",
-                format!("#{} did not fail.", deploy.number),
-            ));
-        }
-    }
     let list = ctx
         .call(&Req::get(format!(
             "/teams/{}/environments/{}/deployments",
             sel.team_id, sel.env.id
         )))
         .await?;
-    let newer = list["deployments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|d| d["status"] == "ready")
-        .filter_map(|d| d["number"].as_u64())
-        .find(|n| *n > deploy.number);
-    if let Some(n) = newer {
-        return Err(already_fixed(format!(
-            "#{n} is live on {env}, after #{}.",
-            deploy.number
-        )));
-    }
+    let list = list["deployments"].as_array().cloned().unwrap_or_default();
+    // It served, and the person went back to an older one: its code still needs the fix.
+    let undone = match (deploy.outcome, after(&list, deploy.number)) {
+        (Outcome::Failed | Outcome::NoRoute, After::Nothing | After::Undone) => false,
+        (Outcome::Ready | Outcome::Replaced, After::Undone) => true,
+        (Outcome::Running | Outcome::Canceled, _) | (Outcome::Replaced, After::Nothing) => {
+            return Err(CloudError::new(
+                "NOT_FAILED",
+                format!("#{} did not fail.", deploy.number),
+            ));
+        }
+        (_, After::Newer(n)) => {
+            return Err(already_fixed(format!(
+                "#{n} is live on {env}, after #{}.",
+                deploy.number
+            )));
+        }
+        (Outcome::Ready, After::Nothing) => {
+            return Err(already_fixed(format!("#{} is live.", deploy.number)));
+        }
+    };
     if let Some(d) =
         crate::handoff::read_diagnosis(ctx, &sel.team_id, &sel.env.id, id, secrets).await
     {
@@ -605,6 +603,18 @@ async fn of_deployment(
         }
     }
     let all = match &deploy.failure {
+        _ if undone => {
+            let query = Req::get(format!(
+                "/teams/{}/environments/{}/logs",
+                sel.team_id, sel.env.id
+            ))
+            .query("level", "error")
+            .query("deployment_id", id);
+            let mut lines = errors_of(&ctx.call(&query).await?);
+            // iii cloud gives the newest first.
+            lines.reverse();
+            lines
+        }
         Some(f) if !f.log_tail.is_empty() => f.log_tail.clone(),
         _ => deploy.log_tail.clone(),
     };
@@ -622,6 +632,55 @@ async fn of_deployment(
     Ok((lines.into_iter().skip(skip).collect(), number))
 }
 
+/// What went live after a deployment.
+enum After {
+    Nothing,
+    /// Only a return to code as old as its own, or older.
+    Undone,
+    /// The number of one with newer code.
+    Newer(u64),
+}
+
+/// A rollback runs the code of the deployment it brings back, whatever its own number.
+fn after(list: &[Value], number: u64) -> After {
+    let number_of = |d: &Value| d["number"].as_u64().unwrap_or(0);
+    let mut found = After::Nothing;
+    for live in list
+        .iter()
+        .filter(|d| d["status"] == "ready" && number_of(d) > number)
+    {
+        let mut code = live;
+        // The one it brings back may be a rollback too; one that is not in the list is older.
+        for _ in 0..list.len() {
+            match code["rollback_of"].as_str() {
+                Some(of) => code = list.iter().find(|d| d["id"] == of).unwrap_or(&Value::Null),
+                None => break,
+            }
+        }
+        if number_of(code) > number {
+            return After::Newer(number_of(live));
+        }
+        found = After::Undone;
+    }
+    found
+}
+
+/// The lines of a page of the log, as the worker's page writes them.
+fn errors_of(logs: &Value) -> Vec<String> {
+    logs["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let message = l["message"].as_str()?;
+            Some(match l["worker"].as_str() {
+                Some(worker) => format!("[{worker}] {message}"),
+                None => message.to_string(),
+            })
+        })
+        .collect()
+}
+
 async fn of_live(ctx: &Arc<Ctx>, sel: &Selected, request: &HandoffRequest) -> Res<Vec<String>> {
     let base = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
     let health = ctx.call(&Req::get(format!("{base}/health"))).await?;
@@ -635,19 +694,7 @@ async fn of_live(ctx: &Arc<Ctx>, sel: &Selected, request: &HandoffRequest) -> Re
     if let Some(worker) = &request.worker {
         query = query.query("worker", worker);
     }
-    let logs = ctx.call(&query).await?;
-    let mut errors: Vec<String> = logs["lines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|l| {
-            let message = l["message"].as_str()?;
-            Some(match l["worker"].as_str() {
-                Some(worker) => format!("[{worker}] {message}"),
-                None => message.to_string(),
-            })
-        })
-        .collect();
+    let mut errors = errors_of(&ctx.call(&query).await?);
     let healthy = health["status"] == "healthy";
     if healthy && (request.errors_since.is_none() || errors.is_empty()) {
         return Err(already_fixed(format!("{} is healthy again.", sel.env.name)));
@@ -1061,9 +1108,15 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
                 files: 0,
                 checked_at: None,
                 pull_url: None,
+                about: about(
+                    next.request.kind,
+                    next.request.deployment_id.as_deref(),
+                    next.request.incident_id.as_deref(),
+                ),
                 risk: None,
                 check_id: None,
                 pull_request: None,
+                commit: None,
             });
         }
         let Some(fix) = &h.fix else { continue };
@@ -1101,7 +1154,9 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
                 .filter(|_| studying(&h))
                 .and_then(|s| s.risk.as_ref())
                 .map(|r| r.kind.clone()),
+            about: about_of(&h),
             checked_at: ready.as_ref().map(|c| c.checked_at.clone()),
+            commit: ready.as_ref().map(|c| c.commit.clone()),
             check_id: ready.map(|c| c.id),
         });
     }
