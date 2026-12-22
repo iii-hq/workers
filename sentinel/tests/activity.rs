@@ -53,7 +53,7 @@ async fn errors(store: &Store<TestDb>, worker: &str, moments: &[i64]) -> String 
                 service_name: worker.into(),
                 function_id: None,
                 exception_type: None,
-                title: format!("{worker} failed"),
+                title: format!("Error: {worker} failed after <n> s"),
                 message: "failed".into(),
                 trace_id: None,
                 span_id: None,
@@ -283,6 +283,7 @@ async fn a_widget_chooses_among_the_groups_that_are_not_closed() {
 
     let values: Vec<_> = options.iter().map(|option| option.value.clone()).collect();
     assert_eq!(values, ["any".to_string(), latest, older]);
-    assert_eq!(options[1].label, "mailer failed");
+    // The marks of the grouping are not for a person to read.
+    assert_eq!(options[1].label, "mailer failed after … s");
     assert_eq!(options[1].detail.as_deref(), Some("mailer"));
 }

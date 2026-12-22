@@ -597,8 +597,8 @@ export function usePast(subject: Subject): Accessor<StepItem[]> {
     const c = subject.card()
     if (!c) return []
     const p = c.problem
-    // A look that ended says how: that it began adds nothing.
-    const moves = subject.moves().filter((m) => m.reason !== 'investigating')
+    // A look that ended says how: that it began adds nothing. Nor does that it was new, under its first error.
+    const moves = subject.moves().filter((m) => m.reason !== 'investigating' && m.from !== null)
     const closed = moves.find((m) => m.reason === 'resolved')
     const told = moves.find((m) => m.reason === 'diagnosed')
     return [

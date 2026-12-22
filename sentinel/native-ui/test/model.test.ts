@@ -35,9 +35,11 @@ describe('whether one goes on', () => {
     expect(goingUntil(slow)).toBe(NOW + 20 * MINUTE)
   })
 
-  it('is not for a single one, nor for two far apart', () => {
+  it('is not for one or two, nor for those far apart', () => {
     expect(isGoing(stretch([1]), NOW)).toBe(false)
-    expect(isGoing(stretch([200, 1]), NOW)).toBe(false)
+    // The second may be a try again.
+    expect(isGoing(stretch([2, 1]), NOW)).toBe(false)
+    expect(isGoing(stretch([400, 200, 1]), NOW)).toBe(false)
   })
 
   it('is not known without the moments, until an hour went by', () => {
@@ -50,7 +52,9 @@ describe('whether one goes on', () => {
   it('has a pace in words', () => {
     expect(paceText(stretch([36, 27, 18, 9]))).toBe('one every 9 min')
     expect(paceText(stretch([3, 2, 1]))).toBe('one a minute')
-    expect(paceText(stretch([1, 0.9, 0.8]))).toBe('10 a minute')
+    expect(paceText(stretch([3, 2.75, 2.5, 2.25, 2, 1.75]))).toBe('4 a minute')
+    // Ten seconds of them are not fifty a minute.
+    expect(paceText(stretch([1, 0.95, 0.9, 0.85]))).toBe('4 in 9 s')
     expect(paceText(stretch([1]))).toBe(null)
   })
 })
@@ -237,6 +241,12 @@ describe('what comes from outside', () => {
       expect(() => readHealth(odd)).not.toThrow()
       expect(() => readBundle(odd)).not.toThrow()
     }
+  })
+
+  it('a title without the marks of the worker', () => {
+    expect(problem({ title: 'Error: no reply in <n> s for <str>' }).title).toBe('no reply in … s for …')
+    expect(problem({ title: 'TypeError: x is <n>' }).title).toBe('TypeError: x is …')
+    expect(problem({ title: 'Error: ' }).title).toBe('An error without a message')
   })
 
   it('an error in the words of a person', () => {

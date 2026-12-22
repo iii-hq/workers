@@ -12,6 +12,7 @@ import {
   MINUTE,
   midnight,
   parts,
+  SECOND,
   two,
   WEEKDAY_NAMES,
   wall,
@@ -62,10 +63,11 @@ export function stretchOf(h: Hours, p: Problem): Stretch {
 
 /**
  * Until when an error is still expected, at its pace: past it, it is quiet.
- * A single error is not something that goes on.
+ * One error is not something that goes on, nor are two: the second may be a
+ * try again.
  */
 export function goingUntil(s: Stretch): number | null {
-  if (s.count < 2) return null
+  if (s.count < 3) return null
   return s.last + Math.min(HOUR, Math.max(10 * MINUTE, 3 * (s.every ?? 0)))
 }
 
@@ -74,11 +76,13 @@ export const isGoing = (s: Stretch, now: number): boolean => (goingUntil(s) ?? 0
 /** Whether it surely stopped: with the moments unread, only an old last error says so. */
 export const hasStopped = (s: Stretch, now: number): boolean => !isGoing(s, now) && (s.known || now - s.last >= HOUR)
 
-/** `one every 9 min`, `41 in 45 min`; null for one that says nothing. */
+/** `one every 9 min`, `4 a minute`, `8 in 10 s`; null for one that says nothing. */
 export function paceText(s: Stretch): string | null {
   if (s.every === null) return null
+  // Less than a minute of them is not a pace by the minute.
+  if (s.last - s.since < MINUTE) return `${s.count} in ${Math.max(1, Math.round((s.last - s.since) / SECOND))} s`
   if (s.every >= 1.5 * MINUTE) return `one every ${Math.round(s.every / MINUTE)} min`
-  if (s.every >= 30 * 1000) return 'one a minute'
+  if (s.every >= 30 * SECOND) return 'one a minute'
   return `${Math.round(MINUTE / Math.max(1, s.every))} a minute`
 }
 

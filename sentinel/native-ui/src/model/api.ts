@@ -224,6 +224,16 @@ function readBrief(v: unknown): Brief | null {
   }
 }
 
+/**
+ * A group's title as a person reads it. The worker writes `<n>` or `<id>`
+ * where the errors of the group differ, and puts the exception's type in
+ * front, which says nothing when it is only `Error`.
+ */
+export function titleText(title: string): string {
+  const said = title.replace(/^Error: /, '').replace(/<(?:n|id|hex|path|str)>/g, '…')
+  return said.trim() || 'An error without a message'
+}
+
 export function readProblem(v: unknown): Problem | null {
   const o = obj(v)
   const id = str(o?.id)
@@ -234,7 +244,7 @@ export function readProblem(v: unknown): Problem | null {
   const url = str(link?.url)
   return {
     id,
-    title: str(o.title) ?? 'An error without a message',
+    title: titleText(str(o.title) ?? ''),
     worker: str(o.service_name) ?? 'unknown',
     fn: str(o.function_id),
     status,
