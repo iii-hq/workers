@@ -366,8 +366,9 @@ This worker doesn't return a message twice: one that was returned before is
 published to the DLQ again, as it was, and the old one is acked once the broker
 has the new one, so the count starts anew. What is left:
 
-- Up to RabbitMQ 4.2, a limit of 0 deletes a message the first time it is
-  returned. No client can look at such a queue.
+- **Up to RabbitMQ 4.2, with a limit of 0, one look or search by id with this
+  worker deletes everything it passes.** Set the policy below first, or on 3.13
+  remove the limit.
 - A look that is cut in the middle (the worker is killed, the connection drops)
   returns what it held, on every version. So many cut looks in a row as the
   limit allows still delete.
@@ -375,7 +376,14 @@ has the new one, so the count starts anew. What is left:
   twice, and both run when both are put back in line: delivery is
   at-least-once here too.
 - In a DLQ with more messages than one page, what was looked at goes behind the
-  others, so pages by `offset` can skip some.
+  others. The next look has others, also at `offset` 0, and pages by `offset`
+  repeat some and miss others: six pages of 50 showed 179 to 255 of 300. To see
+  them all, ask for all of them in one call.
+- What is published again begins its time to live anew, where a policy sets one
+  for the DLQ: looked at often enough, a dead letter never expires.
+- While the broker is low on memory or disk it takes no messages, and a look
+  that has to publish some waits until it has room again. The other calls about
+  queues and dead letters wait with it.
 
 On RabbitMQ 4.0 and later, turning the limit off for the dead-letter queues
 removes the first two. It applies to the queues that exist too:
