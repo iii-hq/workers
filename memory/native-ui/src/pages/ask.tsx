@@ -224,7 +224,7 @@ export function Size(props: { asking: Asking; told: Preview }) {
         legend
         values={[size().works, size().rules, size().always, size().asked]}
         labels={['How it works', 'Rules', 'In every chat', 'Because you asked']}
-        hues={['green', 'purple', 'amber', 'blue']}
+        tones={['faint', 'default', 'muted', 'accent']}
         a11yLabel="What it is made of, in tokens"
       />
     </Column>

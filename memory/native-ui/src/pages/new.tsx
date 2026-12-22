@@ -127,7 +127,8 @@ export function NewPage(props: { params: JsonObject }) {
               <Column gap={8} padding={[20, 16, 0, 16]}>
                 <TextField
                   testTag="text"
-                  lines={3}
+                  role="display"
+                  lines={2}
                   autofocus
                   value={text()}
                   onChange={write}

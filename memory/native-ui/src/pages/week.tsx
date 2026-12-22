@@ -150,7 +150,7 @@ export function Days() {
   return (
     <Column testTag="days">
       <Row gap={12} align="center" padding={[16, 16, 12, 16]}>
-        <Text role="display" testTag="learnt" text={String(chosen()?.learnt ?? 0)} />
+        <Text role="display" size={44} testTag="learnt" text={String(chosen()?.learnt ?? 0)} />
         <Column weight={1}>
           <Text role="strong" text={head()} />
           <Text role="small" tone="muted" testTag="tail" text={tail()} />
@@ -163,6 +163,7 @@ export function Days() {
           stack="opposed"
           height={150}
           axes
+          zeros
           a11yLabel="Learnt and dropped a day, the last 14 days"
           series={[days().map((d) => d.learnt), days().map((d) => d.dropped)]}
           tones={['success', 'faint']}

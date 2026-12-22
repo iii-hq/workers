@@ -96,7 +96,7 @@ function TodayView() {
     <Widget testTag="today" title="Memory" open="week">
       <Ready>
         <Column weight={1}>
-          <Text testTag="today-count" role="display">
+          <Text testTag="today-count" role="display" size={44}>
             {String(learnt())}
           </Text>
           <Text role="small" tone={learnt() ? 'success' : 'muted'}>
@@ -107,6 +107,7 @@ function TodayView() {
             testTag="today-spark"
             kind="bar"
             height={34}
+            zeros
             a11yLabel="Learnt a day, the last 14 days"
             series={days().map((d) => d.learnt)}
             tones={days().map((_, i) => (i === days().length - 1 ? 'success' : 'faint'))}
@@ -284,6 +285,7 @@ function WeekView() {
           kind="bar"
           stack="opposed"
           axes
+          zeros
           height={Math.max(72, w.box().h)}
           a11yLabel="Learnt and dropped a day, the last 7 days"
           series={[days().map((d) => d.learnt), days().map((d) => d.dropped)]}

@@ -115,7 +115,15 @@ describe('what runs out', () => {
   it('the soonest first, each on its days, and the one picked under them', async () => {
     await page('ending')
     expect(read(host, 'head')).toEqual(['2 go by Monday'])
-    const tracks = host.prop('lanes', 'tracks') as { label: string; detail: string }[]
+    const tracks = host.prop('lanes', 'tracks') as {
+      label: string
+      detail: string
+      detailTone?: string
+      muted?: boolean
+    }[]
+    // The first to go asks for attention, and the one that went for none.
+    expect(tracks.map((t) => t.detailTone ?? null)).toEqual(['warning', null, null, null, null, null])
+    expect(tracks.map((t) => t.muted)).toEqual([false, false, false, false, false, true])
     expect(tracks.map((t) => [t.label, t.detail])).toEqual([
       ['#471 needs a second review from Mira.', 'in 2 days'],
       ['Leo is on call this week.', 'in 3 days'],

@@ -19,6 +19,7 @@ const told = () =>
   (host.prop('told', 'parts') as (string | { text: string })[])
     .map((p) => (typeof p === 'string' ? p : `[${p.text}]`))
     .join(' ')
+    .replace(/\u00a0/g, ' ')
     .replace(/ ([,.])/g, '$1')
 
 describe('one memory', () => {

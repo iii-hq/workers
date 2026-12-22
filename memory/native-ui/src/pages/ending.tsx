@@ -37,8 +37,8 @@ export const ending = (all: readonly Memory[], now: number): Memory[] =>
       return Number(x <= now) - Number(y <= now) || x - y
     })
 
-/** The days it was told, and the ones it will be. */
-export function lane(m: Memory, now: number): TimelineTrack {
+/** The days it was told, and the ones it will be; `first`: it goes before the others, soon. */
+export function lane(m: Memory, now: number, first = false): TimelineTrack {
   const until = m.until ?? 0
   // A closed ticket ends it at once: 0 is no day.
   const from = until ? until - WEEK : m.last
@@ -49,6 +49,7 @@ export function lane(m: Memory, now: number): TimelineTrack {
     detail: left(until, moment()),
     hue: place(m.bank).hue,
     muted: over,
+    detailTone: first ? 'warning' : undefined,
     marks: over
       ? [{ at: from, for: until ? WEEK : HOUR }]
       : [
@@ -107,10 +108,11 @@ export function EndingPage(props: { params: JsonObject }) {
               <Timeline
                 testTag="lanes"
                 now
+                nowLabel="Today"
                 zone={clock().timezone}
                 from={start()}
                 to={end()}
-                tracks={all().map((m) => lane(m, now()))}
+                tracks={all().map((m, i) => lane(m, now(), i === 0 && (m.until ?? 0) - now() < SOON))}
                 selected={picked()?.key}
                 onSelect={setKey}
               />

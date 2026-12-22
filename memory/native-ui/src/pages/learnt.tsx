@@ -87,7 +87,7 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
     <Column weight={1} testTag="learnt-wide">
       <Row gap={20} align="start" padding={[16, 16, 12, 16]}>
         <Column width={232} gap={2}>
-          <Text testTag="span-learnt" role="display" text={String(sum('learnt'))} />
+          <Text testTag="span-learnt" role="display" size={44} text={String(sum('learnt'))} />
           <Text testTag="span-said" role="strong" text={said()} />
           <Text role="small" tone="muted" text={sum('dropped') ? `${sum('dropped')} dropped or replaced` : ''} />
           <Column padding={[10, 0, 0, 0]}>
@@ -111,6 +111,7 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
             stack="opposed"
             height={140}
             axes
+            zeros
             a11yLabel="Learnt and dropped a day, the last five weeks"
             series={[days().map((d) => d.learnt), days().map((d) => d.dropped)]}
             hues={['green', 'none']}

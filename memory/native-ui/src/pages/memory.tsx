@@ -128,7 +128,8 @@ export function MemoryPage(props: { params: JsonObject }) {
                 <Column gap={12} padding={[20, 16]}>
                   <TextField
                     testTag="draft"
-                    lines={3}
+                    role="display"
+                    lines={2}
                     autofocus
                     value={draft.text()}
                     onChange={draft.setText}
@@ -248,7 +249,13 @@ function Left(props: { memory: Memory }) {
       </Card>
       <Show when={into()}>
         {(now) => (
-          <ListRow testTag="into" title={now().text} subtitle="What it says now" onPress={() => openPage(now())} />
+          <ListRow
+            testTag="into"
+            titleLines={2}
+            title={now().text}
+            subtitle="What it says now"
+            onPress={() => openPage(now())}
+          />
         )}
       </Show>
     </Column>
@@ -409,6 +416,7 @@ export function AlsoAbout(props: { memory: Memory; onPick?: (m: Memory) => void 
             testTag={`also:${m.key}`}
             hue={place(m.bank).hue}
             title={m.text}
+            titleLines={2}
             subtitle={heard(m, moment())}
             chevron
             onPress={() => (props.onPick ?? openPage)(m)}

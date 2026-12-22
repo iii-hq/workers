@@ -363,13 +363,15 @@ export function Telling(props: {
   }
   const end = () =>
     props.how.until === null ? 'I say otherwise' : props.how.until <= moment().now ? 'it ended' : day(props.how.until)
+  /** A gap stays whole: its spaces do not break. */
+  const whole = (text: string) => text.split(' ').join('\u00a0')
   const sentence = () => [
     'Tell it',
-    { id: 'when', text: props.how.pinned ? 'in every chat' : 'when it comes up', label: 'when' },
+    { id: 'when', text: whole(props.how.pinned ? 'in every chat' : 'when it comes up'), label: 'when' },
     'in',
-    { id: 'where', text: place(props.how.bank).where, label: 'where' },
+    { id: 'where', text: whole(place(props.how.bank).where), label: 'where' },
     ', until',
-    props.how.pinned ? 'I say otherwise' : { id: 'end', text: end(), label: 'until when' },
+    props.how.pinned ? 'I say otherwise' : { id: 'end', text: whole(end()), label: 'until when' },
     '.',
   ]
   const picks = (): { text: string; on: boolean; able?: boolean; pick: () => unknown }[] => {
