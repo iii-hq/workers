@@ -329,9 +329,9 @@ process starts.
   there make such a record, the adapter empties the journal. SQLite in the
   worker needs one only for a transaction over two attached databases, which
   fails here. Limits:
-  - A row that itself holds a full record can be written, but then each change
-    of its page fails (EIO). A row that holds only the first bytes of a
-    journal is a normal row.
+  - A row that itself holds a record can be written, but then each change of
+    its page fails (EIO). A row that holds only the first 8 bytes of a journal
+    is a normal row, unless a small number stands just before them.
   - A power cut, or a kill of the adapter or of a host program, can leave a
     part of one write beside old bytes. The adapter does not search the whole
     file for such a mix.
