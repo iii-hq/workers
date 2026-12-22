@@ -354,6 +354,12 @@ async function readBank(bank: string, most: number, more: JsonObject = {}): Prom
 /** What changed of a bank: these memories; null: too many, or not known which. */
 type Changed = Set<string> | null
 
+/** Those, and what had taken their place: with the old one back, the new one was learnt that day after all. */
+function besides(ids: Changed, had: Journal): Changed {
+  const into = had.entries.flatMap((e) => (e.into && ids?.has(e.id) ? [e.into] : []))
+  return ids && new Set([...ids, ...into])
+}
+
 /** The days of these banks; `''`: of all, when there is none. Of one read before, only what changed. */
 async function readDays(of: ReadonlyMap<string, Changed>): Promise<Record<string, Journal>> {
   const names = [...of.keys()]
@@ -365,8 +371,9 @@ async function readDays(of: ReadonlyMap<string, Changed>): Promise<Record<string
       const letters = each.get(bank) ?? AROUND
       const limit = Math.min(share, Math.floor(ROOM / letters))
       const asked: JsonObject = { since, zone: iii.env.timeZone, limit, ...(bank ? { bank } : {}) }
-      const [ids, had] = [of.get(bank), untrack(daysOf)?.[bank]]
-      if (ids && ids.size <= FEW && had) {
+      const had = untrack(daysOf)?.[bank]
+      const ids = had && besides(of.get(bank) ?? null, had)
+      if (ids && ids.size <= FEW) {
         return inTurn(ids.size * letters, async () => {
           const some = readJournal(await read(FN.journal, { ...asked, ids: [...ids] }))
           return [bank, renewed(had, some, ids)] as const
@@ -659,7 +666,10 @@ function watch(): () => void {
       soon = setTimeout(() => void catchUp(), 150)
     }
     const items = iii.on(FN.onItem, {}, (event) => {
-      const { bank, memory } = (event ?? {}) as { bank?: unknown; memory?: { id?: unknown } }
+      const { bank, memory } = (event ?? {}) as {
+        bank?: unknown
+        memory?: { id?: unknown; superseded_by?: unknown }
+      }
       if (typeof bank !== 'string') stale.whole = true
       else {
         const id = memory?.id
@@ -667,6 +677,9 @@ function watch(): () => void {
           const ids = old.has(bank) ? old.get(bank) : new Set<string>()
           old.set(bank, ids && typeof id === 'string' ? ids.add(id) : null)
         }
+        // What took its place was not learnt that day any more, and nothing else says so.
+        const into = memory?.superseded_by
+        if (typeof into === 'string') stale.days.get(bank)?.add(into)
       }
       later()
     })

@@ -99,6 +99,21 @@ describe('thousands of memories', () => {
     expect(host.items('table')).toHaveLength(1)
   })
 
+  it('how many were found is said once all of them were looked through', async () => {
+    await page('find', false, many(3000, 110, cyrillic))
+    const said: string[] = []
+    const inner = host as unknown as { _budget: (ms: number, where: string, act: () => unknown) => unknown }
+    const spend = inner._budget.bind(host)
+    inner._budget = (...turn) => {
+      said.push(read(host, 'label')[0])
+      return spend(...turn)
+    }
+    await host.type('search', 'number')
+    await host.tick(2000)
+    expect(said.some((s) => / FOUND SO FAR$/.test(s))).toBe(true)
+    expect(new Set(said.filter((s) => / FOUND$/.test(s)))).toEqual(new Set(['3000 FOUND']))
+  })
+
   it('what it keeps to compare them takes as many pieces of the heap, however long they are', async () => {
     const pieces = async (words: number) => {
       await page('tidy', false, many(4000, words))
@@ -125,6 +140,22 @@ describe('thousands of memories', () => {
     await host.select('view', 1)
     await host.select('span', 2)
     expect(read(host, 'span-rows').length).toBeGreaterThan(50)
+  })
+
+  it('the table goes as far as the one picked, a part at a time, and has every row on the way', async () => {
+    const w = many()
+    await page('root', true, w)
+    const picked = host.prop('table', 'selected')
+    // The last said last: the one picked is the last of all.
+    await host.sort('table', 'last')
+    await host.tick(1000)
+    const last = new Map(
+      Object.entries(w.records).flatMap(([bank, all]) => all.map((m) => [`${bank}/${m.id}`, Number(m.stated_at)])),
+    )
+    const keys = host.keys('table')
+    expect([keys.length, new Set(keys).size, keys.at(-1)]).toEqual([3046, 3046, picked])
+    const times = keys.map((key) => last.get(String(key)) ?? 0)
+    expect(times).toEqual([...times].sort((a, b) => a - b))
   })
 
   it('a day that taught hundreds shows the first ones', async () => {

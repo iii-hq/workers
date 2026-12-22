@@ -407,22 +407,27 @@ describe('two taps are one answer', () => {
     expect(wrote()).toEqual(['delete y4@1', 'delete s3@1'])
   })
 
-  it('the key held down, in an app that tells it again and again', async () => {
-    const w = world()
-    await wide(w)
-    await host.tick(200)
-    await host.shortcut('delete')
-    await host.tick(660)
-    for (let i = 0; i < 90; i++) {
-      await host.shortcut('delete')
-      await host.tick(33)
-    }
-    await host.tick(400)
-    expect(wrote()).toEqual(['delete y4@1'])
-    await host.tick(1000)
-    await host.shortcut('delete')
-    expect(wrote()).toHaveLength(2)
-  })
+  for (const [key, first] of [
+    ['delete', 'delete y4@1'],
+    ['y', 'update y4@1'],
+  ]) {
+    it(`the key held down, in an app that tells it again and again: ${key}`, async () => {
+      const w = world()
+      await wide(w)
+      await host.tick(200)
+      await host.shortcut(key)
+      await host.tick(660)
+      for (let i = 0; i < 90; i++) {
+        await host.shortcut(key)
+        await host.tick(33)
+      }
+      await host.tick(400)
+      expect(wrote()).toEqual([first])
+      await host.tick(1000)
+      await host.shortcut(key)
+      expect(wrote()).toHaveLength(2)
+    })
+  }
 
   it('the key pressed again soon is meant, when no other comes with it', async () => {
     const w = world()
@@ -433,6 +438,29 @@ describe('two taps are one answer', () => {
     await host.shortcut('delete')
     await host.tick(150)
     expect(wrote()).toEqual(['delete y4@1', 'delete s3@1'])
+  })
+
+  it('the key pressed again soon is about what was picked then, and not when it is offline by now', async () => {
+    const w = world()
+    const again = async () => {
+      await host.tick(1000)
+      await host.shortcut('delete')
+      await host.tick(700)
+      await host.shortcut('delete')
+    }
+    await wide(w)
+    await again()
+    await host.select('table', `${SHOP}/s7`)
+    await host.tick(400)
+    expect(wrote()).toEqual(['delete y4@1'])
+    expect(read(host, 'pane-text')).toEqual(['Releases leave on Fridays, before 16:00.'])
+
+    await again()
+    await host.env({ online: false })
+    await host.tick(400)
+    expect(wrote()).toEqual(['delete y4@1', 'delete s7@3'])
+    // As with any key while it is offline: it does nothing, and says no more than the buttons do.
+    expect(host.toasts.map((t) => t.text)).not.toContain('The engine is not connected')
   })
 
   it('the next one by the keys is the person’s own choice: it is answered at once', async () => {

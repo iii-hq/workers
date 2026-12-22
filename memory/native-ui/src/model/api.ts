@@ -214,9 +214,11 @@ export function joined(all: readonly Journal[]): Journal {
 
 /** A journal once these memories changed, and theirs was read again: what it says of the others is as it was. */
 export function renewed(had: Journal, some: Journal, ids: ReadonlySet<string>): Journal {
-  const theirs = some.entries.filter((e) => e.at >= had.from)
+  // Either can be cut: before that it is not known what there was.
+  const from = Math.max(had.from, some.from)
   const others = had.entries.filter((e) => !ids.has(e.id))
-  return { ...some, entries: descending([...theirs, ...others], (e) => e.at), from: had.from }
+  const all = [...some.entries, ...others].filter((e) => e.at >= from)
+  return { ...some, entries: descending(all, (e) => e.at), from }
 }
 
 export function readJournal(raw: unknown): Journal {

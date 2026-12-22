@@ -1,8 +1,9 @@
 /** A wide window: all it knows (M17), what it learnt (M18), what it is told (M19). */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { HOUR, MINUTE } from '../src/model/time'
 import { SHOP, SITE, YOU } from './data'
-import { app, called, find, read, shown, type World, world } from './fake'
+import { app, called, find, gate, read, shown, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -103,6 +104,22 @@ describe('all it knows', () => {
     await host.tick(500)
     await host.shortcut('e')
     expect(shown(host, 'draft')).toBe(true)
+  })
+
+  it('after midnight the rows say yesterday, before all of it is read again too', async () => {
+    const w = world()
+    await wide(0, w)
+    const last = () => rows().find((r) => r.key === `${SHOP}/s3`)?.cells[3]
+    expect(last()).toBe('13:40')
+    await host.tick(9 * HOUR + 33 * MINUTE)
+    const held = gate()
+    w.wait = (fn) => (fn === 'memory::list' ? held.hold : undefined)
+    await host.tick(2 * MINUTE)
+    await host.press(`right:${YOU}/y4`)
+    expect(last()).toBe('yesterday')
+    held.open()
+    await host.tick(500)
+    expect(last()).toBe('yesterday')
   })
 
   it('a title sorts, and again turns it', async () => {

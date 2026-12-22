@@ -159,6 +159,45 @@ describe('only what changed is read again', () => {
     expect(read(host).some((t) => t.includes('a page for each shop'))).toBe(true)
   })
 
+  it('one that takes the place of another was not learnt, and with the old one back it was', async () => {
+    const w = world()
+    await page('root', w, {}, { env: { windowClass: 'wide', width: 1368, height: 900 } } as never)
+    const today = () => (host.prop('table', 'columns') as { summary: { text: string } }[])[0].summary.text
+    const learnt = () => [today(), read(host, 'show:new')[1]]
+    expect(learnt()).toEqual(['5 new today', '17'])
+    // As the page does it, with an answer that takes its time: it is learnt first.
+    const { memory } = await theirs(w, 'memory::save', { bank: SHOP, text: 'Nadia owns billing.' })
+    await host.tick(300)
+    expect(learnt()).toEqual(['6 new today', '18'])
+    const to = find(w, SHOP, 's5').revision
+    await theirs(w, 'memory::supersede', { bank: SHOP, id: 's5', superseded_by: (memory as Json).id })
+    await host.tick(300)
+    expect(learnt()).toEqual(['5 new today', '17'])
+    const { revision } = find(w, SHOP, 's5')
+    await theirs(w, 'memory::restore', { memories: [{ bank: SHOP, id: 's5', revision, to }] })
+    await host.tick(300)
+    expect(learnt()).toEqual(['6 new today', '18'])
+  })
+
+  it('more changes at once than an answer has room for: a day of before says that it does not list them', async () => {
+    const w = world()
+    for (let i = 0; i < 200; i++) {
+      const at = NOW - DAY * (2 + (i % 10)) - i
+      const text = `Order ${i} ${'was packed by the night shift at dock nine, '.repeat(40)}`.slice(0, 1700)
+      w.records[SHOP].push(memoryOf(`n${i}`, text, { created_at: at, updated_at: at, stated_at: at }))
+    }
+    await page('week', w)
+    await host.select('bars', 4)
+    expect(read(host, 'learnt')).not.toEqual(['0'])
+    expect([shown(host, 'nothing'), host.prop('cut', 'visible')]).toEqual([false, false])
+    for (let i = 0; i < 200; i++) await theirs(w, 'memory::update', { bank: SHOP, id: `n${i}`, again: true })
+    await host.tick(1000)
+    expect(called(host, 'memory::journal').at(-1)?.ids).toHaveLength(200)
+    expect(read(host, 'learnt')).not.toEqual(['0'])
+    expect(shown(host, 'nothing')).toBe(false)
+    expect(read(host, 'cut')[0]).toMatch(/^Only what changed since /)
+  })
+
   it('the days are read when a page that shows them opens', async () => {
     const w = large()
     await page('find', w)

@@ -213,7 +213,8 @@ export async function shortcut(id: string, sweep: Sweeping): Promise<void> {
     const now = sweep.one()
     return !!now && now.gone === null && iii.env.online && !sweep.shown.news() && sweep.steady()
   }
-  const meant = id !== 'forget' || anew()
+  // What writes goes to the next one by itself: a key held down would answer that one too.
+  const meant = id === 'change' || anew()
   if (!m || !ready() || !(await meant) || !ready() || sweep.one() !== m) return
   if (id === 'change') return sweep.opened.edit(m)
   if (sweep.opened.editing()) return
