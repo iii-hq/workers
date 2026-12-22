@@ -753,6 +753,7 @@ dependencies = [
  "cron",
  "iii-activity",
  "iii-console-ui",
+ "iii-function-titles",
  "iii-helpers",
  "iii-native-ui",
  "iii-sdk",
@@ -774,6 +775,17 @@ checksum = "5b604a16c2aae5f772ed729e20281a46da8ee837116e3ce0c3bdd35b47fee8c7"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "iii-function-titles"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "iii-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

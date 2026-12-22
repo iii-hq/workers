@@ -27,6 +27,7 @@ use crate::schedules::{
     AgentRow, Clash, FiresResponse, ListResponse, Mark, OptionsResponse, Origin, Owner,
     PreviewResponse, RowTarget, SavedRow, ScheduleFires, ScheduleRow, Target, refused,
 };
+use crate::titles;
 
 /// What the harness writes in the metadata of a call it makes for an agent's
 /// chat. Agents cannot write it.
@@ -133,7 +134,8 @@ where
             let answer = work(request);
             async move { reader.tell(answer.await) }
         })
-        .description(description),
+        .description(description)
+        .metadata(titles::metadata(function_id)),
     )
 }
 
