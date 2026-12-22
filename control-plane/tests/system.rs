@@ -327,6 +327,12 @@ async fn a_busy_program_outside_iii_shows_and_one_inside_never_does() {
     assert_eq!(shown["capabilities"], json!(["stop"]));
     assert_eq!(shown["attributes"]["name"], "python3");
     assert!(shown["attributes"]["cpu_percent"].as_f64().unwrap() >= 80.0);
+    // iii cloud's page counts in cores too, so the view says how many there are.
+    let view = call(&caller, "control-plane::federation::view", json!({}))
+        .await
+        .unwrap();
+    let cores = view["machine"]["resources"]["cpu_count"].as_u64();
+    assert!(cores.is_some_and(|n| n >= 1), "{}", view["machine"]);
     assert!(shown["attributes"]["process_count"].as_u64().unwrap() >= 1);
     assert!(
         row_of_pid(&caller, "processes", &inside.id().to_string())
