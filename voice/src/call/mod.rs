@@ -239,8 +239,9 @@ pub struct CallEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turns: Option<Vec<CallTurn>>,
     /// With `ended`: `turns` has every message that was sent, so words that are
-    /// not there did not reach the agent. `false` when the call broke: some may
-    /// be missing.
+    /// not there did not reach the agent. It is `true` also when the last words
+    /// were said and never written: they are not in `turns`, and were not sent.
+    /// `false` when the call broke: a message may be missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete: Option<bool>,
 }

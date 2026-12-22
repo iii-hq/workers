@@ -548,8 +548,10 @@ iii call voice::call::stop call_id=c_… call_token=…
   as in `words`), and answers the same for ten
   minutes after the end. `complete: true`, here and in `ended`, says that every
   message that was sent is in `turns`: words that are not there did not reach
-  the agent. It is `false` when the call broke, and when it had not told its end
-  within 12 seconds, with `turns` empty then: ask `stop` again.
+  the agent. That includes last words that were said and could not be written in
+  time: they are not in `turns`, and were not sent. It is `false` when the call
+  broke, and when it had not told its end within 12 seconds, with `turns` empty
+  then: ask `stop` again.
   `harness::side-chat::summarize { session_id,
   items: true }` then says what came of it.
 
