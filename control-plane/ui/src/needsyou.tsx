@@ -74,7 +74,8 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
     case 'conflict':
       return { who, what: item.title ? afterName(item.title, who) : 'wants a port another project already uses' }
     default:
-      return { who, what: commitsOf(item) ? 'Ready to deploy' : (item.title ?? item.description ?? 'needs you') }
+      if (commitsOf(item)) return { who, what: 'Ready to deploy' }
+      return { who, what: item.title ? afterName(item.title, who) : (item.description ?? 'needs you') }
   }
 }
 

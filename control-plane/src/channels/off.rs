@@ -99,13 +99,14 @@ async fn judge(ctx: &Arc<Ctx>, found: &[Found], period: &mut Period) -> bool {
         return false;
     }
     if !period.said {
+        let machine = crate::federation::machine_name(&ctx.store);
         let mut item = crate::attention::item(
             id,
             None,
             "action_required",
             AttentionSeverity::Warning,
             format!(
-                "was off {}. Check {} for messages from then.",
+                "{machine} was off {}. Check {} for messages from then.",
                 span(ctx, period),
                 listed(&missed)
             ),
@@ -114,7 +115,7 @@ async fn judge(ctx: &Arc<Ctx>, found: &[Found], period: &mut Period) -> bool {
         );
         item.subject = Some(AttentionSubject {
             kind: "machine".into(),
-            value: crate::federation::machine_name(&ctx.store),
+            value: machine,
             words: None,
             words_cut: false,
         });

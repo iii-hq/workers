@@ -167,7 +167,7 @@ async fn after_a_time_off_the_person_is_told_which_channels_to_check() {
     assert_eq!(told.len(), 1, "{told:?}");
     let title = told[0]["title"].as_str().unwrap();
     assert!(
-        title.starts_with("was off from ")
+        title.contains(" was off from ")
             && title.ends_with(". Check Email and Slack for messages from then."),
         "{title}"
     );

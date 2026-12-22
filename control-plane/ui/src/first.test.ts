@@ -174,6 +174,8 @@ describe('a row of Needs you', () => {
     expect(nameOfWork(ask({ activity_kind: null, activity_label: null }), null)).toBe('This work')
     // An item about the machine, or a channel, is no work: it says which one.
     expect(nameOfWork(ask({ activity_kind: null, activity_label: null, subject: { type: 'machine', value: 'Work laptop' } }), null)).toBe('Work laptop')
+    // Its title is a whole sentence, for where nothing else says the name: the row says the name once.
+    expect(afterName('Work laptop was off from 15:16 to 15:21.', 'Work laptop')).toBe('was off from 15:16 to 15:21.')
   })
 
   // The chat that checked the commits was of a fix that is live already: "Fix #5" is not what goes.
