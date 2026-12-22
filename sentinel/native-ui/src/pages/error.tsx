@@ -104,7 +104,8 @@ export const useKept = (id: Accessor<string>, of: () => Occurrence | undefined) 
 export const wholeOf = (o: Occurrence, kept: Kept | null): Occurrence =>
   kept?.said ? { ...o, message: kept.said, cut: false } : o
 
-const momentOf = (o: Occurrence) => {
+/** `Today at 14:22`, in the worker's zone as every time here. */
+export const momentOf = (o: Occurrence) => {
   const day = dayName(clock(), o.at, now())
   return `${upper(day)} at ${clockTime(clock(), o.at)}`
 }

@@ -415,6 +415,7 @@ function evidence(w: World, id: string): Json {
   const t = g.times[i] * 1_000_000
   const version = String(g.row.last_version ?? '')
   const said = g.message(i)
+  const mail = g.row.service_name === 'mailer'
   // The last call takes as long as the error says; those around it began a little before.
   const seconds = Number(/in ([\d.]+) s/.exec(said)?.[1] ?? 1)
   const took = (n: number) => seconds + (2 - n) * 0.8
@@ -444,20 +445,32 @@ function evidence(w: World, id: string): Json {
       spans: [
         span(0, 'execute cron::run'),
         span(1, `execute ${g.row.function_id}`, { function_id: g.row.function_id, status: 'error' }),
-        span(2, 'GET /stock', {
+        span(2, mail ? 'SMTP mail.acme.example' : 'GET /stock', {
           status: 'error',
           status_description: said,
-          attributes: {
-            item: /KB-\d+/.exec(said)?.[0] ?? '',
-            items: i === 0 ? '12' : '40',
-            warehouse: 'main',
-            'http.status': '504',
-          },
+          attributes: mail
+            ? { mailers: '3', open: /(\d+) open/.exec(said)?.[1] ?? '', limit: '10' }
+            : {
+                item: /KB-\d+/.exec(said)?.[0] ?? '',
+                items: i === 0 ? '12' : '40',
+                warehouse: 'main',
+                'http.status': '504',
+              },
         }),
       ],
       logs: [
-        { timestamp_unix_nano: t - 1e9, severity_text: 'INFO', body: 'asking for 40 items', attributes: {} },
-        { timestamp_unix_nano: t, severity_text: 'ERROR', body: 'upstream 504, warehouse-api', attributes: {} },
+        {
+          timestamp_unix_nano: t - 1e9,
+          severity_text: 'INFO',
+          body: mail ? 'opening 4 connections' : 'asking for 40 items',
+          attributes: {},
+        },
+        {
+          timestamp_unix_nano: t,
+          severity_text: 'ERROR',
+          body: mail ? 'the mail server said 421' : 'upstream 504, warehouse-api',
+          attributes: {},
+        },
       ],
       worker: { service_name: g.row.service_name, version },
       truncated: { spans: 0, logs: 0, attributes: 0 },

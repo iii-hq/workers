@@ -31,6 +31,8 @@ describe('the problems beside the one picked', () => {
     expect(read(host, 'evidence')).toContain('It asks for every item at once')
     await host.select('tabs', 1)
     expect(read(host, 'error-list').join(' ')).toContain('no reply in 30.2 s')
+    // In the worker's zone and in the page's words, wherever the window is.
+    expect(host.prop('picked-at', 'text')).toBe('Today at 11:30:26')
     await host.select('tabs', 2)
     expect(steps(host, 'past').join(' ')).toContain('Came back')
   })

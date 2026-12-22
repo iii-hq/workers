@@ -19,7 +19,6 @@ import {
   Spinner,
   Steps,
   Text,
-  Timestamp,
 } from '@iii-dev/native-ui'
 import type { Occurrence } from '../model/api'
 import { apart, drawn, isSame, shapeOf } from '../model/error'
@@ -28,7 +27,7 @@ import { count, daysAway } from '../model/time'
 import { dayName, lookedText } from '../model/words'
 import { clock, now } from '../store'
 import { Many } from '../ui'
-import { useErrors, useKept, wholeOf } from './error'
+import { momentOf, useErrors, useKept, wholeOf } from './error'
 import { PIECES, PieceCard, piecesOf, type Subject, usePast } from './problem'
 
 export function Tabs(props: { subject: Subject; tab: number; onTab: (i: number) => void; piece: number }) {
@@ -131,7 +130,9 @@ function Errors(props: { subject: Subject }) {
         {(it: Accessor<Occurrence>) => (
           <Column gap={10} padding={16} testTag="picked-error">
             <Row gap={8} align="center">
-              <Timestamp at={it().at} style="dateTime" role="codeSmall" tone="muted" weight={1} />
+              <Text testTag="picked-at" role="codeSmall" tone="muted" weight={1}>
+                {momentOf(it())}
+              </Text>
               <Button
                 testTag="open-error"
                 kind="outline"

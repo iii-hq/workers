@@ -11,6 +11,7 @@ import {
   type NodeRef,
   onCleanup,
   Page,
+  Row,
   Scroll,
   Segmented,
   Show,
@@ -128,44 +129,46 @@ const KEYS = [
 function Wide() {
   const search = useSearch()
   const found = () => (search.searching() && search.words() ? search.found() : null)
-  const actions = (): JSX.Element => [
-    <Show
-      when={lanes()}
-      fallback={
-        <TextField
-          testTag="query"
-          width={280}
-          value={search.query()}
-          onChange={search.type}
-          placeholder="What it said, a function, a worker"
-          leadingIcon="search"
-          keyboard="search"
-          clearable
+  const actions = (): JSX.Element => (
+    <Row gap={8} align="center">
+      <Show
+        when={lanes()}
+        fallback={
+          <TextField
+            testTag="query"
+            width={280}
+            value={search.query()}
+            onChange={search.type}
+            placeholder="What it said, a function, a worker"
+            leadingIcon="search"
+            keyboard="search"
+            clearable
+          />
+        }
+      >
+        <Segmented
+          testTag="range"
+          compact
+          options={[...RANGES]}
+          selected={range()}
+          onSelect={(i: number) => setRange(i as Range)}
         />
-      }
-    >
+      </Show>
       <Segmented
-        testTag="range"
+        testTag="mode"
         compact
-        options={[...RANGES]}
-        selected={range()}
-        onSelect={(i: number) => setRange(i as Range)}
+        options={['Problems', 'Lanes']}
+        selected={lanes() ? 1 : 0}
+        onSelect={(i: number) => setLanes(i === 1)}
       />
-    </Show>,
-    <Segmented
-      testTag="mode"
-      compact
-      options={['Problems', 'Lanes']}
-      selected={lanes() ? 1 : 0}
-      onSelect={(i: number) => setLanes(i === 1)}
-    />,
-    <IconButton
-      testTag="watches-it"
-      icon="eye"
-      label="What it watches"
-      onPress={() => void iii.nav.push('quiet', { watches: true })}
-    />,
-  ]
+      <IconButton
+        testTag="watches-it"
+        icon="eye"
+        label="What it watches"
+        onPress={() => void iii.nav.push('quiet', { watches: true })}
+      />
+    </Row>
+  )
   return (
     <Page
       testTag="sentinel"
