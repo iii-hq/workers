@@ -44,6 +44,20 @@ const GUARDS = [
     find: /&&[\w$]+\.push\(\{type:"imageUrl",value:[\w$]+\}\)/g,
     put: '',
   },
+  // A font comes from the worker (src/freeform/asset-path.ts) or is the system's.
+  {
+    name: 'font from another host',
+    find: /[\w$]+\.push\(new URL\([\w$]+,[\w$]+\.ASSETS_FALLBACK_URL\)\),/g,
+    put: '',
+  },
+  // The Chinese font: 12 MB in 209 files.
+  {
+    name: 'chinese font',
+    find: /,\.\.\.[\w$]+(\),[\w$]+\([\w$]+,\.\.\.[\w$]+\),[\w$]+\._initialized=!0)/g,
+    put: '$1',
+  },
+  // Excalidraw's servers draw with this one; the editor doesn't offer it.
+  { name: 'liberation font', find: /("Liberation Sans"),\.\.\.[\w$]+/g, put: '$1' },
 ]
 
 const guardExcalidraw = {

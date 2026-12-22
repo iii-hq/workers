@@ -46,8 +46,9 @@ const CONFIG_TIMEOUT_MS: u64 = 5_000;
 const CONFIG_RETRIES: u32 = 3;
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 
-/// Register the schema. The optional seed or built-in default is installed
-/// only when no stored value exists; live configuration always takes precedence.
+/// Register the schema. The optional seed, else [`WorkerConfig::first_run`],
+/// is installed only when no stored value exists; live configuration always
+/// takes precedence, so an upgrade never turns local-only mode on.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
     let mut payload = json!({
         "id": config_id(),
@@ -56,13 +57,13 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": DEFAULT_CONFIG_ID },
     });
-    // The candidate (seed, else the built-in default) is forwarded
+    // The candidate (seed, else the first-run value) is forwarded
     // unconditionally: `configuration::ensure` installs it atomically ONLY
     // against an absent/null entry, so a stored operator/Compose override is
     // preserved without a client-side read-then-register race.
     payload["initial_value"] = seed
         .map(|value| value.to_json())
-        .unwrap_or_else(|| WorkerConfig::default().to_json());
+        .unwrap_or_else(|| WorkerConfig::first_run().to_json());
     ensure_configuration(iii, payload).await
 }
 

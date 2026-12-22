@@ -3754,6 +3754,107 @@ async fn voices_list_merges_providers_that_declare_voice_listing() {
     router_iii.shutdown();
 }
 
+/// Registers `provider::<id>::embed` on `iii`, counting its calls.
+fn register_embedder(iii: &IIIClient, id: &'static str, metadata: Value) -> Arc<AtomicU64> {
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = calls.clone();
+    iii.register_function(
+        format!("provider::{id}::embed"),
+        RegisterFunction::new_async(move |input: Value| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let vectors = vec![[1.0]; input["input"].as_array().map_or(0, Vec::len)];
+            async move {
+                Ok::<Value, Error>(json!({ "model": format!("{id}-embed"), "embeddings": vectors }))
+            }
+        })
+        .metadata(metadata),
+    );
+    calls
+}
+
+#[tokio::test]
+async fn a_local_only_embed_never_calls_a_remote_provider() {
+    let engine = engine_or_skip!();
+    let router_iii = register_worker(&engine.url, test_init_options());
+    register_router(router_iii.clone())
+        .await
+        .expect("router boots");
+    let workers = register_worker(&engine.url, test_init_options());
+    let remote = register_embedder(&workers, "cloud", json!({ "internal": true }));
+    let local = register_embedder(
+        &workers,
+        "inproc",
+        json!({ "internal": true, "locality": "local" }),
+    );
+    call(
+        &workers,
+        "router::provider::register",
+        json!({
+            "id": "cloud",
+            "credential_optional": true,
+            "defaults": { "api_url": "https://api.example.test/v1" }
+        }),
+    )
+    .await
+    .expect("the remote provider declares");
+
+    let listed = call(&router_iii, "router::provider::list", json!({}))
+        .await
+        .expect("provider list");
+    assert_eq!(listed["providers"][0]["locality"], "remote", "{listed}");
+    let any = call(&router_iii, "router::embed::providers", json!({}))
+        .await
+        .expect("embed providers");
+    assert_eq!(any["automatic"], "cloud", "{any}");
+    let rows: Vec<_> = any["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["id"].as_str().unwrap(), p["locality"].as_str().unwrap()))
+        .collect();
+    assert_eq!(rows, [("cloud", "remote"), ("inproc", "local")]);
+    let only = call(
+        &router_iii,
+        "router::embed::providers",
+        json!({ "local_only": true }),
+    )
+    .await
+    .expect("embed providers");
+    assert_eq!(only["automatic"], "inproc", "{only}");
+
+    let embedded = call(
+        &router_iii,
+        "router::embed",
+        json!({ "input": ["a", "b"], "local_only": true }),
+    )
+    .await
+    .expect("the local provider answers");
+    assert_eq!(embedded["provider"], "inproc");
+    let refused = call(
+        &router_iii,
+        "router::embed",
+        json!({ "input": ["a"], "provider": "cloud", "local_only": true }),
+    )
+    .await
+    .expect_err("a named remote provider is refused");
+    assert!(
+        refused.to_string().contains("router/not_local"),
+        "{refused}"
+    );
+    assert_eq!(remote.load(Ordering::SeqCst), 0);
+    assert_eq!(local.load(Ordering::SeqCst), 1);
+
+    // The same call without the flag still goes to the registered provider.
+    let default = call(&router_iii, "router::embed", json!({ "input": ["a"] }))
+        .await
+        .expect("the remote provider answers");
+    assert_eq!(default["provider"], "cloud");
+    assert_eq!(remote.load(Ordering::SeqCst), 1);
+
+    workers.shutdown();
+    router_iii.shutdown();
+}
+
 // ── secret references (`secret://NAME`, `env://NAME`) ──────────────────────
 
 /// Stand-in for the `secrets` worker: `secrets::resolve` answers from a
