@@ -197,6 +197,8 @@ struct Inner {
     tracker: Tracker,
     /// External id to the record last written as running.
     live: HashMap<String, ActivityRecord>,
+    /// Samples taken in this run.
+    samples: u32,
 }
 
 impl Default for ProcessesProvider {
@@ -258,12 +260,20 @@ impl ProcessesProvider {
         memory_total: Option<u64>,
         settings: &OutsideSettings,
     ) -> usize {
-        let (heavy, before) = {
+        let (heavy, before, settled) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.samples = inner.samples.saturating_add(1);
             (
                 inner.tracker.update(procs, memory_total, settings),
                 inner.live.clone(),
+                inner.samples >= ENTER_AFTER,
             )
+        };
+        // Once a program still heavy since the last run could be back.
+        let left = if settled {
+            self.feed.left_open(ctx, KIND, "Process", "no_longer_heavy")
+        } else {
+            Vec::new()
         };
         let mut live = HashMap::new();
         let mut records = Vec::new();
@@ -291,6 +301,9 @@ impl ProcessesProvider {
                 records.push(gone);
             }
         }
+        records.extend(left.into_iter().filter(|gone| {
+            !live.contains_key(&gone.external_id) && !before.contains_key(&gone.external_id)
+        }));
         let written = self.feed.publish(ctx, records).await;
         for app in &heavy {
             let id = live[&external_id(app)].id.clone();

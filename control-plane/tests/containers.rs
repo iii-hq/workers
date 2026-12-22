@@ -264,3 +264,43 @@ async fn a_refusal_of_the_system_is_the_result_of_the_command() {
     let done = act(&caller, "stop", &web["id"], "stop-gone").await;
     assert_eq!(done["status"], "failed", "{done}");
 }
+
+/// D-47: the providers that live inside the control plane are not workers:
+/// a new look at the engine's workers never takes them for gone, so their
+/// rows never fall to `unknown`.
+#[tokio::test]
+async fn the_providers_inside_the_control_plane_never_disconnect() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let system = connect(&engine.url, "system-fake").await;
+    let docker = Arc::new(Mutex::new(Docker {
+        containers: vec![container(WEB, "web", "running", json!({}))],
+        calls: vec![],
+    }));
+    fake_system(&system, &docker);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    until(60, || row(&caller, "web")).await.expect("web shows");
+
+    call(&caller, "control-plane::rediscover", json!({}))
+        .await
+        .unwrap();
+    let fell = until(10, || async {
+        let listed = call(&caller, "control-plane::providers::list", json!({}))
+            .await
+            .ok()?;
+        let containers = listed["providers"]
+            .as_array()?
+            .iter()
+            .find(|p| p["provider"] == "containers")?
+            .clone();
+        let web = row(&caller, "web").await?;
+        (containers["status"] != "connected" || web["observed_state"] != "running")
+            .then_some((containers, web))
+    })
+    .await;
+    assert!(fell.is_none(), "{fell:?}");
+}

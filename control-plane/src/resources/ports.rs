@@ -166,7 +166,8 @@ impl PortsProvider {
     /// how many records were written.
     pub async fn refresh(&self, ctx: &Ctx, unowned: &[Listener]) -> usize {
         let before = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if unowned.is_empty() && before.is_empty() {
+        let left = self.feed.left_open(ctx, KIND, "Listening port", "closed");
+        if unowned.is_empty() && before.is_empty() && left.is_empty() {
             return 0;
         }
         let mut records = Vec::new();
@@ -184,6 +185,10 @@ impl PortsProvider {
                 records.push(Self::record(listener, false, None));
             }
         }
+        // What an earlier run showed and this one does not.
+        records.extend(left.into_iter().filter(|gone| {
+            !now_live.contains_key(&gone.external_id) && !before.contains_key(&gone.external_id)
+        }));
         *self.live.lock().unwrap_or_else(|e| e.into_inner()) = now_live;
         self.feed.publish(ctx, records).await
     }

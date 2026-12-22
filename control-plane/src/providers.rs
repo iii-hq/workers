@@ -32,8 +32,15 @@ const OPTIONAL_SOURCES: [(&str, &str); 2] = [
     ("compose::on-operation-progress", WORKERS_CHANGED_FN),
     ("harness::projects::on-changed", PROJECTS_CHANGED_FN),
 ];
-/// Internal providers live inside this worker (no functions of their own).
-pub const INTERNAL_PROVIDERS: [&str; 3] = ["engine", "ports", "messages"];
+/// Internal providers live inside this worker (no functions of their own):
+/// discovery never takes them for a worker that went away (D-47).
+pub const INTERNAL_PROVIDERS: [&str; 5] = [
+    crate::engine_provider::PROVIDER,
+    crate::resources::ports::PROVIDER,
+    crate::messages::PROVIDER,
+    crate::resources::outside::PROVIDER,
+    crate::resources::containers::PROVIDER,
+];
 
 const SNAPSHOT_TIMEOUT_MS: u64 = 30_000;
 const PAGE_LIMIT: u32 = 500;

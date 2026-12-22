@@ -723,3 +723,40 @@ async fn a_machine_stored_with_the_old_default_shows_the_ports() {
     );
     drop(outside);
 }
+
+/// D-47: a row an earlier run of the control plane showed ends once this run
+/// does not see it (a run knows only what it showed itself).
+#[tokio::test]
+async fn a_heavy_row_an_earlier_run_left_open_ends() {
+    let Some(engine) = Engine::start_configured() else {
+        return;
+    };
+    let Some(_system) = System::start(&engine.url) else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let outside = Outside::busy(data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    let pid = outside.pid.clone();
+    {
+        let _plane = ControlPlane::start(&engine.url, data.path());
+        wait_ready(&caller).await;
+        let mut policy = iii_control_plane::config::PolicyConfig::default().to_json();
+        policy["resources"]["sample_interval_s"] = json!(1);
+        policy["resources"]["sample_interval_observed_s"] = json!(1);
+        call_with_namespace(&caller, policy).await;
+        until(90, || row_of_pid(&caller, "processes", &pid))
+            .await
+            .expect("the busy program shows");
+    }
+    // Gone while no control plane ran.
+    drop(outside);
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    wait_ready(&caller).await;
+    let ended = until(60, || async {
+        let row = row_of_pid(&caller, "processes", &pid).await?;
+        (row["observed_state"] == "stopped").then_some(())
+    })
+    .await;
+    assert!(ended.is_some(), "the row of the earlier run ends");
+}
