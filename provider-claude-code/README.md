@@ -746,9 +746,10 @@ worker that restarts between the stop and the start finishes the start when
 it starts. While a switch runs, only what its stop causes opens no Chat
 turn: the end of the sub-agents and commands it stops (also when Claude
 Code tells it after the switch, for up to 30 s), and Claude Code's output
-once the stop typed into it (Escape, its stop of sub-agents). Any other
-wake (a command that ends by itself, a question, output when the stop typed
-nothing) is kept, every reason, and opens one turn once the switch is done.
+once the stop typed into it (Escape, its stop of sub-agents). Anything else
+that has Claude Code go on by itself (a command that ends by itself, a
+question, output when the stop typed nothing) is kept, every reason, and
+opens one Chat turn once the switch is done.
 `claude-code::accounts::stop-holders {account, conversations}` (D394, for
 `set_default {now}`) stops only what holds a switch of the global account
 (their answer and sub-agents) in the conversations named (the ones the
@@ -757,12 +758,12 @@ time after any "Switch now" of it; their Claude Code goes on and moves with
 its next message.
 
 A conversation idle on an account's folder whose sign-in moved to
-`~/.claude` (the account became the global one) and that a background
-command then wakes gets "Not logged in" from Claude Code, with no end of the
-turn after it. The worker ends that turn at once and has it run again in
+`~/.claude` (the account became the global one) gets "Not logged in" from
+Claude Code when a background command ends and Claude Code goes on by
+itself, with no end of the turn after it. The worker ends that turn at once and has it run again in
 `~/.claude` (harness-hub D396): the Chat shows no error, Claude Code there
-is typed `continue` (the wake's notification alone does not start it
-again), a notice says it was asked to continue what it was doing, and
+is typed `continue` (the command's task notification alone does not start
+it again), a notice says it was asked to continue what it was doing, and
 nothing runs twice (the refused request never left). A restart for another
 setting or a sign-in names the background commands that ended with it. The notes Claude Code writes as it resumes a session
 whose commands or sub-agents its last process left ("… before the previous
