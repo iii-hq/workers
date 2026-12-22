@@ -3171,6 +3171,41 @@ async fn a_stop_that_waited_out_the_reseed_stops_the_turn_it_seeded() {
     );
 }
 
+/// A stopped turn ended promising the turn of a message sent after the stop,
+/// and a second stop came while it ended: that one is about the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_stop_while_the_first_turn_ends_takes_its_promise_back() {
+    for (second_stop, seeded) in [(None, true), (Some(3), false)] {
+        let (_, calls, turn) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let cfg = deps.cfg().await;
+                let mut record =
+                    crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                record.status = TurnStatus::Cancelled;
+                record.abort = true;
+                record.continues = true;
+                (record.stopped_at, record.written_at) = (Some(1), Some(2));
+                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                    .await
+                    .unwrap();
+                if let Some(asked_at) = second_stop {
+                    deps.cancels.stop("t1", asked_at);
+                }
+                answer_after_stop(&deps, &mut record, cfg.session_timeout_ms).await;
+            })
+            .await;
+        let reseeded = calls
+            .iter()
+            .any(|(function, data)| function == "harness::turn" && reseeds(data));
+        assert_eq!(reseeded, seeded, "{calls:?}");
+        assert_eq!(turn["turn_id"] != "t1", seeded, "{turn}");
+        assert!(turn.get("continues").is_none(), "{turn}");
+    }
+}
+
 /// A store that fails the settling re-read after the reseed failed leaves the
 /// redelivery unacknowledged: it is the only delivery that can still finish the
 /// promised turn, so its retry does.
