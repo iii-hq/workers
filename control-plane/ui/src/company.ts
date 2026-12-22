@@ -225,6 +225,30 @@ export function doneChip(verb: string, by: { actor?: { id?: string; type?: strin
   return verb
 }
 
+const ACTED: Record<string, { text: string; chip: string }> = {
+  approve: { text: 'can call it now', chip: 'Approved' },
+  deny: { text: 'was denied', chip: 'Denied' },
+  answer: { text: 'got your answer', chip: 'Answered' },
+  stop: { text: 'stopped', chip: 'Stopped' },
+  keep: { text: 'done', chip: 'Kept' },
+  dismiss: { text: 'was dismissed', chip: 'Dismissed' },
+  // Accepted, not live yet: the project's line says how it goes from here.
+  deploy: { text: 'is on its way', chip: 'Deploying' },
+}
+
+/** "Fix ready": what an agent left for the person to put live. */
+const isFix = (item: { id?: string }) => item.id?.startsWith('control-plane:fix:') ?? false
+
+/** What putting a fix live does, or why the last try was refused: the item says it in a sentence, and it goes to production. */
+export function fixNote(item: Pick<AttentionItem, 'id' | 'description'>): string | null {
+  return isFix(item) ? item.description || null : null
+}
+
+/** What a row says after the person acted on it here. */
+export function actedWords(kind: string, action: string | null): { text: string; chip: string } {
+  return ACTED[action ?? ''] ?? (kind === 'question' ? (ACTED.answer as { text: string; chip: string }) : { text: 'done', chip: 'Done' })
+}
+
 /** A terminal wait that closed without the person: "went on", with the chip "Answered · Terminal". */
 export function terminalWentOn(item: Pick<AttentionItem, 'resolved_by'>): boolean {
   const type = item.resolved_by?.actor?.type
@@ -235,13 +259,15 @@ export function terminalWentOn(item: Pick<AttentionItem, 'resolved_by'>): boolea
  * What a row that closed by itself says while it leaves: the answer, and where it was given. Null when nobody answered (it left
  * the filter, its work ended, the machine doesn't say): the row then goes without a word, never as an answer nobody gave.
  */
-export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'>, record: Pick<AttentionItem, 'state' | 'resolved_by'> | null | undefined): { text: string; chip: string } | null {
+export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'> & { id?: string }, record: Pick<AttentionItem, 'state' | 'resolved_by'> | null | undefined): { text: string; chip: string } | null {
   if (!record) return null
   const by = record.resolved_by
   const type = by?.actor?.type ?? by?.type
   // The terminal's own worker clears its wait without a signature: the agent went on there.
   if (isTerminalWait(item) && (!by || terminalWentOn(record))) return { text: 'went on', chip: 'Answered · Terminal' }
+  if (by?.reason === 'live_again') return { text: `is live again${by.deployment ? ` since #${by.deployment}` : ''}`, chip: 'Live' }
   if (!by || !type || type === 'system') return null
+  if (isFix(item) && record.state !== 'dismissed') return { text: 'is on its way', chip: doneChip('Deploying', by) }
   return answer(item.kind, record.state, by)
 }
 
