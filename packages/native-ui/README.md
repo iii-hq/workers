@@ -727,23 +727,30 @@ What catalogue 6 adds to older pieces:
   older catalogue it doesn't open the app: there a widget goes to a page with
   its own `open`.
 
-**The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a
-new conversation's field (the person sends it), `iii.chat.open(session)` one
-that exists. Both resolve false when there is none to open. A stranger's
-text can go in it, for the app keeps these forms, which its composers, the
-engine or Claude Code read as more, as words: a `#file(…)`, an `@fn(…)`, an
-`@database(id="…")` and a `/skill:…` get a character nobody sees after their
-sign; a `/`, `!` or `&` that starts the text, and an `@` before a path that
-leaves the folder or is hidden (`@../notes`, `@src/.env`), an MCP server's
-resource (`@demo:doc://notes`) or an agent (`@agent-okapi`), a backslash
-before it, which the person sees and the agent reads. Control characters go,
-and so does U+FFFC, which the composers keep for the place of a pill; a text
-of nothing else is `invalid`, as an empty one. What stays as it is:
-`@src/a.ts`, a file of the folder, which an agent may attach (it works there
-already), and the words that Claude Code obeys without a sign: `ultracode`
-anywhere sets more agents to work, and `exit`, `quit`, `:q` or `:wq` (these
-two with a `!` too) as the whole text closes it. Put words of your own around
-a stranger's, so that a text is never only such a word.
+**The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a new
+conversation's field (the person sends it), `iii.chat.open(session)` one that
+exists. Both resolve false when there is none to open, or when the person left
+the page before the engine answered. What the person had written there and not
+sent stays: `text` goes after it, a blank line between, and the app says so.
+The Chat comes at once, over a Sheet or a menu of the app's own too, and the
+promise resolves as soon as it is there. The Sheet leaves the screen with its
+page and is there again when the person comes back: close it in the script if
+it shouldn't be. Only a question of the app's own (`confirm`, `prompt`,
+`openUrl`, the microphone's) is answered first. A stranger's text can go in
+it, for the app keeps these forms, which its composers, the engine or Claude
+Code read as more, as words: a `#file(…)`, an `@fn(…)`, an `@database(id="…")`
+and a `/skill:…` get a character nobody sees after their sign; a `/`, `!` or
+`&` that starts the text, and an `@` before a path that leaves the folder or
+is hidden (`@../notes`, `@src/.env`), an MCP server's resource
+(`@demo:doc://notes`) or an agent (`@agent-okapi`), a backslash before it,
+which the person sees and the agent reads. Control characters go, and so does
+U+FFFC, which the composers keep for the place of a pill; a text of nothing
+else is `invalid`, as an empty one. What stays as it is: `@src/a.ts`, a file
+of the folder, which an agent may attach (it works there already), and the
+words that Claude Code obeys without a sign: `ultracode` anywhere sets more
+agents to work, and `exit`, `quit`, `:q` or `:wq` (these two with a `!` too)
+as the whole text closes it. Put words of your own around a stranger's, so
+that a text is never only such a word.
 
 **The microphone.** The app records and sends the sound to a function of
 the worker; the script never has it:
@@ -768,15 +775,19 @@ let recording: Promise<MicRecording> | undefined
 
 It is 16-bit mono PCM at 16,000 samples a second, a call each `chunkMs` (200
 by default); in `args`, `$seq` is the call's number, `$pcm` its base64,
-`$last` true in the last one. `start` works only within 5 s of something the
-person did in the app. The app asks them once per environment and worker,
-before the first recording: it rejects with `denied` when they or the system
-say no (the next `start` asks again), and with `busy` when a recording runs
-already. Without `to`, the app keeps up to
-10 s until `sendTo` says where it goes, which covers a worker that has to
-open a session first. `done` always resolves, with `reason`: `stopped`,
-`limit`, `left`, `interrupted` or `failed`. The app shows the person that the
-microphone is on, with a Stop of its own.
+`$last` true in the last one. `start` works only within 5 s of a touch of the
+person: a press, a hold, a long press, a choice or a Page's shortcut that the
+script got as an event. Typing in a field, its submit, a scroll and a focus
+are no touch. One touch starts one recording: a script that starts again when
+one ends gets `forbidden`, and so it does after the app's own Stop or once the
+person left the page. The app asks them once per environment and worker,
+before the first recording, with no default button (Return doesn't answer it):
+`start` rejects with `denied` when they or the system say no (the next `start`
+asks again), and with `busy` when a recording runs already. Without `to`, the
+app keeps up to 10 s until `sendTo` says where it goes, which covers a worker
+that has to open a session first. `done` always resolves, with `reason`:
+`stopped`, `limit`, `left`, `interrupted` or `failed`. The app shows the
+person that the microphone is on, with a Stop of its own.
 
 ### Home widgets (catalogue 4)
 
@@ -959,12 +970,12 @@ the host checks:
 | `iii.app` | `{ key: 'worker:<ns>', ns }` |
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
-| `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
+| `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
 | `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
-| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. From a widget the three questions are `forbidden` (Home widgets, above). |
+| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
 | `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. From a widget the three are `forbidden` (Home widgets, above). |
-| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened. From a widget: as `iii.nav.push`. |
-| `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). The app asks the person the first time. |
+| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
+| `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). One touch of the person starts one. The app asks them the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
 
@@ -1055,6 +1066,22 @@ for it:
   `createSignal(null, { equals: false })` (above).
 - **A finger can let go before `iii.mic.start` answers.** Keep the promise,
   and stop when it resolves (above); a flag set after `await` misses it.
+- **Start a recording in the handler of the press, never later.** One touch
+  starts one recording, typing is no touch, and the app's Stop takes the touch
+  back. A `start` in an effect, after a submit or when another recording ends
+  may work while you try it, just after a press, and is `forbidden` later.
+- **A question doesn't take the tap that is on its way.** `confirm`, `prompt`,
+  `actionMenu`, `openUrl`, `share`, `saveFile` and the microphone's question
+  listen once 500 ms have gone by with no press and no key, and are dimmed
+  until then. Nothing to do for it in the script; but don't put one question
+  right after another for the same finger, and give no time limit to an
+  answer.
+- **A page keeps its place: don't move it yourself.** Left for another tab or
+  under a page it pushed, it comes back with every `Scroll`, `List` and
+  `DataGrid` where it was, with what the script changed meanwhile. A script
+  that goes to the top when `iii.env.visible` turns true, or keeps scroll
+  positions of its own, works against it. What the script closed while the
+  page stayed (a detail, a Sheet) opens at its start.
 - **Never write a time of day in the script.** `new Date(at).getHours()`
   is the zone of whatever runs the VM (on the iPhone, not the phone), and
   there is no `Intl`. Send the instant (`Timestamp.at`, `ListRow.time`,
