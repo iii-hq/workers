@@ -38,8 +38,9 @@ pub async fn embed_texts(
     timeout_ms: u64,
 ) -> Result<Embedded, String> {
     let mut payload = json!({ "input": texts });
-    if !model.trim().is_empty() {
-        payload["model"] = json!(model);
+    let configured = model;
+    if !configured.trim().is_empty() {
+        payload["model"] = json!(configured);
     }
     let reply = iii
         .call(CallRequest {
@@ -58,6 +59,8 @@ pub async fn embed_texts(
         .filter(|m| !m.is_empty())
         .ok_or("the reply names no model")?
         .to_string();
+    let provider = reply.get("provider").and_then(Value::as_str);
+    learn_model(configured, &reported, provider);
     let embeddings: Vec<Vec<f32>> =
         serde_json::from_value(reply.get("embeddings").cloned().unwrap_or(Value::Null))
             .map_err(|e| format!("unreadable embeddings: {e}"))?;
@@ -71,32 +74,61 @@ pub async fn embed_texts(
     Ok((reported, embeddings))
 }
 
+/// The model that compares texts by meaning, and where it runs: every
+/// question asked by meaning, and every memory, goes there to be embedded.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct Embedding {
+    /// As its provider reports it.
+    pub model: String,
+    /// The router's name for the provider; null when it gave none.
+    pub provider: Option<String>,
+    /// True for the engine's own model, which `iii-directory` runs: no text
+    /// leaves the engine. Of any other one this worker can't tell.
+    pub here: bool,
+}
+
+/// The provider `iii-directory` serves the engine's own model as.
+const LOCAL_PROVIDER: &str = "minilm";
+
 /// Per configured `embedding_model` ("" = provider default), the model the
 /// provider last reported for it: the space every stored vector must be in.
 /// Learned from every embed reply (queries, backfill, canaries), so a
 /// provider whose default changes is noticed on its next reply.
-fn current_models() -> &'static Mutex<HashMap<String, String>> {
-    static CURRENT: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    CURRENT.get_or_init(Default::default)
+fn current_models() -> std::sync::MutexGuard<'static, HashMap<String, Embedding>> {
+    static CURRENT: OnceLock<Mutex<HashMap<String, Embedding>>> = OnceLock::new();
+    CURRENT
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
-fn learn_model(configured: &str, reported: &str) {
-    let mut map = current_models().lock().unwrap_or_else(|e| e.into_inner());
-    if map.get(configured).map(String::as_str) != Some(reported) {
-        map.insert(configured.to_string(), reported.to_string());
+fn learn_model(configured: &str, reported: &str, provider: Option<&str>) {
+    let mut map = current_models();
+    let known = map
+        .get(configured)
+        .is_some_and(|e| e.model == reported && e.provider.as_deref() == provider);
+    if !known {
+        let embedding = Embedding {
+            model: reported.to_string(),
+            provider: provider.map(str::to_string),
+            here: provider == Some(LOCAL_PROVIDER),
+        };
+        map.insert(configured.to_string(), embedding);
     }
 }
 
+/// The model that answers for `configured`, once it did.
+pub(crate) fn current_embedding(configured: &str) -> Option<Embedding> {
+    current_models().get(configured).cloned()
+}
+
 pub(crate) fn current_model(configured: &str) -> Option<String> {
-    current_models()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(configured)
-        .cloned()
+    current_embedding(configured).map(|e| e.model)
 }
 
 /// A query embedding and the model the provider reported for it: recall
 /// compares it only with vectors stored under exactly that model.
+#[derive(Clone)]
 pub struct QueryVector {
     pub model: String,
     pub v: Vec<f32>,
@@ -145,11 +177,34 @@ pub async fn query_vector(deps: &Deps, query: &str) -> Result<QueryVector, Strin
         Ok(_) => {}
     }
     let (model, mut vectors) = embedded?;
-    learn_model(&cfg.embedding_model, &model);
     Ok(QueryVector {
         model,
         v: vectors.pop().ok_or("the reply holds no vector")?,
     })
+}
+
+/// [`query_vector`] for a question a person tries out (`memory::preview`).
+/// The last one's is kept in RAM until another is asked: tried again because
+/// a memory changed, it is sent nowhere.
+pub async fn question_vector(deps: &Deps, query: &str) -> Result<QueryVector, String> {
+    type Last = Option<(String, String, QueryVector)>;
+    static LAST: Mutex<Last> = Mutex::new(None);
+    let last = || LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = deps.config().await;
+    let (enabled, configured) = (cfg.embeddings_enabled, cfg.embedding_model.clone());
+    drop(cfg);
+    let kept = last().as_ref().and_then(|(model, question, vector)| {
+        let same = *model == configured
+            && question == query
+            && current_model(&configured).as_ref() == Some(&vector.model);
+        same.then(|| vector.clone())
+    });
+    if let Some(vector) = kept.filter(|_| enabled) {
+        return Ok(vector);
+    }
+    let vector = query_vector(deps, query).await?;
+    *last() = Some((configured, query.to_string(), vector.clone()));
+    Ok(vector)
 }
 
 /// Embed a bank's new text off the caller's path — after extraction, an
@@ -175,17 +230,13 @@ pub async fn backfill_bank(deps: Arc<Deps>, bank_name: String) {
     let total = backfill_pass(&bank, known, |texts| {
         let (iii, configured, name) = (deps.iii.clone(), configured.clone(), bank_name.clone());
         async move {
-            let reply = embed_texts(&iii, &configured, &texts, BACKFILL_TIMEOUT_MS)
+            embed_texts(&iii, &configured, &texts, BACKFILL_TIMEOUT_MS)
                 .await
                 .inspect_err(|e| {
                     tracing::debug!(error = %e, "router::embed failed");
                     embed_errors().insert(name, e.clone());
                 })
-                .ok();
-            if let Some((reported, _)) = &reply {
-                learn_model(&configured, reported);
-            }
-            reply
+                .ok()
         }
     })
     .await;
@@ -851,14 +902,14 @@ mod tests {
 
     #[test]
     fn the_current_space_is_learned_per_configured_model() {
-        learn_model("pinned-x", "pinned-x-reported");
-        learn_model("", "default-reported");
+        learn_model("pinned-x", "pinned-x-reported", None);
+        learn_model("", "default-reported", None);
         assert_eq!(
             current_model("pinned-x").as_deref(),
             Some("pinned-x-reported")
         );
         assert_eq!(current_model("").as_deref(), Some("default-reported"));
-        learn_model("", "default-changed");
+        learn_model("", "default-changed", None);
         assert_eq!(current_model("").as_deref(), Some("default-changed"));
         assert_eq!(current_model("never-seen"), None);
     }

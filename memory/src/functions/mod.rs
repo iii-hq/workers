@@ -495,6 +495,7 @@ mod tests {
             tags: vec![],
             pinned: false,
             session_id: None,
+            exact: false,
         };
         items::save(deps, req).await.unwrap().memory
     }

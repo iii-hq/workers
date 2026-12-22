@@ -58,6 +58,7 @@ pub(crate) async fn demote_over_cap(deps: &Deps, bank_name: &str) -> Result<usiz
             tags: vec![DEMOTED_TAG.into()],
             pinned: false,
             session_id: None,
+            exact: false,
         };
         match crate::functions::items::save_in(deps, req, true).await {
             Ok(_) => {
@@ -171,6 +172,7 @@ mod tests {
             tags: Vec::new(),
             pinned: false,
             session_id: None,
+            exact: false,
         };
         crate::functions::items::save(&deps, held).await.unwrap();
 
@@ -232,6 +234,7 @@ mod tests {
             tags: Vec::new(),
             pinned: false,
             session_id: None,
+            exact: false,
         };
         let save = |text: &str| crate::functions::items::save(&deps, saved(text));
         let old = save(&lines[0]).await.unwrap().memory;
@@ -376,6 +379,7 @@ mod tests {
             tags: vec![DEMOTED_TAG.into()],
             pinned: false,
             session_id: None,
+            exact: false,
         };
         let err = crate::functions::items::save_in(&deps, req, true)
             .await

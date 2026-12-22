@@ -153,6 +153,12 @@ struct BankInner {
     vectors: HashMap<String, (String, Vec<f32>)>,
     /// Extraction receipts this bank's log holds, replayed at open.
     receipts: HashSet<String>,
+    /// A line of the sidecar holds words no live memory has any more.
+    outdated: bool,
+    /// A rewrite of the sidecar is on its way ([`Bank::sweep_vectors`]).
+    sweeping: bool,
+    /// The folder is this bank's no more: it was deleted.
+    trashed: bool,
 }
 
 impl BankInner {
@@ -176,14 +182,18 @@ impl BankInner {
 
     /// Put `memory` in the map and in the caches its state belongs to: a
     /// live one in the index, a superseded one in `retired`, neither with a
-    /// vector unless live.
+    /// vector unless live and of the text it has now ([`Bank::unembedded`]
+    /// lists it again for backfill).
     fn publish(&mut self, memory: Memory) {
+        let same_text = |m: &Memory| m.text == memory.text;
+        if !memory.is_live() || !self.memories.get(&memory.id).is_none_or(same_text) {
+            self.outdated |= self.vectors.remove(&memory.id).is_some();
+        }
         if memory.is_live() {
             self.index.add(&memory);
             self.retired.remove(&memory.id);
         } else {
             self.index.remove(&memory.id);
-            self.vectors.remove(&memory.id);
             if memory.superseded_by.is_some() {
                 self.retired.add(&memory);
             } else {
@@ -262,6 +272,14 @@ struct VectorLine<'a> {
 /// NEW store's bank compacts the same file: an append landing on the inode
 /// the rename replaces would be lost.
 static SIDECAR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How long after a change the words it left leave the sidecar: a run of
+/// changes (a sweep of old memories) is one rewrite.
+const SWEEP_AFTER: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(10)
+} else {
+    std::time::Duration::from_secs(3)
+};
 
 fn sidecar_lock() -> std::sync::MutexGuard<'static, ()> {
     SIDECAR.lock().unwrap_or_else(|e| e.into_inner())
@@ -1420,7 +1438,9 @@ impl Store {
         // Filesystem first: a failed rename must leave the bank usable,
         // not stranded on disk with no RAM entry until a reload.
         std::fs::rename(self.root.join(name), &dest)?;
-        banks.remove(name);
+        if let Some(bank) = banks.remove(name) {
+            bank.inner.write().await.trashed = true;
+        }
         // The default bank's runs go on (it materializes on use): its plans
         // stay. The bank is already gone: a failed purge is logged, not reported.
         if name != default_bank
@@ -1440,7 +1460,9 @@ impl Store {
             return Err(MemoryError::BankNotFound(name.to_string()));
         }
         std::fs::remove_dir_all(self.root.join(name))?;
-        banks.remove(name);
+        if let Some(bank) = banks.remove(name) {
+            bank.inner.write().await.trashed = true;
+        }
         Ok(())
     }
 
@@ -1568,6 +1590,7 @@ impl Bank {
         let mut vectors: HashMap<String, (String, Vec<f32>)> = HashMap::new();
         let vectors_path = dir.join(VECTORS_FILE);
         let mut lines = 0usize;
+        let mut outdated = false;
         let sidecar = sidecar_lock();
         if vectors_path.exists() {
             let file = std::fs::File::open(&vectors_path)?;
@@ -1577,24 +1600,30 @@ impl Bank {
                     continue;
                 }
                 lines += 1;
-                if let Ok(rec) = serde_json::from_str::<VectorRecord>(&line) {
-                    // Keep only vectors of the record's CURRENT text — a
-                    // text edit since the embed makes it stale.
-                    let current = memories
-                        .get(&rec.id)
-                        .is_some_and(|m| m.is_live() && m.text == rec.text);
-                    if current {
+                // Keep only vectors of the record's CURRENT text — a text
+                // edit since the embed makes it stale.
+                let current = serde_json::from_str::<VectorRecord>(&line)
+                    .ok()
+                    .filter(|rec| {
+                        memories
+                            .get(&rec.id)
+                            .is_some_and(|m| m.is_live() && m.text == rec.text)
+                    });
+                match current {
+                    Some(rec) => {
                         vectors.insert(rec.id, (rec.model, rec.v));
                     }
+                    None => outdated = true,
                 }
             }
         }
-        // Dead lines (edited text, retired records, re-embeds, pre-text-key
-        // lines, torn writes) are re-parsed every open and never reclaimed
-        // otherwise; ~19 KB each for a 1536-dim vector.
-        // ponytail: compacts at open only; a long uptime grows until the
-        // next boot or memory::reload.
-        if lines > 2 * vectors.len()
+        // A line of words no live memory has (edited or forgotten just before
+        // the worker stopped, or taken from memories.jsonl by hand) goes now.
+        // Re-embeds of one text only take room, ~19 KB each for a 1536-dim
+        // vector: they go once they outnumber the rest.
+        // ponytail: re-embeds compact at open only; a long uptime grows until
+        // the next boot, memory::reload or forgotten memory.
+        if (outdated || lines > 2 * vectors.len())
             && let Err(e) = compact_vectors(&vectors_path, &vectors, &memories)
         {
             tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
@@ -1611,8 +1640,42 @@ impl Bank {
                 retired,
                 vectors,
                 receipts,
+                outdated: false,
+                sweeping: false,
+                trashed: false,
             })),
         })
+    }
+
+    /// Has the sidecar rewritten in a moment, off the caller's path, when a
+    /// change left words in it that no live memory has: a person who forgets
+    /// a memory finds it in no other file than the bank's own log. A run of
+    /// changes is one rewrite; the next open does what this misses.
+    // shortcut: writes to this bank wait for the rewrite, 0.3 s at 3,000
+    // memories of 1536 dimensions; append only the kept lines past that.
+    fn sweep_vectors(&self, inner: &mut BankInner) {
+        if !std::mem::take(&mut inner.outdated) || inner.sweeping {
+            return;
+        }
+        inner.sweeping = true;
+        let (shared, name) = (self.inner.clone(), self.name.clone());
+        let path = self.dir.join(VECTORS_FILE);
+        tokio::spawn(async move {
+            tokio::time::sleep(SWEEP_AFTER).await;
+            let mut inner = shared.write().await;
+            inner.sweeping = false;
+            let inner = inner.downgrade();
+            if inner.trashed {
+                return;
+            }
+            let swept = run_blocking(|| {
+                let _sidecar = sidecar_lock();
+                Ok(compact_vectors(&path, &inner.vectors, &inner.memories)?)
+            });
+            if let Err(e) = swept.await {
+                tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
+            }
+        });
     }
 
     /// Persist one memory's embedding of `embedded_text` (sidecar append +
@@ -1740,16 +1803,8 @@ impl Bank {
         } else {
             CommitKind::Created
         };
-        // The text changed under this id: any stored vector embeds the old
-        // text. Drop it so unembedded() re-lists the record for backfill.
-        if inner
-            .memories
-            .get(&memory.id)
-            .is_some_and(|prev| prev.text != memory.text)
-        {
-            inner.vectors.remove(&memory.id);
-        }
         inner.publish(memory);
+        self.sweep_vectors(&mut inner);
         Ok(Some(kind))
     }
 
@@ -1834,17 +1889,11 @@ impl Bank {
         if conflict {
             return Ok(None);
         }
-        if inner
-            .memories
-            .get(&replacement.id)
-            .is_some_and(|m| m.text != replacement.text)
-        {
-            inner.vectors.remove(&replacement.id);
-        }
         inner.publish(replacement);
         if let Some(retired) = &retired {
             inner.publish(retired.clone());
         }
+        self.sweep_vectors(&mut inner);
         Ok(Some(retired))
     }
 
@@ -1909,6 +1958,7 @@ impl Bank {
         for memory in std::iter::once(&retired).chain(survivor.iter()) {
             inner.publish(memory.clone());
         }
+        self.sweep_vectors(&mut inner);
         Ok((retired, survivor))
     }
 
@@ -1931,12 +1981,26 @@ impl Bank {
         include_superseded: bool,
         tag: Option<&str>,
     ) -> (Vec<Memory>, usize) {
+        self.list_of(None, limit, offset, include_superseded, tag)
+            .await
+    }
+
+    /// [`Self::list`], of `ids` alone when they are given.
+    pub(crate) async fn list_of(
+        &self,
+        ids: Option<&HashSet<String>>,
+        limit: usize,
+        offset: usize,
+        include_superseded: bool,
+        tag: Option<&str>,
+    ) -> (Vec<Memory>, usize) {
         let inner = self.inner.read().await;
         let mut all: Vec<&Memory> = inner
             .memories
             .values()
             .filter(|f| include_superseded || f.is_live())
             .filter(|f| tag.is_none_or(|t| f.tags.iter().any(|x| x == t)))
+            .filter(|f| ids.is_none_or(|ids| ids.contains(&f.id)))
             .collect();
         all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
         let total = all.len();
@@ -2508,12 +2572,10 @@ impl Bank {
         }
         let path = self.dir.join(MEMORIES_FILE);
         run_blocking(move || append_log(&path, &lines)).await?;
-        for (memory, expected) in records {
-            if expected.is_some_and(|old| old.text != memory.text) {
-                inner.vectors.remove(&memory.id);
-            }
+        for (memory, _) in records {
             inner.publish(memory);
         }
+        self.sweep_vectors(&mut inner);
         Ok(true)
     }
 
@@ -3011,6 +3073,45 @@ mod tests {
         assert!(stored.tags.is_empty(), "a secret tag is dropped");
         let rule = std::fs::read_to_string(bank.dir().join("rules/deploy.md")).unwrap();
         assert_eq!(rule, "Use the key [REDACTED:github_token] for CI.");
+    }
+
+    #[tokio::test]
+    async fn words_no_memory_says_any_more_leave_the_sidecar_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let mut all: Vec<Memory> = ["alpha", "bravo", "charlie", "delta"].map(memory).into();
+        for m in &all {
+            bank.commit(m.clone()).await.unwrap();
+            let v = vec![0.5, 1.0];
+            bank.set_vector(&m.id, "m", &m.text, v).await.unwrap();
+        }
+        let path = bank.dir().join(VECTORS_FILE);
+        let says = |word: &str| std::fs::read_to_string(&path).unwrap().contains(word);
+        // Forgotten, and reworded: nothing else is written after either.
+        all[0].invalid_at = Some(now_ms());
+        all[1].text = "beta".into();
+        for m in &mut all[..2] {
+            m.revision += 1;
+            bank.commit(m.clone()).await.unwrap();
+        }
+        for _ in 0..200 {
+            if !says("alpha") && !says("bravo") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!says("alpha") && !says("bravo"), "while it runs");
+        assert!(says("charlie") && says("delta"), "the others stay");
+
+        // Forgotten as the worker stopped: the next start does it.
+        let line = std::fs::read_to_string(&path).unwrap();
+        let line = line.lines().find(|l| l.contains("delta")).unwrap();
+        let dead = line.replace("delta", "echo of a forgotten one");
+        std::fs::write(&path, format!("{line}\n{dead}\n")).unwrap();
+        let reopened = Store::open(dir.path().to_path_buf()).unwrap();
+        assert!(!says("echo"), "at the next start");
+        assert_eq!(reopened.bank("main").await.unwrap().vector_count().await, 1);
     }
 
     #[tokio::test]

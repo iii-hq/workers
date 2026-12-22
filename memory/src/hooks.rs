@@ -668,6 +668,9 @@ pub(crate) async fn injection(
 /// [`injection_explained`] for `memory::preview`.
 #[derive(Default)]
 pub(crate) struct Explained {
+    /// Asked for: look for the question by its words alone, which sends it
+    /// to no embedding model.
+    pub by_words: bool,
     /// Per told memory, the question's words it was matched by; none for one
     /// close in meaning alone.
     pub by: HashMap<String, Vec<Matched>>,
@@ -886,7 +889,13 @@ pub(crate) async fn injection_explained(
         return out;
     };
     // Fail-soft semantic signal; lexical-only when it misses.
-    let query_vec = crate::embed_client::query_vector(deps, &query).await.ok();
+    let query_vec = match explained.as_deref() {
+        Some(asked) if asked.by_words => None,
+        Some(_) => crate::embed_client::question_vector(deps, &query)
+            .await
+            .ok(),
+        None => crate::embed_client::query_vector(deps, &query).await.ok(),
+    };
     out.retrieval = if query_vec.is_some() {
         "bm25-entity-semantic"
     } else {
@@ -3002,6 +3011,7 @@ mod tests {
             tags: vec![],
             pinned: false,
             session_id: None,
+            exact: false,
         };
         remember_session("s-note", &json!({ "kind": "user" }));
         crate::scope::remember_turn("t-note", Some(crate::scope::Resolved::named(bank.clone())));
@@ -5159,6 +5169,7 @@ Formal."
                         tags: vec![],
                         pinned: false,
                         session_id: None,
+                        exact: false,
                     },
                 )
             };
@@ -5195,6 +5206,7 @@ Formal."
                         tags: vec![],
                         pinned: false,
                         session_id: None,
+                        exact: false,
                     },
                 )
             };
@@ -5223,6 +5235,7 @@ Formal."
                     tags: vec![],
                     pinned: false,
                     session_id: None,
+                    exact: false,
                 },
             )
             .await
@@ -5507,6 +5520,7 @@ Formal."
             &deps,
             crate::functions::preview::PreviewRequest {
                 explain: false,
+                by_words: false,
                 bank: Some("main".into()),
                 query: question.into(),
             },
@@ -5703,6 +5717,7 @@ Formal."
             &deps,
             crate::functions::preview::PreviewRequest {
                 explain: false,
+                by_words: false,
                 bank: Some("main".into()),
                 query: question.into(),
             },

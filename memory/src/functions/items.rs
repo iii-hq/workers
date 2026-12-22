@@ -1,7 +1,7 @@
 //! `memory::save/get/list/update/delete/pin` — memory CRUD. Every mutation
 //! goes through the bank's commit choke point and emits an item event.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -16,32 +16,37 @@ use crate::types::{
     Confidence, Memory, Provenance, TRANSIENT_TAG, fingerprint, now_ms, stated_now_ms,
 };
 
-/// Normalized entity handles: trimmed, lowercased, empty dropped, capped at
-/// eight plus `user`, which the cap never drops (extraction writes eight
-/// handles and then `user`, and an edit sends them all back).
-fn normalize_entities(entities: Vec<String>) -> Vec<String> {
-    let user = crate::scope::LAYER_ENTITY;
+/// Normalized labels: trimmed, lowercased, empty dropped, capped at eight
+/// plus `extra`, which the cap neither counts nor drops.
+fn normalize(labels: Vec<String>, extra: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for e in entities.into_iter().map(|e| e.trim().to_lowercase()) {
-        let room = if e == user {
-            !out.contains(&e)
-        } else {
-            out.iter().filter(|h| *h != user).count() < 8
-        };
-        if !e.is_empty() && room {
-            out.push(e);
+    for label in labels.into_iter().map(|l| l.trim().to_lowercase()) {
+        if !label.is_empty() && has_room(&out, &label, extra) {
+            out.push(label);
         }
     }
     out
 }
 
-/// Normalized tags: trimmed, lowercased, empty dropped, capped at eight.
+/// Whether `label` fits beside `labels`, under [`normalize`]'s cap.
+fn has_room(labels: &[String], label: &str, extra: &str) -> bool {
+    if label == extra {
+        !labels.iter().any(|l| l == extra)
+    } else {
+        labels.iter().filter(|l| *l != extra).count() < 8
+    }
+}
+
+/// Entity handles: `user` is the extra one (extraction writes eight handles
+/// and then `user`, and an edit sends them all back).
+fn normalize_entities(entities: Vec<String>) -> Vec<String> {
+    normalize(entities, crate::scope::LAYER_ENTITY)
+}
+
+/// Tags: `transient` is the extra one, as it says when a memory ends and not
+/// what it is about.
 fn normalize_tags(tags: Vec<String>) -> Vec<String> {
-    tags.into_iter()
-        .map(|t| t.trim().to_lowercase())
-        .filter(|t| !t.is_empty())
-        .take(8)
-        .collect()
+    normalize(tags, TRANSIENT_TAG)
 }
 
 /// The text bound, after redaction; a note saved or revised from a turn is short.
@@ -119,6 +124,9 @@ struct SaveInput {
     /// The user's own restatement (a save from outside a turn): only that
     /// adds corroboration.
     corroborates: bool,
+    /// Known words take `pinned` and the `transient` tag as they are asked
+    /// now, also to lose them.
+    exact: bool,
 }
 
 /// The save state transition, pure so its invariants are testable:
@@ -139,6 +147,7 @@ fn save_transition(existing: Option<Memory>, input: SaveInput) -> (Memory, ItemE
         now,
         merge_entities,
         corroborates,
+        exact,
     } = input;
     match existing {
         Some(existing) => {
@@ -148,9 +157,13 @@ fn save_transition(existing: Option<Memory>, input: SaveInput) -> (Memory, ItemE
                 f.invalid_at = None;
                 f.superseded_by = None;
             }
-            // A re-observation can add labels; it never removes them.
+            if exact {
+                f.pinned = false;
+                f.tags.retain(|t| t != TRANSIENT_TAG);
+            }
+            // A re-observation can add labels; it never removes others.
             for tag in normalize_tags(tags) {
-                if !f.tags.contains(&tag) && f.tags.len() < 8 {
+                if !f.tags.contains(&tag) && has_room(&f.tags, &tag, TRANSIENT_TAG) {
                     f.tags.push(tag);
                 }
             }
@@ -163,6 +176,10 @@ fn save_transition(existing: Option<Memory>, input: SaveInput) -> (Memory, ItemE
             }
             if corroborates {
                 f.corroboration = f.corroboration.saturating_add(1);
+                // Not when the worker moves a rule back: nobody said that.
+                if !merge_entities {
+                    f.make_theirs();
+                }
             }
             f.pinned = f.pinned || pinned;
             f.updated_at = now;
@@ -245,6 +262,12 @@ pub struct SaveRequest {
     /// id instead.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Words it knows already, or knew and forgot, are told as asked here:
+    /// `pinned` and the `transient` tag also taken off when this request does
+    /// not have them. Default false: known words only gain. Refused from a
+    /// turn.
+    #[serde(default)]
+    pub exact: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -299,6 +322,9 @@ pub(crate) async fn save_in(
         if req.pinned {
             return Err(crate::scope::not_from_a_turn("saving a pinned memory"));
         }
+        if req.exact {
+            return Err(crate::scope::not_from_a_turn("saving with `exact`"));
+        }
         refuse_label(&entities, crate::scope::LAYER_ENTITY, "entity")?;
         refuse_label(&tags, crate::learned::DEMOTED_TAG, "tag")?;
         Some((turn_id, deps.config().await.max_memories_per_turn))
@@ -333,6 +359,7 @@ pub(crate) async fn save_in(
         now: stated_now_ms(),
         merge_entities: demoting,
         corroborates: !in_turn,
+        exact: req.exact,
     };
     // The same text saved twice at once: the commit that lands second
     // re-reads and corroborates the first instead of failing.
@@ -472,20 +499,28 @@ pub struct ListRequest {
     /// Also when this page's memories stop being told (`until`).
     #[serde(default)]
     pub until: bool,
+    /// Only these memories, 500 at most, all in one page (`limit` and
+    /// `offset` are ignored): what changed, read again.
+    #[serde(default)]
+    pub ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListResponse {
     pub memories: Vec<Memory>,
+    /// How many match the request, on every page.
     pub total: usize,
+    /// Live memories the bank holds, whatever the request asks for.
+    pub live: usize,
     /// With `titles`: conversation titles by `source.session_id`. One that
     /// was deleted or has no title is left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub titles: Option<BTreeMap<String, String>>,
     /// With `until`: by memory id, the instant (epoch ms) from which no turn
-    /// is told the memory unless it is said again; past, it is told no more.
-    /// Only those that stop: unpinned, naming a ticket, a pull request or a
-    /// commit, or tagged `transient`.
+    /// is told the memory unless it is said again; past, it is told no more,
+    /// and 0 when every ticket it names is closed. Only those that stop:
+    /// unpinned, naming a ticket, a pull request or a commit, or tagged
+    /// `transient`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<BTreeMap<String, u64>>,
 }
@@ -494,11 +529,21 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, MemoryE
     let bank_name = crate::scope::request_bank(deps, req.bank.clone()).await?;
     let store = deps.store().await;
     let bank = store.bank(&bank_name).await?;
-    let limit = req.limit.unwrap_or(50).min(500);
+    if req.ids.as_ref().is_some_and(|ids| ids.len() > 500) {
+        return Err(MemoryError::InvalidInput(
+            "`ids` takes 500 memories at most".into(),
+        ));
+    }
+    let (limit, offset) = match req.ids {
+        Some(_) => (500, 0),
+        None => (req.limit.unwrap_or(50).min(500), req.offset.unwrap_or(0)),
+    };
+    let ids = req.ids.map(HashSet::from_iter);
     let (memories, total) = bank
-        .list(
+        .list_of(
+            ids.as_ref(),
             limit,
-            req.offset.unwrap_or(0),
+            offset,
             req.include_superseded.unwrap_or(false),
             req.tag.as_deref(),
         )
@@ -520,20 +565,21 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, MemoryE
     Ok(ListResponse {
         memories,
         total,
+        live: bank.counts().await.0,
         titles,
         until,
     })
 }
 
-/// When `memory` stops being told, by the rule the injection hook applies
-/// ([`Memory::told_until`]), or 0 for one whose tickets are all closed.
+/// When `memory` stops being told, by the rules the injection hook applies
+/// (`hooks::untold`): 0 for one whose tickets are all closed, whatever their
+/// key looks like, else [`Memory::told_until`].
 fn until(deps: &Deps, memory: &Memory) -> Option<u64> {
-    let until = memory.told_until()?;
-    Some(if deps.closed_tickets.hides(&memory.text) {
-        0
-    } else {
-        until
-    })
+    let live = memory.is_live() && !memory.pinned;
+    if live && deps.closed_tickets.hides(&memory.text) {
+        return Some(0);
+    }
+    memory.told_until()
 }
 
 /// Shared response for update/delete/pin.
@@ -648,6 +694,8 @@ async fn update_once(
             memory.id
         )));
     }
+    let asked = clamp_reason(req.reason);
+    let by = by(in_turn, asked.as_deref());
     let expected = memory.clone();
     let mut text_changed = false;
     let mut labels: Vec<&'static str> = Vec::new();
@@ -686,7 +734,6 @@ async fn update_once(
         memory.tags.retain(|t| t != TRANSIENT_TAG);
         if week {
             memory.tags.insert(0, TRANSIENT_TAG.into());
-            memory.tags.truncate(8);
             memory.stated_at = Some(stated_now_ms());
         }
     }
@@ -699,6 +746,9 @@ async fn update_once(
         memory.corroboration = memory.corroboration.saturating_add(1);
         memory.stated_at = Some(stated_now_ms());
     }
+    if by == By::You && (req.again || text_changed) {
+        memory.make_theirs();
+    }
     // A legacy record goes by `updated_at`, which moves below: pin it first.
     memory.stated_at = Some(memory.last_stated());
     memory.updated_at = now_ms();
@@ -710,8 +760,6 @@ async fn update_once(
     {
         return Ok(None);
     }
-    let asked = clamp_reason(req.reason);
-    let by = by(in_turn, asked.as_deref());
     let reason = update_reason(asked, &labels);
     let mut cause = Cause::by(by).why(reason.as_deref());
     if req.again && !forgotten {
@@ -1057,16 +1105,19 @@ pub async fn restore(deps: &Deps, req: RestoreRequest) -> Result<RestoreResponse
     let now = now_ms();
     // Read and checked whole before anything is written.
     let mut banks: Vec<(Arc<Bank>, Vec<Change>)> = Vec::new();
+    let mut memories = Vec::new();
     for item in &req.memories {
         let name = crate::scope::request_bank(deps, item.bank.clone()).await?;
         let bank = store.bank(&name).await?;
-        let Some(current) = bank
-            .get(&item.id)
-            .await
-            .filter(|m| m.revision == item.revision)
-        else {
+        let Some(current) = bank.get(&item.id).await else {
             return Ok(skipped("changed"));
         };
+        // This same undo, that wrote this one and failed at the next, asked
+        // for again.
+        let again = current.revision == item.revision + 1;
+        if !again && current.revision != item.revision {
+            return Ok(skipped("changed"));
+        }
         let mut memory = match item.to {
             Some(to) if to < item.revision => match bank.at_revision(&item.id, to).await? {
                 Some(memory) => memory,
@@ -1078,13 +1129,25 @@ pub async fn restore(deps: &Deps, req: RestoreRequest) -> Result<RestoreResponse
                 ));
             }
             None => Memory {
-                invalid_at: Some(now),
+                invalid_at: current.invalid_at.filter(|_| again).or(Some(now)),
                 superseded_by: None,
                 ..current.clone()
             },
         };
+        // As `updated_at` moves: a legacy record goes by it.
+        memory.stated_at = Some(memory.last_stated());
+        if again {
+            memory.revision = current.revision;
+            memory.updated_at = current.updated_at;
+            if memory != current {
+                return Ok(skipped("changed"));
+            }
+            memories.push(memory);
+            continue;
+        }
         memory.revision = current.revision + 1;
         memory.updated_at = now;
+        memories.push(memory.clone());
         let change = (memory, Some(current));
         match banks.iter_mut().find(|(b, _)| b.name == bank.name) {
             Some((_, changes)) => changes.push(change),
@@ -1092,18 +1155,16 @@ pub async fn restore(deps: &Deps, req: RestoreRequest) -> Result<RestoreResponse
         }
     }
     // One append per bank. A change across two (a move) is put back where it
-    // was first, so a crash between the two leaves it told twice, never lost.
+    // was first, so a crash between the two leaves it told twice, never lost,
+    // and the same undo asked for again does the rest.
     banks.sort_by_key(|(_, changes)| changes.iter().all(|(m, _)| !m.is_live()));
-    for (i, (bank, changes)) in banks.iter().enumerate() {
+    for (i, (bank, changes)) in banks.into_iter().enumerate() {
         if !bank.commit_all(changes.clone()).await? {
             if i == 0 {
                 return Ok(skipped("changed"));
             }
             return Err(still_changing(&changes[0].0.id));
         }
-    }
-    let mut memories = BTreeMap::new();
-    for (bank, changes) in banks {
         for (memory, old) in changes {
             let was_live = old.is_some_and(|m| m.is_live());
             let event = match (was_live, memory.is_live()) {
@@ -1114,18 +1175,12 @@ pub async fn restore(deps: &Deps, req: RestoreRequest) -> Result<RestoreResponse
             };
             let cause = Cause::by(By::You).kind(Kind::Undone);
             deps.emitter.item(event, &bank, &memory, cause).await;
-            memories.insert((bank.name.clone(), memory.id.clone()), memory);
         }
         crate::embed_client::spawn_backfill(deps, &bank.name);
     }
-    let mut out = Vec::new();
-    for item in &req.memories {
-        let name = crate::scope::request_bank(deps, item.bank.clone()).await?;
-        out.extend(memories.get(&(name, item.id.clone())).cloned());
-    }
     Ok(RestoreResponse {
         restored: true,
-        memories: out,
+        memories,
         skipped: None,
     })
 }
@@ -1135,7 +1190,8 @@ pub struct MoveRequest {
     pub id: String,
     /// The bank it is in.
     pub from: String,
-    /// The bank it goes to; created when it does not exist.
+    /// The bank it goes to; created when there never was one, and an error
+    /// (`bank_not_found`) when it was deleted.
     pub to: String,
     /// Snapshot of the memory as the caller read it (a full record or a
     /// revision-bound projection): refused when the memory changed since.
@@ -1186,22 +1242,28 @@ pub async fn move_to(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Memo
     if !crate::store::snapshot_matches(&old, &req.expected_memory)? {
         return Ok(skipped("changed"));
     }
-    let (to, created) = store.ensure_bank(&req.to, None).await?;
+    let default_bank = deps.config().await.default_bank.clone();
+    let (to, created) = store.ensure_extraction_bank(&req.to, &default_bank).await?;
     if created {
         deps.emitter.bank("created", &req.to).await;
     }
     let before = to.get(&req.id).await;
-    if before.as_ref().is_some_and(Memory::is_live) {
+    // Told there too: another memory of the same words, or, learnt at the
+    // same instant, this very one, left in both by a move that stopped
+    // between its two writes. That one goes on from the last of the two.
+    let twin = before.as_ref().filter(|m| m.is_live());
+    if twin.is_some_and(|m| m.created_at != old.created_at) {
         return Ok(skipped("text_exists"));
     }
-    let default_bank = deps.config().await.default_bank.clone();
+    let latest = twin.filter(|m| m.updated_at > old.updated_at);
+    let latest = latest.unwrap_or(&old).clone();
     let now = now_ms();
     let mut memory = Memory {
         updated_at: now,
         // As `updated_at` moves: a legacy record goes by it.
-        stated_at: Some(old.last_stated()),
+        stated_at: Some(latest.last_stated()),
         revision: before.as_ref().map_or(0, |m| m.revision + 1),
-        ..old.clone()
+        ..latest
     };
     if req.to == default_bank {
         crate::scope::into_layer(&mut memory.entities);
@@ -1217,18 +1279,33 @@ pub async fn move_to(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Memo
         ..old.clone()
     };
     // Where it goes first: a crash between the two leaves it told in both
-    // places, never lost.
-    if !to.commit_all(vec![(memory.clone(), before)]).await? {
+    // places, never lost, and the same move asked for again finishes it.
+    if !to
+        .commit_all(vec![(memory.clone(), before.clone())])
+        .await?
+    {
         return Ok(skipped("changed"));
     }
-    if !from.commit_all(vec![(left.clone(), Some(old))]).await? {
-        // It changed here meanwhile: it stays, and the copy goes.
-        let copy = Memory {
-            invalid_at: Some(now),
+    let gone = from.commit_all(vec![(left.clone(), Some(old))]).await;
+    if !matches!(gone, Ok(true)) {
+        // It changed here meanwhile, or could not be written: it stays, and
+        // there it is as it was before.
+        let undone = Memory {
+            updated_at: now,
             revision: memory.revision + 1,
-            ..memory.clone()
+            ..before.filter(|m| !m.is_live()).unwrap_or(Memory {
+                invalid_at: Some(now),
+                ..memory.clone()
+            })
         };
-        to.commit_all(vec![(copy, Some(memory))]).await?;
+        let change = vec![(undone.clone(), Some(memory))];
+        if to.commit_all(change).await.unwrap_or(false) {
+            let cause = Cause::by(By::You).kind(Kind::Undone);
+            deps.emitter
+                .item(ItemEvent::Deleted, &to, &undone, cause)
+                .await;
+        }
+        gone?;
         return Ok(skipped("changed"));
     }
     let cause = Cause::by(By::You).kind(Kind::Moved);
@@ -1416,6 +1493,344 @@ mod tests {
         );
     }
 
+    fn req<T: serde::de::DeserializeOwned>(request: serde_json::Value) -> T {
+        serde_json::from_value(request).unwrap()
+    }
+
+    #[tokio::test]
+    async fn taking_a_change_of_an_old_record_back_does_not_say_it_just_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        // From before `stated_at`: it goes by `updated_at`, forty days ago.
+        let said = now_ms() - 40 * 86_400_000;
+        let old = Memory {
+            tags: vec![TRANSIENT_TAG.into()],
+            updated_at: said,
+            ..record(&fingerprint("some text"), 0, true, false)
+        };
+        let (bank, _) = deps.store().await.ensure_bank("shop", None).await.unwrap();
+        bank.commit(old.clone()).await.unwrap();
+        let gone = delete(&deps, req(json!({ "bank": "shop", "id": old.id })))
+            .await
+            .unwrap()
+            .memory;
+        let undo = json!([{ "bank": "shop", "id": old.id, "revision": gone.revision, "to": old.revision }]);
+        let back = put_back(&deps, undo).await.memories.remove(0);
+        assert!(back.is_live());
+        assert_eq!(back.last_stated(), said);
+        assert!(back.expired(now_ms()), "it ran out long ago, and still did");
+    }
+
+    /// A bank whose log can't be written, until `mend`: a folder is where its
+    /// file was, which stops every user, `root` too.
+    fn break_log(bank: &Bank) {
+        let log = bank.dir().join("memories.jsonl");
+        std::fs::rename(&log, log.with_extension("kept")).unwrap();
+        std::fs::create_dir(&log).unwrap();
+    }
+
+    fn mend_log(bank: &Bank) {
+        let log = bank.dir().join("memories.jsonl");
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(log.with_extension("kept"), &log).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_move_that_failed_half_way_is_finished_by_trying_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let old = save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let store = deps.store().await;
+        let shop = store.bank("shop").await.unwrap();
+        let (main, _) = store.ensure_bank("main", None).await.unwrap();
+        let ask = || {
+            req::<MoveRequest>(json!({
+                "id": old.id, "from": "shop", "to": "main",
+                "expected_memory": { "revision": old.revision },
+            }))
+        };
+        break_log(&shop);
+        assert!(move_to(&deps, ask()).await.is_err());
+        assert_eq!(
+            (shop.counts().await.0, main.counts().await.0),
+            (1, 0),
+            "told in one place, the one it was in"
+        );
+        // Of the copy that went, nothing: it was never learnt there.
+        let journal =
+            crate::functions::journal::journal(&deps, req(json!({ "bank": "main", "since": 0 })))
+                .await
+                .unwrap();
+        assert_eq!(journal.entries, []);
+        mend_log(&shop);
+        let moved = move_to(&deps, ask()).await.unwrap();
+        assert!(moved.moved, "{:?}", moved.skipped);
+        assert_eq!((shop.counts().await.0, main.counts().await.0), (0, 1));
+
+        // The worker died between the two writes: it is told in both.
+        let one = save_to(&deps, "shop", "Leo owns billing.", "x").await;
+        main.commit(Memory {
+            updated_at: now_ms(),
+            ..one.clone()
+        })
+        .await
+        .unwrap();
+        let moved = go(&deps, &one, "shop", "main").await;
+        assert!(moved.moved, "{:?}", moved.skipped);
+        assert_eq!(shop.counts().await.0, 0);
+        assert_eq!(main.get(&one.id).await.unwrap().corroboration, 0);
+        // The same words learnt there by themselves are another memory.
+        save_to(&deps, "main", "Mira is at the fair.", "x").await;
+        let twin = save_to(&deps, "shop", "Mira is at the fair.", "x").await;
+        let twin = go(&deps, &twin, "shop", "main").await;
+        assert_eq!(twin.skipped.as_deref(), Some("text_exists"));
+    }
+
+    #[tokio::test]
+    async fn an_undo_that_failed_half_way_is_finished_by_trying_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let old = save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let moved = go(&deps, &old, "shop", "main").await;
+        let (new, left) = (moved.memory.unwrap(), moved.left.unwrap());
+        let store = deps.store().await;
+        let shop = store.bank("shop").await.unwrap();
+        let main = store.bank("main").await.unwrap();
+        let undo = json!([
+            { "bank": "main", "id": new.id, "revision": new.revision },
+            { "bank": "shop", "id": left.id, "revision": left.revision, "to": old.revision },
+        ]);
+        break_log(&main);
+        let failed = restore(&deps, req(json!({ "memories": undo }))).await;
+        assert!(failed.is_err());
+        mend_log(&main);
+        let back = put_back(&deps, undo.clone()).await;
+        assert!(back.restored, "{:?}", back.skipped);
+        assert_eq!((shop.counts().await.0, main.counts().await.0), (1, 0));
+        assert_eq!(back.memories.len(), 2);
+        // Done, asking for it once more writes nothing.
+        let at = shop.get(&old.id).await;
+        assert!(put_back(&deps, undo.clone()).await.restored);
+        assert_eq!(shop.get(&old.id).await, at);
+        // Said again since, it is not what the undo left.
+        save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let late = put_back(&deps, undo).await;
+        assert_eq!(late.skipped.as_deref(), Some("changed"));
+    }
+
+    #[tokio::test]
+    async fn a_note_a_person_confirms_or_rewords_is_theirs_and_no_turn_rewrites_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        a_turn("theirs", "user", named("shop"));
+        let noted = async |text: &str| {
+            let m = turn("theirs", save(&deps, note(None, text)))
+                .await
+                .unwrap()
+                .memory;
+            assert!(m.is_agent_note());
+            m
+        };
+        let again =
+            |m: &Memory| req::<UpdateRequest>(json!({ "bank": "shop", "id": m.id, "again": true }));
+        let confirmed = noted("The build needs Node 24.").await;
+        let confirmed = update(&deps, again(&confirmed)).await.unwrap().memory;
+        let edited = noted("The dock closes at noon.").await;
+        let words = json!({ "bank": "shop", "id": edited.id, "text": "The dock closes at one." });
+        let edited = update(&deps, req(words)).await.unwrap().memory;
+        let reworded = noted("warehouse-api is slow at noon.").await;
+        let reworded = crate::functions::correct::correct(
+            &deps,
+            req(json!({
+                "bank": "shop", "id": reworded.id, "text": "warehouse-api is slow around noon.",
+                "reason": "reworded by the person", "keep_count": true,
+                "expected_memory": { "revision": reworded.revision },
+            })),
+        )
+        .await
+        .unwrap()
+        .memory
+        .unwrap();
+        noted("Leo is on call in December.").await;
+        let saved = save(&deps, note(Some("shop"), "Leo is on call in December."))
+            .await
+            .unwrap()
+            .memory;
+        for mine in [&confirmed, &edited, &reworded, &saved] {
+            assert!(!mine.is_agent_note(), "{}", mine.text);
+            assert!(!stored(&deps, "shop", &mine.id).await.is_agent_note());
+            let turn_id = mine.source.as_ref().and_then(|s| s.turn_id.as_deref());
+            assert_eq!(
+                turn_id,
+                Some("t-theirs"),
+                "it still says where it came from"
+            );
+            let theirs = json!({ "id": mine.id, "text": "Something else altogether." });
+            let refused = turn("theirs", update(&deps, req(theirs))).await;
+            assert!(
+                matches!(refused, Err(MemoryError::Forbidden(_))),
+                "{refused:?}"
+            );
+        }
+        // What a person does not say is not said: a label, a pin, the
+        // nightly tidying's own edit, and the change taken back.
+        let kept = noted("The staging host is blue.").await;
+        for change in [
+            json!({ "tags": ["hosts"] }),
+            json!({ "pinned": true }),
+            json!({ "pinned": false }),
+            json!({ "text": "The staging host is green.", "reason": "same fact, plainer" }),
+        ] {
+            let mut change = change;
+            change["bank"] = json!("shop");
+            change["id"] = json!(kept.id);
+            let after = update(&deps, req(change)).await.unwrap().memory;
+            assert!(after.is_agent_note(), "{}", after.text);
+        }
+        let undo = json!([{
+            "bank": "shop", "id": confirmed.id, "revision": confirmed.revision, "to": 0,
+        }]);
+        assert!(put_back(&deps, undo).await.memories[0].is_agent_note());
+    }
+
+    #[tokio::test]
+    async fn a_person_can_save_known_words_to_be_told_as_they_ask_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let mut ask = json!({
+            "bank": "shop", "text": "Mira is at the fair.", "tags": ["transient", "fairs"],
+        });
+        let first = save(&deps, req(ask.clone())).await.unwrap().memory;
+        // As before: it only gains.
+        ask["tags"] = json!([]);
+        let plain = save(&deps, req(ask.clone())).await.unwrap().memory;
+        assert_eq!(plain.tags, first.tags);
+        ask["exact"] = json!(true);
+        let exact = save(&deps, req(ask.clone())).await.unwrap();
+        assert!(!exact.created);
+        assert_eq!(exact.memory.tags, ["fairs"], "until I say otherwise");
+        assert_eq!(exact.memory.told_until(), None);
+        ask["pinned"] = json!(true);
+        assert!(save(&deps, req(ask.clone())).await.unwrap().memory.pinned);
+        // Forgotten while pinned, and saved as "when it comes up".
+        delete(&deps, req(json!({ "bank": "shop", "id": first.id })))
+            .await
+            .unwrap();
+        ask["pinned"] = json!(false);
+        ask["tags"] = json!(["transient"]);
+        let back = save(&deps, req(ask.clone())).await.unwrap();
+        assert!(back.created && !back.memory.pinned);
+        assert!(back.memory.told_until().is_some());
+
+        a_turn("exact", "user", named("shop"));
+        ask["bank"] = serde_json::Value::Null;
+        let refused = turn("exact", save(&deps, req(ask))).await;
+        assert!(
+            matches!(refused, Err(MemoryError::Forbidden(_))),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_says_when_a_closed_ticket_ended_a_memory_whatever_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deps = deps(dir.path(), 8);
+        let one = save(&deps, note(Some("shop"), "K-1 waits for the portal."))
+            .await
+            .unwrap()
+            .memory;
+        let pinned = save_to(&deps, "shop", "K-1 is the one Leo opened.", "x").await;
+        deps.closed_tickets = crate::resolved::ClosedTickets::of(&["K-1"]);
+        let listed = list(&deps, req(json!({ "bank": "shop", "until": true })))
+            .await
+            .unwrap();
+        let until = listed.until.unwrap();
+        assert_eq!(until.get(&one.id), Some(&0));
+        assert_eq!(until.get(&pinned.id), None, "every chat is told it still");
+    }
+
+    #[tokio::test]
+    async fn a_move_never_brings_a_deleted_bank_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let old = save_to(&deps, "shop", "Leo owns billing.", "x").await;
+        let store = deps.store().await;
+        store.ensure_bank("site", None).await.unwrap();
+        store.trash_bank("site", "main").await.unwrap();
+        let refused = move_to(
+            &deps,
+            req(json!({
+                "id": old.id, "from": "shop", "to": "site",
+                "expected_memory": { "revision": old.revision },
+            })),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(MemoryError::BankNotFound(_))),
+            "{refused:?}"
+        );
+        assert!(store.is_deleted("site"));
+        assert_eq!(stored(&deps, "shop", &old.id).await, old);
+    }
+
+    #[tokio::test]
+    async fn a_week_costs_a_memory_none_of_its_eight_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let tags: Vec<String> = (0..8).map(|i| format!("t{i}")).collect();
+        let ask = json!({ "bank": "shop", "text": "Mira is at the fair.", "tags": tags });
+        let old = save(&deps, req(ask.clone())).await.unwrap().memory;
+        let week = |on: bool| req(json!({ "bank": "shop", "id": old.id, "week": on }));
+        let on = update(&deps, week(true)).await.unwrap().memory;
+        assert!(on.told_until().is_some());
+        assert_eq!(update(&deps, week(false)).await.unwrap().memory.tags, tags);
+        // Nor does saving it for a week, or sending back the nine it has.
+        let mut again = ask;
+        again["tags"] = json!(["transient"]);
+        let on = save(&deps, req(again)).await.unwrap().memory;
+        assert!(on.told_until().is_some());
+        let sent = json!({ "bank": "shop", "id": old.id, "tags": on.tags });
+        assert_eq!(update(&deps, req(sent)).await.unwrap().memory.tags, on.tags);
+    }
+
+    #[tokio::test]
+    async fn a_list_reads_only_the_memories_it_is_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let mut ids = Vec::new();
+        for i in 0..6 {
+            let text = format!("Release {i} waits for #48{i}.");
+            ids.push(
+                save(&deps, note(Some("shop"), &text))
+                    .await
+                    .unwrap()
+                    .memory
+                    .id,
+            );
+        }
+        delete(&deps, req(json!({ "bank": "shop", "id": ids[1] })))
+            .await
+            .unwrap();
+        let ask = |all: bool| {
+            json!({
+                "bank": "shop", "ids": [ids[4], ids[1], "fp-nowhere"], "limit": 1, "until": true,
+                "include_superseded": all,
+            })
+        };
+        let live = list(&deps, req(ask(false))).await.unwrap();
+        let got = |r: &ListResponse| r.memories.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        assert_eq!((got(&live), live.total), (vec![ids[4].clone()], 1));
+        assert!(live.until.unwrap().contains_key(&ids[4]));
+        let mut all = got(&list(&deps, req(ask(true))).await.unwrap());
+        all.sort();
+        let mut both = [ids[1].clone(), ids[4].clone()];
+        both.sort();
+        assert_eq!(all, both);
+        let many: Vec<String> = (0..501).map(|i| format!("fp{i}")).collect();
+        let refused = list(&deps, req(json!({ "bank": "shop", "ids": many }))).await;
+        assert!(matches!(refused, Err(MemoryError::InvalidInput(_))));
+    }
+
     #[tokio::test]
     async fn an_undo_never_writes_over_a_later_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -1576,6 +1991,7 @@ mod tests {
                 now: 99,
                 merge_entities: false,
                 corroborates: true,
+                exact: false,
             },
         );
         assert!(created);
@@ -1605,6 +2021,7 @@ mod tests {
                 now: 1,
                 merge_entities: false,
                 corroborates: true,
+                exact: false,
             },
         );
         assert_eq!(m.entities.len(), 8);
@@ -1622,6 +2039,7 @@ mod tests {
             now: 99,
             merge_entities: false,
             corroborates: true,
+            exact: false,
         };
         let (m, event, created) =
             save_transition(Some(record("fp1", 4, true, true)), input.clone());
@@ -1641,6 +2059,7 @@ mod tests {
         assert_eq!(m.entities, ["user"], "a demotion's re-save adds them");
         let echo = SaveInput {
             corroborates: false,
+            exact: false,
             ..input
         };
         let (m, ..) = save_transition(Some(record("fp1", 4, true, true)), echo);
@@ -1665,6 +2084,7 @@ mod tests {
                 now: 99,
                 merge_entities: false,
                 corroborates: true,
+                exact: false,
             },
         );
         assert!(created, "a resurrection re-enters live sets");
@@ -1766,6 +2186,7 @@ mod tests {
             tags: vec![],
             pinned: false,
             session_id: None,
+            exact: false,
         }
     }
 

@@ -77,6 +77,31 @@
           "rules"
         ],
         "type": "object"
+      },
+      "Embedding": {
+        "description": "The model that compares texts by meaning, and where it runs: every question asked by meaning, and every memory, goes there to be embedded.",
+        "properties": {
+          "here": {
+            "description": "True for the engine's own model, which `iii-directory` runs: no text leaves the engine. Of any other one this worker can't tell.",
+            "type": "boolean"
+          },
+          "model": {
+            "description": "As its provider reports it.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The router's name for the provider; null when it gave none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "here",
+          "model"
+        ],
+        "type": "object"
       }
     },
     "properties": {
@@ -89,6 +114,17 @@
       "default_bank": {
         "description": "The bank read under every repository's: what is about the user.",
         "type": "string"
+      },
+      "embedding": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Embedding"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Which model, and where; null while `semantic` is false."
       },
       "learns": {
         "description": "Whether conversations teach it by themselves (`extraction_enabled`). False: it keeps only what is saved into it.",

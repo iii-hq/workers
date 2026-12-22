@@ -12,6 +12,17 @@
           "null"
         ]
       },
+      "ids": {
+        "default": null,
+        "description": "Only these memories, 500 at most, all in one page (`limit` and `offset` are ignored): what changed, read again.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "include_superseded": {
         "default": null,
         "description": "Include superseded/tombstoned records (the history view).",
@@ -68,7 +79,7 @@
         "description": "How a memory entered the store.",
         "oneOf": [
           {
-            "description": "Stated directly in the source conversation.",
+            "description": "Stated directly in the source conversation, or an agent's note that the person confirmed or reworded since ([`Memory::make_theirs`]).",
             "enum": [
               "extracted"
             ],
@@ -242,6 +253,12 @@
       }
     },
     "properties": {
+      "live": {
+        "description": "Live memories the bank holds, whatever the request asks for.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
       "memories": {
         "items": {
           "$ref": "#/definitions/Memory"
@@ -259,6 +276,7 @@
         ]
       },
       "total": {
+        "description": "How many match the request, on every page.",
         "format": "uint",
         "minimum": 0.0,
         "type": "integer"
@@ -269,7 +287,7 @@
           "minimum": 0.0,
           "type": "integer"
         },
-        "description": "With `until`: by memory id, the instant (epoch ms) from which no turn is told the memory unless it is said again; past, it is told no more. Only those that stop: unpinned, naming a ticket, a pull request or a commit, or tagged `transient`.",
+        "description": "With `until`: by memory id, the instant (epoch ms) from which no turn is told the memory unless it is said again; past, it is told no more, and 0 when every ticket it names is closed. Only those that stop: unpinned, naming a ticket, a pull request or a commit, or tagged `transient`.",
         "type": [
           "object",
           "null"
@@ -277,6 +295,7 @@
       }
     },
     "required": [
+      "live",
       "memories",
       "total"
     ],

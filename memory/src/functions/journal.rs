@@ -168,7 +168,7 @@ pub async fn journal(deps: &Deps, req: JournalRequest) -> Result<JournalResponse
 fn changes(bank: &str, records: &[Memory], lines: &[Line]) -> Vec<JournalEntry> {
     let written = by_revision(lines);
     let by_id: HashMap<&str, &Memory> = records.iter().map(|m| (m.id.as_str(), m)).collect();
-    let entry = |m: &Memory, at: u64, kind: Kind, line: Option<&&Line>| JournalEntry {
+    let entry = |m: &Memory, at: u64, kind: Kind, line: Option<&Line>| JournalEntry {
         at,
         kind,
         bank: bank.to_string(),
@@ -188,12 +188,24 @@ fn changes(bank: &str, records: &[Memory], lines: &[Line]) -> Vec<JournalEntry> 
         .collect();
     let mut out = Vec::new();
     for m in records {
-        let last = written.get(&(m.id.as_str(), m.revision));
+        let mut last = written.get(&(m.id.as_str(), m.revision)).copied();
+        if last.is_some_and(|line| line.kind == Kind::Undone) {
+            // What was taken back can be that it was told again: it left when
+            // it had, and who did that, and why, the line of then says.
+            let before = lines.iter().rev().find(|line| {
+                line.id == m.id
+                    && line.revision < m.revision
+                    && matches!(line.kind, Kind::Forgotten | Kind::Replaced | Kind::Moved)
+            });
+            if before.is_some() || m.invalid_at.is_some_and(|at| at != m.updated_at) {
+                last = before;
+            }
+        }
         // `created_at` never repeats, so it can be a moment ahead of the clock.
         let left = m.invalid_at.map(|at| at.max(m.created_at));
         if let (Some(left), Some(line)) = (left, last) {
             match line.kind {
-                // As if it had never been.
+                // What made it was taken back: as if it had never been.
                 Kind::Undone => continue,
                 // Told in another bank now, which says when it was learnt.
                 Kind::Moved => {
@@ -208,7 +220,7 @@ fn changes(bank: &str, records: &[Memory], lines: &[Line]) -> Vec<JournalEntry> 
         if !renewed.contains(m.id.as_str())
             && successor.is_none_or(|next| next.created_at != m.created_at)
         {
-            let first = written.get(&(m.id.as_str(), 0));
+            let first = written.get(&(m.id.as_str(), 0)).copied();
             let mut learnt = entry(m, m.created_at, Kind::Learnt, first);
             learnt.by = learnt.by.or(Some(match &m.source {
                 None => By::You,
@@ -236,7 +248,7 @@ fn changes(bank: &str, records: &[Memory], lines: &[Line]) -> Vec<JournalEntry> 
             .get(&(line.id.as_str(), line.revision + 1))
             .is_some_and(|next| next.kind == Kind::Undone);
         if let Some(m) = by_id.get(line.id.as_str()).filter(|_| !undone) {
-            out.push(entry(m, line.at, line.kind, Some(&line)));
+            out.push(entry(m, line.at, line.kind, Some(line)));
         }
     }
     // Newest first among changes of one memory in the same millisecond.
@@ -397,6 +409,43 @@ mod tests {
         let after = read(&deps, None).await;
         assert_eq!(kinds(&after, &new.id), []);
         assert_eq!(today(&after), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn taking_a_bring_back_back_keeps_what_happened_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path());
+        let first = save(&deps, "shop", "Releases leave on Fridays.").await;
+        let gone = forget(&deps, "shop", &first.id).await;
+        let undo = |m: &Memory, to: u64| {
+            serde_json::from_value::<RestoreRequest>(json!({ "memories": [
+                { "bank": "shop", "id": m.id, "revision": m.revision, "to": to },
+            ] }))
+            .unwrap()
+        };
+        let told = [
+            (Kind::Learnt, Some(By::You)),
+            (Kind::Forgotten, Some(By::You)),
+        ];
+        let before = read(&deps, None).await;
+        assert_eq!(
+            (today(&before), kinds(&before, &first.id)),
+            ((1, 1), told.to_vec())
+        );
+        // Brought back, and that taken back, twice.
+        let mut at = gone.revision;
+        for _ in 0..2 {
+            let back = save(&deps, "shop", "Releases leave on Fridays.").await;
+            assert_eq!(today(&read(&deps, None).await), (1, 0));
+            let left = items::restore(&deps, undo(&back, at)).await.unwrap();
+            assert!(!left.memories[0].is_live());
+            at = left.memories[0].revision;
+            let after = read(&deps, None).await;
+            assert_eq!(
+                (today(&after), kinds(&after, &first.id)),
+                ((1, 1), told.to_vec())
+            );
+        }
     }
 
     #[tokio::test]

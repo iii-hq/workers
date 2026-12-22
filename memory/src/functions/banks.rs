@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
+use crate::embed_client::Embedding;
 use crate::error::MemoryError;
 use crate::store::Bank;
 use crate::types::BankInfo;
@@ -80,6 +81,8 @@ pub struct BankListResponse {
     /// Whether recall also goes by meaning: an embedding model answered
     /// since this worker started. False: by words and labels alone.
     pub semantic: bool,
+    /// Which model, and where; null while `semantic` is false.
+    pub embedding: Option<Embedding>,
     /// Whether conversations teach it by themselves (`extraction_enabled`).
     /// False: it keeps only what is saved into it.
     pub learns: bool,
@@ -95,12 +98,14 @@ pub async fn list(deps: &Deps, _req: BankListRequest) -> Result<BankListResponse
         banks.push(info(deps, &bank).await);
     }
     let cfg = deps.config().await;
+    let embedding = crate::embed_client::current_embedding(&cfg.embedding_model)
+        .filter(|_| cfg.embeddings_enabled);
     Ok(BankListResponse {
         banks,
         default_bank: cfg.default_bank.clone(),
         pinned_limit: cfg.pinned_limit,
-        semantic: cfg.embeddings_enabled
-            && crate::embed_client::current_model(&cfg.embedding_model).is_some(),
+        semantic: embedding.is_some(),
+        embedding,
         learns: cfg.extraction_enabled,
     })
 }

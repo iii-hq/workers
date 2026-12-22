@@ -20,6 +20,11 @@
         },
         "type": "array"
       },
+      "exact": {
+        "default": false,
+        "description": "Words it knows already, or knew and forgot, are told as asked here: `pinned` and the `transient` tag also taken off when this request does not have them. Default false: known words only gain. Refused from a turn.",
+        "type": "boolean"
+      },
       "pinned": {
         "default": false,
         "description": "Refused from a turn.",
@@ -59,7 +64,7 @@
         "description": "How a memory entered the store.",
         "oneOf": [
           {
-            "description": "Stated directly in the source conversation.",
+            "description": "Stated directly in the source conversation, or an agent's note that the person confirmed or reworded since ([`Memory::make_theirs`]).",
             "enum": [
               "extracted"
             ],

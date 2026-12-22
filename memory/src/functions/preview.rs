@@ -29,6 +29,11 @@ pub struct PreviewRequest {
     /// memories that came close and are not told.
     #[serde(default)]
     pub explain: bool,
+    /// Look for the question by its words alone, on this engine: it is sent
+    /// to no embedding model, and what only its meaning would bring is
+    /// missing. Default false: by meaning too, as a turn does.
+    #[serde(default)]
+    pub by_words: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -101,7 +106,10 @@ pub async fn preview(deps: &Deps, req: PreviewRequest) -> Result<PreviewResponse
     let deleted = store.bank(bank_name).await.is_err()
         && bank_name != cfg.default_bank
         && store.is_deleted(bank_name);
-    let mut why = req.explain.then(hooks::Explained::default);
+    let mut why = hooks::Explained {
+        by_words: req.by_words,
+        ..Default::default()
+    };
     let injected = if deleted {
         hooks::Injection::none()
     } else {
@@ -123,14 +131,15 @@ pub async fn preview(deps: &Deps, req: PreviewRequest) -> Result<PreviewResponse
             },
             Some(&req.query),
             &seen,
-            why.as_mut(),
+            Some(&mut why),
         )
         .await
     };
     let other = |held: String| (held != bank_name).then_some(held);
-    let (mut by, left_out) = match why {
-        Some(why) => (Some(why.by), Some(why.left_out)),
-        None => (None, None),
+    let (mut by, left_out) = if req.explain {
+        (Some(why.by), Some(why.left_out))
+    } else {
+        (None, None)
     };
     Ok(PreviewResponse {
         bank: bank_name.to_string(),
@@ -223,6 +232,7 @@ mod tests {
                     bank: Some("shop".into()),
                     query: "Why did the stock sync fail?".into(),
                     explain,
+                    by_words: false,
                 },
             )
             .await

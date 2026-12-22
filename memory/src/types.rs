@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
-    /// Stated directly in the source conversation.
+    /// Stated directly in the source conversation, or an agent's note that
+    /// the person confirmed or reworded since ([`Memory::make_theirs`]).
     Extracted,
     /// Derived by the extraction model rather than stated verbatim.
     Inferred,
@@ -108,6 +109,15 @@ impl Memory {
     pub fn is_agent_note(&self) -> bool {
         self.confidence == Confidence::Stated
             && self.source.as_ref().is_some_and(|s| s.turn_id.is_some())
+    }
+
+    /// The person confirmed this memory or gave it their words: an agent's
+    /// note is a note no more. Its `source` still says which turn wrote it
+    /// first.
+    pub fn make_theirs(&mut self) {
+        if self.is_agent_note() {
+            self.confidence = Confidence::Extracted;
+        }
     }
 
     /// When the fact was last stated, even when its record was written later

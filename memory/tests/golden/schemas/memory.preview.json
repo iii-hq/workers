@@ -12,6 +12,11 @@
           "null"
         ]
       },
+      "by_words": {
+        "default": false,
+        "description": "Look for the question by its words alone, on this engine: it is sent to no embedding model, and what only its meaning would bring is missing. Default false: by meaning too, as a turn does.",
+        "type": "boolean"
+      },
       "explain": {
         "default": false,
         "description": "Also why: the words each recalled memory was matched by, and the memories that came close and are not told.",
@@ -35,7 +40,7 @@
         "description": "How a memory entered the store.",
         "oneOf": [
           {
-            "description": "Stated directly in the source conversation.",
+            "description": "Stated directly in the source conversation, or an agent's note that the person confirmed or reworded since ([`Memory::make_theirs`]).",
             "enum": [
               "extracted"
             ],

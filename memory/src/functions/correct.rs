@@ -265,7 +265,7 @@ async fn reword(
         return Ok(skipped("text_exists"));
     }
     let now = crate::types::stated_now_ms();
-    let memory = Memory {
+    let mut memory = Memory {
         id: id.clone(),
         text,
         source: Some(Provenance {
@@ -278,6 +278,7 @@ async fn reword(
         revision: before.as_ref().map_or(0, |m| m.revision + 1),
         ..old.clone()
     };
+    memory.make_theirs();
     let retired = Memory {
         invalid_at: Some(now),
         superseded_by: Some(id),
