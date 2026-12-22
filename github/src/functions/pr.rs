@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::writes::LineComment;
 use super::{argv, push_bool, push_each, push_opt};
-use crate::repo::Repo;
+use crate::repo::{Head, Repo};
 
 pub const LIST_ID: &str = "github::pr::list";
 pub const LIST_DESC: &str = "List pull requests in a repository. Filter by state, author, labels, base branch, or a search query.";
@@ -168,7 +168,7 @@ pub struct CreateRequest {
     pub body: String,
     /// Head branch the PR ships. Required: the worker runs outside any
     /// checkout, so gh cannot infer a current branch.
-    pub head: String,
+    pub head: Head,
     /// Base branch to merge into (gh default: the repo default branch).
     pub base: Option<String>,
     /// Open as draft.

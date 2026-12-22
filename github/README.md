@@ -254,8 +254,16 @@ gh calls whatever host a repository names (`HOST/OWNER/REPO`, or a whole
 address), with the names in the path and with `GH_ENTERPRISE_TOKEN` when it is
 set. An agent that something it read talked into such a call would hand data
 to a stranger's server. So `repo` is `owner/name` in every function that takes
-one, and the call goes to the host gh itself uses: github.com, or `GH_HOST` of
-the worker's environment.
+one, and the call goes to the host gh itself uses: `GH_HOST` of the worker's
+environment; without it, the enterprise host gh is signed in to, when that is
+its only login; github.com in every other case. Where gh uses an enterprise
+host, a repository on github.com is `github.com/owner/name`, with `github.com`
+listed as below.
+
+`head` of `github::pr::create` is a branch, or `owner:branch`: gh would take the
+address of a pull request there, and look for it on its server. It sends every
+other text of a call (a title, a base, a label, a search) to the call's host as
+data.
 
 To name another host in a call (`ghe.example.com/owner/name`), list it in
 `allowed_hosts` of the worker's entry (`github`) in the configuration worker:
