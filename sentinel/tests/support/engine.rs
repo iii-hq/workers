@@ -12,6 +12,20 @@ const DEFAULT_PORT: u16 = 49134;
 /// How long an engine that is named has to answer.
 pub const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 
+/// Asks until the answer is yes, and no longer than [`ANSWERS_WITHIN`]: a call
+/// to an engine that is not there waits for its own timeout, which is longer.
+pub async fn answers<F: Future<Output = bool>>(mut probe: impl FnMut() -> F) -> bool {
+    let asking = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if probe().await {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(ANSWERS_WITHIN, asking).await.is_ok()
+}
+
 /// The engine to test on, or why there is none.
 pub fn engine_url(url: Option<&str>, allow_default_port: bool) -> Result<String, String> {
     let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {

@@ -247,9 +247,10 @@ impl Redactor {
     pub fn redact_json(&self, value: &mut Value) -> u64 {
         match value {
             Value::String(text) => self.redact_in_place(text),
-            // An attribute, the way the engine writes one: `[name, value]`.
+            // An attribute, the way the engine writes one: `[name, value]`. Any
+            // list of two reads the same, so its name is a text as well.
             Value::Array(pair) if matches!(pair.as_slice(), [Value::String(name), _] if Self::is_sensitive_key(name)) => {
-                blank(&mut pair[1])
+                self.redact_json(&mut pair[0]) + blank(&mut pair[1])
             }
             Value::Array(items) => items.iter_mut().map(|item| self.redact_json(item)).sum(),
             Value::Object(fields) => fields
@@ -282,7 +283,7 @@ impl Redactor {
 /// Every text under the name of a secret.
 fn blank(value: &mut Value) -> u64 {
     match value {
-        Value::String(text) if text.is_empty() || text.starts_with("[redacted:") => 0,
+        Value::String(text) if text.is_empty() || is_a_mark(text) => 0,
         Value::String(text) => {
             *text = "[redacted:key_value]".into();
             1
@@ -291,6 +292,17 @@ fn blank(value: &mut Value) -> u64 {
         Value::Object(fields) => fields.iter_mut().map(|(_, field)| blank(field)).sum(),
         _ => 0,
     }
+}
+
+/// Whether `text` is a mark and nothing else. One with something behind it was
+/// written by whoever wrote the text, or left by a rule that took less.
+fn is_a_mark(text: &str) -> bool {
+    text.strip_prefix("[redacted:")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|kind| {
+            kind.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
+        })
 }
 
 /// A word of a name that ends like one of these names a secret: `PGPASSWORD`
@@ -372,46 +384,58 @@ const NO_SECRET_ITSELF: [&str; 12] = [
 
 /// `AWS_SECRET_ACCESS_KEY`, `accessToken` and `x-api-key` as words.
 fn words(name: &str) -> Vec<String> {
-    let mut words = vec![String::new()];
-    let chars: Vec<char> = name.chars().collect();
-    for (at, c) in chars.iter().enumerate() {
+    words_at(name).into_iter().map(|(_, word)| word).collect()
+}
+
+/// The same, each with where it begins.
+fn words_at(name: &str) -> Vec<(usize, String)> {
+    let mut words = vec![(0, String::new())];
+    let chars: Vec<(usize, char)> = name.char_indices().collect();
+    for (at, (offset, c)) in chars.iter().enumerate() {
         if !c.is_ascii_alphanumeric() {
-            words.push(String::new());
+            words.push((offset + c.len_utf8(), String::new()));
             continue;
         }
         let hump = c.is_ascii_uppercase()
             && at > 0
-            && (!chars[at - 1].is_ascii_uppercase()
-                || chars.get(at + 1).is_some_and(char::is_ascii_lowercase));
+            && (!chars[at - 1].1.is_ascii_uppercase()
+                || chars
+                    .get(at + 1)
+                    .is_some_and(|(_, next)| next.is_ascii_lowercase()));
         if hump {
-            words.push(String::new());
+            words.push((*offset, String::new()));
         }
-        words
-            .last_mut()
-            .expect("never empty")
-            .push(c.to_ascii_lowercase());
+        let (_, word) = words.last_mut().expect("never empty");
+        word.push(c.to_ascii_lowercase());
     }
-    words.retain(|word| !word.is_empty());
+    words.retain(|(_, word)| !word.is_empty());
     words
 }
 
 /// Whether what is assigned to `name` is a secret.
 fn names_a_secret(name: &str) -> bool {
-    let words = words(name);
-    let last = words.last().map(String::as_str).unwrap_or_default();
-    if NO_SECRET_ITSELF.contains(&last) {
-        return false;
+    secret_word(name).is_some()
+}
+
+/// Where the last word begins that makes `name` the name of a secret: any end
+/// of the name that holds it names one too.
+fn secret_word(name: &str) -> Option<usize> {
+    let words = words_at(name);
+    let (last_at, last) = words.last()?;
+    if NO_SECRET_ITSELF.contains(&last.as_str()) {
+        return None;
     }
     // `DB_PASS`, and neither `bypass` nor `first_pass_turn`.
     if last == "pass" {
-        return true;
+        return Some(*last_at);
     }
-    words.iter().enumerate().any(|(at, word)| {
-        let next = words.get(at + 1).map(String::as_str).unwrap_or_default();
+    let at = words.iter().enumerate().rposition(|(at, (_, word))| {
+        let next = words.get(at + 1).map_or("", |(_, next)| next.as_str());
         let secret = SECRET_WORDS.iter().any(|secret| word.ends_with(secret));
         (secret && !(word.ends_with("token") && ABOUT_A_TOKEN.contains(&next)))
             || SECRET_PAIRS.contains(&(word.as_str(), next))
-    })
+    })?;
+    Some(words[at].0)
 }
 
 /// Values assigned to the name of a secret, with the part of the name that
@@ -432,9 +456,10 @@ fn named_values(assignment: &Regex, always: Option<&Regex>, text: &str) -> Vec<F
         let path = colon
             && (text[whole.end()..].starts_with(':')
                 || prose && !gap && text[..whole.start()].ends_with(':'));
-        if path || !names_a_secret(name.as_str()) {
+        let secret = secret_word(name.as_str()).filter(|_| !path);
+        let Some(secret) = secret else {
             continue;
-        }
+        };
         let parts = words(name.as_str());
         // `refresh token: connection reset` and `password: hunter2` look the
         // same: a colon and a space begin a sentence as well as a value.
@@ -445,13 +470,14 @@ fn named_values(assignment: &Regex, always: Option<&Regex>, text: &str) -> Vec<F
         // The shortest end of the name that still names a secret goes with
         // the value: `DB_` stays, and says which password it was. A
         // `client_secret` goes whole: that is how a group already reads.
-        let start = name
-            .as_str()
+        let client = |kept: &str| {
+            let at = kept.len().checked_sub("client".len());
+            at.and_then(|at| kept.get(at..))
+                .is_some_and(|end| end.eq_ignore_ascii_case("client"))
+        };
+        let start = name.as_str()[..secret]
             .match_indices(['-', '_'])
-            .rfind(|(at, _)| {
-                let (kept, gone) = name.as_str().split_at(*at);
-                names_a_secret(&gone[1..]) && !kept.to_ascii_lowercase().ends_with("client")
-            })
+            .rfind(|(at, _)| !client(&name.as_str()[..*at]))
             .map(|(at, _)| name.start() + at + 1)
             .unwrap_or(whole.start());
         finds.push((start..end, "[redacted:key_value]".to_string()));
@@ -468,30 +494,42 @@ fn value_end(text: &str, at: usize, name: &[String], sentence: bool) -> Option<u
     let (value, end) = if let Some((inner, end)) = quoted(text, at) {
         (&text[inner], end)
     } else {
-        // A cookie is a list, and some schemes sign with one: `a=1; b=2`.
+        // The first word is read only as far as it takes: many values can stand
+        // in it, and each would read it to its end.
         let rest = &text[at..];
-        let first = rest.split_whitespace().next().unwrap_or_default();
+        let begins = |word: &str| {
+            rest.get(..word.len())
+                .is_some_and(|first| first.eq_ignore_ascii_case(word))
+                && !rest[word.len()..].starts_with(|c: char| !c.is_whitespace())
+        };
         let scheme = named("authorization")
-            && [
-                "basic",
-                "bearer",
-                "digest",
-                "negotiate",
-                "ntlm",
-                "token",
-                "apikey",
-                "key",
-            ]
-            .iter()
-            .chain(&SIGNED_SCHEMES)
-            .any(|scheme| first.eq_ignore_ascii_case(scheme));
-        let cookies = (named("cookie") || named("cookies")) && first.contains('=');
-        let list =
-            cookies || scheme && SIGNED_SCHEMES.iter().any(|s| first.eq_ignore_ascii_case(s));
+            .then(|| {
+                [
+                    "basic",
+                    "bearer",
+                    "digest",
+                    "negotiate",
+                    "ntlm",
+                    "token",
+                    "apikey",
+                    "key",
+                ]
+                .into_iter()
+                .chain(SIGNED_SCHEMES)
+                .find(|scheme| begins(scheme))
+            })
+            .flatten();
+        // A cookie is a list, and some schemes sign with one: `a=1; b=2`.
+        let cookies = (named("cookie") || named("cookies"))
+            && rest
+                .chars()
+                .take_while(|c| !c.is_whitespace())
+                .any(|c| c == '=');
+        let list = cookies || scheme.is_some_and(|scheme| SIGNED_SCHEMES.contains(&scheme));
         let end = if list {
             unquoted_end(text, at, true)
-        } else if scheme {
-            let after = at + first.len();
+        } else if let Some(scheme) = scheme {
+            let after = at + scheme.len();
             let gap = text[after..].len() - text[after..].trim_start_matches([' ', '\t']).len();
             unquoted_end(text, after + gap, false)
         } else {
@@ -505,7 +543,7 @@ fn value_end(text: &str, at: usize, name: &[String], sentence: bool) -> Option<u
             }
             _ => (sentence, value),
         };
-        if sentence && !list && !scheme && !looks_like_a_secret(inside) {
+        if sentence && !list && scheme.is_none() && !looks_like_a_secret(inside) {
             return None;
         }
         (value, end)
@@ -783,6 +821,13 @@ fn unquoted_end(text: &str, at: usize, list: bool) -> usize {
     let mut end = at;
     while let Some(c) = text[end..].chars().next() {
         let opens = matches!(text[at..end].chars().last(), Some('(' | '='));
+        // Read once: no backslash of a run begins a quote when the first does
+        // not.
+        let escapes = text[end..].bytes().take_while(|b| *b == b'\\').count();
+        if escapes > 0 && !text[end + escapes..].starts_with(QUOTES) {
+            end += escapes;
+            continue;
+        }
         if let Some((_, closed)) = quoted(text, end) {
             // `Some("…")` and `realm="…"` hold a quote of their own.
             if !opens {

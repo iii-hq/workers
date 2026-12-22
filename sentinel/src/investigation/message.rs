@@ -130,7 +130,7 @@ fn quote(out: &mut String, text: &str) {
 /// Build the opening message, capped at `max_bytes`.
 pub fn first_pass(context: &MessageContext, max_bytes: usize) -> String {
     let mut out = String::new();
-    header(&mut out, context);
+    header(&mut out, context, max_bytes);
     let head = out.len();
 
     let mut body = String::new();
@@ -158,7 +158,7 @@ pub fn chat_evidence(context: &MessageContext, max_bytes: usize) -> String {
     );
     let head = out.len();
     let mut body = String::new();
-    facts(&mut body, context);
+    facts(&mut body, context, max_bytes);
     match &context.evidence {
         Some(bundle) => evidence_digest(&mut body, bundle),
         None => {
@@ -172,16 +172,16 @@ pub fn chat_evidence(context: &MessageContext, max_bytes: usize) -> String {
     out
 }
 
-fn header(out: &mut String, context: &MessageContext) {
+fn header(out: &mut String, context: &MessageContext, max_bytes: usize) {
     let _ = writeln!(
         out,
         "Investigate this incident: find out why it happened, and record a diagnosis. {QUOTED}\n"
     );
     quote(out, &context.title);
-    facts(out, context);
+    facts(out, context, max_bytes);
 }
 
-fn facts(out: &mut String, context: &MessageContext) {
+fn facts(out: &mut String, context: &MessageContext, max_bytes: usize) {
     let _ = writeln!(out);
     let _ = writeln!(out, "- group: `{}`", context.group_id);
     let _ = writeln!(out, "- fingerprint: `{}`", context.fingerprint);
@@ -229,7 +229,11 @@ fn facts(out: &mut String, context: &MessageContext) {
     }
     let _ = writeln!(out);
     let _ = writeln!(out, "Message as captured:\n");
-    quote(out, &context.message_sample);
+    // As long as a failure likes to be, and longer once it is quoted: half of
+    // the message at most, so that the evidence has a place.
+    let mut sample = String::new();
+    quote(&mut sample, &context.message_sample);
+    out.push_str(&fit(&sample, max_bytes / 2));
 }
 
 fn evidence_digest(out: &mut String, bundle: &EvidenceBundleV1) {

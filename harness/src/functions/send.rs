@@ -957,6 +957,10 @@ async fn start_with_delivery_lock(
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
+    // Before anything of this message is stored.
+    if let Some(prev) = prev.as_ref() {
+        check_hold(prev, &options)?;
+    }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
     }
@@ -1687,6 +1691,7 @@ async fn try_enqueue(
     else {
         return Ok(None);
     };
+    check_hold(&existing, options)?;
     if existing.status != TurnStatus::Running {
         return Ok(None);
     }
@@ -1772,6 +1777,37 @@ fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(),
             |s| format!("budget ledger {s}")
         )
     )))
+}
+
+/// What holds a session is not for a message to undo, and one that asks for a
+/// hold gets it or is refused, never taken without it.
+///
+/// Its functions are narrowed without a word ([`TurnOptions::stay_held_as`]):
+/// every client sends all of them with every message. A folder is somebody's
+/// choice, and theirs would show one while the agent reads another.
+fn check_hold(prior: &TurnRecord, incoming: &TurnOptions) -> Result<(), HarnessError> {
+    let moved = incoming
+        .filesystem_root()
+        .filter(|root| !prior.options.may_move_to(root));
+    if let Some(root) = moved {
+        let stays = match prior.options.filesystem_root() {
+            Some(own) => format!("this chat stays in {own}, and {root} is not inside it"),
+            None => format!("this chat has no folder, and {root} would be one"),
+        };
+        return Err(HarnessError::InvalidRequest(format!(
+            "{stays}. Open a new chat to work there."
+        )));
+    }
+    // Its turn would go on with the functions it started with, half held.
+    if incoming.keeps_to_folder() && !prior.options.keeps_to_folder() && !prior.status.is_terminal()
+    {
+        return Err(HarnessError::InvalidRequest(format!(
+            "session {} is running a turn that is not held to its folder. Send this when the \
+             turn has ended, or to a new session.",
+            prior.session_id
+        )));
+    }
+    Ok(())
 }
 
 fn filesystem_root_refresh_needed(current: &TurnOptions, incoming: &TurnOptions) -> bool {
@@ -2876,6 +2912,7 @@ async fn seed_or_merge(
                 crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
             match recheck {
                 Some(mut r) if !r.status.is_terminal() => {
+                    check_hold(&r, &options)?;
                     // The merged turn takes an observer's fire: it reads the entry
                     // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
@@ -3044,6 +3081,7 @@ pub(crate) async fn seed_new(
 ) -> Result<StartOutcome, HarnessError> {
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if let Some(prior) = prior {
+        check_hold(prior, &options)?;
         inherit_prior_filesystem_root(&mut options, &prior.options);
         options.stay_held_as(&prior.options);
         // A pinned language outlives every turn of its session, whichever

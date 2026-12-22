@@ -69,25 +69,30 @@ async fn connect(name: &str) -> Option<Arc<IIIClient>> {
             ..InitOptions::default()
         },
     ));
-    // A call to an engine that is not there waits for its whole timeout.
-    let until = Instant::now() + engine::ANSWERS_WITHIN;
-    while Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let probe = iii
-            .call(CallRequest {
-                function_id: "engine::workers::list".into(),
-                payload: json!({}),
-                action: None,
-                timeout_ms: Some(5_000),
-            })
-            .await;
-        if probe.is_ok() {
-            return Some(iii);
-        }
+    let there = || async {
+        let probe = CallRequest {
+            function_id: "engine::workers::list".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(5_000),
+        };
+        iii.call(probe).await.is_ok()
+    };
+    if engine::answers(there).await {
+        return Some(iii);
     }
     iii.shutdown_async().await;
     engine::skip_or_fail(THIS, &format!("no iii engine at {url}"));
     None
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_engine_that_never_answers_is_given_up_on_in_time() {
+    let began = tokio::time::Instant::now();
+    assert!(!engine::answers(std::future::pending).await);
+    assert!(!engine::answers(async || false).await);
+    assert_eq!(began.elapsed(), engine::ANSWERS_WITHIN * 2);
+    assert!(engine::answers(async || true).await);
 }
 
 #[test]

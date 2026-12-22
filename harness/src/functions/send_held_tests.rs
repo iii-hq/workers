@@ -427,6 +427,63 @@ async fn a_copy_stays_held_when_the_original_is_deleted() {
     );
 }
 
+/// The first message of a copy could name the folder it wanted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_of_a_held_session_goes_nowhere_else() {
+    let stack = stack().await;
+    let cfg = stack.deps.cfg().await;
+    *stack.deps.config.write().await = Arc::new(WorkerConfig {
+        default_filesystem_root: Some("/launched-in".into()),
+        ..(*cfg).clone()
+    });
+    let first = async |copy: &str, root: Option<&str>| {
+        let mut req = request(copy, "Look at this too", None, None);
+        req.model = Some("m".into());
+        req.options.as_mut().unwrap().metadata =
+            root.map(|root| json!({ "fs_scope": { "root": root } }));
+        handle(&stack.deps, req).await.map_err(|e| e.to_string())
+    };
+    let bound = Some(json!({ "fs_scope": { "boundary": "workspace" } }));
+    for (of, metadata, why) in [
+        ("s", None, "stays in /repo"),
+        ("nowhere", bound, "has no folder"),
+    ] {
+        let mut turn = held(&stack, of, TurnStatus::Completed, reads()).await;
+        if metadata.is_some() {
+            turn.options.metadata = metadata;
+            put(&stack, &turn).await;
+        }
+        // One of a turn's session, and one of a session that says it itself.
+        say(&stack, of, None, None).await;
+        finish(&stack, of).await;
+        let copies = [format!("a copy of {of}"), format!("a late copy of {of}")];
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .forked_from
+            .insert(copies[0].clone(), of.into());
+        fork(&stack, &copies[1], of);
+        for copy in &copies {
+            for root in ["/", "/elsewhere"] {
+                let refused = first(copy, Some(root)).await.err();
+                let refused = refused.unwrap_or_else(|| panic!("{copy} went to {root}"));
+                assert!(refused.contains(why), "{refused}");
+                let data = stack.data.lock().unwrap();
+                assert!(!data.messages.contains_key(copy.as_str()), "{copy}");
+            }
+            first(copy, None).await.unwrap();
+            let own = stack_scope(&stack, copy).await;
+            let stays = stack_scope(&stack, of).await;
+            assert_eq!(own, stays, "{copy}");
+        }
+    }
+}
+
+async fn stack_scope(stack: &Stack, session: &str) -> Value {
+    stored(stack, session).await.options.metadata.unwrap()["fs_scope"].clone()
+}
+
 /// A client shows "only reads" when the session's metadata names the session
 /// itself, and a copy brings the name of the one it was made from.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -472,4 +529,132 @@ async fn a_hold_is_written_when_it_changes() {
     }
     let hold = stack.data.lock().unwrap().patched["s"]["held_to_folder"].clone();
     assert_eq!(hold["root"], "/repo");
+}
+
+/// What a message was refused with, and that nothing of it was kept.
+async fn refused(stack: &Stack, session: &str, fs_scope: Value) -> String {
+    let before = stored(stack, session).await;
+    let mut req = request(session, "Look at this too", None, None);
+    req.options.as_mut().unwrap().metadata = Some(json!({ "fs_scope": fs_scope }));
+    let error = handle(&stack.deps, req)
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("taken: {fs_scope}"));
+    assert_eq!(stored(stack, session).await, before, "{fs_scope}");
+    let data = stack.data.lock().unwrap();
+    assert!(!data.messages.contains_key(session), "{fs_scope}");
+    for call in ["session::set-meta", "session::patch-meta"] {
+        assert!(data.calls.iter().all(|(id, _)| id != call), "{call}");
+    }
+    let queued = |((scope, _), _): (&(String, String), &Value)| scope == crate::state::QUEUE_SCOPE;
+    assert!(!data.state.iter().any(queued), "{fs_scope}");
+    error.to_string()
+}
+
+/// The folder of a chat can be picked in the ADE, and an investigation read
+/// the one its next message named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_message_gives_a_held_session_another_folder() {
+    let stack = stack().await;
+    for status in [TurnStatus::Completed, TurnStatus::Running] {
+        held(&stack, "s", status, reads()).await;
+        for root in ["/", "/elsewhere", "/repo-2", "/repo/../etc"] {
+            let why = refused(&stack, "s", json!({ "root": root })).await;
+            assert!(why.contains("stays in /repo"), "{why}");
+            assert!(
+                why.contains("Open a new chat"),
+                "a person reads this: {why}"
+            );
+        }
+    }
+    held(&stack, "s", TurnStatus::Completed, reads()).await;
+    let inside = json!({ "fs_scope": { "root": "/repo/packages" } });
+    let turn = say(&stack, "s", None, Some(inside)).await;
+    let scope = json!({ "root": "/repo/packages", "boundary": "workspace" });
+    assert_eq!(turn.options.metadata.unwrap()["fs_scope"], scope);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_asked_of_a_running_turn_is_refused_and_not_lost() {
+    let stack = stack().await;
+    let hold = json!({ "root": "/repo", "boundary": "workspace" });
+    for status in [TurnStatus::Running, TurnStatus::AwaitingFunctions] {
+        let mut free = held(&stack, "s", status, Some(policy(&["*"], &[]))).await;
+        free.options.metadata = Some(json!({ "fs_scope": { "root": "/repo" } }));
+        put(&stack, &free).await;
+        let why = refused(&stack, "s", hold.clone()).await;
+        assert!(why.contains("when the turn has ended"), "{why}");
+    }
+    finish(&stack, "s").await;
+    let asks = Some(json!({ "fs_scope": hold }));
+    let turn = say(&stack, "s", reads(), asks.clone()).await;
+    assert!(turn.options.keeps_to_folder() && !may(&turn, "shell::exec"));
+    // One that is held takes a message that asks for the same.
+    let turn = say(&stack, "s", reads(), asks).await;
+    assert!(turn.options.keeps_to_folder());
+}
+
+/// A child from before its parent was held, given one more task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_a_held_session_uses_again_is_held_with_it() {
+    let stack = stack().await;
+    let children = [("parent".to_string(), vec!["child".to_string()])];
+    stack.data.lock().unwrap().children = children.into();
+    let functions = Some(policy(&[READ, "harness::spawn"], &[]));
+    let parent = held(&stack, "parent", TurnStatus::Running, functions).await;
+    let task = json!({ "task": "read it", "model": "m", "session_id": "child" });
+    let child = |root: &str, status: TurnStatus| {
+        let (stack, root) = (&stack, root.to_string());
+        async move {
+            let everything = Some(policy(&["*"], &[]));
+            let mut child = held(stack, "child", status, everything).await;
+            child.options.metadata = Some(json!({ "fs_scope": { "root": root } }));
+            put(stack, &child).await;
+        }
+    };
+    let spawn = async || {
+        crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-1", &task, false).await
+    };
+
+    child("/repo/packages", TurnStatus::Completed).await;
+    spawn().await.unwrap();
+    let scope = json!({ "root": "/repo/packages", "boundary": "workspace" });
+    for _ in 0..2 {
+        let turn = stored(&stack, "child").await;
+        assert_eq!(turn.options.metadata.as_ref().unwrap()["fs_scope"], scope);
+        assert!(may(&turn, READ) && !may(&turn, "shell::exec"));
+        finish(&stack, "child").await;
+        say(&stack, "child", Some(policy(&["*"], &[])), None).await;
+    }
+
+    for (root, status, why) in [
+        (
+            "/elsewhere",
+            TurnStatus::Completed,
+            "outside this session's folder",
+        ),
+        ("/repo", TurnStatus::Running, "when the turn has ended"),
+    ] {
+        child(root, status).await;
+        let before = stored(&stack, "child").await;
+        let refused = spawn().await.err().unwrap();
+        let text = crate::types::ContentBlock::join_text(&refused.content);
+        assert!(text.contains(why), "{text}");
+        assert_eq!(stored(&stack, "child").await, before);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_held_to_no_folder_gives_a_sub_agent_none() {
+    let stack = stack().await;
+    let functions = Some(policy(&[READ, "harness::spawn"], &[]));
+    let mut parent = held(&stack, "parent", TurnStatus::Running, functions).await;
+    parent.options.metadata = Some(json!({ "fs_scope": { "boundary": "workspace" } }));
+    put(&stack, &parent).await;
+    let task =
+        json!({ "task": "read it", "model": "m", "options": { "filesystem_root": "/repo" } });
+    let refused =
+        crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-1", &task, false).await;
+    let text = crate::types::ContentBlock::join_text(&refused.err().unwrap().content);
+    assert!(text.contains("outside this session's folder"), "{text}");
 }

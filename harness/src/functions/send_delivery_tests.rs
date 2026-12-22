@@ -51,6 +51,17 @@ struct Data {
     profiles: Value,
 }
 impl Data {
+    /// `metadata`, with the parent of a session that is somebody's child.
+    fn of_child(&self, session: &str, metadata: &Value) -> Value {
+        let mut metadata = metadata.clone();
+        let is_child =
+            |(_, children): &(&String, &Vec<String>)| children.iter().any(|child| child == session);
+        if let Some((parent, _)) = self.children.iter().find(is_child) {
+            metadata["parent_session_id"] = json!(parent);
+        }
+        metadata
+    }
+
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
@@ -147,7 +158,7 @@ impl Data {
             }
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" => {
-                let mut metadata = self.metadata.clone();
+                let mut metadata = self.of_child(session, &self.metadata);
                 if let Some(patched) = self.patched.get(session) {
                     for (key, value) in patched {
                         metadata[key] = value.clone();
@@ -163,7 +174,7 @@ impl Data {
                 Ok(json!({}))
             }
             "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":self.harness}}),
+                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
             ),
             "session::create" => Ok(json!({"session_id":"created-child"})),
             "session::list" => {

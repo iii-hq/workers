@@ -414,3 +414,135 @@ fn a_pattern_of_the_operators_does_not_take_its_own_mark() {
     assert_eq!(once, "card [redacted:custom:0] refused");
     assert_eq!(redactor.redact(&once), (once.clone(), 0));
 }
+
+/// Anybody who writes a log picks its texts, and a mark of ours is a text.
+#[test]
+fn a_value_that_only_begins_with_a_mark_still_goes() {
+    for value in [
+        concat!("[redacted:bearer] Bear", "er 0f3ds3cr3t91"),
+        "[redacted:key_value]s3cr3t",
+        "[redacted:s3cr3t",
+        "[redacted:key_value] [redacted:key_value] s3cr3t",
+    ] {
+        let mut logs = json!([{
+            "body": "refused",
+            "attributes": { "credentials": value, "retries": 3 },
+            "events": [["x-api-key", value], ["db.password", { "now": [value] }]],
+        }]);
+        let hits = Redactor::default().redact_json(&mut logs);
+        let shown = logs.to_string();
+        assert!(!shown.contains("s3cr3t"), "{shown}");
+        assert_eq!(hits, 3, "{shown}");
+        assert_eq!(Redactor::default().redact_json(&mut logs), 0, "{shown}");
+    }
+}
+
+/// `[name, value]` is how the engine writes an attribute, and any other list
+/// of two reads the same.
+#[test]
+fn the_first_of_two_texts_goes_as_well() {
+    let mut logs = json!([{
+        "body": "refused",
+        "attributes": { "messages": ["password=s3cr3t-a", "s3cr3t-b"] },
+        "events": [["db.password", "s3cr3t-c"]],
+    }]);
+    let hits = Redactor::default().redact_json(&mut logs);
+    assert_eq!(
+        logs[0]["attributes"]["messages"],
+        json!(["[redacted:key_value]", "[redacted:key_value]"])
+    );
+    assert_eq!(
+        logs[0]["events"][0],
+        json!(["db.password", "[redacted:key_value]"])
+    );
+    assert_eq!(hits, 3);
+}
+
+/// A text of an agent's or of a failure's is as long as they like. Four times
+/// the text may take four times as long, and not sixteen.
+#[test]
+fn a_long_text_takes_as_long_as_it_is() {
+    type Shape = (&'static str, fn(usize) -> String);
+    let shapes: [Shape; 26] = [
+        ("a name of many words", |n| {
+            format!("secret_{}value=x", "a_".repeat(n / 2))
+        }),
+        ("a name of many clients", |n| {
+            format!("{}secret=x", "client_".repeat(n / 7))
+        }),
+        ("backslashes", |n| {
+            format!("password=`{}`x", "\\".repeat(n)).replace('`', "")
+        }),
+        ("backslashes and quotes", |n| {
+            format!("password=x{}", "\\\\\"".repeat(n / 3))
+        }),
+        ("many values", |n| "token=x,".repeat(n / 8)),
+        ("many names", |n| "token: ".repeat(n / 7)),
+        ("many schemes", |n| "Authorization: Basic ".repeat(n / 21)),
+        ("many cookies", |n| {
+            format!("Cookie: {}", "a=b; ".repeat(n / 5))
+        }),
+        ("many wrappers", |n| {
+            format!("password={}", "Some(".repeat(n / 5))
+        }),
+        ("many headers in one word", |n| {
+            "authorization=x,cookie=y,".repeat(n / 25)
+        }),
+        ("many addresses", |n| "https://a:".repeat(n / 10)),
+        ("many mails", |n| "a.b@".repeat(n / 4)),
+        ("one long mail", |n| "a.".repeat(n / 2)),
+        ("many keys that never end", |n| {
+            "-----BEGIN PRIVATE KEY-----\n".repeat(n / 28)
+        }),
+        ("many tokens", |n| "eyJhbGciOi.eyJ".repeat(n / 14)),
+        ("one long word", |n| "a".repeat(n)),
+        ("many marks", |n| "[redacted:key_value]".repeat(n / 20)),
+        ("many marks in a sentence", |n| {
+            "[redacted:key_value] is wrong, ".repeat(n / 31)
+        }),
+        ("many leftovers", |n| {
+            "[redacted:key_value] hunter2hunter2hunter2, ".repeat(n / 44)
+        }),
+        ("many basic leftovers", |n| {
+            "[redacted:key_value] dXNlcjpwYXNz ".repeat(n / 34)
+        }),
+        ("many cookies cut off", |n| {
+            "Cookie: [redacted:key_value]; b=2 ".repeat(n / 34)
+        }),
+        ("many marks before one quote", |n| {
+            format!("Some({}\")", "[redacted:key_value]a".repeat(n / 21))
+        }),
+        ("many marks before one padded quote", |n| {
+            format!("{}=\"", "[redacted:key_value](a".repeat(n / 22))
+        }),
+        ("many marks in JSON", |n| {
+            r#"{"[redacted:key_value]a b", \"[redacted:key_value]:x\","#.repeat(n / 58)
+        }),
+        ("many cookies behind another", |n| {
+            "[redacted:key_value]; ".repeat(n / 22)
+        }),
+        ("many marks that never end", |n| "[redacted:".repeat(n / 10)),
+    ];
+    let (now, stored) = (Redactor::default(), Redactor::for_stored());
+    let taken = |redactor: &Redactor, text: &str| {
+        let once = || {
+            let at = std::time::Instant::now();
+            redactor.redact(text);
+            at.elapsed()
+        };
+        (0..5).map(|_| once()).min().unwrap().as_secs_f64()
+    };
+    let mut slow = Vec::new();
+    for (name, shape) in shapes {
+        for (which, redactor) in [("new", &now), ("stored", &stored)] {
+            let (short, long) = (shape(2 * 1024), shape(8 * 1024));
+            let (short, long) = (taken(redactor, &short), taken(redactor, &long));
+            let times = long / short;
+            println!("{name}, {which}: {short:.4} s, {long:.4} s, {times:.1} times");
+            if times > 9.0 {
+                slow.push(format!("{name}, {which}"));
+            }
+        }
+    }
+    assert!(slow.is_empty(), "{slow:?}");
+}

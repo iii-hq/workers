@@ -288,3 +288,27 @@ fn a_budget_smaller_than_the_evidence_still_leaves_a_usable_message() {
         "the group is in the header, which is never cut: {rendered}"
     );
 }
+
+/// Every line of a message is quoted, which makes it longer than it was.
+#[test]
+fn a_message_of_many_lines_stays_inside_the_budget() {
+    let budget = 4_096;
+    for message in ["x\n".repeat(1_000), "y".repeat(20_000), "é\n".repeat(5_000)] {
+        let context = MessageContext {
+            message_sample: message,
+            ..context()
+        };
+        for rendered in [
+            message::first_pass(&context, budget),
+            message::chat_evidence(&context, budget),
+        ] {
+            assert!(rendered.len() <= budget, "{} bytes", rendered.len());
+            assert!(rendered.contains("grp_0199f1a2b3c44d5e8f9a0b1c2d3e4f50"));
+            assert!(rendered.contains("truncated"), "it says it was cut");
+            assert!(
+                rendered.contains("## Evidence"),
+                "the message leaves room for the rest: {rendered}"
+            );
+        }
+    }
+}
