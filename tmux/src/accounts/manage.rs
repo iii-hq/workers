@@ -612,7 +612,7 @@ mod tests {
 
         // Signed out: never signed in, cleared by Claude Code after a
         // refusal, or its folder gone.
-        let other = accounts.add("Other", "blue", Some(vec![])).unwrap();
+        let other = accounts.add("Studio", "blue", Some(vec![])).unwrap();
         accounts.remove_if_signed_out(&other, true, 0).unwrap();
         assert!(!accounts.registry().has(&other));
         assert!(!home.paths.account_dir(&other).exists());
@@ -623,17 +623,17 @@ mod tests {
             r#"{"claudeAiOauth":{},"mcpOAuth":{}}"#,
             r#"{"claudeAiOauth":null,"version":2}"#,
         ] {
-            let id = accounts.add("Cleared", "blue", Some(vec![])).unwrap();
+            let id = accounts.add("Team", "blue", Some(vec![])).unwrap();
             let store = home.paths.account_dir(&id).join(".credentials.json");
             std::fs::write(store, cleared).unwrap();
             accounts.remove_if_signed_out(&id, true, 0).unwrap();
         }
         // A sign-in in another account's own folder is that one's.
-        let elsewhere = accounts.add("Elsewhere", "blue", Some(vec![])).unwrap();
+        let elsewhere = accounts.add("Acme", "blue", Some(vec![])).unwrap();
         let signing = accounts.logins.reserve("l3", "someone", false);
         accounts.remove_if_signed_out(&elsewhere, true, 0).unwrap();
         drop(signing);
-        let gone = accounts.add("Gone", "blue", Some(vec![])).unwrap();
+        let gone = accounts.add("Client", "blue", Some(vec![])).unwrap();
         std::fs::remove_dir_all(home.paths.account_dir(&gone)).unwrap();
         accounts.remove_if_signed_out(&gone, true, 0).unwrap();
         assert!(!home.paths.account_dir(&gone).exists());

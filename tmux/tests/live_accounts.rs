@@ -3368,7 +3368,7 @@ async fn move_idle_makes_a_projects_pin_the_windows_own() {
         return;
     }
     let mut w = world("idle-pin");
-    w.with_accounts(&["Client", "Team", "Side"], None).await;
+    w.with_accounts(&["Client", "Team", "Studio"], None).await;
     let harness = Harness::default();
     w.ctx.projects = harness.projects();
     let (acme, web) = (w.folder("acme"), w.folder("web"));
@@ -3384,15 +3384,15 @@ async fn move_idle_makes_a_projects_pin_the_windows_own() {
         &w.ctx,
         account_fns::MoveIdleInput {
             from: "client".into(),
-            to: "side".into(),
+            to: "studio".into(),
         },
     )
     .await
     .unwrap();
     assert_eq!(moved.moved, opened[..1]);
     assert_eq!(
-        pin_of(&w.settled_on(&opened[0], "side").await),
-        (Some("side"), Follow::Pinned, Some(PinnedBy::Window), None)
+        pin_of(&w.settled_on(&opened[0], "studio").await),
+        (Some("studio"), Follow::Pinned, Some(PinnedBy::Window), None)
     );
     assert_eq!(
         pin_of(&w.claude(&opened[1]).await),
