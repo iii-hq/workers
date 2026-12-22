@@ -283,20 +283,22 @@ def stub_console_ui(folder: Path) -> list[Path]:
     return made
 
 
-def stub_console_uis(root: Path, targets: list[str], made: list[Path]) -> None:
+def stub_console_uis(root: Path, targets: list[str], made: dict[Path, str]) -> None:
     """stub_console_ui for the targets and each worker of the repository: the
     compose file of a check names them all, so the daemon can build any one."""
     repository = (path.parent.name for path in root.glob("*/iii.worker.yaml"))
     for name in sorted({*targets, *repository}):
         for path in stub_console_ui(root / name):
-            made.append(path)
+            made[path] = path.read_text()
             print(f"stub for the Rust build (SKIP_UI_BUILD=1): {path}", file=sys.stderr)
 
 
-def remove_stand_ins(made: list[Path]) -> None:
-    """Remove the stand-ins of stub_console_uis: a later build would embed them."""
-    for path in made:
-        path.unlink(missing_ok=True)
+def remove_stand_ins(made: dict[Path, str]) -> None:
+    """Remove the stand-ins of stub_console_uis: a later build would embed them.
+    A file with other content now is a real build, and stays."""
+    for path, stand_in in made.items():
+        if path.is_file() and path.read_bytes() == stand_in.encode():
+            path.unlink()
 
 
 class Stack:
@@ -469,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(compose).write_text(fx_targets.compose(fx_targets.Tree.at("HEAD", root), root))
     title = f"## fx::check (sandbox={args.sandbox or 'auto'})"
     stack = None
-    made: list[Path] = []
+    made: dict[Path, str] = {}
     try:
         if any(mode == "full" for _, mode in work):
             # A target may start a worker of this repository as a dependency (`state`)

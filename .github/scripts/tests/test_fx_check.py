@@ -490,6 +490,15 @@ def test_a_run_removes_only_the_stand_ins_that_it_made(
     assert (worker / "ui" / "dist" / "page.js").read_text() == "built"
 
 
+def test_a_stand_in_that_a_build_replaced_stays(tmp_path: Path) -> None:
+    built, stood = tmp_path / "page.js", tmp_path / "styles.css"
+    built.write_text("built")
+    stood.write_text("")
+    fx_check.remove_stand_ins({built: "", stood: "", tmp_path / "gone.js": ""})
+    assert built.read_text() == "built"
+    assert not stood.exists()
+
+
 def test_run_with_nothing_to_check_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert fx_check.main(["--work", str(tmp_path)]) == 0

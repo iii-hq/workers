@@ -328,7 +328,7 @@ def _run_check(args: argparse.Namespace, root: Path, path: str) -> tuple[bytes, 
     compose.write_text(fx_targets.compose(fx_targets.Tree.at("HEAD", root), root), encoding="utf-8")
     folder = root / path
     stack = None
-    made: list[Path] = []
+    made: dict[Path, str] = {}
     try:
         fx_check.stub_console_uis(root, [path], made)
         if args.engine:
