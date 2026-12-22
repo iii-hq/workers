@@ -6,6 +6,7 @@
 //! orphan and not observed. [`validate`] refuses a rule that could never do
 //! what it says, naming the rule and why.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use iii_activity::{Actor, Authority, Origin, now_ms};
@@ -199,6 +200,65 @@ fn actor(rule: &Policy) -> Authority {
     }
 }
 
+/// An open activity that does nothing.
+struct Idle {
+    id: String,
+    name: String,
+    /// `(namespace, provider)`.
+    provider: (String, String),
+    since: i64,
+    /// Until when that is known.
+    known: i64,
+}
+
+/// What does nothing, among the open activities of `kind`. What works is never idle, however long it
+/// takes; what waits is since it began to, and an agent at its prompt since it stopped.
+///
+/// A browser tab runs while it is open, so it is idle since its last use. Its provider says when that
+/// was only when it is read: after that, the tab may have been used again.
+fn idle(conn: &Connection, kind: &str, now: i64) -> rusqlite::Result<Vec<Idle>> {
+    conn.prepare_cached(
+        "SELECT a.id, COALESCE(a.name, ''), a.namespace, a.provider,
+                COALESCE(CASE
+                    WHEN a.observed_state = 'waiting' THEN COALESCE(
+                        (SELECT MAX(h.at) FROM history h WHERE h.activity_id = a.id AND h.type = 'state'),
+                        a.last_seen_at)
+                    WHEN a.reason = 'idle' THEN a.updated_at
+                    ELSE a.last_seen_at END, ?2),
+                CASE WHEN a.observed_state = 'waiting' OR a.reason = 'idle' THEN ?2
+                    ELSE COALESCE(p.last_snapshot_at, 0) END
+         FROM activities a
+         LEFT JOIN providers p ON p.namespace = a.namespace AND p.provider = a.provider
+         WHERE a.kind = ?1
+           AND (a.observed_state = 'waiting' OR a.observed_state = 'running'
+                AND (a.reason = 'idle' OR a.kind = 'browser.session'))",
+    )?
+    .query_map(params![kind, now], |r| {
+        Ok(Idle {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            provider: (r.get(2)?, r.get(3)?),
+            since: r.get(4)?,
+            known: r.get(5)?,
+        })
+    })?
+    .collect()
+}
+
+/// The providers to read again before anybody says that something of theirs is idle.
+fn to_read(
+    conn: &Connection,
+    kind: &str,
+    limit: f64,
+    now: i64,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let limit = (limit * 1000.0) as i64;
+    let unsure = |i: &Idle| now - i.since >= limit && i.known - i.since < limit;
+    let mut rows = idle(conn, kind, now)?;
+    rows.retain(unsure);
+    Ok(rows.into_iter().map(|i| i.provider).collect())
+}
+
 /// Activities of `kind` over the limit of `when`: `(id, name, what happened)`.
 fn over_limit(
     conn: &Connection,
@@ -207,6 +267,15 @@ fn over_limit(
     limit: f64,
     now: i64,
 ) -> rusqlite::Result<Vec<(String, String, String)>> {
+    if when == "idle_timeout" {
+        let mut rows = idle(conn, kind, now)?;
+        rows.retain(|i| i.known - i.since >= (limit * 1000.0) as i64);
+        let why = "has been idle past its limit";
+        return Ok(rows
+            .into_iter()
+            .map(|i| (i.id, i.name, why.to_owned()))
+            .collect());
+    }
     let (sql, bound, why) = match when {
         "budget_exceeded" => (
             format!(
@@ -216,13 +285,6 @@ fn over_limit(
             ),
             (limit * 1_000_000.0) as i64,
             "went over its cost limit",
-        ),
-        "idle_timeout" => (
-            "SELECT id, COALESCE(name,'') FROM activities
-             WHERE kind = ?1 AND observed_state IN ('running','waiting') AND COALESCE(updated_at, 0) <= ?2"
-                .to_owned(),
-            now - (limit * 1000.0) as i64,
-            "has been idle past its limit",
         ),
         "max_duration" => (
             format!(
@@ -247,10 +309,12 @@ fn over_limit(
 }
 
 /// Looks at the limits of the kinds: run after what providers send and on
-/// every tick. Cheap when no rule has a limit to look at.
-pub async fn evaluate(ctx: &Arc<Ctx>) {
+/// every tick. Cheap when no rule has a limit to look at. Answers with the
+/// providers, `(namespace, provider)`, that must be read again to know.
+pub async fn evaluate(ctx: &Arc<Ctx>) -> BTreeSet<(String, String)> {
     let config = config::current(&ctx.policy);
     let now = now_ms();
+    let mut unsure = BTreeSet::new();
     for rule in &config.policies {
         if !matches!(
             rule.when.as_str(),
@@ -274,8 +338,13 @@ pub async fn evaluate(ctx: &Arc<Ctx>) {
             for (id, label, why) in hits {
                 act(ctx, rule, &id, &label, &why).await;
             }
+            if rule.when == "idle_timeout" {
+                let read = |conn: &Connection| to_read(conn, kind, limit, now);
+                unsure.extend(ctx.store.with_conn(read).unwrap_or_default());
+            }
         }
     }
+    unsure
 }
 
 async fn act(ctx: &Arc<Ctx>, rule: &Policy, activity: &str, label: &str, why: &str) {
@@ -325,7 +394,11 @@ pub async fn pressure_changed(ctx: &Arc<Ctx>, level: &str, at: i64) {
 
 #[cfg(test)]
 mod tests {
+    use iii_activity::{ActivityRecord, ObservedState, SnapshotResponse};
+
     use super::*;
+    use crate::ingest;
+    use crate::store::{Store, rows};
 
     fn rule(when: &str, kinds: &[&str], level: Option<&str>, action: &str) -> Policy {
         Policy {
@@ -418,7 +491,7 @@ mod tests {
 
     #[test]
     fn limits_find_the_activities_over_them() {
-        let store = crate::store::Store::open_in_memory().unwrap();
+        let store = Store::open_in_memory().unwrap();
         store
             .with_conn(|c| {
                 for (id, state, started, updated) in [
@@ -445,8 +518,83 @@ mod tests {
                 .collect()
         };
         assert_eq!(ids("max_duration", 50.0), vec!["old"]);
-        assert_eq!(ids("idle_timeout", 50.0), vec!["old"]);
         assert_eq!(ids("budget_exceeded", 2.0), vec!["new"]);
         assert!(ids("budget_exceeded", 3.0).is_empty());
+    }
+
+    const MINUTE: i64 = 60_000;
+
+    /// What the machine holds, with the hours of the test and none of the clock's.
+    struct Read(Store, u64);
+
+    impl Read {
+        fn new() -> Self {
+            let store = Store::open_in_memory().unwrap();
+            let provider = ingest::provider_rec("default", "p", None, json!({}));
+            store.with_tx(|c| rows::provider_put(c, &provider)).unwrap();
+            Self(store, 0)
+        }
+
+        /// The provider is read at `at` and says `kind` is `state`, last used at `used`.
+        fn at(&mut self, at: i64, kind: &str, state: ObservedState, used: i64) {
+            self.1 += 1;
+            let mut record = ActivityRecord::new("default", "p", kind, "one", "one");
+            (record.observed_state, record.last_seen_at) = (state, used * MINUTE);
+            let page = SnapshotResponse {
+                instance_id: "i".into(),
+                instance_started_at: 1,
+                as_of_seq: self.1,
+                activities: vec![record],
+                attention: vec![],
+                cursor: None,
+            };
+            ingest::apply_page(&self.0, "default", "p", &page, at * MINUTE).unwrap();
+        }
+
+        /// Whether it is over a limit of 25 minutes at `now`.
+        fn idle(&self, now: i64, kind: &str) -> bool {
+            let over = |c: &Connection| over_limit(c, "idle_timeout", kind, 1500.0, now * MINUTE);
+            !self.0.with_conn(over).unwrap().is_empty()
+        }
+
+        fn unsure(&self, now: i64, kind: &str) -> bool {
+            let read = |c: &Connection| to_read(c, kind, 1500.0, now * MINUTE);
+            !self.0.with_conn(read).unwrap().is_empty()
+        }
+    }
+
+    /// The machine reads every provider again each ten minutes, and that is not a use.
+    #[test]
+    fn a_tab_is_idle_since_its_last_use_however_often_it_is_read_again() {
+        const TAB: &str = "browser.session";
+        let mut read = Read::new();
+        for at in [10, 20] {
+            read.at(at, TAB, ObservedState::Running, 1);
+            assert!(!read.idle(at, TAB), "at {at}");
+        }
+        read.at(30, TAB, ObservedState::Running, 1);
+        assert!(read.idle(30, TAB));
+        // In use again, on the same page: nothing told the machine since the last read.
+        read.at(40, TAB, ObservedState::Running, 31);
+        assert!(!read.idle(56, TAB) && read.unsure(56, TAB), "it asks first");
+        read.at(56, TAB, ObservedState::Running, 55);
+        assert!(!read.idle(56, TAB) && !read.unsure(56, TAB));
+    }
+
+    #[test]
+    fn what_works_is_never_idle_and_what_waits_is_since_it_began_to() {
+        for kind in ["agent.session", "workflow.run", "shell.job"] {
+            let mut read = Read::new();
+            for at in [10, 50, 90] {
+                read.at(at, kind, ObservedState::Running, 1);
+                assert!(!read.idle(at, kind), "{kind} works at {at}");
+            }
+            for at in [100, 110, 120] {
+                read.at(at, kind, ObservedState::Waiting, 1);
+                assert!(!read.idle(at, kind), "{kind} began to wait at 100, at {at}");
+            }
+            assert!(read.idle(125, kind), "{kind}");
+            assert!(!read.unsure(125, kind), "{kind}: nothing to ask");
+        }
     }
 }

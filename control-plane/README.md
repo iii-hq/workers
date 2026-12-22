@@ -263,7 +263,9 @@ and `stop` run through the command gateway with the actor `{type: "policy", id}`
 and only for an activity that is managed, able, alone, not an orphan and not observed. A configuration with a
 rule that could never work (for example `stop` on `failed`, `stop` for `pressure`, no kinds for a limit) is
 refused with a message naming the rule and why, and the previous configuration stays in force. No model is
-involved.
+involved. For `idle_timeout`, what works is never idle, however long it takes (`max_duration` is the limit for
+that): what waits is idle since it began to wait, an agent at its prompt since it stopped, and a browser tab
+since its last use, which the browser is asked again before the rule acts.
 
 ## Company view and chat
 

@@ -236,6 +236,49 @@ async fn the_queue_admits_in_order_and_a_person_allows_the_cost_once() {
     assert_eq!(person["decision"], "granted");
 }
 
+/// The machine reads its providers again all the time: that is no use of a tab.
+#[tokio::test]
+async fn a_tab_nobody_uses_is_told_of_and_one_in_use_is_not() {
+    let Some(engine) = Engine::start_configured() else {
+        return;
+    };
+    let worker = connect(&engine.url, "browser-worker").await;
+    let manifest = ProviderManifest::new("browser", "1.0.0")
+        .kind(KindManifest::new("browser.session", "Browser tab").capabilities(["close"]));
+    let tab = |id: &str, used: i64| {
+        let mut tab = ActivityRecord::new("default", "browser", "browser.session", id, id);
+        tab.last_seen_at = used;
+        tab
+    };
+    let handlers = Handlers::new(move |_| async move {
+        let now = iii_activity::now_ms();
+        Ok::<_, Error>(SnapshotPage {
+            activities: vec![tab("left", now - 3_600_000), tab("used", now)],
+            ..SnapshotPage::default()
+        })
+    });
+    let _tabs = ProviderRuntime::register(&worker, manifest, handlers);
+    let data = tempfile::tempdir().unwrap();
+    let mut plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    set_policy(&worker, |v| {
+        v["reconcile"]["safety_interval_s"] = json!(1);
+        v["budgets"]["kinds"]["browser.session"] = json!({ "idle_timeout_s": 1800 });
+    })
+    .await;
+    plane.restart();
+    wait_ready(&caller).await;
+    let said = || async {
+        let list = call(&caller, "control-plane::attention::list", json!({})).await;
+        let items = list.unwrap()["items"].as_array().cloned();
+        items.filter(|items| !items.is_empty())
+    };
+    let items = until(10, said).await.expect("the person is asked");
+    let of: Vec<_> = items.iter().map(|i| &i["activity_id"]).collect();
+    assert_eq!(of, ["default:browser:browser.session:left"], "{items:?}");
+}
+
 #[tokio::test]
 async fn a_policy_that_could_never_work_is_not_applied() {
     let Some(engine) = Engine::start_configured() else {

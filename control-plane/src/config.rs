@@ -227,6 +227,7 @@ pub struct ProjectBudget {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct KindBudget {
+    /// Without use for this long; what works is never idle.
     pub idle_timeout_s: Option<u64>,
     pub max_duration_s: Option<u64>,
     pub max_cost_usd: Option<f64>,
