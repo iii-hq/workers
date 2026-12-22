@@ -329,6 +329,195 @@ async fn function_queue_retry_then_dlq_then_redrive_connect_or_skip() {
     adapter.shutdown().await;
 }
 
+/// A named queue with `n` dead letters, `m-0` the first to give up.
+async fn queue_with_dead_letters(adapter: &RabbitMQAdapter, n: usize) -> String {
+    let queue_name = format!("e2e-rmq-dead-{}", Uuid::new_v4());
+    adapter
+        .setup_function_queue(&queue_name, &FunctionQueueConfig::default())
+        .await
+        .expect("setup_function_queue should succeed");
+    let mut rx = adapter
+        .consume_function_queue(&queue_name, 1)
+        .await
+        .expect("consume_function_queue should succeed");
+    for i in 0..n {
+        let id = format!("m-{i}");
+        adapter
+            .publish_to_function_queue(
+                &queue_name,
+                "target-fn",
+                json!({"n": i}),
+                &id,
+                0,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("publish should succeed");
+        let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("delivery should arrive")
+            .expect("channel should stay open");
+        adapter
+            .nack_function_queue(&queue_name, message.delivery_id, 0, 0)
+            .await
+            .expect("nack (exhausted) should succeed");
+    }
+    drop(rx);
+    adapter
+        .stop_function_queue_consumer(&queue_name)
+        .await
+        .expect("the consumer should stop");
+    wait_until(
+        || async { adapter.dlq_count(&queue_name).await.unwrap_or(0) == n as u64 },
+        Duration::from_secs(5),
+    )
+    .await;
+    queue_name
+}
+
+async fn dead_ids(adapter: &RabbitMQAdapter, queue_name: &str) -> Vec<String> {
+    let dead = adapter.dlq_peek(queue_name, 0, 100).await.unwrap();
+    dead.iter()
+        .map(|message| message["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The broker gives a queue's messages from its head: one that is not the
+/// one asked for must not come again and again.
+#[tokio::test]
+#[serial]
+async fn any_dead_letter_is_found_by_its_id_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 12).await;
+
+    assert!(
+        adapter
+            .redrive_dlq_message(&queue_name, "m-5")
+            .await
+            .unwrap()
+    );
+    assert!(
+        adapter
+            .discard_dlq_message(&queue_name, "m-11")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !adapter
+            .discard_dlq_message(&queue_name, "m-5")
+            .await
+            .unwrap()
+    );
+    let left: Vec<_> = (0..11)
+        .filter(|i| *i != 5)
+        .map(|i| format!("m-{i}"))
+        .collect();
+    assert_eq!(dead_ids(&adapter, &queue_name).await, left);
+    adapter.shutdown().await;
+}
+
+/// Ten of twelve in one call, while something else looks at them.
+#[tokio::test]
+#[serial]
+async fn many_dead_letters_go_back_in_order_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 12).await;
+
+    let mut asked: Vec<String> = (2..12).rev().map(|i| format!("m-{i}")).collect();
+    asked.insert(3, "m-gone".to_string());
+    let look = async {
+        for _ in 0..20 {
+            let seen = dead_ids(&adapter, &queue_name).await.len();
+            assert!(
+                seen == 12 || seen == 2,
+                "a look in the middle of a pass: {seen}"
+            );
+            let counted = adapter.topic_stats(&queue_name).await.unwrap().dlq_depth;
+            assert!(
+                counted == 12 || counted == 2,
+                "a count in the middle: {counted}"
+            );
+        }
+    };
+    let (went, ()) = tokio::join!(adapter.redrive_dlq_messages(&queue_name, &asked), look);
+    asked.remove(3);
+    assert_eq!(went.unwrap(), asked);
+    assert_eq!(dead_ids(&adapter, &queue_name).await, ["m-0", "m-1"]);
+
+    let mut rx = adapter
+        .consume_function_queue(&queue_name, 20)
+        .await
+        .expect("consume_function_queue should succeed");
+    for id in &asked {
+        let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a redriven delivery should arrive")
+            .expect("channel should stay open");
+        assert_eq!(message.message_id.as_ref(), Some(id));
+        assert_eq!(message.attempt, 0);
+        adapter
+            .ack_function_queue(&queue_name, message.delivery_id)
+            .await
+            .unwrap();
+    }
+
+    let away = ["m-1".to_string(), "m-9".to_string()];
+    let gone = adapter
+        .discard_dlq_messages(&queue_name, &away)
+        .await
+        .unwrap();
+    assert_eq!(gone, ["m-1"]);
+    assert_eq!(dead_ids(&adapter, &queue_name).await, ["m-0"]);
+    adapter.shutdown().await;
+}
+
+/// Without its broker the worker knows no count: an error, never zero.
+#[tokio::test]
+#[serial]
+async fn counts_without_a_broker_are_an_error_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 1).await;
+    let stats = adapter.topic_stats(&queue_name).await.unwrap();
+    assert_eq!((stats.depth, stats.dlq_depth), (0, 1));
+    // A topic without a queue of its own on the broker: nothing is in it.
+    let none = adapter.topic_stats("e2e-rmq-nothing").await.unwrap();
+    assert_eq!((none.depth, none.dlq_depth), (0, 0));
+
+    drop(container);
+    let error = adapter.topic_stats(&queue_name).await.unwrap_err();
+    assert!(!error.to_string().contains("amqp://"), "{error}");
+    assert!(adapter.dlq_peek(&queue_name, 0, 10).await.is_err());
+    adapter.shutdown().await;
+}
+
 /// A missing passive declaration is an AMQP channel-level error. DLQ
 /// inspection must isolate that failure from the channel used by consumers.
 #[tokio::test]

@@ -904,6 +904,13 @@ async fn run_grouped_fifo(
                     Ok(group) => group,
                     Err(err) => {
                         tracing::warn!(queue = %queue, error = %err, "function queue message has no FIFO group");
+                        adapter
+                            .note_failures(
+                                &queue,
+                                message.delivery_id,
+                                vec![Delivery::begin().failed(&err)],
+                            )
+                            .await;
                         if let Err(nack_err) = adapter
                             .nack_function_queue(
                                 &queue,
@@ -2301,7 +2308,8 @@ mod tests {
         let fixed = ReplaceInput {
             queue: "emails".to_string(),
             message_id: message.id.clone(),
-            data: json!({"to": "casa-lume.com.br"}),
+            changes: serde_json::from_value(json!([{"path": ["to"], "value": "casa-lume.com.br"}]))
+                .unwrap(),
         };
         let answer = replace(adapter.clone(), Some(&config), fixed.clone())
             .await
@@ -2319,6 +2327,72 @@ mod tests {
         // Asked again, it changes nothing.
         let again = replace(adapter, Some(&config), fixed).await.unwrap();
         assert!(!again.replaced);
+        builtin.shutdown().await;
+    }
+
+    /// Without the field its queue runs in order by, a message is never
+    /// handed to its function: it is tried as often as any, and says why.
+    #[tokio::test]
+    async fn a_message_without_its_group_gives_up_uncalled_and_says_why() {
+        use crate::adapters::builtin::BuiltinAdapter;
+        use crate::store::InMemoryStore;
+
+        let invoker = Arc::new(RefusingInvoker::default());
+        let builtin: Arc<dyn QueueAdapter> = Arc::new(BuiltinAdapter::new(
+            Arc::new(InMemoryStore::new()),
+            invoker.clone(),
+        ));
+        let config = FunctionQueueConfig {
+            max_retries: 2,
+            backoff_ms: 1,
+            r#type: "fifo".to_string(),
+            message_group_field: Some("to".to_string()),
+            ..FunctionQueueConfig::default()
+        };
+        builtin
+            .setup_function_queue("emails", &config)
+            .await
+            .unwrap();
+        let receiver = builtin.consume_function_queue("emails", 4).await.unwrap();
+        let consumer = tokio::spawn(run_grouped_fifo(
+            "emails".to_string(),
+            config,
+            builtin.clone(),
+            invoker.clone(),
+            receiver,
+        ));
+        builtin
+            .publish_to_function_queue(
+                "emails",
+                "mailer::send",
+                json!({"subject": "x"}),
+                "m1",
+                2,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        for _ in 0..400 {
+            if builtin.dlq_count("emails").await.unwrap() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        consumer.abort();
+        let dead = builtin.dlq_peek("emails", 0, 9).await.unwrap();
+        let tries = dead[0]["tries"].as_array().unwrap();
+        assert_eq!(tries.len(), 3);
+        assert!(
+            tries
+                .iter()
+                .all(|t| t["error"].as_str().unwrap().contains("'to'")),
+            "{tries:?}"
+        );
+        assert_eq!(invoker.calls.load(Ordering::SeqCst), 0);
         builtin.shutdown().await;
     }
 

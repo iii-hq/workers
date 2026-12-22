@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, SwappableAdapter};
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
-use crate::store::Job;
+use crate::store::{Job, Waiting};
 use crate::tries::Try;
 
 pub const PUBLISH_FN_ID: &str = "iii::durable::publish";
@@ -32,7 +32,9 @@ pub const QUEUE_STATS_FN_ID: &str = "queue::stats";
 pub const QUEUE_DEAD_FN_ID: &str = "queue::dead";
 pub const QUEUE_REDRIVE_FN_ID: &str = "queue::redrive";
 pub const QUEUE_REDRIVE_MESSAGE_FN_ID: &str = "queue::redrive-message";
+pub const QUEUE_REDRIVE_MESSAGES_FN_ID: &str = "queue::redrive-messages";
 pub const QUEUE_DISCARD_FN_ID: &str = "queue::discard";
+pub const QUEUE_DISCARD_MESSAGES_FN_ID: &str = "queue::discard-messages";
 pub const QUEUE_PUBLISH_FN_ID: &str = "queue::publish";
 pub const QUEUE_ENQUEUE_FN_ID: &str = "queue::enqueue";
 pub const QUEUE_REPLACE_FN_ID: &str = "queue::replace";
@@ -70,6 +72,38 @@ pub struct RedriveSingleResult {
     pub queue: String,
     pub message_id: String,
     pub redriven: u64,
+}
+
+/// The most ids one call takes.
+pub const MAX_MESSAGE_IDS: usize = 300;
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct MessagesInput {
+    #[serde(alias = "topic")]
+    pub queue: String,
+    /// The dead letters' ids, as `queue::dead` gives them: 1 to 300, in the
+    /// order to do it.
+    pub message_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct RedriveMessagesResult {
+    pub queue: String,
+    /// The ones that went back in line, in that order.
+    pub redriven: Vec<String>,
+    /// The ones that were not among the dead letters any more: nothing was
+    /// done to them.
+    pub gone: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct DiscardMessagesResult {
+    pub queue: String,
+    /// The ones that were deleted.
+    pub discarded: Vec<String>,
+    /// The ones that were not among the dead letters any more: nothing was
+    /// done to them.
+    pub gone: Vec<String>,
 }
 
 /// Acknowledgement type for `iii::durable::publish`. The function always
@@ -133,6 +167,25 @@ pub struct DlqMessagesInput {
     pub limit: u64,
 }
 
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct DeadInput {
+    #[serde(alias = "queue")]
+    pub topic: String,
+    #[serde(default)]
+    pub offset: u64,
+    #[serde(default = "default_dlq_limit")]
+    pub limit: u64,
+    /// Only the ones with these ids (at most 300), wherever they are in the
+    /// list: `offset` and `limit` don't count then. One that is not answered
+    /// is not among the dead letters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_ids: Vec<String>,
+    /// Stops before the answer is larger than this many bytes, but never
+    /// before the first message: fewer than `limit` doesn't mean they ended.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+}
+
 fn default_dlq_limit() -> u64 {
     50
 }
@@ -163,9 +216,26 @@ pub struct ReplaceInput {
     pub queue: String,
     /// The dead letter's id, as `queue::dead` gives it.
     pub message_id: String,
-    /// What the function gets instead: the data alone, also for a named
-    /// queue, whose dead letters `queue::dead` shows in their envelope.
-    pub data: Value,
+    /// What is changed in it. Everything else goes back as it is stored.
+    pub changes: Vec<Change>,
+}
+
+/// One value of a message's data, put in place of what is there.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct Change {
+    /// Where, from the data the function gets (a named queue's messages are
+    /// in an envelope: from its `data`): a field's name, or an item's place in
+    /// a list from 0. Empty: the whole data. A field that is not there is
+    /// added; whatever it is in has to be there.
+    pub path: Vec<Step>,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Step {
+    Item(u64),
+    Field(String),
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
@@ -289,13 +359,15 @@ pub fn register_all(
         );
     }
 
-    for (id, description) in [
+    for (id, scope, description) in [
         (
             REDRIVE_FN_ID,
+            Scope::Listened,
             "Redrive all DLQ messages back to the main queue",
         ),
         (
             QUEUE_REDRIVE_FN_ID,
+            Scope::All,
             "Put back every message of a queue that gave up. Writes: each is tried again from \
              the first try",
         ),
@@ -305,19 +377,21 @@ pub fn register_all(
             id,
             RegisterFunction::new_async(move |input: RedriveInput| {
                 let adapter = adapter.clone();
-                async move { redrive(adapter, input).await }
+                async move { redrive(adapter, scope, input).await }
             })
             .description(description),
         );
     }
 
-    for (id, description) in [
+    for (id, scope, description) in [
         (
             REDRIVE_MESSAGE_FN_ID,
+            Scope::Listened,
             "Redrive a single DLQ message by ID back to the main queue",
         ),
         (
             QUEUE_REDRIVE_MESSAGE_FN_ID,
+            Scope::All,
             "Put back one message that gave up. Writes: it is tried again from the first try",
         ),
     ] {
@@ -326,19 +400,21 @@ pub fn register_all(
             id,
             RegisterFunction::new_async(move |input: RedriveSingleInput| {
                 let adapter = adapter.clone();
-                async move { redrive_message(adapter, input).await }
+                async move { redrive_message(adapter, scope, input).await }
             })
             .description(description),
         );
     }
 
-    for (id, description) in [
+    for (id, scope, description) in [
         (
             DISCARD_MESSAGE_FN_ID,
+            Scope::Listened,
             "Discard (purge) a single DLQ message by ID",
         ),
         (
             QUEUE_DISCARD_FN_ID,
+            Scope::All,
             "Throw away one message that gave up, for good. Writes: it cannot be brought back",
         ),
     ] {
@@ -347,11 +423,36 @@ pub fn register_all(
             id,
             RegisterFunction::new_async(move |input: RedriveSingleInput| {
                 let adapter = adapter.clone();
-                async move { discard_message(adapter, input).await }
+                async move { discard_message(adapter, scope, input).await }
             })
             .description(description),
         );
     }
+
+    let many_adapter = adapter.clone();
+    project_iii.register_function(
+        QUEUE_REDRIVE_MESSAGES_FN_ID,
+        RegisterFunction::new_async(move |input: MessagesInput| {
+            let adapter = many_adapter.clone();
+            async move { redrive_messages(adapter, input).await }
+        })
+        .description(
+            "Put back up to 300 messages that gave up, in the order given. Writes: each is \
+             tried again from the first try. Answers which went and which were gone",
+        ),
+    );
+    let many_adapter = adapter.clone();
+    project_iii.register_function(
+        QUEUE_DISCARD_MESSAGES_FN_ID,
+        RegisterFunction::new_async(move |input: MessagesInput| {
+            let adapter = many_adapter.clone();
+            async move { discard_messages(adapter, input).await }
+        })
+        .description(
+            "Throw away up to 300 messages that gave up, for good. Writes: they cannot be \
+             brought back. Answers which went and which were gone",
+        ),
+    );
 
     let replace_adapter = adapter.clone();
     let replace_runtime = runtime.clone();
@@ -365,9 +466,10 @@ pub fn register_all(
             }
         })
         .description(
-            "Put back one message that gave up with other data in it, in one step. Writes: the \
-             data it had is gone, and it is tried again from the first try",
-        ),
+            "Put back one message that gave up with some of its data changed, in one step. \
+             Writes: the values it had are gone, and it is tried again from the first try",
+        )
+        .observable(false),
     );
 
     for (id, description) in [
@@ -425,27 +527,30 @@ pub fn register_all(
         .description("List dead-letter (DLQ) topics with their message counts"),
     );
 
-    for (id, description) in [
-        (
-            DLQ_MESSAGES_FN_ID,
-            "Browse the dead-lettered (DLQ) messages of a queue",
-        ),
-        (
-            QUEUE_DEAD_FN_ID,
+    let dlq_messages_adapter = adapter.clone();
+    project_iii.register_function(
+        DLQ_MESSAGES_FN_ID,
+        RegisterFunction::new_async(move |input: DlqMessagesInput| {
+            let adapter = dlq_messages_adapter.clone();
+            async move { dlq_messages(adapter, input).await }
+        })
+        .description("Browse the dead-lettered (DLQ) messages of a queue"),
+    );
+
+    let dead_adapter = adapter.clone();
+    project_iii.register_function(
+        QUEUE_DEAD_FN_ID,
+        RegisterFunction::new_async(move |input: DeadInput| {
+            let adapter = dead_adapter.clone();
+            async move { dead(adapter, input).await }
+        })
+        .description(
             "The messages of a queue that gave up, whole, with why each try failed. Read-only, \
              and it can hold customers' data",
-        ),
-    ] {
-        let adapter = adapter.clone();
-        project_iii.register_function(
-            id,
-            RegisterFunction::new_async(move |input: DlqMessagesInput| {
-                let adapter = adapter.clone();
-                async move { dlq_messages(adapter, input).await }
-            })
-            .description(description),
-        );
-    }
+        )
+        // The engine records what an observable function answers in its traces.
+        .observable(false),
+    );
 
     project_iii.register_function(
         QUEUE_WAITING_FN_ID,
@@ -456,7 +561,8 @@ pub fn register_all(
         .description(
             "Which messages wait in a queue, when each is tried next, and how many run now. \
              Read-only; with `payloads` it can hold customers' data",
-        ),
+        )
+        .observable(false),
     );
 }
 
@@ -474,17 +580,49 @@ pub async fn publish(
     Ok(None)
 }
 
+/// What a call by topic reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// The queues of whoever listens to it now: the older ids.
+    Listened,
+    /// Those, and what the store still holds for subscribers that are gone.
+    All,
+}
+
+/// The names the adapter's calls take for `topic`: itself first.
+async fn places(
+    adapter: &SwappableAdapter,
+    scope: Scope,
+    topic: &str,
+) -> Result<Vec<String>, Error> {
+    let mut places = vec![topic.to_string()];
+    if scope == Scope::All {
+        let left = adapter.left_behind().await.map_err(handler_error)?;
+        places.extend(
+            left.into_iter()
+                .filter(|left| left.topic == topic && left.queue != topic)
+                .map(|left| left.queue),
+        );
+    }
+    Ok(places)
+}
+
+fn handler_error(error: anyhow::Error) -> Error {
+    Error::Handler(format!("{error:#}"))
+}
+
 pub async fn redrive(
     adapter: Arc<SwappableAdapter>,
+    scope: Scope,
     input: RedriveInput,
 ) -> Result<RedriveResult, Error> {
     if input.queue.is_empty() {
         return Err(Error::Handler("Queue name is required".to_string()));
     }
-    let redriven = adapter
-        .redrive_dlq(&input.queue)
-        .await
-        .map_err(|e| Error::Handler(e.to_string()))?;
+    let mut redriven = 0;
+    for place in places(&adapter, scope, &input.queue).await? {
+        redriven += adapter.redrive_dlq(&place).await.map_err(handler_error)?;
+    }
     Ok(RedriveResult {
         queue: input.queue,
         redriven,
@@ -493,13 +631,20 @@ pub async fn redrive(
 
 pub async fn redrive_message(
     adapter: Arc<SwappableAdapter>,
+    scope: Scope,
     input: RedriveSingleInput,
 ) -> Result<RedriveSingleResult, Error> {
     validate_single_input(&input)?;
-    let found = adapter
-        .redrive_dlq_message(&input.queue, &input.message_id)
-        .await
-        .map_err(|e| Error::Handler(e.to_string()))?;
+    let mut found = false;
+    for place in places(&adapter, scope, &input.queue).await? {
+        found = adapter
+            .redrive_dlq_message(&place, &input.message_id)
+            .await
+            .map_err(handler_error)?;
+        if found {
+            break;
+        }
+    }
     Ok(RedriveSingleResult {
         queue: input.queue,
         message_id: input.message_id,
@@ -509,18 +654,97 @@ pub async fn redrive_message(
 
 pub async fn discard_message(
     adapter: Arc<SwappableAdapter>,
+    scope: Scope,
     input: RedriveSingleInput,
 ) -> Result<RedriveSingleResult, Error> {
     validate_single_input(&input)?;
-    let found = adapter
-        .discard_dlq_message(&input.queue, &input.message_id)
-        .await
-        .map_err(|e| Error::Handler(e.to_string()))?;
+    let mut found = false;
+    for place in places(&adapter, scope, &input.queue).await? {
+        found = adapter
+            .discard_dlq_message(&place, &input.message_id)
+            .await
+            .map_err(handler_error)?;
+        if found {
+            break;
+        }
+    }
     Ok(RedriveSingleResult {
         queue: input.queue,
         message_id: input.message_id,
         redriven: u64::from(found),
     })
+}
+
+/// Puts back the messages with these ids, in this order.
+pub async fn redrive_messages(
+    adapter: Arc<SwappableAdapter>,
+    input: MessagesInput,
+) -> Result<RedriveMessagesResult, Error> {
+    let mut left = message_ids(&input)?;
+    let mut redriven = Vec::new();
+    for place in places(&adapter, Scope::All, &input.queue).await? {
+        if left.is_empty() {
+            break;
+        }
+        let found = adapter
+            .redrive_dlq_messages(&place, &left)
+            .await
+            .map_err(handler_error)?;
+        left.retain(|id| !found.contains(id));
+        redriven.extend(found);
+    }
+    Ok(RedriveMessagesResult {
+        queue: input.queue,
+        redriven,
+        gone: left,
+    })
+}
+
+/// Deletes the messages with these ids.
+pub async fn discard_messages(
+    adapter: Arc<SwappableAdapter>,
+    input: MessagesInput,
+) -> Result<DiscardMessagesResult, Error> {
+    let mut left = message_ids(&input)?;
+    let mut discarded = Vec::new();
+    for place in places(&adapter, Scope::All, &input.queue).await? {
+        if left.is_empty() {
+            break;
+        }
+        let found = adapter
+            .discard_dlq_messages(&place, &left)
+            .await
+            .map_err(handler_error)?;
+        left.retain(|id| !found.contains(id));
+        discarded.extend(found);
+    }
+    Ok(DiscardMessagesResult {
+        queue: input.queue,
+        discarded,
+        gone: left,
+    })
+}
+
+/// The ids asked for, once each.
+fn message_ids(input: &MessagesInput) -> Result<Vec<String>, Error> {
+    if input.queue.is_empty() {
+        return Err(Error::Handler("Queue name is required".to_string()));
+    }
+    if input.message_ids.is_empty() || input.message_ids.len() > MAX_MESSAGE_IDS {
+        return Err(Error::Handler(format!(
+            "message_ids takes 1 to {MAX_MESSAGE_IDS} ids"
+        )));
+    }
+    let mut ids: Vec<String> = Vec::with_capacity(input.message_ids.len());
+    for id in &input.message_ids {
+        if id.is_empty() {
+            return Err(Error::Handler("Message ID is required".to_string()));
+        }
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    Ok(ids)
 }
 
 pub async fn list_topics(adapter: Arc<SwappableAdapter>) -> Result<Vec<TopicInfo>, Error> {
@@ -571,34 +795,89 @@ pub async fn replace(
     let ReplaceInput {
         queue,
         message_id,
-        data,
+        changes,
     } = input;
     validate_message(&queue, &message_id)?;
-    // Without its group a FIFO message is dead-lettered as it is taken.
-    if let Some(field) = config
+    if changes.is_empty() {
+        return Err(Error::Handler("changes is required".to_string()));
+    }
+    // Without its group a FIFO message is dead-lettered without a try.
+    let group = config
         .filter(|config| config.r#type == "fifo")
-        .and_then(|config| config.message_group_field.as_deref())
-    {
-        let grouped = match data.get(field) {
-            Some(Value::String(group)) => !group.is_empty(),
-            Some(Value::Number(_)) => true,
-            _ => false,
-        };
-        if !grouped {
-            return Err(Error::Handler(format!(
+        .and_then(|config| config.message_group_field.as_deref());
+    let fixed = |data: &Value| {
+        let data = changed(data, &changes)?;
+        if let Some(field) = group {
+            let grouped = match data.get(field) {
+                Some(Value::String(group)) => !group.is_empty(),
+                Some(Value::Number(_)) => true,
+                _ => false,
+            };
+            anyhow::ensure!(
+                grouped,
                 "queue '{queue}' runs in order by '{field}': it must be a non-empty string or a number"
-            )));
+            );
+        }
+        Ok(data)
+    };
+    let mut replaced = false;
+    for place in places(&adapter, Scope::All, &queue).await? {
+        replaced = adapter
+            .replace_dlq_message(&place, &message_id, &fixed)
+            .await
+            .map_err(handler_error)?;
+        if replaced {
+            break;
         }
     }
-    let replaced = adapter
-        .replace_dlq_message(&queue, &message_id, data)
-        .await
-        .map_err(|e| Error::Handler(e.to_string()))?;
     Ok(ReplaceResult {
         queue,
         message_id,
         replaced,
     })
+}
+
+/// `data` with each change made, in order: what nobody named is as it was, a
+/// number too large for a reader among them.
+fn changed(data: &Value, changes: &[Change]) -> anyhow::Result<Value> {
+    let mut data = data.clone();
+    for Change { path, value } in changes {
+        let Some((last, parents)) = path.split_last() else {
+            data = value.clone();
+            continue;
+        };
+        let mut place = &mut data;
+        for step in parents {
+            place = at(place, step).ok_or_else(|| missing(path))?;
+        }
+        match (place, last) {
+            (Value::Object(fields), Step::Field(name)) => {
+                fields.insert(name.clone(), value.clone());
+            }
+            (place, last) => *at(place, last).ok_or_else(|| missing(path))? = value.clone(),
+        }
+    }
+    Ok(data)
+}
+
+fn at<'a>(value: &'a mut Value, step: &Step) -> Option<&'a mut Value> {
+    match (value, step) {
+        (Value::Object(fields), Step::Field(name)) => fields.get_mut(name),
+        (Value::Array(items), Step::Item(place)) => items.get_mut(usize::try_from(*place).ok()?),
+        _ => None,
+    }
+}
+
+/// Names the place only: the message's values are nobody's to read in an error.
+fn missing(path: &[Step]) -> anyhow::Error {
+    let path: Vec<String> = path
+        .iter()
+        .map(|step| match step {
+            Step::Item(place) => place.to_string(),
+            Step::Field(name) => name.clone(),
+        })
+        .collect();
+    anyhow::anyhow!("there is no '{}' in this message", path.join("."))
 }
 
 pub async fn waiting(
@@ -608,17 +887,26 @@ pub async fn waiting(
     if input.queue.is_empty() {
         return Err(Error::Handler("Queue name is required".to_string()));
     }
-    let Some(mut waiting) = adapter
-        .waiting(&input.queue, input.limit.min(MAX_WAITING) as usize)
-        .await
-        .map_err(|e| Error::Handler(e.to_string()))?
-    else {
-        let name = adapter.current_name().await;
-        return Err(Error::Handler(format!(
-            "the {name} adapter cannot say which messages wait without taking them"
-        )));
-    };
+    let limit = input.limit.min(MAX_WAITING) as usize;
+    let mut waiting = Waiting::default();
+    for place in places(&adapter, Scope::All, &input.queue).await? {
+        let Some(one) = adapter
+            .waiting(&place, limit)
+            .await
+            .map_err(handler_error)?
+        else {
+            let name = adapter.current_name().await;
+            return Err(Error::Handler(format!(
+                "the {name} adapter cannot say which messages wait without taking them"
+            )));
+        };
+        waiting.running.extend(one.running);
+        waiting.waiting += one.waiting;
+        waiting.retrying += one.retrying;
+        waiting.jobs.extend(one.jobs);
+    }
     waiting.running.truncate(MAX_WAITING as usize);
+    waiting.jobs.truncate(limit);
     Ok(WaitingOutput {
         queue: input.queue,
         running: waiting.running,
@@ -677,18 +965,66 @@ pub async fn dlq_messages(
         .dlq_messages(&input.topic, count)
         .await
         .map_err(|e| Error::Handler(e.to_string()))?;
-    let messages = values
+    Ok(values
         .into_iter()
         .skip(input.offset as usize)
         .take(input.limit as usize)
-        .filter_map(
-            |value| match serde_json::from_value::<AdapterDlqMessage>(value).ok()? {
-                AdapterDlqMessage::Normalized(message) => Some(message),
-                AdapterDlqMessage::Job(job) => Some(dlq_message_from_job(job)),
-            },
-        )
-        .collect();
+        .filter_map(dlq_message)
+        .collect())
+}
+
+/// The dead letters of a topic, also of the subscribers that are gone.
+pub async fn dead(
+    adapter: Arc<SwappableAdapter>,
+    input: DeadInput,
+) -> Result<Vec<DlqMessage>, Error> {
+    if input.topic.is_empty() {
+        return Err(Error::Handler("topic is required".to_string()));
+    }
+    if input.message_ids.len() > MAX_MESSAGE_IDS {
+        return Err(Error::Handler(format!(
+            "message_ids takes at most {MAX_MESSAGE_IDS} ids"
+        )));
+    }
+    let by_id = !input.message_ids.is_empty();
+    let count = input.offset.saturating_add(input.limit) as usize;
+    let mut values = Vec::new();
+    for place in places(&adapter, Scope::All, &input.topic).await? {
+        if by_id {
+            let found = adapter.dlq_find(&place, &input.message_ids).await;
+            values.extend(found.map_err(handler_error)?);
+        } else if values.len() < count {
+            let more = adapter.dlq_messages(&place, count - values.len()).await;
+            values.extend(more.map_err(handler_error)?);
+        }
+    }
+    let (skip, take) = match by_id {
+        true => (0, usize::MAX),
+        false => (input.offset as usize, input.limit as usize),
+    };
+    let mut room = input.max_bytes.unwrap_or(u64::MAX);
+    let mut messages: Vec<DlqMessage> = Vec::new();
+    for value in values.into_iter().skip(skip).take(take) {
+        let Some(message) = dlq_message(value) else {
+            continue;
+        };
+        if input.max_bytes.is_some() {
+            let bytes = serde_json::to_vec(&message).map_or(0, |bytes| bytes.len() as u64);
+            if bytes > room && !messages.is_empty() {
+                break;
+            }
+            room = room.saturating_sub(bytes);
+        }
+        messages.push(message);
+    }
     Ok(messages)
+}
+
+fn dlq_message(value: Value) -> Option<DlqMessage> {
+    match serde_json::from_value::<AdapterDlqMessage>(value).ok()? {
+        AdapterDlqMessage::Normalized(message) => Some(message),
+        AdapterDlqMessage::Job(job) => Some(dlq_message_from_job(job)),
+    }
 }
 
 fn validate_single_input(input: &RedriveSingleInput) -> Result<(), Error> {
@@ -935,6 +1271,7 @@ mod tests {
         *mock.redrive_dlq_result.lock().unwrap() = Some(Ok(3));
         let result = redrive(
             adapter,
+            Scope::Listened,
             RedriveInput {
                 queue: "demo".to_string(),
             },
@@ -957,6 +1294,7 @@ mod tests {
             Some(Err(anyhow::anyhow!("redis does not support DLQ")));
         let err = redrive(
             adapter,
+            Scope::Listened,
             RedriveInput {
                 queue: "demo".to_string(),
             },
@@ -972,6 +1310,7 @@ mod tests {
         *mock.redrive_dlq_message_result.lock().unwrap() = Some(Ok(true));
         let result = redrive_message(
             adapter,
+            Scope::Listened,
             RedriveSingleInput {
                 queue: "demo".to_string(),
                 message_id: "m1".to_string(),
@@ -995,6 +1334,7 @@ mod tests {
         *mock.discard_dlq_message_result.lock().unwrap() = Some(Ok(true));
         let result = discard_message(
             adapter,
+            Scope::Listened,
             RedriveSingleInput {
                 queue: "demo".to_string(),
                 message_id: "m1".to_string(),
@@ -1198,33 +1538,236 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("mock adapter"), "{err}");
-        let input = json!({"queue": "demo", "message_id": "m1", "data": 1});
+        let input =
+            json!({"queue": "demo", "message_id": "m1", "changes": [{"path": [], "value": 1}]});
         let err = replace(adapter, None, serde_json::from_value(input).unwrap())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("in one step"), "{err}");
     }
 
-    /// Without its group a FIFO message would be dead-lettered as it is taken.
+    fn changes(value: Value) -> Vec<Change> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// What is not named stays exactly as it is stored: a reader that holds
+    /// numbers as doubles never sends the others back.
+    #[test]
+    fn a_change_touches_only_what_it_names() {
+        let was = json!({
+            "to": "casa-lume",
+            "account_id": 1_234_567_890_123_456_789_u64,
+            "items": [{"sku": 1, "n": 2}, {"sku": 9_007_199_254_740_993_u64}],
+        });
+        let now = changed(
+            &was,
+            &changes(json!([
+                {"path": ["to"], "value": "casa-lume.com.br"},
+                {"path": ["items", 0, "n"], "value": 3},
+                {"path": ["locale"], "value": "pt-BR"},
+            ])),
+        )
+        .unwrap();
+        assert_eq!(
+            now,
+            json!({
+                "to": "casa-lume.com.br",
+                "account_id": 1_234_567_890_123_456_789_u64,
+                "items": [{"sku": 1, "n": 3}, {"sku": 9_007_199_254_740_993_u64}],
+                "locale": "pt-BR",
+            })
+        );
+        let whole = changed(&was, &changes(json!([{"path": [], "value": "text"}])));
+        assert_eq!(whole.unwrap(), json!("text"));
+    }
+
+    #[test]
+    fn a_change_of_what_is_not_there_is_refused() {
+        let was = json!({"to": "lia", "items": [1]});
+        for path in [
+            json!(["data", "to"]),
+            json!(["items", 1]),
+            json!(["to", "x"]),
+            json!(["items", "x"]),
+            json!([0]),
+        ] {
+            let error = changed(&was, &changes(json!([{"path": path, "value": 1}]))).unwrap_err();
+            assert!(error.to_string().contains("there is no"), "{error}");
+            assert!(!error.to_string().contains("lia"), "{error}");
+        }
+    }
+
+    /// Three listeners' dead letters: one listens to `orders`, one did.
+    async fn orders() -> (
+        Arc<crate::store::InMemoryStore>,
+        Arc<SwappableAdapter>,
+        Vec<String>,
+    ) {
+        use crate::adapters::builtin::BuiltinAdapter;
+        use crate::store::{InMemoryStore, QueueStore};
+
+        let store = Arc::new(InMemoryStore::new());
+        let mut ids = Vec::new();
+        for (queue, n) in [("orders::observer:here", 1), ("orders::observer:gone", 2)] {
+            for _ in 0..n {
+                let payload = json!({"n": ids.len(), "body": "x".repeat(100)});
+                ids.push(store.enqueue(queue, payload).await.unwrap());
+                let job = store.dequeue(queue).await.unwrap().unwrap();
+                store.nack(queue, job, 1, 1).await.unwrap();
+            }
+        }
+        let builtin = BuiltinAdapter::new(store.clone(), Arc::new(Quiet));
+        // `concurrency: 0`: it listens and takes nothing.
+        let paused = SubscriberQueueConfig {
+            concurrency: Some(0),
+            ..Default::default()
+        };
+        let here = crate::subscribers::Subscriber::new("here");
+        builtin
+            .subscribe("orders", "observer:here", here, Some(paused))
+            .await;
+        let adapter = Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"));
+        (store, adapter, ids)
+    }
+
+    struct Quiet;
+
+    #[async_trait::async_trait]
+    impl crate::subscribers::Invoker for Quiet {
+        async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+    }
+
+    fn dead_input(input: Value) -> DeadInput {
+        serde_json::from_value(input).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_new_ids_reach_what_a_gone_listener_left_and_the_older_do_not() {
+        let (store, adapter, ids) = orders().await;
+        let older = serde_json::from_value(json!({"topic": "orders"})).unwrap();
+        let older = dlq_messages(adapter.clone(), older).await.unwrap();
+        assert_eq!(older.len(), 1);
+        let all = dead(adapter.clone(), dead_input(json!({"topic": "orders"})))
+            .await
+            .unwrap();
+        let told: Vec<_> = all.iter().map(|message| message.id.clone()).collect();
+        assert_eq!(told, ids);
+
+        let input = MessagesInput {
+            queue: "orders".to_string(),
+            message_ids: vec![
+                ids[2].clone(),
+                "nope".to_string(),
+                ids[0].clone(),
+                ids[2].clone(),
+            ],
+        };
+        let went = redrive_messages(adapter.clone(), input.clone())
+            .await
+            .unwrap();
+        assert_eq!(went.redriven, [ids[0].clone(), ids[2].clone()]);
+        assert_eq!(went.gone, ["nope"]);
+        use crate::store::QueueStore;
+        assert_eq!(store.topic_stats("orders::observer:gone").await.depth, 1);
+        // Both wait, the one nobody takes now among them.
+        let line = serde_json::from_value(json!({"queue": "orders"})).unwrap();
+        assert_eq!(waiting(adapter.clone(), line).await.unwrap().waiting, 2);
+
+        let input = MessagesInput {
+            message_ids: vec![ids[1].clone(), ids[0].clone()],
+            ..input
+        };
+        let went = discard_messages(adapter.clone(), input).await.unwrap();
+        assert_eq!(
+            (went.discarded, went.gone),
+            (vec![ids[1].clone()], vec![ids[0].clone()])
+        );
+        let none = dead(adapter, dead_input(json!({"topic": "orders"})));
+        assert!(none.await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_call_takes_so_many_ids_and_at_least_one() {
+        let (_, adapter, _) = orders().await;
+        for message_ids in [vec![], vec![String::new()], vec!["m".to_string(); 301]] {
+            let input = MessagesInput {
+                queue: "orders".to_string(),
+                message_ids,
+            };
+            assert!(
+                redrive_messages(adapter.clone(), input.clone())
+                    .await
+                    .is_err()
+            );
+            assert!(discard_messages(adapter.clone(), input).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn dead_letters_are_found_by_id_and_cut_by_size() {
+        let (_, adapter, ids) = orders().await;
+        let input = json!({"topic": "orders", "message_ids": [ids[2], "nope"], "limit": 0});
+        let found = dead(adapter.clone(), dead_input(input)).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, ids[2]);
+
+        let of = |max_bytes: u64, offset: u64| {
+            let input = json!({"topic": "orders", "max_bytes": max_bytes, "offset": offset});
+            let adapter = adapter.clone();
+            async move { dead(adapter, dead_input(input)).await.unwrap() }
+        };
+        // One is never too large, and the next page begins after it.
+        assert_eq!(of(1, 0).await.len(), 1);
+        assert_eq!(of(1, 1).await[0].id, ids[1]);
+        let one = serde_json::to_vec(&of(1, 0).await[0]).unwrap().len() as u64;
+        assert_eq!(of(2 * one + 1, 0).await.len(), 2);
+        assert_eq!(of(u64::MAX, 0).await.len(), 3);
+    }
+
+    /// Without its group a FIFO message would be dead-lettered without a try.
     #[tokio::test]
     async fn a_replaced_message_of_a_fifo_queue_keeps_a_group() {
-        let (adapter, _mock) = adapter();
+        use crate::adapters::builtin::BuiltinAdapter;
+        use crate::store::{InMemoryStore, QueueStore};
+
+        let store = Arc::new(InMemoryStore::new());
+        let id = store
+            .enqueue("emails", json!({"to": "lia", "n": 1}))
+            .await
+            .unwrap();
+        let job = store.dequeue("emails").await.unwrap().unwrap();
+        store.nack("emails", job, 1, 1).await.unwrap();
+        let builtin = BuiltinAdapter::new(store.clone(), Arc::new(Quiet));
+        let adapter = Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"));
         let rules = FunctionQueueConfig {
             r#type: "fifo".to_string(),
             message_group_field: Some("to".to_string()),
             ..FunctionQueueConfig::default()
         };
-        for data in [json!({}), json!({"to": ""}), json!({"to": null}), json!(1)] {
-            let input = ReplaceInput {
-                queue: "emails".to_string(),
-                message_id: "m1".to_string(),
-                data,
-            };
-            let err = replace(adapter.clone(), Some(&rules), input)
+        let fix = |path: Value, value: Value| ReplaceInput {
+            queue: "emails".to_string(),
+            message_id: id.clone(),
+            changes: changes(json!([{"path": path, "value": value}])),
+        };
+        for (path, value) in [
+            (json!([]), json!({})),
+            (json!(["to"]), json!("")),
+            (json!(["to"]), json!(null)),
+            (json!([]), json!(1)),
+        ] {
+            let err = replace(adapter.clone(), Some(&rules), fix(path, value))
                 .await
                 .unwrap_err();
             assert!(err.to_string().contains("'to'"), "{err}");
         }
+        assert_eq!(store.topic_stats("emails").await.dlq_depth, 1);
+        // Another field may change: the group is the one it has.
+        let answer = replace(adapter, Some(&rules), fix(json!(["n"]), json!(2))).await;
+        assert!(answer.unwrap().replaced);
+        let job = store.dequeue("emails").await.unwrap().unwrap();
+        assert_eq!(job.payload, json!({"to": "lia", "n": 2}));
     }
 
     #[tokio::test]

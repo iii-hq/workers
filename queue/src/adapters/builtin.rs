@@ -82,10 +82,12 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore, mpsc, oneshot}
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
+use crate::adapter::{
+    FixData, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, TopicInfo,
+};
 use crate::store::{Job, QueueStore, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
-use crate::subscribers::{Invoker, Subscriber};
+use crate::subscribers::{Invoker, Subscriber, topic_of};
 use crate::tries::{self, Delivery, Try};
 
 /// `engine/src/builtins/queue.rs` `QueueConfig::default()` (max_attempts).
@@ -198,6 +200,37 @@ struct FunctionQueueEnvelope {
     #[serde(default)]
     namespace: Option<String>,
     priority: Option<u8>,
+}
+
+/// What every [`FunctionQueueEnvelope`] has, and what it may have.
+const ENVELOPE_ALWAYS: [&str; 5] = [
+    "function_id",
+    "data",
+    "message_id",
+    "max_retries",
+    "backoff_ms",
+];
+const ENVELOPE_MAYBE: [&str; 4] = ["traceparent", "baggage", "namespace", "priority"];
+
+/// Whether a named queue's payload is in its envelope.
+fn has_envelope(payload: &Value) -> bool {
+    payload.as_object().is_some_and(|fields| {
+        ENVELOPE_ALWAYS
+            .iter()
+            .all(|name| fields.contains_key(*name))
+    })
+}
+
+/// Whether a payload nobody says is a named queue's is one's envelope, and
+/// nothing else that looks like it.
+fn is_envelope(payload: &Value) -> bool {
+    has_envelope(payload)
+        && payload.as_object().is_some_and(|fields| {
+            fields.keys().all(|name| {
+                let name = name.as_str();
+                ENVELOPE_ALWAYS.contains(&name) || ENVELOPE_MAYBE.contains(&name)
+            })
+        })
 }
 
 /// The internal queue name a subscription's messages, acks/nacks, and DLQ
@@ -477,6 +510,74 @@ impl QueueAdapter for BuiltinAdapter {
         Ok(false)
     }
 
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for queue_name in self.store_queues(topic).await {
+            found.extend(
+                self.store
+                    .redrive_dlq_messages(&queue_name, message_ids)
+                    .await?,
+            );
+        }
+        Ok(found)
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for queue_name in self.store_queues(topic).await {
+            found.extend(
+                self.store
+                    .discard_dlq_messages(&queue_name, message_ids)
+                    .await?,
+            );
+        }
+        Ok(found)
+    }
+
+    async fn dlq_find(&self, topic: &str, message_ids: &[String]) -> anyhow::Result<Vec<Value>> {
+        let mut found = Vec::new();
+        for queue_name in self.store_queues(topic).await {
+            let jobs = self.store.find_dlq_messages(&queue_name, message_ids).await;
+            for job in jobs {
+                found.push(serde_json::to_value(job)?);
+            }
+        }
+        Ok(found)
+    }
+
+    async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
+        // Before the routes: a subscriber that arrives meanwhile is seen.
+        let holding = self.store.holding().await;
+        let mut taken_from: HashSet<String> = self
+            .function_queue_configs
+            .read()
+            .await
+            .keys()
+            .cloned()
+            .collect();
+        for (topic, ids) in self.topic_subscriptions.lock().await.iter() {
+            // The bare name of a topic counts with it, as in `store_queues`.
+            taken_from.insert(topic.clone());
+            taken_from.extend(ids.iter().map(|id| internal_queue_name(topic, id)));
+        }
+        Ok(holding
+            .into_iter()
+            .filter(|queue| !taken_from.contains(queue))
+            .map(|queue| LeftBehind {
+                topic: topic_of(&queue).to_string(),
+                queue,
+            })
+            .collect())
+    }
+
     async fn note_failures(&self, _queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
         self.failures.lock().await.insert(delivery_id, failed);
     }
@@ -519,22 +620,27 @@ impl QueueAdapter for BuiltinAdapter {
         &self,
         topic: &str,
         message_id: &str,
-        data: Value,
+        fixed: &FixData<'_>,
     ) -> anyhow::Result<bool> {
         for queue_name in self.store_queues(topic).await {
             // A named queue's dead letter is its envelope: only the data in
             // it changes. Every other one is the data itself.
-            let is_function_queue =
-                queue_name == topic && self.function_queue_configs.read().await.contains_key(topic);
+            let bare = queue_name == topic;
+            let named = bare && self.function_queue_configs.read().await.contains_key(topic);
             let with_data = |payload: &Value| {
-                if is_function_queue
-                    && let Ok(mut envelope) =
-                        serde_json::from_value::<FunctionQueueEnvelope>(payload.clone())
-                {
-                    envelope.data = data.clone();
-                    return serde_json::to_value(envelope).unwrap_or_else(|_| data.clone());
+                if bare && !named && is_envelope(payload) {
+                    // Its data and the function it calls would be taken for
+                    // one message.
+                    anyhow::bail!(
+                        "'{topic}' is a named queue that is not set up now: define it first"
+                    );
                 }
-                data.clone()
+                if named && has_envelope(payload) {
+                    let mut envelope = payload.clone();
+                    envelope["data"] = fixed(&payload["data"])?;
+                    return Ok(envelope);
+                }
+                fixed(payload)
             };
             if self
                 .store
@@ -2665,7 +2771,7 @@ mod tests {
         let fixed = json!({"function_id": "data that looks like an envelope"});
         assert!(
             adapter
-                .replace_dlq_message("demo", id, fixed.clone())
+                .replace_dlq_message("demo", id, &|_| Ok(fixed.clone()))
                 .await
                 .unwrap()
         );
@@ -2677,11 +2783,131 @@ mod tests {
         assert_eq!(adapter.dlq_count("demo").await.unwrap(), 0);
         assert!(
             !adapter
-                .replace_dlq_message("demo", id, fixed)
+                .replace_dlq_message("demo", id, &|_| Ok(fixed.clone()))
                 .await
                 .unwrap()
         );
         adapter.shutdown().await;
+    }
+
+    /// A listener that is gone leaves its dead letters in the store: they are
+    /// told of, by the topic, and taken by the store queue's own name.
+    #[tokio::test]
+    async fn what_a_gone_subscriber_left_is_still_told_of() {
+        let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
+        let invoker = Arc::new(FakeInvoker::default());
+        invoker.fail_backend.store(true, Ordering::SeqCst);
+        let adapter = BuiltinAdapter::new(store.clone(), invoker.clone());
+        let once = || {
+            config(SubscriberQueueConfig {
+                max_retries: Some(1),
+                backoff_delay_ms: Some(1),
+                ..Default::default()
+            })
+        };
+        for (topic, id) in [("orders", "observer:a::b"), ("shop::paid", "@billing")] {
+            adapter
+                .subscribe(topic, id, Subscriber::new("backend"), once())
+                .await;
+            adapter.enqueue(topic, json!(topic), None, None).await;
+            wait_until(|| async { adapter.dlq_count(topic).await.unwrap_or(0) == 1 }).await;
+        }
+        assert!(adapter.left_behind().await.unwrap().is_empty());
+
+        adapter
+            .unsubscribe("orders", "observer:a::b", Duration::ZERO)
+            .await;
+        adapter
+            .unsubscribe("shop::paid", "@billing", Duration::ZERO)
+            .await;
+        // As before for the older ids.
+        assert!(adapter.list_topics().await.unwrap().is_empty());
+        assert_eq!(adapter.dlq_count("orders").await.unwrap(), 0);
+        let left = adapter.left_behind().await.unwrap();
+        let named: Vec<_> = left
+            .iter()
+            .map(|left| (left.topic.as_str(), left.queue.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("orders", "orders::observer:a::b"),
+                ("shop::paid", "shop::paid::@billing"),
+            ]
+        );
+        let there = adapter.dlq_peek(&left[0].queue, 0, 9).await.unwrap();
+        assert_eq!(there[0]["payload"], "orders");
+
+        // The same listener is back: it is its own again.
+        adapter
+            .subscribe(
+                "orders",
+                "observer:a::b",
+                Subscriber::new("backend"),
+                once(),
+            )
+            .await;
+        assert_eq!(adapter.left_behind().await.unwrap(), left[1..]);
+        assert_eq!(adapter.dlq_count("orders").await.unwrap(), 1);
+        adapter.shutdown().await;
+    }
+
+    /// A named queue that is not set up now (its worker is still booting, or
+    /// it is gone): its messages are in their envelope all the same.
+    #[tokio::test]
+    async fn a_fix_never_takes_an_envelope_for_the_data() {
+        let store: Arc<dyn QueueStore> = Arc::new(InMemoryStore::new());
+        let adapter = BuiltinAdapter::new(store.clone(), Arc::new(FakeInvoker::default()));
+        let envelope = json!({
+            "function_id": "harness::turn", "data": {"to": "x"}, "message_id": "m1",
+            "max_retries": 3, "backoff_ms": 10, "traceparent": null,
+        });
+        let mut own = envelope.clone();
+        own["tenant"] = json!("acme");
+        for payload in [&envelope, &own] {
+            store.enqueue("turns", payload.clone()).await.unwrap();
+            let job = store.dequeue("turns").await.unwrap().unwrap();
+            store.nack("turns", job, 1, 1).await.unwrap();
+        }
+        let dead = store.dlq_messages("turns", 9).await;
+        let to_y = |data: &Value| {
+            let mut data = data.clone();
+            data["to"] = json!("y");
+            Ok(data)
+        };
+        let refused = adapter
+            .replace_dlq_message("turns", &dead[0].id, &to_y)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("not set up"), "{refused}");
+        assert_eq!(store.dlq_messages("turns", 9).await, dead);
+
+        // Somebody's own message that only looks like one is the data itself.
+        assert!(
+            adapter
+                .replace_dlq_message("turns", &dead[1].id, &to_y)
+                .await
+                .unwrap()
+        );
+        own["to"] = json!("y");
+        assert_eq!(store.dequeue("turns").await.unwrap().unwrap().payload, own);
+
+        adapter
+            .setup_function_queue("turns", &FunctionQueueConfig::default())
+            .await
+            .unwrap();
+        assert!(
+            adapter
+                .replace_dlq_message("turns", &dead[0].id, &to_y)
+                .await
+                .unwrap()
+        );
+        let mut fixed = envelope;
+        fixed["data"] = json!({"to": "y"});
+        assert_eq!(
+            store.dequeue("turns").await.unwrap().unwrap().payload,
+            fixed
+        );
     }
 
     // DLQ ops (redrive_dlq, discard_dlq_message, dlq_count, dlq_peek)

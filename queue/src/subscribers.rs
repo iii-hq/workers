@@ -52,6 +52,18 @@ const SUBSCRIPTION_KEY_ESCAPE: char = '\\';
 /// Starts the subscription key of an observer outside a group.
 const OBSERVER_KEY_PREFIX: &str = "observer:";
 
+/// The topic of a store queue (`<topic>::<subscription key>`), and the queue's
+/// own name when no subscription's key is in it: a named queue, or what was
+/// published while nobody listened.
+pub(crate) fn topic_of(queue_name: &str) -> &str {
+    let observer = queue_name.find(&format!("::{OBSERVER_KEY_PREFIX}"));
+    let group = queue_name.find(&format!("::{GROUP_KEY_PREFIX}"));
+    match observer.into_iter().chain(group).min() {
+        Some(end) if end > 0 => &queue_name[..end],
+        _ => queue_name,
+    }
+}
+
 /// The engine's boot identity: the earliest `connected_at_ms` among its
 /// in-process (`runtime == "engine"`) workers, which attach once at engine
 /// startup. A restarted engine reports a new epoch — the signal that every
@@ -756,6 +768,22 @@ impl Subscribers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_store_queue_says_its_topic() {
+        for (queue, topic) in [
+            ("orders::observer:shop", "orders"),
+            ("orders::observer:a::observer:b", "orders"),
+            ("shop::paid::@billing", "shop::paid"),
+            // A named queue, a topic nobody listened to, and what nobody can
+            // tell apart: their own names.
+            ("emails", "emails"),
+            ("shop::paid", "shop::paid"),
+            ("::observer:x", "::observer:x"),
+        ] {
+            assert_eq!(super::topic_of(queue), topic, "{queue}");
+        }
+    }
+
     use super::*;
     use crate::adapter::TopicInfo;
     use crate::store::TopicStats;

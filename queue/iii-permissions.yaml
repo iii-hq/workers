@@ -20,4 +20,5 @@ rules:
   # holds what its sender put in it (a customer's address, say), and an error
   # may repeat it.
   # What changes a queue asks too: `queue::redrive`, `queue::redrive-message`,
-  # `queue::replace`, `queue::discard` (for good) and `queue::define`.
+  # `queue::redrive-messages`, `queue::replace`, `queue::discard` and
+  # `queue::discard-messages` (both for good), and `queue::define`.

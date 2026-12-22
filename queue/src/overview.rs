@@ -6,7 +6,7 @@
 //! the last [`SAMPLES`] of each, in memory. The counts only: no message, no
 //! name of a message, nothing a payload holds.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -36,6 +36,8 @@ const SAMPLES: usize = 31;
 const MAX_QUEUES: usize = 500;
 /// How the ids of the observers the engine itself opens begin.
 const ENGINE_OBSERVERS: &str = "iii-telemetry::";
+/// What is between a topic and an observer's id in a store queue's name.
+const LEFT_OBSERVER: &str = "::observer:";
 
 /// A queue's counts at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,6 +189,13 @@ pub struct OverviewInput {
     pub time_zone: Option<String>,
 }
 
+/// What a topic's store queues hold that nobody takes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LeftCounts {
+    pub depth: u64,
+    pub dlq_depth: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct OverviewQueue {
     pub name: String,
@@ -194,6 +203,15 @@ pub struct OverviewQueue {
     /// counts: nothing a person made.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub internal: bool,
+    /// Nobody listens to this topic now, or this named queue is not set up:
+    /// it is here for what the store still holds of it. Put back, a message
+    /// waits until its listener is back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_listener: bool,
+    /// Of `depth` and `dlq_depth`, what was for listeners that are gone.
+    /// Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_behind: Option<LeftCounts>,
     /// What waits. `null` when the transport doesn't say (a topic on
     /// RabbitMQ, anything on Redis).
     pub depth: Option<u64>,
@@ -201,7 +219,8 @@ pub struct OverviewQueue {
     pub running: Option<u64>,
     /// What gave up; `null` when the transport doesn't say.
     pub dlq_depth: Option<u64>,
-    /// Totals since the store began; `null` when the transport doesn't count.
+    /// Totals since the store began; `null` when the transport doesn't count,
+    /// and for a topic nobody listens to.
     pub delivered: Option<u64>,
     pub failed: Option<u64>,
     /// The rules of a named queue; absent for a topic.
@@ -223,6 +242,27 @@ pub struct OverviewOutput {
     pub queues: Vec<OverviewQueue>,
 }
 
+/// What is left of each topic, by its name, and whether all of it was the
+/// engine's own.
+async fn left_behind(
+    adapter: &dyn QueueAdapter,
+) -> anyhow::Result<BTreeMap<String, (LeftCounts, bool)>> {
+    let mut topics: BTreeMap<String, (LeftCounts, bool)> = BTreeMap::new();
+    for left in adapter.left_behind().await? {
+        let stats = adapter.topic_stats(&left.queue).await?;
+        let engines = left.queue[left.topic.len()..]
+            .strip_prefix(LEFT_OBSERVER)
+            .is_some_and(|id| id.starts_with(ENGINE_OBSERVERS));
+        let (counts, own) = topics
+            .entry(left.topic)
+            .or_insert((LeftCounts::default(), true));
+        counts.depth += stats.depth;
+        counts.dlq_depth += stats.dlq_depth;
+        *own &= engines;
+    }
+    Ok(topics)
+}
+
 /// The topics nobody listens to but the engine itself.
 async fn engines_own(subscribers: &Subscribers) -> HashSet<String> {
     let mut own: HashMap<String, bool> = HashMap::new();
@@ -237,7 +277,7 @@ async fn engines_own(subscribers: &Subscribers) -> HashSet<String> {
 
 pub async fn overview(
     adapter: Arc<SwappableAdapter>,
-    runtime_queues: &std::collections::BTreeMap<String, crate::adapter::FunctionQueueConfig>,
+    runtime_queues: &BTreeMap<String, crate::adapter::FunctionQueueConfig>,
     recorder: &Recorder,
     own: &HashSet<String>,
     input: OverviewInput,
@@ -248,8 +288,12 @@ pub async fn overview(
         .list_topics()
         .await
         .map_err(|e| Error::Handler(e.to_string()))?;
-    let mut queues = Vec::with_capacity(topics.len());
+    let mut left = left_behind(adapter.as_ref())
+        .await
+        .map_err(|e| Error::Handler(e.to_string()))?;
+    let mut queues = Vec::with_capacity(topics.len() + left.len());
     for topic in topics {
+        let left = left.remove(&topic.name).map(|(counts, _)| counts);
         let config = runtime_queues.get(&topic.name);
         // RabbitMQ counts the queues it declares itself: a topic's live in
         // its subscribers', and it answers zero for them. Not the same as
@@ -263,16 +307,35 @@ pub async fn overview(
         };
         let total =
             |count: fn(&TopicStats) -> u64| stats.as_ref().filter(|_| can.totals).map(count);
+        let gone = left.unwrap_or_default();
         queues.push(OverviewQueue {
             internal: config.is_none() && own.contains(&topic.name),
-            depth: stats.as_ref().map(|stats| stats.depth),
+            no_listener: false,
+            left_behind: left,
+            depth: stats.as_ref().map(|stats| stats.depth + gone.depth),
             running: running(adapter.as_ref(), &topic.name).await,
-            dlq_depth: stats.as_ref().map(|stats| stats.dlq_depth),
+            dlq_depth: stats.as_ref().map(|stats| stats.dlq_depth + gone.dlq_depth),
             delivered: total(|stats| stats.delivered),
             failed: total(|stats| stats.failed),
             config: config.and_then(|config| serde_json::to_value(config).ok()),
             recent: recorder.recent(&topic.name),
             name: topic.name,
+        });
+    }
+    // Of the ones left, nothing moves: no totals, no pace.
+    for (name, (counts, engines)) in left {
+        queues.push(OverviewQueue {
+            name,
+            internal: engines,
+            no_listener: true,
+            left_behind: Some(counts),
+            depth: Some(counts.depth),
+            running: Some(0),
+            dlq_depth: Some(counts.dlq_depth),
+            delivered: None,
+            failed: None,
+            config: None,
+            recent: None,
         });
     }
     queues.sort_by(|a, b| a.name.cmp(&b.name));
@@ -498,6 +561,61 @@ mod tests {
                 ("orders".to_string(), false),
             ]
         );
+    }
+
+    /// After a restart, before the listeners are back, or when they never
+    /// come: what the store holds is still told of.
+    #[tokio::test]
+    async fn what_nobody_listens_to_any_more_is_in_the_overview() {
+        use crate::store::QueueStore;
+        use crate::subscribers::Subscriber;
+
+        let store = Arc::new(InMemoryStore::new());
+        for (queue, dead) in [
+            ("orders::observer:here", true),
+            ("orders::observer:gone", true),
+            ("orders::observer:gone", false),
+            ("stock::observer:gone", true),
+            ("stock::observer:gone", true),
+            ("stock::@all", false),
+            ("email:signup::observer:iii-telemetry::watch", true),
+        ] {
+            store.enqueue(queue, json!(1)).await.unwrap();
+            if dead {
+                let job = store.dequeue(queue).await.unwrap().unwrap();
+                store.nack(queue, job, 1, 1).await.unwrap();
+            }
+        }
+        let builtin = BuiltinAdapter::new(store, Arc::new(Quiet));
+        builtin
+            .subscribe("orders", "observer:here", Subscriber::new("here"), None)
+            .await;
+        let adapter = Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"));
+        let (rules, own) = (BTreeMap::new(), HashSet::new());
+        let recorder = Recorder::default();
+        let answer = overview(adapter, &rules, &recorder, &own, OverviewInput::default())
+            .await
+            .unwrap();
+        let told: Vec<_> = answer
+            .queues
+            .iter()
+            .map(|q| {
+                let left = q.left_behind.map(|left| (left.depth, left.dlq_depth));
+                (q.name.as_str(), q.no_listener, q.depth, q.dlq_depth, left)
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("email:signup", true, Some(0), Some(1), Some((0, 1))),
+                ("orders", false, Some(1), Some(2), Some((1, 1))),
+                ("stock", true, Some(1), Some(2), Some((1, 2))),
+            ]
+        );
+        assert_eq!(answer.queues.iter().filter(|q| q.internal).count(), 1);
+        let row = serde_json::to_value(&answer.queues[2]).unwrap();
+        assert_eq!(row["no_listener"], true);
+        assert!(row.get("recent").is_none());
     }
 
     #[tokio::test]

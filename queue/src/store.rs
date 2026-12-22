@@ -26,7 +26,7 @@
 //! on that signal, plus a one-shot timer for the earliest delayed job
 //! ([`QueueStore::next_ready_delay`]) when a retry backoff is pending.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -84,8 +84,9 @@ pub struct TopicStats {
     pub failed: u64,
 }
 
-/// Makes a dead letter's new payload of the one it has.
-pub type FixPayload<'a> = dyn Fn(&Value) -> Value + Send + Sync + 'a;
+/// Makes a dead letter's new payload of the one it has. An error refuses, and
+/// nothing changes.
+pub type FixPayload<'a> = dyn Fn(&Value) -> anyhow::Result<Value> + Send + Sync + 'a;
 
 #[async_trait]
 pub trait QueueStore: Send + Sync + 'static {
@@ -135,9 +136,52 @@ pub trait QueueStore: Send + Sync + 'static {
     async fn redrive_dlq(&self, topic: &str) -> anyhow::Result<u64>;
     async fn redrive_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool>;
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool>;
+    /// Put the dead letters with these ids back in line, in this order.
+    /// Answers the ones that were there; the others change nothing.
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for job_id in job_ids {
+            if self.redrive_dlq_message(topic, job_id).await? {
+                found.push(job_id.clone());
+            }
+        }
+        Ok(found)
+    }
+    /// As [`Self::redrive_dlq_messages`], for good.
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for job_id in job_ids {
+            if self.discard_dlq_message(topic, job_id).await? {
+                found.push(job_id.clone());
+            }
+        }
+        Ok(found)
+    }
+    /// The dead letters with these ids that are there, wherever they are in
+    /// the list.
+    async fn find_dlq_messages(&self, topic: &str, job_ids: &[String]) -> Vec<Job> {
+        let all = self.dlq_messages(topic, u64::MAX).await;
+        all.into_iter()
+            .filter(|job| job_ids.contains(&job.id))
+            .collect()
+    }
+    /// The queues that hold something: messages in line, or dead letters.
+    async fn holding(&self) -> Vec<String> {
+        let dead = self.dlq_topics().await;
+        dead.into_iter().map(|(topic, _)| topic).collect()
+    }
     /// Put a dead letter back in line with the payload `fixed` makes of its
     /// own, as one change: there is no moment with both contents, nor with
-    /// neither. `false` when it is not there any more.
+    /// neither. `false` when it is not there any more, an error when `fixed`
+    /// refuses: it stays as it was.
     async fn replace_dlq_message(
         &self,
         _topic: &str,
@@ -204,6 +248,16 @@ enum Mutation {
     DiscardDlqMessage {
         topic: String,
         job_id: String,
+    },
+    /// Only ids that are there.
+    RedriveDlqMessages {
+        topic: String,
+        job_ids: Vec<String>,
+        ready_at_ms: u64,
+    },
+    DiscardDlqMessages {
+        topic: String,
+        job_ids: Vec<String>,
     },
     ReplaceDlqMessage {
         topic: String,
@@ -372,6 +426,30 @@ impl QueueStore for InMemoryStore {
         discard_dlq_message(&self.shared, topic, job_id).await
     }
 
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        redrive_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        discard_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn find_dlq_messages(&self, topic: &str, job_ids: &[String]) -> Vec<Job> {
+        find_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn holding(&self) -> Vec<String> {
+        holding(&self.shared).await
+    }
+
     async fn replace_dlq_message(
         &self,
         topic: &str,
@@ -448,6 +526,30 @@ impl QueueStore for FileStore {
 
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool> {
         discard_dlq_message(&self.shared, topic, job_id).await
+    }
+
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        redrive_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        discard_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn find_dlq_messages(&self, topic: &str, job_ids: &[String]) -> Vec<Job> {
+        find_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn holding(&self) -> Vec<String> {
+        holding(&self.shared).await
     }
 
     async fn replace_dlq_message(
@@ -681,6 +783,89 @@ async fn discard_dlq_message(
     Ok(true)
 }
 
+/// The ids of `asked` that are dead letters of `topic`, once each, in the
+/// order they were asked.
+fn dlq_present(data: &StoreData, topic: &str, asked: &[String]) -> Vec<String> {
+    let mut there: HashSet<&str> = data
+        .dlqs
+        .get(topic)
+        .into_iter()
+        .flatten()
+        .map(|job| job.id.as_str())
+        .collect();
+    asked
+        .iter()
+        .filter(|id| there.remove(id.as_str()))
+        .cloned()
+        .collect()
+}
+
+async fn redrive_dlq_messages(
+    shared: &SharedStore,
+    topic: &str,
+    job_ids: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let found = {
+        let mut data = shared.inner.lock().await;
+        let found = dlq_present(&data, topic, job_ids);
+        if found.is_empty() {
+            return Ok(found);
+        }
+        let mutation = Mutation::RedriveDlqMessages {
+            topic: topic.to_string(),
+            job_ids: found.clone(),
+            ready_at_ms: now_ms(),
+        };
+        commit(shared, &mut data, &mutation)?;
+        found
+    };
+    shared.notify_ready(topic);
+    Ok(found)
+}
+
+async fn discard_dlq_messages(
+    shared: &SharedStore,
+    topic: &str,
+    job_ids: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let mut data = shared.inner.lock().await;
+    let found = dlq_present(&data, topic, job_ids);
+    if !found.is_empty() {
+        let mutation = Mutation::DiscardDlqMessages {
+            topic: topic.to_string(),
+            job_ids: found.clone(),
+        };
+        commit(shared, &mut data, &mutation)?;
+    }
+    Ok(found)
+}
+
+async fn find_dlq_messages(shared: &SharedStore, topic: &str, job_ids: &[String]) -> Vec<Job> {
+    let asked: HashSet<&str> = job_ids.iter().map(String::as_str).collect();
+    let data = shared.inner.lock().await;
+    data.dlqs
+        .get(topic)
+        .into_iter()
+        .flatten()
+        .filter(|job| asked.contains(job.id.as_str()))
+        .cloned()
+        .collect()
+}
+
+async fn holding(shared: &SharedStore) -> Vec<String> {
+    let data = shared.inner.lock().await;
+    let waiting = data.queues.iter().filter(|(_, jobs)| !jobs.is_empty());
+    let dead = data.dlqs.iter().filter(|(_, jobs)| !jobs.is_empty());
+    let mut names = waiting
+        .map(|(name, _)| name)
+        .chain(dead.map(|(name, _)| name))
+        .cloned()
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    names
+}
+
 async fn replace_dlq_message(
     shared: &SharedStore,
     topic: &str,
@@ -699,7 +884,7 @@ async fn replace_dlq_message(
         let mutation = Mutation::ReplaceDlqMessage {
             topic: topic.to_string(),
             job_id: job_id.to_string(),
-            payload: fixed(&job.payload),
+            payload: fixed(&job.payload)?,
             ready_at_ms: now_ms(),
         };
         commit(shared, &mut data, &mutation)?;
@@ -840,6 +1025,25 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
             take_dlq_message(data, topic, job_id);
             sync_depths(data, topic);
         }
+        Mutation::RedriveDlqMessages {
+            topic,
+            job_ids,
+            ready_at_ms,
+        } => {
+            let jobs = take_dlq_messages(data, topic, job_ids);
+            let queue = data.queues.entry(topic.clone()).or_default();
+            for mut job in jobs {
+                job.attempts = 0;
+                job.tries.clear();
+                job.ready_at_ms = *ready_at_ms;
+                queue.push_back(job);
+            }
+            sync_depths(data, topic);
+        }
+        Mutation::DiscardDlqMessages { topic, job_ids } => {
+            take_dlq_messages(data, topic, job_ids);
+            sync_depths(data, topic);
+        }
         Mutation::ReplaceDlqMessage {
             topic,
             job_id,
@@ -863,6 +1067,23 @@ fn take_dlq_message(data: &mut StoreData, topic: &str, job_id: &str) -> Option<J
     let jobs = data.dlqs.get_mut(topic)?;
     let index = jobs.iter().position(|job| job.id == job_id)?;
     Some(jobs.remove(index))
+}
+
+/// Takes many out in one pass, and gives them in the order of `job_ids`.
+fn take_dlq_messages(data: &mut StoreData, topic: &str, job_ids: &[String]) -> Vec<Job> {
+    let Some(jobs) = data.dlqs.get_mut(topic) else {
+        return Vec::new();
+    };
+    let place: HashMap<&str, usize> = job_ids
+        .iter()
+        .enumerate()
+        .map(|(place, id)| (id.as_str(), place))
+        .collect();
+    let mut taken: Vec<Job> = jobs
+        .extract_if(.., |job| place.contains_key(job.id.as_str()))
+        .collect();
+    taken.sort_by_key(|job| place[job.id.as_str()]);
+    taken
 }
 
 fn sync_depths(data: &mut StoreData, topic: &str) {
@@ -1405,6 +1626,13 @@ mod tests {
         for payload in ["acked", "retried", "requeued", "one", "discarded", "all"] {
             store.enqueue("demo", json!(payload)).await.unwrap();
         }
+        let mut many = Vec::new();
+        for payload in ["first", "second", "third", "fourth"] {
+            store.enqueue("many", json!(payload)).await.unwrap();
+            let job = store.dequeue("many").await.unwrap().unwrap();
+            many.push(job.id.clone());
+            store.nack("many", job, 1, 1).await.unwrap();
+        }
         store.enqueue("other", json!("untouched")).await.unwrap();
 
         let acked = store.dequeue("demo").await.unwrap().unwrap();
@@ -1422,6 +1650,16 @@ mod tests {
         assert!(store.redrive_dlq_message("demo", &dead[1]).await.unwrap());
         assert!(store.discard_dlq_message("demo", &dead[2]).await.unwrap());
         assert_eq!(store.redrive_dlq("demo").await.unwrap(), 2);
+        let back = [many[2].clone(), many[0].clone()];
+        assert_eq!(
+            store.redrive_dlq_messages("many", &back).await.unwrap(),
+            back
+        );
+        let away = [many[1].clone()];
+        assert_eq!(
+            store.discard_dlq_messages("many", &away).await.unwrap(),
+            away
+        );
 
         let live = state(&store).await;
         assert!(
@@ -1438,6 +1676,8 @@ mod tests {
             "RedriveDlq",
             "RedriveDlqMessage",
             "DiscardDlqMessage",
+            "RedriveDlqMessages",
+            "DiscardDlqMessages",
         ] {
             assert!(journal.contains(&format!("\"{variant}\"")), "{variant}");
         }
@@ -1839,14 +2079,14 @@ mod tests {
                 let fixed = json!({"to": "casa-lume.com.br"});
                 assert!(
                     store
-                        .replace_dlq_message("demo", &id, &|_| fixed.clone())
+                        .replace_dlq_message("demo", &id, &|_| Ok(fixed.clone()))
                         .await
                         .unwrap()
                 );
                 // A second tap finds nothing: the message exists once.
                 assert!(
                     !store
-                        .replace_dlq_message("demo", &id, &|_| fixed.clone())
+                        .replace_dlq_message("demo", &id, &|_| Ok(fixed.clone()))
                         .await
                         .unwrap()
                 );
@@ -1867,7 +2107,7 @@ mod tests {
         let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let id = dead_letter(&store, json!("wrong")).await;
         store
-            .replace_dlq_message("demo", &id, &|was| json!([was, "right"]))
+            .replace_dlq_message("demo", &id, &|was| Ok(json!([was, "right"])))
             .await
             .unwrap();
         drop(store);
@@ -1878,6 +2118,84 @@ mod tests {
         );
         assert_eq!(reopened.topic_stats("demo").await.dlq_depth, 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// As many as asked for in one change: in the order asked, and the ones
+    /// that are not there said apart.
+    #[tokio::test]
+    async fn many_dead_letters_go_back_in_order_and_the_gone_are_left_out() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let mut ids = Vec::new();
+                for i in 0..6 {
+                    ids.push(dead_letter(store.as_ref(), json!(i)).await);
+                }
+                assert!(store.discard_dlq_message("demo", &ids[1]).await.unwrap());
+                let asked: Vec<String> = [4, 1, 0, 4, 3].map(|i| ids[i].clone()).to_vec();
+                let found = store.redrive_dlq_messages("demo", &asked).await.unwrap();
+                assert_eq!(found, [4, 0, 3].map(|i| ids[i].clone()));
+                assert_eq!(store.topic_stats("demo").await.dlq_depth, 2);
+                for payload in [4, 0, 3] {
+                    let job = store.dequeue("demo").await.unwrap().unwrap();
+                    assert_eq!(job.payload, json!(payload));
+                    assert_eq!((job.attempts, job.tries.len()), (0, 0));
+                }
+                // Asked again, nothing is there and nothing changes.
+                assert!(
+                    store
+                        .redrive_dlq_messages("demo", &asked)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+                let last = [ids[5].clone(), ids[0].clone()];
+                assert_eq!(store.find_dlq_messages("demo", &last).await.len(), 1);
+                let gone = store.discard_dlq_messages("demo", &last).await.unwrap();
+                assert_eq!(gone, [ids[5].clone()]);
+                let left = store.dlq_messages("demo", 9).await;
+                assert_eq!(
+                    left.iter().map(|job| &job.id).collect::<Vec<_>>(),
+                    [&ids[2]]
+                );
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_fix_leaves_the_dead_letter_as_it_was() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let id = dead_letter(store.as_ref(), json!("wrong")).await;
+                let refused = store
+                    .replace_dlq_message("demo", &id, &|_| anyhow::bail!("not like this"))
+                    .await;
+                assert!(refused.unwrap_err().to_string().contains("not like this"));
+                let dead = store.dlq_messages("demo", 9).await;
+                assert_eq!((dead.len(), &dead[0].payload), (1, &json!("wrong")));
+                assert_eq!(dead[0].tries, [no_reply(7)]);
+                assert_eq!(store.topic_stats("demo").await.depth, 0);
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_queue_that_holds_something_is_known_by_name() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                dead_letter(store.as_ref(), json!(1)).await;
+                store.enqueue("line", json!(1)).await.unwrap();
+                store.enqueue("done", json!(1)).await.unwrap();
+                let job = store.dequeue("done").await.unwrap().unwrap();
+                store.ack("done", &job.id).await.unwrap();
+                assert_eq!(store.holding().await, ["demo", "line"]);
+                store
+            })
+        })
+        .await;
     }
 
     #[tokio::test]
