@@ -28,6 +28,7 @@ describe('tell it something', () => {
   it('shows the closest thing it knows; both are true until the person says', async () => {
     await sheet({ bank: SHOP })
     await host.type('text', 'Mira answers for billing while Leo is away, 4 to 15 January.')
+    await host.tick(200)
     expect(read(host, 'knows')).toEqual([
       'IT ALREADY KNOWS',
       'Leo owns billing. Ask him about invoices.',
@@ -52,6 +53,7 @@ describe('tell it something', () => {
         pinned: false,
         tags: [],
         entities: [],
+        exact: true,
       },
     ])
     expect(called(host, 'memory::supersede')).toEqual([])
@@ -65,6 +67,7 @@ describe('tell it something', () => {
   it('in the place of the other one, undo gives both back', async () => {
     const w = world()
     await sheet({ bank: SHOP, text: 'Mira owns billing now. Ask her about invoices.' }, w)
+    await host.tick(200)
     await host.select('keep', 1)
     await host.press('remember')
     expect(called(host, 'memory::supersede')).toEqual([

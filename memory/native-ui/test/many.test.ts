@@ -1,23 +1,32 @@
 /** A bank of thousands: every page opens and answers within the host's 250 ms a turn, which a slower one ends. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readList } from '../src/model/api'
+import { closest } from '../src/model/words'
 import { memoryOf, NOW, records, SHOP, YOU } from './data'
 import { app, read, shown, type World, world } from './fake'
 
-const NAMES = 'stock sync portal release photo invoice mailer billing staging checkout search page order label'.split(
-  ' ',
-)
 const HOUR = 3_600_000
+const SOUNDS = 'ba ce di fo gu ha je ki lo mu na pe ri so tu va we xi yo zu'.split(' ')
+/** One of 160,000 words: no two memories say the same, as nothing a page keeps by its words may count on that. */
+const word = (n: number): string => {
+  const at = Math.imul(n, 2_654_435_761) >>> 0
+  return [1, 20, 400, 8000].map((by) => SOUNDS[Math.floor(at / by) % 20]).join('')
+}
+const sentence = (from: number, words: number): string =>
+  Array.from({ length: words }, (_, k) => word(from + k)).join(' ')
 
-function many(n = 3000): World {
+/** What they are about: 400 things, some of them much more often than others. */
+const thing = (i: number): string => word(9_000_000 + Math.floor(((i * 7919) % 1000) ** 2 / 2500))
+
+function many(n = 3000, words = 16): World {
   const all = records()
-  const name = (i: number, by: number) => NAMES[(i * by + (i >> 3)) % NAMES.length]
   for (let i = 0; i < n; i++) {
     const at = NOW - (i + 1) * HOUR
-    const text = `The ${name(i, 3)} ${name(i, 5)} number ${i} goes with the ${name(i, 9)}, every ${i % 60} minutes.`
+    const text = `The ${thing(i)} number ${i} goes with ${sentence(i * 100, words)}, every ${i % 60} minutes.`
     all[i % 3 ? SHOP : YOU].push(
       memoryOf(`b${i}`, text, {
-        entities: [name(i, 3), name(i, 5)],
+        entities: [thing(i), thing(i + 1)],
         source: { session_id: `s${i % 300}` },
         corroboration: i % 5,
         created_at: at,
@@ -32,13 +41,13 @@ function many(n = 3000): World {
 /** Three hundred that differ, as long as a memory can be, each of a ticket; and conversations and rules of 20 KB. */
 function long(): World {
   const all = records()
-  const filler = (i: number) => Array.from({ length: 230 }, (_, k) => `w${(i * 31 + k * 7) % 997}`).join(' ')
+  const filler = (i: number) => sentence(i * 1000, 285)
   for (let i = 0; i < 300; i++) {
     const at = NOW - i * 60_000
-    const text = `ABC-${i} waits for ${NAMES[i % 14]} and ${NAMES[(i * 3) % 14]} ${i}. ${filler(i)}`.slice(0, 1990)
+    const text = `ABC-${i} waits for ${thing(i)} and ${thing(i * 3)} ${i}. ${filler(i)}`.slice(0, 1990)
     all[SHOP].push(
       memoryOf(`l${i}`, text, {
-        entities: [NAMES[i % 3]],
+        entities: [thing(i)],
         source: { session_id: `s${i}` },
         corroboration: i % 3,
         created_at: at,
@@ -87,7 +96,38 @@ describe('thousands of memories', () => {
     await host.type('search', 'number 1234')
     expect(read(host, 'label')).toEqual(['1 FOUND'])
     await host.mount('new')
-    await host.type('text', 'The stock sync has the number 12.')
+    await host.type('text', `The ${thing(12)} has the number 12.`)
+    await host.tick(400)
+    expect(shown(host, 'knows')).toBe(true)
+  })
+
+  it('a letter typed looks through none of them: what it knows is looked for when the typing rests, a part at a time', async () => {
+    const known = readList({ memories: Object.values(many(5000, 70).records).flat() }, SHOP).memories
+    const text = `The ${thing(12)} number 12 ${sentence(1200, 9)}`
+    const parts = [...closest(text, known)].length
+    expect(parts).toBeGreaterThan(2)
+
+    await page('new', false, many(5000, 70))
+    await host.tick(600)
+    const steps: number[] = []
+    const spend = host._budget.bind(host)
+    host._budget = (ms, where, act) => {
+      const from = performance.now()
+      try {
+        return spend(ms, where, act)
+      } finally {
+        steps.push(performance.now() - from)
+      }
+    }
+    await host.type('text', text)
+    // Nothing is said of what it knows until it was looked for.
+    expect(shown(host, 'knows')).toBe(false)
+    const typed = steps.length
+    await host.tick(1000)
+    expect(read(host, 'knows')[1]).toContain(' number 12 ')
+    expect(steps.length - typed).toBeGreaterThan(2)
+    // Another letter: the card of before stays until there is another one.
+    await host.type('text', `${text}.`)
     expect(shown(host, 'knows')).toBe(true)
   })
 
@@ -111,7 +151,7 @@ describe('thousands of memories', () => {
     const w = many(0)
     w.records[SHOP].push(
       ...Array.from({ length: 600 }, (_, i) =>
-        memoryOf(`d${i}`, `The ${NAMES[i % 14]} number ${i} came at once.`, {
+        memoryOf(`d${i}`, `The ${thing(i)} number ${i} came at once.`, {
           created_at: NOW - i * 1000,
           updated_at: NOW - i * 1000,
           stated_at: NOW - i * 1000,
@@ -140,10 +180,13 @@ describe('hundreds as long as they can be', () => {
     expect(host.prop('lanes', 'tracks')).not.toHaveLength(0)
     await host.mount('tidy')
     await host.mount('find')
-    await host.type('search', 'w12')
-    await host.mount('ask', { question: 'What waits for the portal and the photo?', bank: SHOP })
+    await host.type('search', word(12_000))
+    expect(read(host, 'label')[0]).toMatch(/^[1-9] FOUND$/)
+    await host.mount('ask', { question: `What waits for ${thing(1)} and ${thing(2)}?`, bank: SHOP })
     await host.mount('new')
-    await host.type('text', 'The portal waits for the photo, and w12 for w19.')
+    await host.type('text', `${thing(1)} waits for ${thing(2)}, and ${word(12_000)} for ${word(12_001)}.`)
+    await host.tick(1000)
+    expect(shown(host, 'knows')).toBe(true)
   })
 
   it('the wide pages', async () => {
@@ -151,7 +194,7 @@ describe('hundreds as long as they can be', () => {
     await host.select('view', 1)
     await host.select('span', 2)
     await host.select('view', 2)
-    await host.type('question', 'What waits for the portal and the photo?')
+    await host.type('question', `What waits for ${thing(1)} and ${thing(2)}?`)
     await host.tick(500)
   })
 })

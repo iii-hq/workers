@@ -113,17 +113,42 @@ export const keywords = (text: string): string[] => [
 
 export const spoken = (words: readonly string[]): string[] => words.filter((w) => /\p{L}/u.test(w))
 
-/** Of what is known, the memory closest to `text`: two words of it at least. */
-export function closest(text: string, known: readonly Memory[]): Memory | null {
+/** Letters read before the search below gives way, each once for every word looked for: a few milliseconds. */
+const STEP = 1_500_000
+
+/** Of what is known, the memory closest to `text`: two words of it at least. It stops now and then, as there can be thousands. */
+export function* closest(text: string, known: readonly Memory[]): Generator<undefined, Memory | null> {
   const words = spoken(keywords(text)).slice(0, TELLING)
   let best: { m: Memory; n: number } | null = null
+  let spent = 0
   for (const m of known) {
+    spent += m.text.length * words.length
+    if (spent > STEP) {
+      yield
+      spent = 0
+    }
     const low = m.text.toLowerCase()
     const n = words.filter((w) => holds(low, w)).length
     if (n < 2) continue
     if (!best || n > best.n || (n === best.n && m.said > best.m.said)) best = { m, n }
   }
   return best?.m ?? null
+}
+
+/** The worker keeps a memory of 3 to 2,000 bytes of UTF-8. */
+const LEAST = 3
+const MOST = 2000
+export const TOO_LONG = 'That is a page. Say it in a sentence or two.'
+
+export const tooShort = (text: string): boolean => text.trim().length < LEAST
+export function tooLong(text: string): boolean {
+  let bytes = 0
+  for (const letter of text.trim()) {
+    const code = letter.codePointAt(0) ?? 0
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
+    if (bytes > MOST) return true
+  }
+  return false
 }
 
 /** Words of a text looked for in others; and how much of a conversation is read for them, the last of it first. */

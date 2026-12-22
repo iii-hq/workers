@@ -28,7 +28,20 @@ import type { Entry, Memory } from '../model/api'
 import { keyOf } from '../model/api'
 import { clockTime, count, DAY, parts, SECOND, WEEKDAYS } from '../model/time'
 import { capital, day } from '../model/words'
-import { changesFrom, DAYS, journal, lastDays, memories, memory, moment, place, ready, unread, useGone } from '../store'
+import {
+  changesFrom,
+  DAYS,
+  journal,
+  lastDays,
+  memories,
+  memory,
+  moment,
+  place,
+  ready,
+  unread,
+  useGone,
+  useJournal,
+} from '../store'
 import { useQuestions } from '../tidying'
 import { Body, Busy, drawn, Notice, Open, type Opened, openPage, ROWS, screen, useOpened, Waiting } from '../ui'
 import { actions } from './book'
@@ -58,6 +71,7 @@ export function linesOf(entries: readonly Entry[], start: number, end: number): 
 
 /** The day picked, by where it starts; the last one while none is. */
 export function useDays() {
+  useJournal()
   const [picked, setPicked] = createSignal<number | null>(null)
   const days = () => lastDays(DAYS)
   const at = createMemo(() => {
@@ -276,7 +290,7 @@ function Learnt(props: { line: Line; opened: Opened; right: boolean; dated?: boo
     const now = m()
     const name = place(now?.bank ?? props.line.bank).name
     if (!now) return `${name} · not told any more`
-    return `${name} · ${now.agent ? 'an agent’s note' : now.title ? `“${now.title}”` : 'from what you said'}`
+    return `${name} · ${now.note ? 'an agent’s note' : now.title ? `“${now.title}”` : 'from what you said'}`
   }
   return (
     <Column testTag={`day:${props.line.key}`}>

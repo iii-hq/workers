@@ -90,6 +90,8 @@ describe('widgets', () => {
       '2',
       'The stock sync always retries three times.',
     ])
+    // Nobody pressed anything: it goes to no model.
+    expect(called(host, 'memory::preview').map((p) => p.by_words)).toEqual([true])
   })
 
   it('with nothing to show, each says so', async () => {

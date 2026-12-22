@@ -3,6 +3,7 @@
 import {
   type Accessor,
   Button,
+  batch,
   Card,
   Chip,
   Column,
@@ -25,11 +26,12 @@ import {
   StatusPanel,
   Text,
   TextField,
+  untrack,
 } from '@iii-dev/native-ui'
 import { forget, reword, right } from './actions'
 import type { Memory } from './model/api'
 import { count, dateText, daysAway, parts, WEEKDAY_NAMES } from './model/time'
-import { capital, clipped, dayTime, quote, WEEK } from './model/words'
+import { capital, clipped, dayTime, quote, TOO_LONG, tooLong, tooShort, WEEK } from './model/words'
 import { load, loadError, memories, memory, moment, place, places, ready, settings, sourceOf, useMemory } from './store'
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide' && !(iii.env.width > 0 && iii.env.width < WIDE)
@@ -178,7 +180,10 @@ export function useOpened(first = '', settled?: (m: Memory, right: boolean) => v
 }
 
 /** What a memory an agent wrote says of where it came from. */
-export const NOTED = 'Nobody said it. An agent wrote it down while it worked.'
+export const written = (m: Memory): string =>
+  m.note
+    ? 'Nobody said it. An agent wrote it down while it worked.'
+    : 'An agent wrote it down first. You made it yours.'
 
 /** Where a memory came from: what was said, by whom, when and in which conversation. */
 export function Heard(props: { memory: Memory }) {
@@ -190,7 +195,7 @@ export function Heard(props: { memory: Memory }) {
   })
   const line = () => {
     const m = props.memory
-    if (m.agent) return NOTED
+    if (m.agent) return written(m)
     if (!m.session) return 'You told it yourself.'
     const s = source()
     if (!s) return 'Reading where it came from…'
@@ -212,8 +217,8 @@ export function Heard(props: { memory: Memory }) {
   )
 }
 
-/** When the conversation it came from taught it: said more than once, that was the first time. */
-export const learntAt = (m: Memory): number => (m.said > 1 ? m.first : m.last)
+/** When the conversation it came from taught it: said more than once, or by an agent before, that was the first time. */
+export const learntAt = (m: Memory): number => (m.said > 1 || m.agent ? m.first : m.last)
 const origin = (m: Memory): string => dayTime(moment(), learntAt(m))
 
 /** The three things to do with a memory under the finger. */
@@ -290,15 +295,73 @@ export function Busy(props: {
   )
 }
 
-/** The words of a memory being changed, and what that changes. `foot` gets the buttons when a page has its own place for them. */
-export function useDraft(of: () => Memory | null, done: () => void) {
-  const [text, setText] = createSignal(of()?.text ?? '')
-  const clean = () => text().trim() === (of()?.text ?? '') || text().trim().length < 3
+/** New words for a memory, written over the ones it had when they were begun. */
+export interface Draft {
+  text: () => string
+  setText: (text: string) => void
+  /** Begins again, from the words it has now. */
+  begin: () => void
+  /** Nothing to save: the same words, or hardly any. */
+  clean: () => boolean
+  /** Why these can't be a memory. */
+  error: () => string | null
+  /** The memory, when it says something else than it did then, or is gone. */
+  meanwhile: () => Memory | null
+  /** The new words go over the ones of now. */
+  mine: () => void
+  able: () => boolean
+  save: () => Promise<void>
+}
+
+export function useDraft(of: () => Memory | null, done: () => void): Draft {
+  const [from, setFrom] = createSignal<Memory | null>(null)
+  const [text, setText] = createSignal('')
+  const mine = () => void setFrom(of())
+  const begin = () =>
+    batch(() => {
+      mine()
+      setText(of()?.text ?? '')
+    })
+  // A page can open on the draft before the memory is read.
+  createEffect(() => {
+    if (of() && !untrack(from)) untrack(begin)
+  })
+  const clean = () => text().trim() === (from()?.text ?? '') || tooShort(text())
+  const error = () => (tooLong(text()) ? TOO_LONG : null)
+  const meanwhile = () => {
+    const [then, now] = [from(), of()]
+    return then && now && (now.text !== then.text || now.gone !== then.gone) ? now : null
+  }
+  const able = () => !clean() && !error() && !meanwhile()
   const save = async () => {
     const m = of()
-    if (m && !clean() && (await reword(m, text().trim()))) done()
+    if (m && able() && (await reword(m, text().trim()))) done()
   }
-  return { text, setText, clean, save }
+  return { text, setText, begin, clean, error, meanwhile, mine, able, save }
+}
+
+/** Somebody else changed the memory while the person wrote: whose words stay is theirs to say. */
+export function Meanwhile(props: { draft: Draft }) {
+  return (
+    <Show when={props.draft.meanwhile()}>
+      {(now) => (
+        <Card tone="warning" gap={10} testTag="meanwhile">
+          <Text role="micro" tone="warning">
+            {`IT ${now().gone === null ? 'CHANGED' : now().into ? 'WAS REPLACED' : 'WAS FORGOTTEN'} WHILE YOU WROTE`}
+          </Text>
+          <Text visible={now().gone === null}>{now().text}</Text>
+          <Row gap={8} visible={now().gone === null}>
+            <Button testTag="mine" kind="outline" small onPress={props.draft.mine}>
+              Keep mine
+            </Button>
+            <Button testTag="theirs" kind="outline" small onPress={props.draft.begin}>
+              Take these
+            </Button>
+          </Row>
+        </Card>
+      )}
+    </Show>
+  )
 }
 
 /** Changing the words in place: the field, what changes, and Save. */
@@ -316,7 +379,9 @@ export function Rewording(props: { memory: Memory; opened: Opened }) {
         value={draft.text()}
         onChange={draft.setText}
         placeholder="The new words"
+        error={draft.error()}
       />
+      <Meanwhile draft={draft} />
       <Diff
         testTag="draft-diff"
         kind="words"
@@ -325,7 +390,7 @@ export function Rewording(props: { memory: Memory; opened: Opened }) {
         after={draft.text().trim()}
       />
       <Row gap={8}>
-        <Busy testTag="save" kind="primary" enabled={!draft.clean()} act={draft.save}>
+        <Busy testTag="save" kind="primary" enabled={draft.able()} act={draft.save}>
           Save
         </Busy>
         <Button testTag="leave" kind="outline" small onPress={props.opened.leave}>

@@ -231,7 +231,7 @@ export function questions(
   const quiet = told.filter(
     (m) =>
       m.said === 1 &&
-      !m.agent &&
+      !m.note &&
       !m.pinned &&
       m.until === null &&
       place(m.bank).kind === 'repository' &&

@@ -65,7 +65,7 @@ export const VIEWS: readonly { view: View; text: string }[] = [
 
 export function inView(m: Memory, view: View, at: Moment): boolean {
   if (view === 'note') return m.note
-  if (view === 'once') return m.said === 1 && !m.agent
+  if (view === 'once') return m.said === 1 && !m.note
   if (view === 'ending') return m.until !== null && m.until > at.now
   return view === 'all'
 }

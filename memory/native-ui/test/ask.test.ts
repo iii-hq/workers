@@ -3,8 +3,8 @@ import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { spans } from '../src/model/match'
 import { marked } from '../src/model/told'
-import { record, SHOP, SITE, YOU } from './data'
-import { app, called, read, shown, type World, world } from './fake'
+import { type Json, record, SHOP, SITE, YOU } from './data'
+import { answersOf, app, called, read, shown, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -26,7 +26,7 @@ describe('what it would be told', () => {
   it('before a question: what goes in every chat', async () => {
     await ask()
     expect(host.prop('ask-page', 'subtitle')).toBe('As a new chat in acme/shop')
-    expect(called(host, 'memory::preview')).toEqual([{ query: '', bank: SHOP, explain: true }])
+    expect(called(host, 'memory::preview')).toEqual([{ query: '', bank: SHOP, explain: true, by_words: true }])
     expect(read(host, 'head')).toEqual(['Every chat is told 1 memory'])
     expect(read(host, 'always')).toEqual([
       'IN EVERY CHAT',
@@ -62,7 +62,7 @@ describe('what it would be told', () => {
     ])
     expect(host.toasts[0]).toMatchObject({ text: 'Every chat is told it from now on.' })
     // What is told follows it.
-    await host.tick(400)
+    await host.tick(600)
     expect(read(host, 'always')).toContain('A returned item counts as stock only after the warehouse checks it.')
   })
 
@@ -74,11 +74,11 @@ describe('what it would be told', () => {
   it('asked from elsewhere, other memories', async () => {
     await ask({ question: 'Where are the product photos?' })
     await host.press(`from:${SITE}`)
-    await host.tick(400)
+    await host.tick(600)
     expect(host.prop('ask-page', 'subtitle')).toBe('As a new chat in acme/site')
     expect(shown(host, `line:${SITE}/t2`)).toBe(true)
     await host.press(`from:${YOU}`)
-    await host.tick(400)
+    await host.tick(600)
     expect(host.prop('ask-page', 'subtitle')).toBe('As a new chat without a repository')
     expect(host.prop('nothing', 'visible')).not.toBe(false)
   })
@@ -107,6 +107,126 @@ describe('what it would be told', () => {
     await ask({}, world({ broken: { 'memory::preview': new HostError('timeout', 'x') } }))
     expect(read(host, 'ask-error')).toEqual(['Couldn’t try it: The memory worker took too long to answer.'])
     expect(shown(host, 'head')).toBe(false)
+  })
+})
+
+describe('where a question goes', () => {
+  const asks = () => called(host, 'memory::preview').map((p) => [p.query, p.by_words])
+  const HERE = { model: 'sentence-transformers/all-MiniLM-L6-v2@e4ce9877', provider: 'minilm', here: true }
+
+  it('as it is typed, nowhere: by its words alone; Enter asks by meaning, and says who reads it', async () => {
+    await ask()
+    await question('Why did the')
+    await question('Why did the stock sync fail?')
+    expect(asks()).toEqual([
+      ['', true],
+      ['Why did the', true],
+      ['Why did the stock sync fail?', true],
+    ])
+    expect(read(host, 'how')).toEqual([
+      'By words, as you type. By meaning, it goes to text-embedding-3-small at openai.',
+      'By meaning',
+    ])
+    await host.submit('question')
+    await host.tick(10)
+    expect(asks().slice(3)).toEqual([['Why did the stock sync fail?', false]])
+    expect(read(host, 'how')).toEqual(['By words and by meaning, through text-embedding-3-small at openai.'])
+    // Another question is another one: nobody asked for it by meaning.
+    await question('Why did the stock sync fail twice?')
+    expect(asks().at(-1)).toEqual(['Why did the stock sync fail twice?', true])
+    await host.press('by-meaning')
+    await host.tick(10)
+    expect(asks().at(-1)).toEqual(['Why did the stock sync fail twice?', false])
+  })
+
+  it('a model of this engine: it says that instead', async () => {
+    await ask({ question: 'Who owns billing invoices?' }, world({ embedding: HERE }))
+    expect(read(host, 'how')[0]).toBe('By words, as you type. By meaning, all-MiniLM-L6-v2 compares it on this engine.')
+    await host.press('by-meaning')
+    await host.tick(10)
+    expect(read(host, 'how')).toEqual(['By words and by meaning, with all-MiniLM-L6-v2 on this engine.'])
+  })
+
+  it('no model: by its words, with nothing to press', async () => {
+    await ask({ question: 'Who owns billing invoices?' }, world({ semantic: false }))
+    expect(read(host, 'how')).toEqual([])
+    await host.submit('question')
+    await host.tick(500)
+    expect(asks().every(([, by_words]) => by_words === true)).toBe(true)
+  })
+
+  it('a model that does not answer: what is here came by words, and it can be asked again', async () => {
+    const w = world()
+    await ask({ question: 'Who owns billing invoices?' }, w)
+    w.preview = { retrieval: 'bm25-entity' }
+    await host.press('by-meaning')
+    await host.tick(10)
+    expect(read(host, 'how')).toEqual([
+      'text-embedding-3-small did not answer, so this is by words alone.',
+      'Try again',
+    ])
+    w.preview = {}
+    await host.press('by-meaning')
+    await host.tick(10)
+    expect(read(host, 'how')[0]).toMatch(/^By words and by meaning/)
+  })
+
+  it('found by words alone, nothing says it does not mean the same', async () => {
+    await ask({ question: 'helicopter pads' })
+    expect(read(host, 'nothing')[0]).toBe(
+      'No memory shares two words with this. By meaning, one that says it in others may still come up.',
+    )
+    await host.press('by-meaning')
+    await host.tick(10)
+    expect(read(host, 'nothing')[0]).toMatch(/or means the same, so/)
+  })
+
+  it('an older worker, that always asks the model: only Enter sends it', async () => {
+    const w = world()
+    await ask({}, w, {
+      calls: {
+        'memory::bank::list': (p: Json, h: TestHost) => {
+          const { embedding: _, ...answer } = answersOf(w)['memory::bank::list'](p, h) as Json
+          return JSON.parse(JSON.stringify(answer))
+        },
+      },
+    } as never)
+    await question('Why did the stock sync fail?')
+    expect(asks()).toEqual([['', undefined]])
+    expect(read(host, 'how')).toEqual([
+      'Enter asks it. This worker also sends it to the model that compares meanings.',
+      'Ask it',
+    ])
+    expect(read(host, 'nothing')[0]).toMatch(/^Type a question/)
+    await host.submit('question')
+    await host.tick(10)
+    expect(asks()).toEqual([
+      ['', undefined],
+      ['Why did the stock sync fail?', undefined],
+    ])
+    expect(read(host, 'head')).toEqual(['It will be told 3 memories'])
+  })
+})
+
+describe('what was left out', () => {
+  const close = (reason: string, by: string[]) => ({
+    memory: record('s5'),
+    bank: SHOP,
+    reason,
+    by: by.map((word) => ({ word })),
+  })
+
+  it('the ones that took every place cut nothing else', async () => {
+    const left_out = [close('limit', ['stock', 'sync'])]
+    await ask({ question: 'Why did the stock sync fail?' }, world({ preview: { left_out } }))
+    expect(read(host, 'fits')).toEqual(['The closest took every place. Nothing else was cut.'])
+    expect(host.prop('fits', 'tone')).toBe('muted')
+  })
+
+  it('one that shares the words and is not told is not denied', async () => {
+    const left_out = [close('ended', ['stock', 'sync'])]
+    await ask({ question: 'Why did the stock sync fail?' }, world({ preview: { memories: [], left_out } }))
+    expect(read(host, 'nothing')[0]).toBe('The ones that share its words are not told. Each says why below.')
   })
 })
 

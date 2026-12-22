@@ -25,7 +25,7 @@ import type { Memory } from '../model/api'
 import { flowOf, inFlow } from '../model/flow'
 import { DAY, parts, WEEKDAYS } from '../model/time'
 import { day } from '../model/words'
-import { FAR, journal, lastDays, memory, moment, places, reach } from '../store'
+import { FAR, journal, lastDays, memory, moment, places, reach, useJournal } from '../store'
 import { drawn, Heading, ROWS } from '../ui'
 import { Cut, cutBefore, DayRow, linesOf, More, useOneByOne } from './week'
 
@@ -40,7 +40,8 @@ const [span, setSpan] = createSignal(1)
 const [only, setOnly] = createSignal<number | null>(null)
 
 export function LearntWide(props: { all: (m: Memory) => void }) {
-  void reach(FAR)
+  useJournal()
+  reach(FAR)
   const days = () => lastDays(FAR)
   const at = createMemo(() => days().findIndex((d) => d.start === only()))
   const from = () => (at() < 0 ? Math.max(0, days().length - SPANS[span()].days) : at())

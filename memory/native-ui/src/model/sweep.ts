@@ -22,7 +22,7 @@ export function fits(m: Memory, show: string, at: Moment, learnt: number): boole
   if (show === 'all') return true
   if (show === 'new') return learnt > 0 && daysAway(at.clock, learnt, at.now) > -7
   if (show === 'note') return m.note
-  if (show === 'once') return m.said === 1 && !m.agent && at.now - m.last > LONG * DAY
+  if (show === 'once') return m.said === 1 && !m.note && at.now - m.last > LONG * DAY
   if (show === 'ending') return m.until !== null && m.until > at.now
   return m.bank === show
 }

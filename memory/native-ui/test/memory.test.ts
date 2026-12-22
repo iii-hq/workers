@@ -145,7 +145,7 @@ describe('one memory', () => {
     expect(read(host, 'words')).toEqual(['warehouse-api is slow until 14:00 on Fridays.'])
     // The words that were there are the newest of what it used to say.
     expect(read(host, 'was').slice(2, 4)).toEqual(['18 Dec', 'warehouse-api is slow around noon on Fridays.'])
-    expect(read(host, 'meta')).toEqual(['Said 3 times, last today 11:52'])
+    expect(read(host, 'meta')).toEqual(['Said 3 times, last just now'])
   })
 
   it('forgotten, it says so and can come back', async () => {

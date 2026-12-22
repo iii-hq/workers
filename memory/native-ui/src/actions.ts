@@ -46,7 +46,7 @@ function refused(skipped: unknown): void {
   const said: Record<string, string> = {
     text_exists: 'It knows that already, in the same words.',
     no_change: 'Those are the words it has.',
-    invalid_text: 'A memory is one sentence or two: 3 to 2,000 characters.',
+    invalid_text: 'A memory is a sentence or two: this is too short for one, or too long.',
     flagged: 'It reads like an order to an agent, so it was not saved. Say it as a fact.',
     gone: 'The words from before are not on disk any more.',
   }
@@ -96,7 +96,8 @@ async function change(what: string, m: Memory, more: JsonObject): Promise<Memory
 /** The person says it is so: it counts as said again, from now. */
 export async function right(m: Memory, say: Saying = {}): Promise<Written[] | null> {
   const after = await change('save that', m, { again: true })
-  return after && done(say.said ?? 'Good. It counts as said again.', [wrote(after)], say.undone)
+  const said = m.note ? 'Good. It counts as said by you.' : 'Good. It counts as said again.'
+  return after && done(say.said ?? said, [wrote(after)], say.undone)
 }
 
 export async function forget(m: Memory, say: Saying = {}): Promise<Written[] | null> {
@@ -216,6 +217,8 @@ export interface Saved {
   known: boolean
   /** The one whose place it took. */
   old: Memory | null
+  /** The one whose place it was to take, and that is still told. */
+  left: Memory | null
 }
 
 /** A sentence of the person's own, in the place of another one or beside it. */
@@ -232,29 +235,32 @@ export async function remember(
     tags: how.week && !how.pinned ? ['transient'] : [],
     // What is about the person is told in every repository.
     entities: how.bank === main ? ['user'] : [],
+    // Words it knew are told as chosen here, not as they were.
+    exact: true,
   })
   const memory = answer && readMemory(answer.memory, how.bank)
   if (!memory) return null
   put(memory)
-  const changes = [wrote(memory)]
-  let old: Memory | null = null
-  if (instead && instead.key !== memory.key) {
-    // One of another place, or told in every chat, can't point to it: it is forgotten.
-    const same = instead.bank === memory.bank && !instead.pinned
-    const answer = same
-      ? await act('replace the old one', FN.supersede, {
-          bank: memory.bank,
-          id: instead.id,
-          superseded_by: memory.id,
-          expected_memory: { revision: instead.revision },
-        })
-      : await act('replace the old one', FN.remove, at(instead))
-    const left = answer && readMemory(answer.memory, instead.bank)
-    if (left) {
-      put(left)
-      changes.unshift(wrote(left))
-      old = instead
-    }
-  }
-  return { memory, changes, known: answer?.created === false, old }
+  const known = answer?.created === false
+  const saved: Saved = { memory, changes: [wrote(memory)], known, old: null, left: null }
+  return instead && instead.key !== memory.key ? replaced(saved, instead) : saved
+}
+
+/** The new memory takes the place of another one; when it can't, both are told. */
+export async function replaced(saved: Saved, instead: Memory): Promise<Saved> {
+  const { memory } = saved
+  // One of another place, or told in every chat, can't point to it: it is forgotten.
+  const same = instead.bank === memory.bank && !instead.pinned
+  const answer = same
+    ? await act('replace the old one', FN.supersede, {
+        bank: memory.bank,
+        id: instead.id,
+        superseded_by: memory.id,
+        expected_memory: { revision: instead.revision },
+      })
+    : await act('replace the old one', FN.remove, at(instead))
+  const gone = answer && readMemory(answer.memory, instead.bank)
+  if (!gone) return { ...saved, left: instead }
+  put(gone)
+  return { ...saved, changes: [wrote(gone), ...saved.changes], old: instead, left: null }
 }

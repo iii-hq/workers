@@ -8,25 +8,39 @@ import {
   Button,
   Card,
   Column,
-  createMemo,
+  createEffect,
   createSignal,
   Diff,
   Divider,
   For,
   Icon,
   type JsonObject,
+  onCleanup,
   Page,
   Row,
   Segmented,
   Show,
   Text,
   TextField,
+  untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { remember, type Saved, undo } from '../actions'
+import { remember, replaced, type Saved, undo } from '../actions'
 import type { Memory } from '../model/api'
-import { closest, heard, keywords, namesWork, spoken, WEEK } from '../model/words'
-import { memories, moment, place, places, ready, settings } from '../store'
+import {
+  closest,
+  ends,
+  heard,
+  keywords,
+  namesWork,
+  spoken,
+  TOO_LONG,
+  tooLong,
+  tooShort,
+  untilOf,
+  WEEK,
+} from '../model/words'
+import { memories, memory, moment, place, places, ready, settings } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Telling, Waiting } from '../ui'
 
 const IDEAS = [
@@ -35,9 +49,28 @@ const IDEAS = [
   'I like short answers, with the command first.',
 ]
 
-/** The worker keeps one of 3 to 2,000 characters. */
-const LEAST = 3
-const MOST = 2000
+/** The typing rests this long before what it knows is looked through. */
+const REST = 120
+
+/** The closest thing it knows to what is typed; while it is looked for, the one of before. */
+function useClosest(words: () => string): () => Memory | null {
+  const [found, setFound] = createSignal<Memory | null>(null)
+  createEffect(() => {
+    if (tooShort(words())) {
+      setFound(null)
+      return
+    }
+    const search = closest(words(), memories())
+    const step = () => {
+      const { done, value } = search.next()
+      if (done) setFound(value)
+      else next = setTimeout(step, 0)
+    }
+    let next = setTimeout(step, REST)
+    onCleanup(() => clearTimeout(next))
+  })
+  return found
+}
 
 export function NewPage(props: { params: JsonObject }) {
   const page = usePage()
@@ -45,27 +78,30 @@ export function NewPage(props: { params: JsonObject }) {
   const [chosen, setChosen] = createSignal(typeof props.params.bank === 'string' ? props.params.bank : null)
   const [pinned, setPinned] = createSignal(false)
   const [week, setWeek] = createSignal(false)
-  const [replace, setReplace] = createSignal(false)
+  /** The one the new words take the place of, as it was when that was chosen. */
+  const [instead, setInstead] = createSignal<Memory | null>(null)
   const [saved, setSaved] = createSignal<Saved | null>(null)
 
   const words = () => text().trim()
-  const full = () => words().length >= LEAST
+  const full = () => !tooShort(words())
   // The place it was opened from, when it is there; else about the person.
   const bank = () => (chosen() && places().some((p) => p.bank === chosen()) ? (chosen() as string) : settings().main)
-  const known = createMemo(() => (full() ? closest(words(), memories()) : null))
+  const known = useClosest(words)
+  // Another one, or other words: that is not what was chosen.
+  createEffect(() => {
+    const now = known()
+    const then = untrack(instead)
+    if (then && (now?.key !== then.key || now.revision !== then.revision)) setInstead(null)
+  })
   const until = () => (!pinned() && (week() || namesWork(words())) ? moment().now + WEEK : null)
-  const write = (to: string) => {
-    setText(to)
-    setReplace(false)
-  }
   const save = async () => {
     const how = { pinned: pinned(), bank: bank(), week: week() }
-    const done = await remember(words(), how, settings().main, replace() ? known() : null)
+    const done = await remember(words(), how, settings().main, instead())
     if (done) setSaved(done)
   }
   const again = () => {
     setSaved(null)
-    write('')
+    setText('')
     setPinned(false)
     setWeek(false)
   }
@@ -86,7 +122,7 @@ export function NewPage(props: { params: JsonObject }) {
                   kind="primary"
                   large
                   weight={1}
-                  enabled={full() && words().length <= MOST}
+                  enabled={full() && !tooLong(words())}
                   act={save}
                 >
                   Remember it
@@ -131,15 +167,23 @@ export function NewPage(props: { params: JsonObject }) {
                   lines={2}
                   autofocus
                   value={text()}
-                  onChange={write}
+                  onChange={setText}
                   placeholder="Say it in one sentence"
-                  error={words().length > MOST ? 'That is a page. Say it in a sentence or two.' : null}
+                  error={tooLong(words()) ? TOO_LONG : null}
                 />
                 <Column visible={!full()} testTag="ideas">
-                  <For each={IDEAS}>{(idea, i) => <Idea index={i()} text={idea} pick={write} />}</For>
+                  <For each={IDEAS}>{(idea, i) => <Idea index={i()} text={idea} pick={setText} />}</For>
                 </Column>
               </Column>
-              <Show when={known()}>{(old) => <Knows memory={old()} replace={replace()} onReplace={setReplace} />}</Show>
+              <Show when={known()}>
+                {(old) => (
+                  <Knows
+                    memory={old()}
+                    replace={instead() !== null}
+                    onReplace={(on) => setInstead(on ? old() : null)}
+                  />
+                )}
+              </Show>
               <Show when={full()}>
                 <Column gap={10} padding={[22, 16, 0, 16]}>
                   <Heading text="How to tell it" />
@@ -156,7 +200,7 @@ export function NewPage(props: { params: JsonObject }) {
             </Body>
           }
         >
-          {(done) => <Done saved={done()} />}
+          {(done) => <Done saved={done()} onSaved={setSaved} />}
         </Show>
       </Show>
     </Page>
@@ -214,9 +258,11 @@ function Keywords(props: { text: string; pinned: boolean }) {
   )
 }
 
-function Done(props: { saved: Saved }) {
+function Done(props: { saved: Saved; onSaved: (saved: Saved) => void }) {
   const m = () => props.saved.memory
   const known = () => props.saved.known
+  /** What was to be replaced, as it is now. */
+  const left = () => (props.saved.left ? memory(props.saved.left.key) : null)
   return (
     <Body testTag="saved">
       <Column gap={14} padding={[28, 16]}>
@@ -230,8 +276,35 @@ function Done(props: { saved: Saved }) {
           {m().text}
         </Text>
         <Text role="small" tone="muted">
-          {`Told ${m().pinned ? 'in every chat' : 'when it comes up'} in ${place(m().bank).where}`}
+          {[
+            `Told ${m().pinned ? 'in every chat' : 'when it comes up'} in ${place(m().bank).where}`,
+            ends(untilOf(m()), moment()),
+          ]
+            .filter(Boolean)
+            .join(', ')}
         </Text>
+        <Show when={left()}>
+          {(old) => (
+            <Card tone="warning" gap={10} testTag="both">
+              <Text role="micro" tone="warning">
+                IT IS STILL TOLD TOO
+              </Text>
+              <Text role="large">{old().text}</Text>
+              <Row gap={8} align="center">
+                <Text role="small" tone="muted" weight={1}>
+                  It could not be replaced.
+                </Text>
+                <Busy
+                  testTag="replace"
+                  kind="outline"
+                  act={async () => props.onSaved(await replaced(props.saved, old()))}
+                >
+                  Replace it now
+                </Busy>
+              </Row>
+            </Card>
+          )}
+        </Show>
         <Show when={props.saved.old}>
           {(old) => <Diff testTag="replaced" kind="words" before={old().text} after={m().text} />}
         </Show>

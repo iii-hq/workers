@@ -19,6 +19,7 @@ import {
 import {
   type Banks,
   type Journal,
+  joined,
   keyOf,
   type Memory,
   readBanks,
@@ -60,13 +61,17 @@ const PAGE = 500
 /** Memories read of one bank, and of all of them: past it, the newest are here and the pages say how many are not. */
 const MOST = 3000
 const ALL = 5000
-/** Changes read with the days. */
+/** Changes read with the days, of all the banks; and of one, however many there are. */
 const CHANGES = 2000
+const SOME = 300
+/** Memories read by themselves when they change; more of one bank, and it is read whole. */
+const FEW = 200
 
 const [banks, setBanks] = createSignal<Banks | null>(null)
 const [byBank, setByBank] = createSignal<Readonly<Record<string, readonly Memory[]>>>({})
 const [rulesBy, setRulesBy] = createSignal<Readonly<Record<string, readonly string[]>>>({})
-const [journal, setJournal] = createSignal<Journal | null>(null)
+/** What each bank learnt and dropped, by its name. */
+const [daysOf, setDaysOf] = createSignal<Readonly<Record<string, Journal>> | null>(null)
 const [loadError, setLoadError] = createSignal('')
 /** Readings in a row that failed: the next one waits longer. */
 const [failures, setFailures] = createSignal(0)
@@ -100,18 +105,26 @@ export const onDevice = (at: number): number => {
 /** Whether the device tells the worker's time, near enough for lanes of days: else what the host draws as now is not. */
 export const onTime = (): boolean => Math.abs(onDevice(0)) < HOUR / 2
 
-export { journal, loadError }
+export { loadError }
+/** What was learnt and dropped, of every bank. */
+export const journal = (): Journal | null => shared.journal()
 
 export const clock = (): Clock => journal()?.clock ?? UTC
 export const moment = (): Moment => ({ clock: clock(), now: now() })
 /** Whether there is something to show: every bank was read once. */
 export const ready = (): boolean => banks() !== null && journal() !== null
-export const settings = (): Banks => banks() ?? { banks: [], main: 'main', pins: 5, semantic: false, learns: true }
-/** The changes read reach back to this instant; 0: they are all here. */
-export const changesFrom = (): number => {
-  const j = journal()
-  return j && j.total > j.read ? (j.entries[j.entries.length - 1]?.at ?? 0) : 0
+export const settings = (): Banks => banks() ?? NONE
+const NONE: Banks = {
+  banks: [],
+  main: 'main',
+  pins: 5,
+  semantic: false,
+  learns: true,
+  embedding: null,
+  words: true,
 }
+/** The changes read reach back to this instant; 0: they are all here. */
+export const changesFrom = (): number => journal()?.from ?? 0
 
 // ── Places ──────────────────────────────────────────────────────────────────
 
@@ -136,6 +149,10 @@ const shared = createRoot(() => {
     setKeptHues(all)
     void iii.storage.set(HUES, all as JsonObject).catch(() => undefined)
   })
+  const journal = createMemo(() => {
+    const all = daysOf()
+    return all && joined(Object.values(all))
+  })
   const memories = createMemo(() => Object.values(byBank()).flat())
   const index = createMemo(() => new Map(memories().map((m) => [m.key, m])))
   const learnt = createMemo(
@@ -144,7 +161,7 @@ const shared = createRoot(() => {
         (journal()?.entries ?? []).filter((e) => e.kind === 'learnt').map((e) => [keyOf(e.bank, e.id), e.at] as const),
       ),
   )
-  return { learnt, places: createMemo(() => placed().places), memories, index }
+  return { journal, learnt, places: createMemo(() => placed().places), memories, index }
 })
 
 /** The places there are: the person first, then repositories and agents, the largest first. */
@@ -232,10 +249,12 @@ function shareOf(banks: Banks): number {
 
 interface Part {
   bank: string
-  memories: Memory[]
+  memories: readonly Memory[]
   /** How many there are and were not read. */
   beyond: number
 }
+const byName = <K extends 'memories' | 'beyond'>(parts: readonly Part[], of: K): Record<string, Part[K]> =>
+  Object.fromEntries(parts.map((p) => [p.bank, p[of]]))
 
 /** The newest `most` memories of a bank, page by page. */
 async function readBank(bank: string, most: number, more: JsonObject = {}): Promise<Part> {
@@ -251,28 +270,36 @@ async function readBank(bank: string, most: number, more: JsonObject = {}): Prom
   return { bank, memories: [...all.values()], beyond: total > most ? total - all.size : 0 }
 }
 
-const readDays = async (): Promise<Journal> => {
-  const ask = async (since: number) =>
-    readJournal(await read(FN.journal, { since, zone: iii.env.timeZone, limit: CHANGES }))
-  const days = await ask(present() - (back - 1) * DAY)
+/** The days of these banks; `''`: of all, when there is none. */
+async function readDays(names: readonly string[]): Promise<Record<string, Journal>> {
+  const limit = Math.max(SOME, Math.floor(CHANGES / Math.max(1, names.length)))
+  const reached = back
+  const ask = async () => {
+    const since = present() - (reached - 1) * DAY
+    const each = names.map(async (bank) => {
+      const more: JsonObject = bank ? { bank } : {}
+      const raw = await read(FN.journal, { since, zone: iii.env.timeZone, limit, ...more })
+      return [bank, readJournal(raw)] as const
+    })
+    return Promise.all(each)
+  }
+  let days = await ask()
   const before = ahead
-  readClock(days)
+  if (days.length) readClock(days[0][1])
   // The device's clock is wrong: these are not the last days.
-  return Math.abs(ahead - before) < HOUR ? days : ask(present() - (back - 1) * DAY)
+  if (Math.abs(ahead - before) >= HOUR) days = await ask()
+  // A wider page opened meanwhile.
+  if (back !== reached) for (const bank of names) stale.days.add(bank)
+  return Object.fromEntries(days)
 }
 
 /** Reads the days further back, for as long as the app is open. */
-export async function reach(days: number): Promise<void> {
+export function reach(days: number): void {
   if (days <= back) return
   back = days
   // Not read yet: the first reading takes them.
-  if (!untrack(journal)) return
-  try {
-    const read = await readDays()
-    if (days === back) setJournal(read)
-  } catch {
-    // The days there are stay; the next change reads them all.
-  }
+  for (const bank of Object.keys(untrack(daysOf) ?? {})) stale.days.add(bank)
+  void catchUp()
 }
 
 /** The days of the bars, today last. */
@@ -280,6 +307,7 @@ export const lastDays = (n: number) => journal()?.days.slice(-n) ?? []
 
 /** What `why` says of one that was deleted for good, or never was. */
 export const NOT_THERE = 'it is not there any more.'
+export const PLACE_GONE = 'that place was deleted.'
 
 /** Every call of the worker in words a person can act on. */
 export function why(e: unknown): string {
@@ -288,63 +316,164 @@ export function why(e: unknown): string {
   if (code === 'timeout') return 'The memory worker took too long to answer.'
   if (message?.includes('no live memory replaced it')) return 'it was forgotten meanwhile.'
   if (message?.includes('memory_retired')) return 'newer words took its place. Change those instead.'
-  if (/(memory|bank)_not_found/.test(message ?? '')) return NOT_THERE
+  if (message?.includes('bank_not_found')) return PLACE_GONE
+  if (message?.includes('memory_not_found')) return NOT_THERE
   // The worker's own words, without the name of their kind.
   return message?.replace(/^[a-z]+(_[a-z]+)*: /, '') || 'Something went wrong.'
 }
 
-// Bumped on each read, so an older answer never overwrites a newer one.
-let generation = 0
+/**
+ * What is old here and is read again. One reading at a time takes all of it;
+ * what changes meanwhile is the next one's, and what a failed one took is put
+ * back: no change is dropped, whatever page asked and whether it is still open.
+ */
+interface Stale {
+  /** Everything: at first, after an outage, when the banks change. */
+  whole: boolean
+  /** The memories of a bank that changed; null: too many, or not known which. */
+  banks: Map<string, Set<string> | null>
+  rules: Set<string>
+  /** Banks whose days changed: read while something shows days. */
+  days: Set<string>
+  /** Banks whose memories that are not told any more are wanted. */
+  gone: Set<string>
+}
+const nothing = (): Stale => ({
+  whole: false,
+  banks: new Map(),
+  rules: new Set(),
+  days: new Set(),
+  gone: new Set(),
+})
+let stale = nothing()
+/** How many pages and widgets on screen show days. */
+let showingDays = 0
+/** What this app wrote since the reading that runs began, which may answer what was there before. */
+let since: Memory[] = []
+let reading = false
 
-export async function load(): Promise<void> {
-  const mine = ++generation
+const waits = (): boolean =>
+  stale.whole || stale.banks.size + stale.rules.size + stale.gone.size > 0 || (showingDays > 0 && stale.days.size > 0)
+
+/** Reads what is old until nothing is; when a reading runs already, it takes this next. */
+async function catchUp(): Promise<void> {
+  if (reading) return
+  reading = true
   try {
-    const [found] = await Promise.all([read(FN.banks, {}).then(readBanks), readHues()])
-    const names = found.banks.map((b) => b.name)
-    const most = shareOf(found)
-    const [days, ...each] = await Promise.all([
-      readDays(),
-      ...names.map(async (bank) => {
-        const [part, rules] = await Promise.all([readBank(bank, most), read(FN.rules, { bank }).then(readRules)])
-        return { ...part, rules }
-      }),
-    ])
-    if (mine !== generation) return
-    batch(() => {
-      setNow(present())
-      setBanks(found)
-      setByBank(Object.fromEntries(each.map((b) => [b.bank, b.memories])))
-      setBeyond(Object.fromEntries(each.map((b) => [b.bank, b.beyond])))
-      setRulesBy(Object.fromEntries(each.map((b) => [b.bank, b.rules])))
-      setJournal(days)
-      worked()
-    })
-  } catch (e) {
-    if (mine === generation) failed(e)
+    while (waits()) {
+      const take = stale
+      stale = nothing()
+      since = []
+      if (!showingDays && !take.whole) stale.days = take.days
+      // Those have their own words for a failure, and spoil nothing else.
+      const gone = readGone(take.gone)
+      try {
+        if (take.whole) await readAll()
+        else if (take.banks.size + take.rules.size + (showingDays && take.days.size)) await readSome(take)
+        if (!stale.whole) worked()
+      } catch (e) {
+        // Its events may have been lost with it: all of it is old.
+        stale.whole = true
+        failed(e)
+        return
+      } finally {
+        await gone
+      }
+    }
+  } finally {
+    reading = false
   }
 }
 
-/** Reads again the banks that changed, and the days. */
-async function reload(changed: ReadonlySet<string>): Promise<void> {
+/** Reads all of it again. */
+export function load(): Promise<void> {
+  stale.whole = true
+  return catchUp()
+}
+
+/** What was just read, but for what this app wrote after asking: that is newer. */
+function fresh(bank: string, read: readonly Memory[]): Memory[] {
+  const mine = new Map(since.filter((m) => m.bank === bank).map((m) => [m.key, m]))
+  const newer = read.filter((m) => m.revision >= (mine.get(m.key)?.revision ?? 0))
+  for (const m of newer) mine.delete(m.key)
+  const own = [...mine.values()].filter((m) => m.gone === null)
+  return mine.size ? [...own, ...newer.filter((m) => !mine.has(m.key))] : [...read]
+}
+
+async function readAll(): Promise<void> {
+  const [found] = await Promise.all([read(FN.banks, {}).then(readBanks), readHues()])
+  const names = found.banks.map((b) => b.name)
+  const most = shareOf(found)
+  const [days, rules, ...parts] = await Promise.all([
+    readDays(names.length ? names : ['']),
+    readRulesOf(names),
+    ...names.map((bank) => readBank(bank, most)),
+  ])
+  batch(() => {
+    setNow(present())
+    setBanks(found)
+    setByBank(
+      byName(
+        parts.map((p) => ({ ...p, memories: fresh(p.bank, p.memories) })),
+        'memories',
+      ),
+    )
+    setBeyond(byName(parts, 'beyond'))
+    setRulesBy(rules)
+    setDaysOf(days)
+  })
+  forgetGone(names)
+}
+
+async function readRulesOf(names: readonly string[]): Promise<Record<string, string[]>> {
+  const each = names.map(async (bank) => [bank, readRules(await read(FN.rules, { bank }))] as const)
+  return Object.fromEntries(await Promise.all(each))
+}
+
+/** Reads again only what changed. */
+async function readSome(take: Stale): Promise<void> {
   const known = untrack(banks)
-  if (!known || ![...changed].every((bank) => known.banks.some((b) => b.name === bank))) return load()
-  const mine = ++generation
-  try {
-    const [days, ...each] = await Promise.all([
-      readDays(),
-      ...[...changed].map((bank) => readBank(bank, shareOf(known))),
-    ])
-    if (mine !== generation) return
-    batch(() => {
-      setNow(present())
-      setByBank((all) => ({ ...all, ...Object.fromEntries(each.map((b) => [b.bank, b.memories])) }))
-      setBeyond((all) => ({ ...all, ...Object.fromEntries(each.map((b) => [b.bank, b.beyond])) }))
-      setJournal(days)
-      worked()
-    })
-  } catch (e) {
-    if (mine === generation) failed(e)
+  const named = [...take.banks.keys(), ...take.rules]
+  if (!known || !named.every((bank) => known.banks.some((b) => b.name === bank))) return readAll()
+  const whole: string[] = []
+  const part = async ([bank, ids]: [string, Set<string> | null]): Promise<Part> => {
+    if (ids && ids.size <= FEW) {
+      const more = { include_superseded: true, titles: true, until: true }
+      const some = readList(await read(FN.list, { bank, ids: [...ids], ...more }), bank)
+      if (some.live !== null) return patched(bank, ids, some.memories, some.live)
+      // An older worker, that answers a page instead.
+    }
+    whole.push(bank)
+    const all = await readBank(bank, shareOf(known))
+    return { ...all, memories: fresh(bank, all.memories) }
   }
+  const days = showingDays ? [...take.days] : []
+  const [some, rules, ...parts] = await Promise.all([
+    readDays(days),
+    readRulesOf([...take.rules]),
+    ...[...take.banks].map(part),
+  ])
+  batch(() => {
+    setNow(present())
+    if (parts.length) {
+      setByBank((all) => ({ ...all, ...byName(parts, 'memories') }))
+      setBeyond((all) => ({ ...all, ...byName(parts, 'beyond') }))
+    }
+    if (take.rules.size) setRulesBy((all) => ({ ...all, ...rules }))
+    if (days.length) setDaysOf((all) => ({ ...all, ...some }))
+  })
+  forgetGone(whole)
+}
+
+/** A bank with these memories of it read again, told or not. */
+function patched(bank: string, ids: ReadonlySet<string>, read: readonly Memory[], live: number): Part {
+  const now = fresh(bank, read).filter((m) => ids.has(m.id))
+  const memories = [
+    ...now.filter((m) => m.gone === null),
+    ...(untrack(byBank)[bank] ?? []).filter((m) => !ids.has(m.id)),
+  ]
+  left(bank, ids, read)
+  return { bank, memories, beyond: Math.max(0, live - memories.length) }
 }
 
 /** Shows at once what a write of this app answered; the worker's event brings the rest. */
@@ -355,10 +484,61 @@ export function put(...written: Memory[]): void {
       const before = untrack(byBank)[m.bank] ?? []
       const old = before.find((x) => x.key === m.key)
       const others = before.filter((x) => x.key !== m.key)
-      const known = { ...m, title: old?.title ?? m.title, until: untilOf(m) }
+      // A ticket that is closed stays closed, whatever is said of it.
+      const over = old?.until === 0 && old.text === m.text && !m.pinned
+      const known = { ...m, title: old?.title ?? m.title, until: over ? 0 : untilOf(m) }
+      since.push(known)
       setByBank((all) => ({ ...all, [m.bank]: m.gone === null ? [known, ...others] : others }))
+      left(m.bank, new Set([m.id]), [known])
     }
   })
+}
+
+// ── What is not told any more ───────────────────────────────────────────────
+
+/** Of the banks a page asked about, what they do not tell any more; the changes keep it current. */
+const [goneBy, setGoneBy] = createSignal<Readonly<Record<string, Part>>>({})
+const [goneErrors, setGoneErrors] = createSignal<Readonly<Record<string, string>>>({})
+/** How many pages on screen show those of a bank. */
+const wanted = new Map<string, number>()
+/** The banks whose are being read. */
+let coming: ReadonlySet<string> = new Set()
+
+async function readGone(names: ReadonlySet<string>): Promise<void> {
+  coming = names
+  const each = [...names].map(async (bank) => {
+    try {
+      const all = await readBank(bank, MOST, { include_superseded: true, until: false })
+      const mine = new Set(since.filter((m) => m.bank === bank).map((m) => m.id))
+      const own = since.filter((m) => m.bank === bank && m.gone !== null)
+      const memories = [...own, ...all.memories.filter((m) => m.gone !== null && !mine.has(m.id))]
+      batch(() => {
+        setGoneBy((by) => ({ ...by, [bank]: { ...all, memories } }))
+        setGoneErrors(({ [bank]: _, ...others }) => others)
+      })
+    } catch (e) {
+      setGoneErrors((by) => ({ ...by, [bank]: why(e) }))
+    }
+  })
+  await Promise.all(each)
+  coming = new Set()
+}
+
+/** These banks were read whole: what is kept of the ones nobody told us of is read again where it is shown. */
+function forgetGone(names: readonly string[]): void {
+  for (const bank of names) if (wanted.has(bank)) stale.gone.add(bank)
+  setGoneBy((by) => Object.fromEntries(Object.entries(by).filter(([b]) => !names.includes(b) || wanted.has(b))))
+}
+
+/** Of a bank whose gone ones are here, these changed. */
+function left(bank: string, ids: ReadonlySet<string>, now: readonly Memory[]): void {
+  const part = untrack(goneBy)[bank]
+  if (!part) {
+    if (wanted.has(bank)) stale.gone.add(bank)
+    return
+  }
+  const memories = [...now.filter((m) => m.gone !== null), ...part.memories.filter((m) => !ids.has(m.id))]
+  setGoneBy((by) => ({ ...by, [bank]: { ...part, memories } }))
 }
 
 // ── Following the worker ────────────────────────────────────────────────────
@@ -366,27 +546,26 @@ export function put(...written: Memory[]): void {
 function watch(): () => void {
   return createRoot((dispose) => {
     let soon: ReturnType<typeof setTimeout> | undefined
-    let changed = new Set<string>()
-    const later = (act: () => void) => {
+    const later = () => {
       clearTimeout(soon)
-      soon = setTimeout(act, 150)
-    }
-    let whole = false
-    const run = () => {
-      const [all, some] = [whole, changed]
-      whole = false
-      changed = new Set()
-      void (all ? load() : reload(some))
+      soon = setTimeout(() => void catchUp(), 150)
     }
     const items = iii.on(FN.onItem, {}, (event) => {
-      const { bank } = (event ?? {}) as { bank?: unknown }
-      if (typeof bank === 'string') changed.add(bank)
-      else whole = true
-      later(run)
+      const { bank, memory } = (event ?? {}) as { bank?: unknown; memory?: { id?: unknown } }
+      if (typeof bank !== 'string') stale.whole = true
+      else {
+        const ids = stale.banks.has(bank) ? stale.banks.get(bank) : new Set<string>()
+        const id = memory?.id
+        stale.banks.set(bank, ids && typeof id === 'string' ? ids.add(id) : null)
+        stale.days.add(bank)
+      }
+      later()
     })
-    const lists = iii.on(FN.onBank, {}, () => {
-      whole = true
-      later(run)
+    const lists = iii.on(FN.onBank, {}, (event) => {
+      const { bank, event_type } = (event ?? {}) as { bank?: unknown; event_type?: unknown }
+      if (typeof bank === 'string' && event_type === 'rules-changed') stale.rules.add(bank)
+      else stale.whole = true
+      later()
     })
     onCleanup(() => {
       clearTimeout(soon)
@@ -441,6 +620,18 @@ export function useMemory(): void {
   })
 }
 
+/** In a page or a widget that shows days: they follow the changes while it is on screen. */
+export function useJournal(): void {
+  createEffect(() => {
+    if (!iii.env.visible) return
+    showingDays++
+    if (stale.days.size) void catchUp()
+    onCleanup(() => {
+      showingDays--
+    })
+  })
+}
+
 // ── What a screen asks for by itself ────────────────────────────────────────
 
 const [sources, setSources] = createSignal<ReadonlyMap<string, Source | 'reading'>>(new Map())
@@ -461,21 +652,6 @@ export function sourceOf(m: Memory | null): Source | null {
   return null
 }
 
-/** What a bank does not tell any more, read once until the bank changes: many rows ask for it. */
-const goneOf = new Map<string, { of: unknown; part: Promise<Part> }>()
-function readGone(bank: string): Promise<Part> {
-  const of = untrack(byBank)[bank]
-  const had = goneOf.get(bank)
-  if (had && had.of === of) return had.part
-  const part = readBank(bank, MOST, { include_superseded: true, until: false }).then((all) => ({
-    ...all,
-    memories: all.memories.filter((m) => m.gone !== null),
-  }))
-  goneOf.set(bank, { of, part })
-  part.catch(() => goneOf.get(bank)?.part === part && goneOf.delete(bank))
-  return part
-}
-
 export interface Gone {
   /** Newest first; null: not read yet. */
   all: Accessor<readonly Memory[] | null>
@@ -485,36 +661,40 @@ export interface Gone {
   beyond: Accessor<number>
 }
 
-/** What some banks do not tell any more, read while the calling scope lives and again when they change. */
+/** What some banks do not tell any more, read when the calling scope asks and current while it lives. */
 export function useGone(of: Accessor<readonly string[]>): Gone {
-  const [read, setRead] = createSignal<{ all: readonly Memory[]; beyond: number } | null>(null)
-  const [error, setError] = createSignal('')
-  const names = createMemo(() => of().join('\n'))
-  let mine = 0
+  const joinedNames = createMemo(() => of().join('\n'))
+  const names = createMemo(() => joinedNames().split('\n').filter(Boolean))
   createEffect(() => {
-    const wanted = names()
-    // The live ones changed: so may these.
-    byBank()
-    if (!wanted) return
-    const turn = ++mine
-    Promise.all(wanted.split('\n').map(readGone)).then(
-      (parts) => {
-        if (turn !== mine) return
-        batch(() => {
-          setError('')
-          setRead({
-            all: parts.flatMap((p) => p.memories).sort((a, b) => (b.gone ?? 0) - (a.gone ?? 0)),
-            beyond: parts.reduce((n, p) => n + p.beyond, 0),
-          })
-        })
-      },
-      (e: unknown) => turn === mine && setError(why(e)),
+    const mine = names()
+    for (const bank of mine) {
+      wanted.set(bank, (wanted.get(bank) ?? 0) + 1)
+      if (!untrack(goneBy)[bank] && !coming.has(bank)) stale.gone.add(bank)
+    }
+    if (stale.gone.size) void catchUp()
+    onCleanup(() => {
+      for (const bank of mine) {
+        const n = (wanted.get(bank) ?? 1) - 1
+        if (n) wanted.set(bank, n)
+        else wanted.delete(bank)
+      }
+    })
+  })
+  const parts = createMemo(() => names().map((bank) => goneBy()[bank]))
+  const all = createMemo<readonly Memory[] | null>((last) => {
+    const read = parts()
+    if (!read.length || read.some((p) => !p)) return last
+    return read.flatMap((p) => p.memories).sort((a, b) => (b.gone ?? 0) - (a.gone ?? 0))
+  }, null)
+  const error = () => {
+    const errors = goneErrors()
+    return (
+      names()
+        .map((bank) => errors[bank])
+        .find(Boolean) ?? ''
     )
-  })
-  onCleanup(() => {
-    mine++
-  })
-  return { all: () => read()?.all ?? null, error, beyond: () => read()?.beyond ?? 0 }
+  }
+  return { all, error, beyond: () => parts().reduce((n, p) => n + (p?.beyond ?? 0), 0) }
 }
 
 /** One memory by its key, told or not; `here`: why there is none, once that is known. */

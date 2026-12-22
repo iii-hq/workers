@@ -4,6 +4,7 @@
  */
 
 import {
+  Button,
   Column,
   createMemo,
   createSignal,
@@ -28,10 +29,13 @@ import { Busy, Notice, openPage, useKept, Waiting } from '../ui'
 const PAST = 7 * DAY
 const SOON = 3.5 * DAY
 
+/** The end of its days: a ticket that is closed (0) ends it before, and nobody says when. */
+const last = (m: Memory): number => m.until || m.last + WEEK
+
 /** What ends, the soonest first, and at the end what ended already. */
 export const ending = (all: readonly Memory[], now: number): Memory[] =>
   all
-    .filter((m) => m.until !== null && m.until > now - PAST)
+    .filter((m) => m.until !== null && last(m) > now - PAST)
     .sort((a, b) => {
       const [x, y] = [a.until ?? 0, b.until ?? 0]
       return Number(x <= now) - Number(y <= now) || x - y
@@ -138,9 +142,11 @@ export function Fate(props: { id: string; next: () => void }) {
         const now = () => moment().now
         const over = () => (m().until ?? 0) <= now()
         const names = () => namesWork(m().text)
+        /** Said again, its ticket would still be closed. */
+        const closed = () => m().until === 0
         const fate = () => {
           const until = m().until ?? 0
-          if (!until) return 'Its ticket was closed, so no chat is told it any more.'
+          if (closed()) return 'Its ticket was closed, so no chat is told it any more.'
           const p = parts(clock(), until)
           const on = `${WEEKDAY_NAMES[p.weekday]} ${p.day}`
           if (over()) return `No chat is told it since ${on}.`
@@ -153,7 +159,21 @@ export function Fate(props: { id: string; next: () => void }) {
             </Text>
             <Text tone="secondary">{fate()}</Text>
             <Row gap={8} wrap>
-              <Busy testTag="still" kind="primary" act={() => right(m(), { said: 'Told for 7 more days.' })}>
+              <Button
+                testTag="without-number"
+                kind="primary"
+                small
+                visible={closed()}
+                onPress={() => openPage(m(), { edit: true })}
+              >
+                Say it without the ticket
+              </Button>
+              <Busy
+                testTag="still"
+                kind="primary"
+                visible={!closed()}
+                act={() => right(m(), { said: 'Told for 7 more days.' })}
+              >
                 {over() ? 'Tell it again' : 'Still true'}
               </Busy>
               <Busy
@@ -175,7 +195,7 @@ export function Fate(props: { id: string; next: () => void }) {
                 Let it go
               </Busy>
             </Row>
-            <Text role="small" tone="muted" visible={names()}>
+            <Text role="small" tone="muted" visible={names() && !closed()}>
               To keep it for good, say it without the number.
             </Text>
           </Column>

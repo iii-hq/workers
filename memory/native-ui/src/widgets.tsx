@@ -46,6 +46,7 @@ import {
   places,
   ready,
   unread,
+  useJournal,
   useMemory,
 } from './store'
 import { useQuestions } from './tidying'
@@ -95,6 +96,7 @@ export const today = defineWidget({
 
 function TodayView() {
   useMemory()
+  useJournal()
   const days = () => lastDays(DAYS)
   const learnt = () => days()[days().length - 1]?.learnt ?? 0
   return (
@@ -276,6 +278,7 @@ export const week = defineWidget({
 function WeekView() {
   const w = useWidget<typeof week>()
   useMemory()
+  useJournal()
   const days = () => lastDays(7)
   const sum = (of: 'learnt' | 'dropped') => days().reduce((n, d) => n + d[of], 0)
   return (
@@ -495,7 +498,7 @@ function AskView() {
                 )}
               </For>
               <Text testTag="ask-none" tone="muted" maxLines={2} visible={!!asking.told() && !told().length}>
-                No memory comes up for this.
+                No memory shares two words with it.
               </Text>
               <Text tone="warning" role="small" maxLines={2} visible={!!asking.error()}>
                 {asking.error()}

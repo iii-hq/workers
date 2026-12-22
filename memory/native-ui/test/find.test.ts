@@ -29,7 +29,7 @@ describe('find', () => {
     expect(read(host, 'who')).toEqual(['Told only in chats that work in this repository.'])
     await host.open('map', SHOP)
     expect(tiles()[0]).toBe('releases 5')
-    expect(tiles().at(-1)).toMatch(/^(The rest|thumbnails) \d+$/)
+    expect(tiles().at(-1)).toMatch(/ 1$/)
     await host.select('map', 'releases')
     expect(label()).toBe('5 ABOUT RELEASES')
     await host.press('inside')

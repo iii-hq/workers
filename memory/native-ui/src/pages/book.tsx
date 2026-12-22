@@ -47,6 +47,7 @@ import {
   rulesOf,
   settings,
   unread,
+  useJournal,
 } from '../store'
 import { useQuestions } from '../tidying'
 import { drawn, Heading, Notice, Open, openPage, ROWS, Unread, useKept, useOpened, Waiting } from '../ui'
@@ -87,6 +88,7 @@ export const totals = (): string | null => {
 }
 
 export function BookPage() {
+  useJournal()
   return (
     <Page
       testTag="memory"

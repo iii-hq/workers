@@ -25,9 +25,9 @@ export interface Memory {
   /** How many times it was said. */
   said: number
   pinned: boolean
-  /** It comes from an agent, that wrote it down from inside a turn. */
+  /** An agent wrote it down first, from inside a turn. */
   agent: boolean
-  /** And nobody said it since: how many times is not known to be any. */
+  /** And nobody made it theirs since, by saying it is right or giving it their words. */
   note: boolean
   session: string | null
   /** The title of the conversation it came from, when it is known. */
@@ -55,7 +55,7 @@ export function readMemory(raw: unknown, bank: string): Memory | null {
   const source = fields(m.source)
   const again = number(m.corroboration) ?? 0
   // The first time was the agent's, not the person's.
-  const agent = m.confidence === 'stated' && text(source.turn_id) !== null
+  const agent = text(source.turn_id) !== null
   return {
     key: keyOf(bank, id),
     bank,
@@ -67,7 +67,7 @@ export function readMemory(raw: unknown, bank: string): Memory | null {
     said: agent ? Math.max(1, again) : again + 1,
     pinned: m.pinned === true,
     agent,
-    note: agent && again === 0,
+    note: agent && m.confidence === 'stated' && again === 0,
     session: text(source.session_id),
     title: null,
     first,
@@ -81,6 +81,8 @@ export function readMemory(raw: unknown, bank: string): Memory | null {
 export interface Listed {
   memories: Memory[]
   total: number
+  /** How many the bank tells, whatever was asked for; null: an older worker, that also reads no `ids`. */
+  live: number | null
 }
 
 export function readList(raw: unknown, bank: string): Listed {
@@ -91,7 +93,7 @@ export function readList(raw: unknown, bank: string): Listed {
     title: m.session ? text(titles[m.session]) : null,
     until: number(until[m.id]),
   }))
-  return { memories, total: number(answer.total) ?? memories.length }
+  return { memories, total: number(answer.total) ?? memories.length, live: number(answer.live) }
 }
 
 export interface Bank {
@@ -110,6 +112,24 @@ export interface Banks {
   semantic: boolean
   /** Whether conversations teach it by themselves. */
   learns: boolean
+  /** Who compares by meaning, once one answered: a question goes there. */
+  embedding: Embedding | null
+  /** Whether a question can be looked for by its words alone: an older worker always asks the model. */
+  words: boolean
+}
+
+/** The model that embeds a text, and where. */
+export interface Embedding {
+  model: string
+  provider: string | null
+  /** It runs on the engine itself: nothing leaves it. */
+  here: boolean
+}
+
+function readEmbedding(raw: unknown): Embedding | null {
+  const e = fields(raw)
+  const model = text(e.model)
+  return model === null ? null : { model, provider: text(e.provider), here: e.here === true }
 }
 
 export function readBanks(raw: unknown): Banks {
@@ -124,6 +144,8 @@ export function readBanks(raw: unknown): Banks {
     pins: number(answer.pinned_limit) ?? 5,
     semantic: answer.semantic === true,
     learns: answer.learns !== false,
+    embedding: readEmbedding(answer.embedding),
+    words: 'embedding' in answer,
   }
 }
 
@@ -159,22 +181,46 @@ export interface Journal {
   days: Day[]
   /** Newest first. */
   entries: Entry[]
-  /** How many changes there are of those days, and how many came. */
-  total: number
-  read: number
+  /** The changes from this instant on are all here; 0: all of those days. */
+  from: number
+}
+
+/** One journal of several banks'. */
+export function joined(all: readonly Journal[]): Journal {
+  const days = new Map<number, Day>()
+  for (const { start, learnt, dropped } of all.flatMap((j) => j.days)) {
+    const day = days.get(start)
+    if (day) days.set(start, { start, learnt: day.learnt + learnt, dropped: day.dropped + dropped })
+    else days.set(start, { start, learnt, dropped })
+  }
+  // Where one of them was cut, what the others say of before would be half of it.
+  const from = Math.max(...all.map((j) => j.from))
+  // They are all of one timezone: the one with the most changes of its clock knows the others'.
+  const clock = all.map((j) => j.clock).reduce((a, b) => (b.offsets.length > a.offsets.length ? b : a))
+  return {
+    clock: { ...clock, now: Math.max(...all.map((j) => j.clock.now)) },
+    days: [...days.values()].sort((a, b) => a.start - b.start),
+    entries:
+      all.length === 1
+        ? all[0].entries
+        : all
+            .flatMap((j) => j.entries)
+            .filter((e) => e.at >= from)
+            .sort((a, b) => b.at - a.at),
+    from,
+  }
 }
 
 export function readJournal(raw: unknown): Journal {
   const answer = fields(raw)
-  const read = Array.isArray(answer.entries) ? answer.entries.length : 0
+  const read = Array.isArray(answer.entries) ? answer.entries : []
   const clock = fields(answer.clock)
   const offsets = each(clock.offsets, (o) => {
     const [from, seconds] = [number(o.from), number(o.seconds)]
     return from === null || seconds === null ? null : { from, seconds }
   })
   return {
-    read,
-    total: number(answer.total) ?? read,
+    from: (number(answer.total) ?? 0) > read.length ? (number(fields(read[read.length - 1]).at) ?? 0) : 0,
     clock: {
       timezone: text(clock.timezone) ?? 'UTC',
       now: number(clock.now) ?? 0,

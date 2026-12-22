@@ -1,6 +1,20 @@
-/** A question tried on this device, and what the worker says a chat would be told. */
+/**
+ * A question tried on this device, and what the worker says a chat would be
+ * told. While it is typed it is looked for by its words alone, on the engine:
+ * the model that compares by meaning, which can be somebody else's, gets it
+ * only when the person asks.
+ */
 
-import { createEffect, createMemo, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
+import {
+  batch,
+  createEffect,
+  createMemo,
+  createSignal,
+  iii,
+  type JsonObject,
+  onCleanup,
+  untrack,
+} from '@iii-dev/native-ui'
 import { type Preview, readPreview } from './model/api'
 import { FN, memories, memoriesOf, place, places, ready, settings, why } from './store'
 
@@ -54,6 +68,14 @@ function usual(from: string): string {
 export interface Asking {
   text: () => string
   setText: (text: string) => void
+  /** What is asked: what is typed, or nothing yet where only the person sends it. */
+  query: () => string
+  /** Asks it by its meaning too. */
+  mean: () => void
+  /** Whether it was. */
+  meant: () => boolean
+  /** Asks the same once more. */
+  again: () => void
   bank: () => string
   setBank: (bank: string) => void
   /** What a chat would be told; null: not known yet. */
@@ -66,8 +88,22 @@ export interface Asking {
 /** `first`: what is asked until the person types. */
 export function useAsking(from: string, first: () => string = () => ''): Asking {
   void restore()
-  const [typed, setText] = createSignal<string | null>(null)
+  const [typed, setTyped] = createSignal<string | null>(null)
   const text = createMemo(() => typed() ?? first())
+  const [meant, setMeant] = createSignal(false)
+  // An older worker sends every question to the model.
+  const words = () => settings().words
+  const query = createMemo(() => (words() || meant() ? text().trim() : ''))
+  const setText = (text: string) => {
+    batch(() => {
+      setMeant(false)
+      setTyped(text)
+    })
+  }
+  const [tries, setTries] = createSignal(0)
+  const mean = () => {
+    if (text().trim() && (settings().embedding || !words())) setMeant(true)
+  }
   const [picked, setPicked] = createSignal('')
   const start = createMemo(() => usual(from))
   const bank = () => picked() || start()
@@ -77,15 +113,17 @@ export function useAsking(from: string, first: () => string = () => ''): Asking 
   let mine = 0
   createEffect(() => {
     if (!ready()) return
-    const query = text().trim()
+    const question = query()
     const at = bank()
+    const how: JsonObject = words() ? { by_words: !meant() } : {}
+    tries()
     // What it knows changed: so may what is told.
     memories()
     const turn = ++mine
     setWaiting(true)
     const ask = async () => {
       try {
-        const answer = readPreview(await iii.call(FN.preview, { query, bank: at, explain: true }))
+        const answer = readPreview(await iii.call(FN.preview, { query: question, bank: at, explain: true, ...how }))
         if (turn !== mine) return
         setTold(answer)
         setError('')
@@ -98,9 +136,9 @@ export function useAsking(from: string, first: () => string = () => ''): Asking 
         if (turn === mine) setWaiting(false)
       }
     }
-    // The first one at once; then as the typing stops.
-    const timer = setTimeout(() => void ask(), untrack(told) ? 300 : 0)
-    const rest = setTimeout(() => asked(query), REST)
+    // The first one at once, and the one the person asks; then as the typing stops.
+    const timer = setTimeout(() => void ask(), untrack(told) && !meant() ? 300 : 0)
+    const rest = setTimeout(() => asked(question), REST)
     onCleanup(() => {
       clearTimeout(timer)
       clearTimeout(rest)
@@ -109,5 +147,6 @@ export function useAsking(from: string, first: () => string = () => ''): Asking 
   onCleanup(() => {
     mine++
   })
-  return { text, setText, bank, setBank: setPicked, told, error, waiting }
+  const again = () => void setTries((n) => n + 1)
+  return { text, setText, query, mean, meant, again, bank, setBank: setPicked, told, error, waiting }
 }

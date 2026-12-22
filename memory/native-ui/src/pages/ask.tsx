@@ -30,7 +30,7 @@ import { type LeftOut, type Matched, type Memory, type Preview, type Told, WEEK_
 import { count, grouped } from '../model/time'
 import { shown, sizeOf, through, whyNot } from '../model/told'
 import { heard } from '../model/words'
-import { copy, memory, moment, place, ready, rulesOf } from '../store'
+import { copy, memory, moment, place, ready, rulesOf, settings } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useOpened, Waiting } from '../ui'
 
 export function AskPage(props: { params: JsonObject }) {
@@ -101,21 +101,71 @@ export const tell = (asking: Asking): void => {
   void iii.nav.push('new', { bank: asking.bank() })
 }
 
-export function Question(props: { asking: Asking; autofocus?: boolean }) {
+export function Question(props: { asking: Asking }) {
+  const ask = () => {
+    asked(props.asking.text())
+    props.asking.mean()
+  }
   return (
-    <TextField
-      testTag="question"
-      leadingIcon="message-circle-question-mark"
-      placeholder="What would you ask it?"
-      clearable
-      autofocus={props.autofocus}
-      imeAction="search"
-      value={props.asking.text()}
-      onChange={props.asking.setText}
-      onSubmit={() => asked(props.asking.text())}
-    />
+    <>
+      <TextField
+        testTag="question"
+        leadingIcon="message-circle-question-mark"
+        placeholder="What would you ask it?"
+        clearable
+        imeAction="search"
+        value={props.asking.text()}
+        onChange={props.asking.setText}
+        onSubmit={ask}
+      />
+      <How asking={props.asking} ask={ask} />
+    </>
   )
 }
+
+/** How the question is looked for, and whom it goes to when it is asked by its meaning. */
+function How(props: { asking: Asking; ask: () => void }) {
+  const silent = () => props.asking.meant() && !props.asking.waiting() && props.asking.told()?.meaning === false
+  const line = () => {
+    const { embedding: model, words } = settings()
+    if (!words) {
+      return props.asking.meant()
+        ? 'It went to the model that compares meanings too.'
+        : 'Enter asks it. This worker also sends it to the model that compares meanings.'
+    }
+    if (!model) return ''
+    const name = modelName(model.model)
+    const at = `${name}${model.provider ? ` at ${model.provider}` : ''}`
+    if (silent()) return `${name} did not answer, so this is by words alone.`
+    if (props.asking.meant()) {
+      return `By words and by meaning, ${model.here ? `with ${name} on this engine` : `through ${at}`}.`
+    }
+    return `By words, as you type. By meaning, ${model.here ? `${name} compares it on this engine` : `it goes to ${at}`}.`
+  }
+  const press = () => {
+    if (silent()) props.asking.again()
+    else props.ask()
+  }
+  return (
+    <Row gap={8} align="center" visible={line() !== ''} testTag="how">
+      <Text role="small" tone="muted" weight={1}>
+        {line()}
+      </Text>
+      <Button
+        testTag="by-meaning"
+        kind="ghost"
+        small
+        visible={props.asking.text().trim() !== '' && (!props.asking.meant() || silent())}
+        onPress={press}
+      >
+        {!settings().words ? 'Ask it' : silent() ? 'Try again' : 'By meaning'}
+      </Button>
+    </Row>
+  )
+}
+
+/** `sentence-transformers/all-MiniLM-L6-v2@e4ce9877` is `all-MiniLM-L6-v2` to a person. */
+const modelName = (id: string): string => id.split('/').pop()?.split('@')[0] || id
 
 /** The last questions tried here. */
 export function Tried(props: { asking: Asking }) {
@@ -170,6 +220,8 @@ const rulesFor = (bank: string): string[] => readBy(bank).flatMap((b) => [...rul
 const pinnedOf = (p: Preview): Told[] => p.told.filter((t) => t.memory.pinned)
 const askedFor = (p: Preview): Told[] => p.told.filter((t) => !t.memory.pinned)
 
+/** The ones of the question that took every place it has, beside which others were left out. */
+const full = (p: Preview): boolean => p.leftOut.some((l) => l.why === 'limit')
 const whole = (p: Preview): boolean => p.injects && !p.cut && !p.unpinned && !p.leftOut.some((l) => l.why === 'budget')
 /** Whether all of it is told, or what was cut. */
 export function fits(p: Preview): string {
@@ -179,7 +231,10 @@ export function fits(p: Preview): string {
     p.unpinned ? `${count(p.unpinned, 'pinned memory', 'pinned memories')} had no room.` : '',
     p.leftOut.some((l) => l.why === 'budget') ? 'Some memories had no room.' : '',
   ].filter(Boolean)
-  return cut.join(' ') || 'Everything fits. Nothing was cut.'
+  return (
+    cut.join(' ') ||
+    (full(p) ? 'The closest took every place. Nothing else was cut.' : 'Everything fits. Nothing was cut.')
+  )
 }
 
 export const exact = (p: Preview): string => [p.section.trim(), p.message.trim()].filter(Boolean).join('\n\n')
@@ -205,7 +260,7 @@ export function Size(props: { asking: Asking; told: Preview }) {
   const lines = () => props.told.told.length
   const head = () => {
     const n = askedFor(props.told).length
-    if (!props.asking.text().trim())
+    if (!props.asking.query())
       return lines() ? `Every chat is told ${count(lines(), 'memory', 'memories')}` : 'Every chat gets the rules'
     return n ? `It will be told ${count(lines(), 'memory', 'memories')}` : 'No memory comes up for this'
   }
@@ -234,7 +289,18 @@ export function Size(props: { asking: Asking; told: Preview }) {
 
 export function Because(props: { asking: Asking; told: Preview; opened: Opened }) {
   const lines = () => askedFor(props.told)
-  const question = () => props.asking.text().trim()
+  const none = () => {
+    const { meaning, leftOut } = props.told
+    if (!props.asking.query()) return 'Type a question, and the memories that join it show here.'
+    if (leftOut.some((l) => l.why !== 'one_word' && l.why !== 'weak')) {
+      return 'The ones that share its words are not told. Each says why below.'
+    }
+    const only = 'so the agent is told only what goes in every chat.'
+    if (meaning) return `No memory shares two words with this, or means the same, ${only}`
+    return settings().embedding && !props.asking.meant()
+      ? 'No memory shares two words with this. By meaning, one that says it in others may still come up.'
+      : `No memory shares two words with this, ${only} They are compared by their words alone: one that says it in others does not come up.`
+  }
   return (
     <Column testTag="because">
       <Column padding={[4, 16, 8, 16]}>
@@ -252,12 +318,8 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
           )}
         </For>
         <Column gap={10} visible={!lines().length} padding={[2, 0, 8, 0]} testTag="nothing">
-          <Text tone="muted">
-            {question()
-              ? `No memory shares two words with this${props.told.meaning ? ', or means the same' : ''}, so the agent is told only what goes in every chat.${props.told.meaning ? '' : ' They are compared by their words alone: one that says it in others does not come up.'}`
-              : 'Type a question, and the memories that join it show here.'}
-          </Text>
-          <Row visible={question() !== ''}>
+          <Text tone="muted">{none()}</Text>
+          <Row visible={props.asking.query() !== ''}>
             <Button testTag="tell" kind="outline" small icon="plus" onPress={() => tell(props.asking)}>
               Tell it something about this
             </Button>

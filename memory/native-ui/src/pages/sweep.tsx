@@ -49,6 +49,7 @@ import {
   those,
   unread,
   useGone,
+  useJournal,
 } from '../store'
 import { useQuestions } from '../tidying'
 import { Busy, Heading, Open, type Opened, openPage, Unread, useOpened } from '../ui'
@@ -157,6 +158,7 @@ export async function shortcut(id: string, sweep: Sweeping): Promise<void> {
 }
 
 export function Sweep(props: { sweep: Sweeping }) {
+  useJournal()
   return (
     <Row weight={1}>
       <Show when={roomy()}>

@@ -28,7 +28,7 @@ import { count } from '../model/time'
 import { clipped, quote } from '../model/words'
 import { memories, memory, moment, place, ready, sourceOf } from '../store'
 import { useQuestions } from '../tidying'
-import { Body, Busy, Heading, Measure, NOTED, Notice, screen, useKept, Waiting } from '../ui'
+import { Body, Busy, Heading, Measure, Notice, screen, useKept, Waiting, written } from '../ui'
 
 interface Done {
   q: Question
@@ -211,7 +211,7 @@ function Choice(props: { id: string; index: number; on: boolean; two: boolean; p
   const m = useKept(() => props.id)
   const said = createMemo(() => {
     const it = m()
-    if (!it || it.agent) return it && props.two ? NOTED : null
+    if (!it || it.agent) return it && props.two ? written(it) : null
     const s = sourceOf(it)
     const words = s && quote(s, it.text)
     return words ? `“${clipped(words, 160)}”` : null

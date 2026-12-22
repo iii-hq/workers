@@ -47,7 +47,20 @@ import {
   useWas,
   why,
 } from '../store'
-import { Body, Busy, Heading, learntAt, Measure, NOTED, Notice, openPage, Telling, useDraft, Waiting } from '../ui'
+import {
+  Body,
+  Busy,
+  Heading,
+  learntAt,
+  Meanwhile,
+  Measure,
+  Notice,
+  openPage,
+  Telling,
+  useDraft,
+  Waiting,
+  written,
+} from '../ui'
 
 /** Rows of "Also about": the rest is a tap away in Find. */
 const ALSO = 4
@@ -60,7 +73,7 @@ export function MemoryPage(props: { params: JsonObject }) {
   const draft = useDraft(m, () => setEditing(false))
   const alive = () => m() !== null && m()?.gone === null
   const change = () => {
-    draft.setText(m()?.text ?? '')
+    draft.begin()
     setEditing(true)
   }
   return (
@@ -77,7 +90,7 @@ export function MemoryPage(props: { params: JsonObject }) {
               <Button testTag="leave" kind="outline" weight={1} onPress={() => setEditing(false)}>
                 Leave it
               </Button>
-              <Busy testTag="save" kind="primary" large weight={1} enabled={!draft.clean()} act={draft.save}>
+              <Busy testTag="save" kind="primary" large weight={1} enabled={draft.able()} act={draft.save}>
                 Save
               </Busy>
             </Show>
@@ -125,7 +138,9 @@ export function MemoryPage(props: { params: JsonObject }) {
                     value={draft.text()}
                     onChange={draft.setText}
                     placeholder="The new words"
+                    error={draft.error()}
                   />
+                  <Meanwhile draft={draft} />
                   <Changes before={m().text} after={draft.text().trim()} shown={!draft.clean()} />
                 </Column>
               </Show>
@@ -296,7 +311,7 @@ function CameFrom(props: { memory: Memory }) {
   const rest = () => (source()?.lines ?? []).filter((line) => line.role !== 'notice')
   /** What there is to say when no sentence of the person is at hand. */
   const without = () => {
-    if (m().agent) return NOTED
+    if (m().agent) return written(m())
     if (!m().session) return 'You told it yourself.'
     const s = source()
     if (!s) return 'Reading the conversation…'
@@ -323,7 +338,7 @@ function CameFrom(props: { memory: Memory }) {
             when={said()}
             fallback={
               <Row gap={12} align="start">
-                <Avatar icon={m().agent ? 'bot' : 'user'} size={28} hue={m().agent ? 'none' : 'blue'} />
+                <Avatar icon={m().note ? 'bot' : 'user'} size={28} hue={m().note ? 'none' : 'blue'} />
                 <Text testTag="without" weight={1} tone="secondary">
                   {without()}
                 </Text>

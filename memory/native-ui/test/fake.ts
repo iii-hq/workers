@@ -25,6 +25,16 @@ export interface World {
   broken: Record<string, HostError>
   /** The worker is older: these functions are not there. */
   missing: Set<string>
+  /** Tickets the board closed: what names one is told no more. */
+  closed: Set<string>
+  /** Banks that were deleted. */
+  trashed: Set<string>
+  /** The model that embeds, once one answered. */
+  embedding: Json | null
+  /** Holds an answer back: it says what was there when it was asked. */
+  wait: (fn: string, payload: Json) => Promise<unknown> | undefined
+  /** It tells its own writes, as the worker does. */
+  tells: boolean
 }
 
 /** What a chat is told of how memory works, shorter. */
@@ -52,6 +62,11 @@ export function world(more: Partial<World> = {}): World {
     preview: {},
     broken: {},
     missing: new Set(),
+    closed: new Set(),
+    trashed: new Set(),
+    embedding: { model: 'text-embedding-3-small', provider: 'openai', here: false },
+    wait: () => undefined,
+    tells: true,
     ...more,
   }
 }
@@ -62,23 +77,42 @@ export const find = (w: World, bank: string, id: string): Json => {
   return m
 }
 
-/** As types.rs: when chats stop being told it. */
-const until = (m: Json): number | undefined =>
-  !m.pinned && ((m.tags as string[]).includes('transient') || namesWork(String(m.text)))
-    ? Number(m.stated_at) + 7 * DAY
-    : undefined
-
 /** What the worker answers, by function: `clock` is its present. */
 export type Answers = Record<string, (payload: Json, host: { clock: number }) => unknown>
+/** An event of the worker's: what it is, and what it carries. */
+export type Told = (fn: string, event: Json) => void
 
-export function answersOf(w: World): Answers {
+/** A record an agent wrote down, which nobody confirmed (types.rs › is_agent_note). */
+const isNote = (m: Json): boolean => m.confidence === 'stated' && (m.source as Json)?.turn_id !== undefined
+/** A person said it, or gave it these words: it is no agent's note any more. */
+const theirs = (m: Json): Json => (isNote(m) ? { confidence: 'extracted' } : {})
+const WEEK_TAG = 'transient'
+
+export function answersOf(w: World, tell: Told = () => undefined): Answers {
   let fresh = 0
-  const write = (bank: string, m: Json, more: Json, host: { clock: number }): Json => {
-    Object.assign(m, more, { updated_at: host.clock, revision: Number(m.revision) + 1 })
+  /** As items.rs › until: when chats stop being told it, 0 when its tickets are closed. */
+  const until = (m: Json): number | undefined => {
+    if (m.pinned || m.invalid_at !== undefined) return undefined
+    if ([...w.closed].some((ticket) => String(m.text).includes(ticket))) return 0
+    const ends = (m.tags as string[]).includes(WEEK_TAG) || namesWork(String(m.text))
+    return ends ? Number(m.stated_at ?? m.updated_at) + 7 * DAY : undefined
+  }
+  const changed = (event_type: string, bank: string, m: Json) =>
+    tell('memory::on-item-changed', { event_type, bank, memory: copy(m) })
+  const write = (bank: string, m: Json, more: Json, host: { clock: number }, event = 'updated'): Json => {
+    // A record of before `stated_at` goes by the date that moves now.
+    const stated_at = m.stated_at ?? m.updated_at
+    Object.assign(m, { stated_at }, more, { updated_at: host.clock, revision: Number(m.revision) + 1 })
     for (const k of Object.keys(m)) if (m[k] === undefined) delete m[k]
     w.revisions[`${bank}/${m.id}@${m.revision}`] = copy(m)
+    changed(event, bank, m)
     return m
   }
+  /** Its tags, for a week or no more. */
+  const week = (m: Json, on: boolean): string[] => [
+    ...(on ? [WEEK_TAG] : []),
+    ...(m.tags as string[]).filter((t) => t !== WEEK_TAG),
+  ]
   const create = (bank: string, text: string, more: Json, host: { clock: number }): Json => {
     const m = memoryOf(`new${++fresh}`, text, {
       created_at: host.clock,
@@ -89,7 +123,13 @@ export function answersOf(w: World): Answers {
     })
     w.records[bank].unshift(m)
     w.revisions[`${bank}/${m.id}@0`] = copy(m)
+    changed('created', bank, m)
     return m
+  }
+  /** A bank by its name: one that was deleted, or never was, is not found. */
+  const there = (bank: string): string => {
+    if (!w.records[bank] || w.trashed.has(bank)) throw refuse(`bank_not_found: ${bank}`)
+    return bank
   }
   const expected = (m: Json, payload: Json, field = 'expected_memory') => {
     const e = payload[field] as Json | undefined
@@ -97,25 +137,34 @@ export function answersOf(w: World): Answers {
       throw refuse(`invalid_input: memory \`${m.id}\` changed since expected snapshot`)
   }
   const live = (bank: string) => w.records[bank].filter((m) => m.invalid_at === undefined)
-  const same = (bank: string, text: string, but?: Json) =>
-    live(bank).find((m) => m !== but && String(m.text).toLowerCase() === text.toLowerCase())
+  const words = (m: Json, text: string) => String(m.text).toLowerCase() === text.toLowerCase()
+  const same = (bank: string, text: string, but?: Json) => live(bank).find((m) => m !== but && words(m, text))
 
   return {
     'memory::bank::list': () => ({
-      banks: w.banks.map((b) => ({ created_at: 0, rules: 0, ...b, memories: live(String(b.name)).length })),
+      banks: w.banks
+        .filter((b) => !w.trashed.has(String(b.name)))
+        .map((b) => ({ created_at: 0, rules: 0, ...b, memories: live(String(b.name)).length })),
       default_bank: YOU,
       pinned_limit: w.pins,
       semantic: w.semantic,
       learns: w.learns,
+      embedding: w.semantic ? w.embedding : null,
     }),
     'memory::rule::list': ({ bank }) => ({ rules: w.rules[String(bank)] ?? [] }),
     'memory::list': (p) => {
-      const all = p.include_superseded ? w.records[String(p.bank)] : live(String(p.bank))
-      const page = all.slice(Number(p.offset ?? 0), Number(p.offset ?? 0) + Number(p.limit))
+      const bank = there(String(p.bank))
+      const all = [...(p.include_superseded ? w.records[bank] : live(bank))].sort(
+        (a, b) => Number(b.updated_at) - Number(a.updated_at) || (String(a.id) < String(b.id) ? -1 : 1),
+      )
+      const ids = p.ids as string[] | undefined
+      if (ids && ids.length > 500) throw refuse('invalid_input: a list takes 500 ids at most')
+      const [from, most] = [Number(p.offset ?? 0), Number(p.limit ?? 50)]
+      const page = ids ? all.filter((m) => ids.includes(String(m.id))) : all.slice(from, from + most)
       return {
-        bank: p.bank,
         memories: page,
         total: all.length,
+        live: live(bank).length,
         ...(p.titles ? { titles: w.titles } : {}),
         ...(p.until
           ? { until: Object.fromEntries(page.flatMap((m) => (until(m) === undefined ? [] : [[m.id, until(m)]]))) }
@@ -123,7 +172,7 @@ export function answersOf(w: World): Answers {
       }
     },
     'memory::journal': (p, host) => {
-      const banks = p.bank ? [String(p.bank)] : Object.keys(w.records)
+      const banks = p.bank ? [there(String(p.bank))] : Object.keys(w.records).filter((b) => !w.trashed.has(b))
       const start = (at: number) => Math.floor((at - 3 * 3_600_000) / DAY) * DAY + 3 * 3_600_000
       const entries = banks.flatMap((bank) =>
         w.records[bank].flatMap((m) => {
@@ -135,7 +184,7 @@ export function answersOf(w: World): Answers {
             text: m.text,
             ...more,
           })
-          const note = m.confidence === 'stated'
+          const note = isNote(m)
           // One that came to take another's place was not learnt then: the other was replaced.
           const renewed = w.records[bank].some(
             (old) => old.superseded_by === m.id && Math.abs(Number(old.invalid_at) - Number(m.created_at)) < 60_000,
@@ -196,15 +245,21 @@ export function answersOf(w: World): Answers {
           String(p.bank),
           m,
           {
-            ...(p.text !== undefined ? { text: p.text } : {}),
+            ...(p.text !== undefined ? { text: p.text, stated_at: host.clock, ...theirs(m) } : {}),
             ...(p.pinned !== undefined ? { pinned: p.pinned } : {}),
             ...(p.again
-              ? { corroboration: Number(m.corroboration) + 1, stated_at: host.clock, invalid_at: undefined }
+              ? {
+                  corroboration: Number(m.corroboration) + 1,
+                  stated_at: host.clock,
+                  invalid_at: undefined,
+                  ...theirs(m),
+                }
               : {}),
-            ...(p.week === true ? { tags: ['transient'], stated_at: host.clock } : {}),
-            ...(p.week === false ? { tags: [] } : {}),
+            ...(p.week === undefined ? {} : { tags: week(m, p.week === true) }),
+            ...(p.week === true ? { stated_at: host.clock } : {}),
           },
           host,
+          m.invalid_at === undefined ? 'updated' : 'created',
         ),
       }
     },
@@ -217,25 +272,21 @@ export function answersOf(w: World): Answers {
       if (m.edited) return { corrected: false, skipped: 'edited' }
       if (text === m.text) return { corrected: false, skipped: 'no_change' }
       if (same(bank, text, m)) return { corrected: false, skipped: 'text_exists' }
-      const { entities, tags, source, corroboration, pinned, created_at, stated_at, confidence } = m
-      const after = create(
-        bank,
-        text,
-        { entities, tags, source, corroboration, pinned, created_at, stated_at, confidence },
-        host,
-      )
-      return {
-        corrected: true,
-        memory: after,
-        superseded: write(bank, m, { invalid_at: host.clock, superseded_by: after.id }, host),
-      }
+      const { entities, tags, source, corroboration, pinned, created_at, confidence } = m
+      const kept = { entities, tags, source, corroboration, pinned, created_at, confidence, ...theirs(m) }
+      const before = w.records[bank].find((x) => x !== m && words(x, text))
+      const after = before
+        ? write(bank, before, { ...kept, invalid_at: undefined, superseded_by: undefined }, host, 'created')
+        : create(bank, text, kept, host)
+      const left = { invalid_at: host.clock, superseded_by: after.id }
+      return { corrected: true, memory: after, superseded: write(bank, m, left, host, 'superseded') }
     },
     'memory::delete': (p, host) => {
       const m = find(w, String(p.bank), String(p.id))
       expected(m, p)
       // One deleted before is answered as it is.
       if (m.invalid_at !== undefined) return { memory: m }
-      return { memory: write(String(p.bank), m, { invalid_at: host.clock }, host) }
+      return { memory: write(String(p.bank), m, { invalid_at: host.clock }, host, 'deleted') }
     },
     'memory::get': (p) => ({ memory: find(w, String(p.bank), String(p.id)) }),
     'memory::supersede': (p, host) => {
@@ -246,59 +297,84 @@ export function answersOf(w: World): Answers {
       if (m.pinned || m.invalid_at !== undefined || by.invalid_at !== undefined) {
         throw refuse('invalid_input: only a live, unpinned memory is superseded, by a live one')
       }
-      const memory = write(bank, m, { invalid_at: host.clock, superseded_by: by.id }, host)
+      const memory = write(bank, m, { invalid_at: host.clock, superseded_by: by.id }, host, 'superseded')
       if (!p.reinforce || by.pinned) return { memory }
       const corroboration = Number(by.corroboration) + Number(m.corroboration) + 1
       return { memory, survivor: write(bank, by, { corroboration }, host) }
     },
     'memory::move': (p, host) => {
       const [from, to] = [String(p.from), String(p.to)]
-      const m = find(w, from, String(p.id))
-      if ((p.expected_memory as Json).revision !== m.revision) return { moved: false, skipped: 'changed' }
-      if (same(to, String(m.text))) return { moved: false, skipped: 'text_exists' }
-      const memory: Json = { ...copy(m), revision: 0 }
-      w.records[to].unshift(memory)
-      w.revisions[`${to}/${m.id}@0`] = copy(memory)
-      return { moved: true, bank: to, memory, left: write(from, m, { invalid_at: host.clock }, host) }
+      const m = w.records[from]?.find((m) => m.id === p.id && m.invalid_at === undefined)
+      if (!m || (p.expected_memory as Json).revision !== m.revision) return { moved: false, skipped: 'changed' }
+      there(to)
+      const before = w.records[to].find((x) => x.id === m.id)
+      // The copy of a move that did not get to its end is this one; the same words learnt there are not.
+      const half = before?.invalid_at === undefined && before?.created_at === m.created_at
+      if (before && before.invalid_at === undefined && !half) return { moved: false, skipped: 'text_exists' }
+      const entities = [...(m.entities as string[]).filter((e) => e !== 'user'), ...(to === YOU ? ['user'] : [])]
+      let memory = before
+      if (!memory) {
+        memory = { ...copy(m), entities, updated_at: host.clock, revision: 0 }
+        w.records[to].unshift(memory)
+        w.revisions[`${to}/${m.id}@0`] = copy(memory)
+        changed('created', to, memory)
+      } else if (!half) {
+        const { id: _, revision: __, ...rest } = copy(m)
+        write(to, memory, { invalid_at: undefined, superseded_by: undefined, ...rest, entities }, host, 'created')
+      }
+      return { moved: true, bank: to, memory, left: write(from, m, { invalid_at: host.clock }, host, 'deleted') }
     },
     'memory::restore': (p, host) => {
       const wanted = (p.memories as Json[]).map((r) => ({
         ...r,
-        m: find(w, String(r.bank), String(r.id)),
+        m: find(w, there(String(r.bank)), String(r.id)),
       })) as (Json & {
         m: Json
       })[]
       if (wanted.some((r) => r.revision !== r.m.revision)) return { restored: false, memories: [], skipped: 'changed' }
       const memories = wanted.map((r) => {
-        if (r.to === undefined) return write(String(r.bank), r.m, { invalid_at: host.clock }, host)
+        if (r.to === undefined) return write(String(r.bank), r.m, { invalid_at: host.clock }, host, 'deleted')
         const before = w.revisions[`${r.bank}/${r.id}@${r.to}`]
+        const was = r.m.invalid_at === undefined
         for (const k of Object.keys(r.m)) if (!(k in before)) r.m[k] = undefined
-        return write(String(r.bank), r.m, { ...copy(before), revision: r.m.revision }, host)
+        const event = before.invalid_at !== undefined ? 'deleted' : was ? 'updated' : 'created'
+        return write(String(r.bank), r.m, { ...copy(before), revision: r.m.revision }, host, event)
       })
       return { restored: true, memories }
     },
+    // As items.rs › save_transition: the record these words have is told again, and only gains, unless `exact`.
     'memory::save': (p, host) => {
       const bank = String(p.bank)
-      const known = same(bank, String(p.text))
-      if (known) {
-        const more = { corroboration: Number(known.corroboration) + 1, stated_at: host.clock }
-        return { bank, created: false, memory: write(bank, known, more, host) }
+      const { text, pinned = false, exact = false } = p
+      const [tags, entities] = [(p.tags ?? []) as string[], (p.entities ?? []) as string[]]
+      const known = w.records[bank].find((m) => words(m, String(text)))
+      if (!known) {
+        const created = create(bank, String(text), { pinned, tags, entities, source: {}, confidence: 'stated' }, host)
+        return { created: true, memory: created }
       }
-      const { text, pinned = false, tags = [], entities = [] } = p
-      return {
-        bank,
-        created: true,
-        memory: create(bank, String(text), { pinned, tags, entities, confidence: 'stated' }, host),
+      if (known.superseded_by !== undefined) {
+        throw refuse(`invalid_input: memory_retired: this text was superseded by memory \`${known.superseded_by}\``)
       }
+      const gone = known.invalid_at !== undefined
+      const all = [...new Set([...(known.tags as string[]), ...tags])]
+      const more = {
+        corroboration: Number(known.corroboration) + 1,
+        stated_at: host.clock,
+        invalid_at: undefined,
+        pinned: exact ? pinned : known.pinned || pinned,
+        tags: exact ? all.filter((t) => t !== WEEK_TAG || tags.includes(t)) : all,
+        ...theirs(known),
+      }
+      return { created: gone, memory: write(bank, known, more, host, gone ? 'created' : 'updated') }
     },
     // As hooks.rs, by words alone: the pinned ones, then those with two of the question's words.
-    'memory::preview': (p) => {
-      const bank = String(p.bank)
+    'memory::preview': (p, host) => {
+      const bank = there(String(p.bank))
       const banks = bank === YOU || !/-[0-9a-f]{6}$/.test(bank) ? [bank] : [YOU, bank]
       const terms = keywords(String(p.query))
       const all = banks
         .flatMap((b) => live(b).map((m) => ({ b, m, by: keywords(String(m.text)).filter((x) => terms.includes(x)) })))
-        .filter((x) => (until(x.m) ?? Number.POSITIVE_INFINITY) > NOW)
+        .filter((x) => (until(x.m) ?? Number.POSITIVE_INFINITY) > host.clock)
         .sort((a, b) => b.by.length - a.by.length || Number(b.m.corroboration) - Number(a.m.corroboration))
       const line = (x: (typeof all)[number], pinned = false) => ({
         memory: x.m,
@@ -317,7 +393,7 @@ export function answersOf(w: World): Answers {
         memories: [...pins.map((x) => line(x, true)), ...told.map((x) => line(x))],
         pinned_skipped: [],
         message: `<memory>\n${[...pins, ...told].map((x) => `- ${x.m.text}`).join('\n')}\n</memory>`,
-        retrieval: w.semantic ? 'bm25-entity-semantic' : 'bm25-entity',
+        retrieval: w.semantic && !p.by_words ? 'bm25-entity-semantic' : 'bm25-entity',
         left_out: [
           ...near.slice(6).map((x) => ({ ...line(x), reason: 'limit' })),
           ...all
@@ -331,18 +407,20 @@ export function answersOf(w: World): Answers {
 }
 
 export async function app(w: World, options: Partial<TestHostOptions> = {}): Promise<TestHost> {
+  const events: [fn: string, event: Json][] = []
   const calls = Object.fromEntries(
-    Object.entries(answersOf(w))
+    Object.entries(answersOf(w, (fn, event) => w.tells && events.push([fn, event])))
       .filter(([fn]) => !w.missing.has(fn))
       .map(([fn, answer]) => [
         fn,
         (payload: unknown, host: TestHost) => {
           if (w.broken[fn]) throw w.broken[fn]
-          return copy(answer(payload as Json, host))
+          const said = copy(answer(payload as Json, host))
+          return w.wait(fn, payload as Json)?.then(() => said) ?? said
         },
       ]),
   )
-  return createTestHost({
+  const host = await createTestHost({
     bundle: inject('bundle'),
     ns: 'memory',
     now: NOW,
@@ -350,6 +428,30 @@ export async function app(w: World, options: Partial<TestHostOptions> = {}): Pro
     env: { timeZone: SAO_PAULO, ...options.env },
     calls: { ...calls, ...options.calls } as TestHostOptions['calls'],
   })
+  // What a write changed is told a moment after its answer, to whoever observes.
+  const settle = host.settle.bind(host)
+  host.settle = async () => {
+    await settle()
+    for (const [fn, event] of events.splice(0)) await host.emitObserved(fn, event as never)
+  }
+  return host
+}
+
+/** Somebody else writes: another device, a chat or the console. The worker tells it, and gives what it answered. */
+export async function elsewhere(host: TestHost, w: World, fn: string, payload: Json): Promise<Json> {
+  const events: [string, Json][] = []
+  const answer = copy(answersOf(w, (name, event) => events.push([name, event]))[fn](payload, host)) as Json
+  for (const [name, event] of events) await host.emitObserved(name, event as never)
+  return answer
+}
+
+/** Answers held back, each until it is let go: `take(1)` lets the first one through. */
+export function gate(): { hold: Promise<unknown>; open: () => void } {
+  let open: () => void = () => {}
+  const hold = new Promise((resolve) => {
+    open = () => resolve(null)
+  })
+  return { hold, open }
 }
 
 /** Every text on screen, in order: what a person reads. */
