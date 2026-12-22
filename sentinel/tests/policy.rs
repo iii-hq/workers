@@ -6,9 +6,7 @@
 //! this worker later must not become reachable from inside an investigation
 //! just because nobody thought about it.
 
-use sentinel::functions::{
-    GITHUB_REPO_READS, INVESTIGATION_ALLOW, INVESTIGATION_DENY, catalog, investigation_allow,
-};
+use sentinel::functions::{INVESTIGATION_ALLOW, INVESTIGATION_DENY, catalog, investigation_allow};
 
 fn matches(patterns: &[&str], id: &str) -> bool {
     patterns
@@ -99,7 +97,7 @@ fn an_investigation_reads_github_and_changes_nothing_there() {
         "github::setup::enable-webhooks",
     ] {
         assert!(
-            !matches(&investigation_allow(true, true), id),
+            !matches(&INVESTIGATION_ALLOW, id),
             "{id} must not be reachable from an investigation"
         );
     }
@@ -182,29 +180,11 @@ fn nothing_it_can_call_takes_the_address_of_a_server() {
     assert!(denied("web::fetch"), "not even by somebody else's list");
 }
 
-/// `gh` reads `HOST/OWNER/REPO`: only the github worker can refuse the host.
-#[test]
-fn a_repository_is_read_only_through_a_github_worker_that_checks_its_name() {
-    let without = investigation_allow(true, false);
-    for id in GITHUB_REPO_READS {
-        assert!(!without.contains(&id), "{id}");
-        assert!(!denied(id) && !id.contains('*'), "{id}");
-        let verb = id.rsplit("::").next().unwrap();
-        assert!(
-            ["view", "list", "diff", "checks", "files", "failed-log"].contains(&verb),
-            "{id} is no read"
-        );
-    }
-    let with = investigation_allow(true, true);
-    assert_eq!(with.len(), without.len() + GITHUB_REPO_READS.len());
-    assert!(GITHUB_REPO_READS.iter().all(|id| with.contains(id)));
-}
-
 #[test]
 fn there_is_no_code_to_read_without_a_checkout_to_be_held_to() {
-    let without = investigation_allow(false, false);
+    let without = investigation_allow(false);
     assert!(without.iter().all(|id| !id.starts_with("coder::")));
-    let with = investigation_allow(true, false);
+    let with = investigation_allow(true);
     assert_eq!(with, INVESTIGATION_ALLOW);
     let code: Vec<_> = with.iter().filter(|id| !without.contains(id)).collect();
     assert!(!code.is_empty());
