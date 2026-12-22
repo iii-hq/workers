@@ -9,7 +9,9 @@ export default defineConfig({
   // backend, so they run side by side and split across shards.
   fullyParallel: true,
   workers: parallelWorkers(1),
-  timeout: 30_000,
+  // Bounds a hang. A test per core takes about twice as long as one alone:
+  // the slowest under this limit reached 25 s on a four-core runner.
+  timeout: 60_000,
   expect: { timeout: 8_000 },
   reporter: [['list']],
   outputDir: '../../../../target/workers-settings-e2e',

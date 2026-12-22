@@ -1614,7 +1614,8 @@ test('reports native filtered log clipboard success and failure while preserving
   page,
   browser,
 }) => {
-  test.setTimeout(120_000)
+  // 45 s alone, 84 to 126 s beside three others on a four-core runner.
+  test.setTimeout(240_000)
   await page.addInitScript(() => {
     const clipboard = {
       mode: 'success' as 'success' | 'failure',
