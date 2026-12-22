@@ -184,7 +184,17 @@ describe('chat.json', () => {
       '\u3164',
       '\ufe0f',
     ]
-    for (const x of [...hidden, '\ufeff', '\uffa0', '\u{1d173}', '\u{e0041}', '\u{e0100}', '\ufffc', '\u0007', '\u001b']) {
+    for (const x of [
+      ...hidden,
+      '\ufeff',
+      '\uffa0',
+      '\u{1d173}',
+      '\u{e0041}',
+      '\u{e0100}',
+      '\ufffc',
+      '\u0007',
+      '\u001b',
+    ]) {
       for (const text of [
         `${x}/a`,
         ` ${x}!a`,
