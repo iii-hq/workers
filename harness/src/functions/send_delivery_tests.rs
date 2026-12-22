@@ -49,7 +49,10 @@ struct Data {
     model: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
+    /// What happens elsewhere while the next call of this function is on its way.
+    meanwhile: Option<(&'static str, Meanwhile)>,
 }
+type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
     /// `metadata`, with the parent of a session that is somebody's child.
     fn of_child(&self, session: &str, metadata: &Value) -> Value {
@@ -70,6 +73,9 @@ impl Data {
     }
     fn rpc(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
         self.calls.push((function.into(), p.clone()));
+        if let Some((_, happens)) = self.meanwhile.take_if(|(id, _)| *id == function) {
+            happens(self);
+        }
         if action["type"] == "enqueue" {
             return Ok(json!({"message_receipt_id":"inert"}));
         }
@@ -1168,11 +1174,12 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            written_at: None,
             inherits_prompt,
             budget_ledger: None,
             voice: None,
         };
-        seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d)
+        seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
             .unwrap();
         let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
@@ -1207,11 +1214,12 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         lineage: &TurnLineage::default(),
         caller_holds_session_lock: false,
         skills_explicit: false,
+        written_at: None,
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
     };
-    seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d)
+    seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
         .unwrap();
     let seeded = crate::state::get_turn(&stack.deps.iii, "ext", 1000)
@@ -3308,6 +3316,7 @@ async fn deliver_on_ledger(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            written_at: None,
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
@@ -4825,5 +4834,646 @@ mod child_reports {
         crate::child_report::report_failures_only(&stack.deps, "parent", parent.created_at).await;
         let b = stored_binding(&stack, "cr_t_old_call-0").await.unwrap();
         assert_eq!(b.source.unwrap().args.unwrap()["report"], "all");
+    }
+}
+
+/// A message sent while its turn is being stopped.
+mod after_a_stop {
+    use super::*;
+    use crate::functions::stop::{self, StopRequest};
+
+    /// The turn `Stack::reset` leaves running.
+    const FIRST: &str = "t-s";
+
+    async fn running() -> Stack {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Running).await;
+        stack
+    }
+
+    /// What a person sends: through the registered function, with a key.
+    async fn person_says(stack: &Stack, text: &str) -> SendResponse {
+        let req = request("s", text, Some(text), None);
+        Box::pin(handle_call(&stack.deps, req)).await.unwrap()
+    }
+
+    /// A message that came at `at` and took until now to get here.
+    async fn arrives_late(stack: &Stack, text: &str, at: i64) -> SendResponse {
+        let mut req = request("s", text, Some(text), None);
+        // A new chat has no turn to take it from.
+        req.model = Some("m".into());
+        let direct = DeliveryChannel::Direct;
+        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at));
+        Box::pin(send).await.unwrap()
+    }
+
+    async fn stop(stack: &Stack) -> bool {
+        let req = StopRequest {
+            session_id: "s".into(),
+            ..Default::default()
+        };
+        let stopped = Box::pin(stop::handle(&stack.deps, req)).await;
+        stopped.unwrap().stopping
+    }
+
+    /// A stop that was asked for at `asked_at` and only now looks at the turn.
+    async fn stop_from(stack: &Stack, asked_at: i64) -> bool {
+        let req = StopRequest {
+            session_id: "s".into(),
+            ..Default::default()
+        };
+        let outcome = stop::stop_one_at(&stack.deps, req, asked_at).await;
+        outcome.unwrap().stopping
+    }
+
+    /// The turn waits for a function of another worker.
+    async fn waits_for_a_function(stack: &Stack) {
+        let mut record = turn(stack).await;
+        record.status = TurnStatus::AwaitingFunctions;
+        let call = json!({"state": "pending", "function_id": "test::slow"});
+        record
+            .calls
+            .insert("call_1".into(), serde_json::from_value(call).unwrap());
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+    }
+
+    /// The step in which the turn finds out that it was stopped.
+    async fn step(stack: &Stack, turn_id: &str) {
+        let at = turn(stack).await.step;
+        let payload = json!({"session_id": "s", "turn_id": turn_id, "step": at});
+        let payload = serde_json::from_value(payload).unwrap();
+        let step = crate::turn_loop::run_step(&stack.deps, payload);
+        Box::pin(step).await.unwrap();
+    }
+
+    async fn turn(stack: &Stack) -> TurnRecord {
+        crate::state::get_turn_unhydrated(&stack.deps.iii, "s", 1000)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The turns that started after the first one.
+    fn started(stack: &Stack) -> Vec<String> {
+        let data = stack.data.lock().unwrap();
+        let steps = data.calls.iter().filter(|(id, _)| id == "harness::turn");
+        steps
+            .filter_map(|(_, step)| step["turn_id"].as_str())
+            .filter(|turn_id| *turn_id != FIRST)
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The transcript: each text, and `(stopped)`.
+    fn transcript(stack: &Stack) -> Vec<String> {
+        let data = stack.data.lock().unwrap();
+        let entries = data.messages.get("s").into_iter().flatten();
+        entries
+            .map(|entry| {
+                let text = entry["message"]["content"][0]["text"].as_str();
+                text.unwrap_or("(stopped)").to_string()
+            })
+            .collect()
+    }
+
+    /// The last turn ended as stopped before it asked the model anything.
+    async fn assert_stopped(stack: &Stack, turn_id: &str) {
+        step(stack, turn_id).await;
+        let ended = turn(stack).await;
+        assert_eq!(
+            (&*ended.turn_id, ended.status),
+            (turn_id, TurnStatus::Cancelled)
+        );
+        assert!(!ended.continues && ended.exchange_finished, "{ended:?}");
+        let data = stack.data.lock().unwrap();
+        assert!(!data.calls.iter().any(|(id, _)| id == "router::chat"));
+    }
+
+    /// The first turn ended by the stop, with nothing after it.
+    async fn assert_silent(stack: &Stack) {
+        assert_eq!(started(stack), [] as [String; 0]);
+        let ended = turn(stack).await;
+        assert_eq!(ended.turn_id, FIRST);
+        assert_eq!(ended.status, TurnStatus::Cancelled);
+        assert!(!ended.continues && ended.exchange_finished, "{ended:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_of_a_person_gets_a_turn_of_its_own() {
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let sent = person_says(&stack, "What is left?").await;
+        assert_eq!((sent.queued, sent.turn_id.as_str()), (Some(true), FIRST));
+        step(&stack, FIRST).await;
+
+        let next = turn(&stack).await;
+        assert_eq!(started(&stack), [next.turn_id.as_str()]);
+        assert_eq!(next.status, TurnStatus::Running);
+        assert!(!next.abort);
+        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+
+        // The queue delivers a step at least once.
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack), [next.turn_id.as_str()]);
+    }
+
+    /// While a function of another worker runs, a message joins the turn
+    /// instead of waiting in the queue.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_that_joins_the_stopped_turn_gets_one_too() {
+        let stack = running().await;
+        waits_for_a_function(&stack).await;
+        assert!(stop(&stack).await);
+        let sent = person_says(&stack, "What is left?").await;
+        assert_eq!((sent.merged, sent.queued), (Some(true), None));
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_already_waited_is_dropped_with_the_turn() {
+        let stack = running().await;
+        let sent = person_says(&stack, "And the tests?").await;
+        assert_eq!(sent.queued, Some(true));
+        assert!(stop(&stack).await);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+        assert_eq!(transcript(&stack), ["And the tests?", "(stopped)"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_or_an_observer_starts_nothing() {
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        // A send no person made: `handle` is what an agent's own send runs.
+        let key = Some("agent-1");
+        handle(&stack.deps, request("s", "Report.", key, None))
+            .await
+            .unwrap();
+        // A script, with no key.
+        handle_call(&stack.deps, request("s", "Nightly.", None, None))
+            .await
+            .unwrap();
+        // An observer, and the report of a sub-agent, which is one too.
+        let fire = async |entry_id: &str, binding: &str| {
+            let fired = AgentMessage::user_text("[notification] fired");
+            let origin = json!({"notification": true, "binding": binding});
+            inject(&stack.deps, "s", fired, Some(entry_id), Some(&origin))
+                .await
+                .unwrap();
+        };
+        let report = "cr_1";
+        assert!(crate::child_report::is_report_id(report));
+        fire("e_fire_sub_1", "sub").await;
+        fire("e_fire_cr_1_1", report).await;
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+        assert_eq!(transcript(&stack).len(), 5);
+        // One that fires once the turn has ended starts a turn, stop or not.
+        fire("e_fire_sub_2", "sub").await;
+        assert_eq!(started(&stack).len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_stop_ends_the_new_turn() {
+        // While the first turn still ends: the message waited by then.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        person_says(&stack, "What is left?").await;
+        assert!(stop(&stack).await);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+
+        // And once the new one runs.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        person_says(&stack, "What is left?").await;
+        step(&stack, FIRST).await;
+        assert!(stop(&stack).await);
+        let next = started(&stack);
+        assert!(turn(&stack).await.abort);
+        step(&stack, &next[0]).await;
+        assert_eq!(turn(&stack).await.status, TurnStatus::Cancelled);
+        assert_eq!(turn(&stack).await.turn_id, next[0]);
+    }
+
+    /// A send takes a while to start its turn. A stop that comes meanwhile is
+    /// about that message, whatever the stop found.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_reaches_a_message_still_on_its_way() {
+        // Nothing ran yet, in a chat that has turns and in a new one.
+        for new in [false, true] {
+            let stack = Stack::new().await;
+            if !new {
+                stack.reset("s", TurnStatus::Completed).await;
+            }
+            let at = stack.deps.cancels.tick(None);
+            assert!(!stop(&stack).await);
+            let sent = arrives_late(&stack, "What is left?", at).await;
+            assert!(turn(&stack).await.abort);
+            assert_stopped(&stack, &sent.turn_id).await;
+            assert_eq!(transcript(&stack), ["What is left?", "(stopped)"]);
+            // What comes after the stop runs.
+            let next = person_says(&stack, "And now?").await;
+            let running = turn(&stack).await;
+            assert_eq!(running.turn_id, next.turn_id);
+            assert!(!running.abort);
+        }
+
+        // It ended the turn that ran, before the message was here.
+        let stack = running().await;
+        let at = stack.deps.cancels.tick(None);
+        assert!(stop(&stack).await);
+        step(&stack, FIRST).await;
+        let sent = arrives_late(&stack, "What is left?", at).await;
+        assert_ne!(sent.turn_id, FIRST);
+        assert_stopped(&stack, &sent.turn_id).await;
+
+        // The turn still ends.
+        for merges in [false, true] {
+            let stack = running().await;
+            if merges {
+                waits_for_a_function(&stack).await;
+            }
+            let at = stack.deps.cancels.tick(None);
+            assert!(stop(&stack).await);
+            let sent = arrives_late(&stack, "What is left?", at).await;
+            assert_eq!(sent.turn_id, FIRST);
+            step(&stack, FIRST).await;
+            assert_silent(&stack).await;
+        }
+
+        // It was not the first stop: the message came between the two.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let at = stack.deps.cancels.tick(None);
+        stop(&stack).await;
+        step(&stack, FIRST).await;
+        let sent = arrives_late(&stack, "What is left?", at).await;
+        assert_stopped(&stack, &sent.turn_id).await;
+    }
+
+    /// So is a message to a sub-agent, when its parent is stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_reaches_a_message_on_its_way_to_a_sub_agent() {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let children = [("parent".into(), vec!["s".into()])];
+        stack.data.lock().unwrap().children = children.into();
+        let at = stack.deps.cancels.tick(None);
+        let req = StopRequest {
+            session_id: "parent".into(),
+            ..Default::default()
+        };
+        stop::handle(&stack.deps, req).await.unwrap();
+        arrives_late(&stack, "What is left?", at).await;
+        assert!(turn(&stack).await.abort);
+    }
+
+    /// But a stop that ended the compaction after a turn ended nothing else:
+    /// what waited for it gets its turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_of_the_compaction_leaves_what_waited_for_it() {
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        record.status = TurnStatus::Completed;
+        record.continues = true;
+        record.compaction_stopped = true;
+        record.written_at = Some(stack.deps.cancels.tick(None));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        let asked_at = stack.deps.cancels.tick(None);
+        stack.deps.cancels.note_stop("s", asked_at);
+        step(&stack, FIRST).await;
+        let next = turn(&stack).await;
+        assert_eq!(started(&stack), [next.turn_id.as_str()]);
+        assert!(!next.abort);
+        assert!(!stack.deps.cancels.is_fired(&next.turn_id));
+    }
+
+    /// It comes when the turn is being written, and finds the one before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_reaches_a_turn_that_is_just_starting() {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let cancels = stack.deps.cancels.clone();
+        let comes = move |_: &mut Data| cancels.note_stop("s", cancels.tick(None));
+        stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(comes)));
+        let sent = person_says(&stack, "What is left?").await;
+        assert!(!turn(&stack).await.abort);
+        assert!(stack.deps.cancels.is_fired(&sent.turn_id));
+    }
+
+    /// The turn it was asked for ends, and the next one begins, before the
+    /// stop looks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_does_not_signal_the_turn_of_a_later_message() {
+        let stack = running().await;
+        let mut next = turn(&stack).await;
+        next.turn_id = "t-next".into();
+        let cancels = stack.deps.cancels.clone();
+        let begins = move |data: &mut Data| {
+            next.written_at = Some(cancels.tick(None));
+            next.opened_at = next.written_at;
+            let key = (crate::state::TURN_SCOPE.to_string(), "s".to_string());
+            data.state.insert(key, serde_json::to_value(next).unwrap());
+        };
+        stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(begins)));
+        assert!(!stop(&stack).await);
+        assert_eq!(turn(&stack).await.turn_id, "t-next");
+        assert!(!turn(&stack).await.abort);
+        assert!(!stack.deps.cancels.is_fired("t-next"));
+    }
+
+    /// The message has its row in the queue once the stopped turn has read it
+    /// for the last time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_queued_as_the_turn_ends_gets_one_too() {
+        let stack = running().await;
+        person_says(&stack, "What is left?").await;
+        let row = {
+            let mut data = stack.data.lock().unwrap();
+            let queue = crate::state::QUEUE_SCOPE;
+            let key = data.state.keys().find(|(scope, _)| scope == queue);
+            let key = key.unwrap().clone();
+            let row = data.state.remove(&key).unwrap();
+            (key, row)
+        };
+        assert!(stop(&stack).await);
+        let at = stack.deps.cancels.tick(None);
+        let lands = move |data: &mut Data| {
+            let (key, mut row) = row;
+            row["written_at"] = json!(at);
+            data.state.insert(key, row);
+        };
+        // The notice that it stopped follows the turn's last write.
+        stack.data.lock().unwrap().meanwhile = Some(("session::append", Box::new(lands)));
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+    }
+
+    /// Its send may wait for the turn that runs, as with another folder. The
+    /// queue holds the message by then, and the person can take it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_message_counts_once_and_only_while_it_waits() {
+        let elsewhere = async |stack: &Stack| {
+            let mut req = request("s", "What is left?", Some("k"), None);
+            let metadata = json!({"fs_scope": {"root": "/tmp/elsewhere"}});
+            req.options.as_mut().unwrap().metadata = Some(metadata);
+            let sent = handle_call(&stack.deps, req).await.unwrap();
+            assert_eq!(sent.queued, Some(true));
+            let refreshed = turn(stack).await;
+            let root = refreshed.options.filesystem_root();
+            assert_eq!(root, Some("/tmp/elsewhere"));
+            assert_eq!(refreshed.written_at, None);
+        };
+        // Taken back.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        elsewhere(&stack).await;
+        let queue = crate::state::QUEUE_SCOPE;
+        let waits = |(scope, _): &(String, String), _: &mut Value| scope != queue;
+        stack.data.lock().unwrap().state.retain(waits);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+
+        // Left there.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        elsewhere(&stack).await;
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+    }
+
+    /// The turn may end by itself, and the next one begin, while a stop is on
+    /// its way: the stop came for the one before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_leaves_the_turn_of_a_later_message_alone() {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let before = stack.deps.cancels.tick(None);
+        let sent = person_says(&stack, "What is left?").await;
+        assert!(!stop_from(&stack, before).await);
+        assert!(!turn(&stack).await.abort);
+        // What nobody typed is what the stop came for.
+        let mut record = turn(&stack).await;
+        assert_eq!(record.turn_id, sent.turn_id);
+        record.opened_at = None;
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        assert!(stop_from(&stack, before).await);
+        assert!(turn(&stack).await.abort);
+
+        // The same when a stopped turn gave the message its own.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let before = stack.deps.cancels.tick(None);
+        person_says(&stack, "What is left?").await;
+        step(&stack, FIRST).await;
+        assert!(!stop_from(&stack, before).await);
+        assert!(!turn(&stack).await.abort);
+
+        // The same for a turn that ended and still promises the next one.
+        for (written_at, kept) in [(before + 1, true), (before - 1, false)] {
+            let stack = running().await;
+            let mut record = turn(&stack).await;
+            record.status = TurnStatus::Completed;
+            record.continues = true;
+            record.written_at = Some(written_at);
+            crate::state::put_turn(&stack.deps.iii, &record, 1000)
+                .await
+                .unwrap();
+            assert!(stop_from(&stack, before).await);
+            assert_eq!(turn(&stack).await.continues, kept);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_harness_that_dies_in_between_runs_it_once() {
+        // Right after the stop: only the record knows of it.
+        let stack = running().await;
+        stop(&stack).await;
+        person_says(&stack, "What is left?").await;
+        stack.deps.cancels.clear(FIRST);
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+        // The message left the queue only once the record knew of it.
+        {
+            let data = stack.data.lock().unwrap();
+            let first = |found: &dyn Fn(&str, &Value) -> bool| {
+                let mut calls = data.calls.iter();
+                calls.position(|(id, p)| found(id, p)).unwrap()
+            };
+            let noted = first(&|id, p| {
+                id == "state::set"
+                    && p["value"]["turn_id"] == FIRST
+                    && p["value"]["written_at"] != Value::Null
+            });
+            let shown = first(&|id, p| {
+                id == "session::append" && p["message"]["content"][0]["text"] == "What is left?"
+            });
+            assert!(noted < shown, "{noted} {shown}");
+        }
+
+        // Once the message was out of the queue, before the turn's last write.
+        let stack = running().await;
+        stop(&stack).await;
+        person_says(&stack, "What is left?").await;
+        let mut record = turn(&stack).await;
+        record.written_at = Some(AgentMessage::now_ms());
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        assert_eq!(stack.drain("s").await, 1);
+        stack.deps.cancels.clear(FIRST);
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+
+        // After that write, before the next turn's.
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        record.status = TurnStatus::Cancelled;
+        record.abort = true;
+        record.continues = true;
+        record.stopped_at = Some(1);
+        record.written_at = Some(2);
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        step(&stack, FIRST).await;
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
+    }
+
+    /// The harness died with the message in the queue and before the send noted
+    /// its key: the client heard nothing and sends it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_again_after_that_is_known() {
+        let stack = running().await;
+        stop(&stack).await;
+        let first = person_says(&stack, "What is left?").await;
+        let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
+        let noted = stack.data.lock().unwrap().state.remove(&key).unwrap();
+        step(&stack, FIRST).await;
+        let again = person_says(&stack, "What is left?").await;
+        assert_eq!(again.deduplicated, Some(true));
+        assert_eq!(again.turn_id, first.turn_id);
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+        // As the send itself would have noted it.
+        let kept = stack.data.lock().unwrap().state[&key].clone();
+        for field in ["session_id", "turn_id", "entry_id", "person"] {
+            assert_eq!(kept[field], noted[field], "{field}");
+        }
+    }
+
+    /// The harness started again, and the system's clock is an hour behind what
+    /// it had written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clock_set_back_loses_no_stop_and_no_message() {
+        let ahead = AgentMessage::now_ms() + 3_600_000;
+        // The turn's own message was not sent after the stop.
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        (record.written_at, record.opened_at) = (Some(ahead), Some(ahead));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        assert!(stop(&stack).await);
+        assert!(turn(&stack).await.abort);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+
+        // One sent after a stop that only the record knows of.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let mut record = turn(&stack).await;
+        record.stopped_at = Some(ahead);
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        stack.deps.cancels.clear(FIRST);
+        person_says(&stack, "What is left?").await;
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        // The new turn can be stopped.
+        assert!(stop(&stack).await);
+        let next = turn(&stack).await;
+        assert!(next.abort && next.turn_id == started(&stack)[0]);
+        step(&stack, &next.turn_id).await;
+        let ended = turn(&stack).await;
+        assert_eq!(ended.turn_id, next.turn_id);
+        assert_eq!(ended.status, TurnStatus::Cancelled);
+        assert!(!ended.continues);
+    }
+
+    /// The harness died with a stop and a message on their way: neither the
+    /// stop's stamp nor the send's key was noted, and the client sends again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_nobody_confirmed_is_never_lost() {
+        let forget_key = |stack: &Stack| {
+            let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
+            stack.data.lock().unwrap().state.remove(&key).unwrap();
+        };
+        // It waited when the stop came, so it was dropped with the turn.
+        let stack = running().await;
+        person_says(&stack, "What is left?").await;
+        assert!(stop(&stack).await);
+        forget_key(&stack);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+        let again = person_says(&stack, "What is left?").await;
+        assert_eq!(again.deduplicated, None);
+        assert_eq!(started(&stack), [again.turn_id.as_str()]);
+        assert_eq!(transcript(&stack), ["What is left?", "(stopped)"]);
+
+        // Only the provider heard of the stop: the turn ends as cancelled, and
+        // nothing says when that was asked for.
+        let stack = running().await;
+        person_says(&stack, "What is left?").await;
+        forget_key(&stack);
+        let mut record = turn(&stack).await;
+        record.abort = true;
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        let again = person_says(&stack, "What is left?").await;
+        assert_eq!(again.deduplicated, Some(true));
+        assert_eq!(started(&stack).len(), 1);
+
+        // The same, but the turn had taken it in long before.
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        record.abort = true;
+        (record.opened_at, record.written_at) = (Some(1), Some(2));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_being_deleted_starts_nothing() {
+        let stack = running().await;
+        stop(&stack).await;
+        person_says(&stack, "What is left?").await;
+        let guard = crate::functions::delete_session_tree::GUARDS;
+        let key = (guard.to_string(), "s".to_string());
+        stack.data.lock().unwrap().state.insert(key, json!("s"));
+        stack.deps.liveness.invalidate();
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
     }
 }

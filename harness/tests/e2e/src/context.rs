@@ -481,6 +481,8 @@ mod tests {
             observing,
             open_asks: 0,
             observers: None,
+            expects_wake: observing,
+            armed_wakes: None,
             queued: None,
             result: None,
             result_error: None,

@@ -897,6 +897,14 @@
               }
             ],
             "description": "The person said it aloud, in a side chat: what its send said of it."
+          },
+          "written_at": {
+            "description": "When a person's own message was queued, in ms; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
