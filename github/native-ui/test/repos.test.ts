@@ -161,7 +161,7 @@ describe('the reading', () => {
   }
   it('is not asked for again by what only reads, and by what others write once a minute at most', async () => {
     await repos()
-    await agent(60, { wrote: false })
+    await agent(60, { wrote: false, repo: 'acme/shop' })
     // Its own pace, two minutes.
     expect(called(host, 'github::pending')).toHaveLength(31)
     host.dispose()

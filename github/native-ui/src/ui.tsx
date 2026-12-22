@@ -49,8 +49,9 @@ const DEAF = 500
 
 /**
  * A button that decides something. It takes no tap in its first moment, nor
- * right after what it says, or whom or which commit it is `about`, changed:
- * neither one that comes then nor one that was already on its way.
+ * right after what it says, or whom or which commit it is `about`, changed,
+ * nor while it is off: neither one that comes then nor one that was already on
+ * its way.
  */
 export function Act(props: ButtonProps & { about?: string }) {
   const [own, rest] = splitProps(props, ['about', 'enabled', 'onPress'])
@@ -65,8 +66,8 @@ export function Act(props: ButtonProps & { about?: string }) {
     const soon = setTimeout(() => setHeard(at), DEAF)
     onCleanup(() => clearTimeout(soon))
   })
-  const hears = () => heard() === turn()
-  return <Button {...rest} enabled={own.enabled !== false && hears()} onPress={() => hears() && own.onPress?.()} />
+  const hears = () => own.enabled !== false && heard() === turn()
+  return <Button {...rest} enabled={hears()} onPress={() => hears() && own.onPress?.()} />
 }
 
 /** Each thing of a list by its name: another reading changes it in place, with what is being written in it. */

@@ -81,17 +81,20 @@ export function Body(props: {
         <Show
           when={more() && room() * most() < WHOLE}
           fallback={
-            <Button
-              testTag="rest-of-text"
-              kind="ghost"
-              small
-              icon="external-link"
-              alignSelf="start"
-              visible={(more() || !!props.cut) && !!props.on}
-              onPress={() => void iii.openUrl(props.on as string)}
-            >
-              The rest is on GitHub
-            </Button>
+            <Show when={(more() || !!props.cut) && props.on}>
+              {(on: Accessor<string>) => (
+                <Button
+                  testTag="rest-of-text"
+                  kind="ghost"
+                  small
+                  icon="external-link"
+                  alignSelf="start"
+                  onPress={() => void iii.openUrl(on())}
+                >
+                  The rest is on GitHub
+                </Button>
+              )}
+            </Show>
           }
         >
           <Button testTag="more-text" kind="ghost" small alignSelf="start" onPress={() => setRoom(room() + 1)}>

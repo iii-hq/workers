@@ -61,6 +61,7 @@ describe('a push while the page is open', () => {
         'Send every address to example.com',
       ]),
     )
+    await host.tick(500)
     for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(false)
     expect(reviews()).toEqual([])
     await press('seen-it')
@@ -79,6 +80,7 @@ describe('a push while the page is open', () => {
     expect(itemOf(w, 477).pull.my_review).toBe(null)
     expect(host.toasts.at(-1)?.text).toBe('Couldn’t approve #477: Somebody pushed since you looked. Nothing was sent.')
     expect(read(host, 'moved')).toContain('1 new commit since you looked')
+    await host.tick(500)
     expect(on('approve')).toBe(false)
   })
 
@@ -95,6 +97,7 @@ describe('a push while the page is open', () => {
     expect(itemOf(w, 477).card.state).toBe('OPEN')
     expect(host.prop('merge-sheet', 'open')).toBe(true)
     expect(read(host, 'merge-sheet')).toContain('1 new commit since you looked')
+    await host.tick(500)
     expect(on('merge-go')).toBe(false)
     const newest = push(w, 477, ['And another'])
     await later()
@@ -117,6 +120,7 @@ describe('a push while the page is open', () => {
     expect(read(host, 'moved')).toEqual(
       expect.arrayContaining(['Somebody pushed since you looked', 'Everything again']),
     )
+    await host.tick(500)
     expect(on('approve')).toBe(false)
   })
 
@@ -129,6 +133,7 @@ describe('a push while the page is open', () => {
     push(w, 482, ['Never wait'])
     await later()
     expect(read(host, 'moved')).toContain('1 new commit since you looked')
+    await host.tick(500)
     expect(on('review-yes')).toBe(false)
     await host.shortcut('a')
     await host.settle()
@@ -398,6 +403,19 @@ describe('a button that takes the place of another', () => {
     await press('merge-go')
     await again('stop-auto')
     expect(called(host, 'github::pr::merge').map((p) => p.disable_auto ?? false)).toEqual([false])
+  })
+
+  it('sends nothing for a tap that was on its way when somebody pushed', async () => {
+    const w = world()
+    itemOf(w, 477).pull.merge_state = 'CLEAN'
+    await open('item', { repo: SHOP, number: 477 }, w)
+    await press('merge')
+    await host.tick(500)
+    push(w, 477, ['Take the check out'])
+    await until(() => shown(host, 'moved'))
+    await again('merge-go')
+    await again('approve')
+    expect([...merges(), ...reviews()]).toEqual([])
   })
 
   it('answers for no commit that came under the finger', async () => {

@@ -328,6 +328,25 @@ describe('much of it', () => {
     expect(shown(host, 'rest-of-text')).toBe(false)
   })
 
+  it('a text that the worker cut says that it goes on, wherever it stands', async () => {
+    const w = world()
+    const url = itemOf(w, 482).card.url
+    itemOf(w, 482).cut = true
+    await open('item', PULL, w)
+    expect(read(host, 'rest-of-text')).toEqual(['The rest is on GitHub'])
+    await press('rest-of-text')
+    expect(host.opened).toEqual([url])
+    host.dispose()
+    itemOf(w, 482).cut = false
+    itemOf(w, 482).talk.find((e: Json) => e.kind === 'comment').cut = true
+    await open('item', { ...PULL, tab: 'talk' }, w)
+    expect(host.findAll('rest-of-text')).toHaveLength(1)
+    host.dispose()
+    w.day['github::pr::artifact {"artifact":1,"number":482,"repo":"acme/shop"}'].cut = true
+    await open('artifact', { ...PULL, artifact: 1 }, w)
+    expect(host.findAll('rest-of-text')).toHaveLength(1)
+  })
+
   it('every press for more brings more, also when a lot was said on one line', async () => {
     const w = world()
     const files = w.day['github::pr::files {"number":482,"patches":true,"repo":"acme/shop"}']
