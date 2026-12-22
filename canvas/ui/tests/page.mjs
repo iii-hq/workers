@@ -17,10 +17,6 @@ const { chromium } = createRequire(
   path.resolve(ui, '../../ade/web/package.json'),
 )('@playwright/test')
 
-/** Where excalidraw's own fonts are read from: src/freeform/asset-path.ts,
-    then the address built into excalidraw. */
-const FONTS = /^https:\/\/(unpkg\.com|esm\.sh)\/@excalidraw\/excalidraw@/
-
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
@@ -129,6 +125,7 @@ export async function startBrowser() {
     <link rel="stylesheet" href="./ui/canvas/styles.css"><style>* { box-sizing: border-box } body { margin: 0 } .canvas-freeform, .cv-pane { height: 700px !important }</style>
     <div id="root"></div><script type="module">import 'boot'</script>`
 
+  const missing = []
   const server = createServer(async (request, response) => {
     const { pathname } = new URL(request.url, 'http://ade.test')
     const send = (type, body) => {
@@ -142,14 +139,22 @@ export async function startBrowser() {
     const file = path.join(dist, path.basename(pathname))
     const body = pathname.startsWith('/ui/canvas/') && (await readFile(file).catch(() => null))
     if (body) return send(file.endsWith('.css') ? 'text/css' : 'text/javascript', body)
+    // The ADE hands these out from the worker (src/ui.rs).
+    const own = pathname.split('/ui-files/canvas/')[1]
+    const font = own && (await readFile(path.join(dist, 'files', own)).catch(() => null))
+    if (font) return send('font/woff2', font)
+    missing.push(pathname)
     response.statusCode = 404
     response.end()
   })
+  // Before the server listens: a browser that doesn't start leaves nothing open.
+  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL })
   await new Promise((listening) => server.listen(0, '127.0.0.1', listening))
   const origin = `http://127.0.0.1:${server.address().port}`
-  const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL })
 
   return {
+    /** What the pages asked their own origin for and didn't get. */
+    missing,
     /** A fresh page; `asked` grows with each request to another origin. */
     async open() {
       const context = await browser.newContext({ viewport: { width: 1200, height: 800 } })
@@ -159,9 +164,7 @@ export async function startBrowser() {
       await context.route(
         (url) => url.protocol.startsWith('http') && url.origin !== origin,
         (route) => {
-          const url = route.request().url()
-          if (FONTS.test(url)) return route.abort()
-          asked.push(url)
+          asked.push(route.request().url())
           return route.fulfill({ contentType: 'image/png', body: PNG })
         },
       )
