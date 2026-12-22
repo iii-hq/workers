@@ -81,6 +81,29 @@ pub struct CleanupReport {
     pub problem: Option<String>,
 }
 
+/// What this worker puts in the engine's traces of what it hears, writes and
+/// reads aloud. The others answer for themselves: whoever gets the words from
+/// it, and the harness, which labels every span of a turn, this worker's too,
+/// with the start of its message and the title of its session. A worker
+/// without this field is older, and puts both there.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct KeepsReport {
+    pub sound: bool,
+    pub words: bool,
+}
+
+impl KeepsReport {
+    /// As the process runs, not as it was meant to: iii-sdk asks the same
+    /// variable on every call.
+    fn now() -> Self {
+        let kept = std::env::var_os("III_DISABLE_TRACE_PAYLOADS").is_none_or(|off| off != "1");
+        Self {
+            sound: kept,
+            words: kept,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Response {
     pub stt: SttReport,
@@ -95,6 +118,8 @@ pub struct Response {
     pub fn_key: crate::hotkey::HotkeyStatus,
     pub sessions: usize,
     pub version: String,
+    /// What the engine's traces keep of this worker's sound and words.
+    pub keeps: KeepsReport,
 }
 
 pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String> {
@@ -257,6 +282,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         fn_key: crate::hotkey::status(),
         sessions: state.sessions.count().await,
         version: env!("CARGO_PKG_VERSION").to_string(),
+        keeps: KeepsReport::now(),
     })
 }
 
