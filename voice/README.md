@@ -438,10 +438,11 @@ Sessions idle for `session_idle_secs` are closed by the worker.
 `seq` counts the chunks, one by one. Chunks that overtake each other on the way
 are put back in order, but one that comes more than 250 ms after its place is
 refused, and its sound is lost. To lose nothing, send one push at a time, with
-all that was recorded since the last one (at most 64 KiB, two seconds; the size
-changes nothing in the words), and send the same chunk again when no answer
-came: refused then, it had arrived. A sentence whose second pass hears nothing
-is dropped, whatever the live words were.
+all that was recorded since the last one (at most 64 KiB, two seconds), and send
+the same chunk again when no answer came: refused then, it had arrived. No size
+loses a word, but chunks of a second or more can join two sentences into one
+`final`. A sentence whose second pass hears nothing is dropped, whatever the
+live words were.
 
 `language` names what is spoken, as a BCP-47 tag (`en`, `pt-BR`). The live
 model writes English only, so in any other language `live_words` answers
@@ -530,7 +531,8 @@ iii call voice::call::stop call_id=c_… call_token=…
 - **A forgotten call ends by itself** (`reason`): after 120 seconds in which
   nobody spoke and the agent had nothing to do (`silence`; 5 minutes while an
   approval waits, since a person reading it is only quiet), 15 seconds without a
-  push (`app-gone`), or an hour (`time-limit`).
+  push (`app-gone`), or an hour (`time-limit`). If the worker itself breaks
+  (`failed`), the turns so far are still there.
   Every end stops the turn that runs, so it spends no more tokens, except one
   that waits for the person: it spends nothing and stays answerable in the side
   chat.

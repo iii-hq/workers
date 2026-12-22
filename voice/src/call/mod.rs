@@ -59,6 +59,8 @@ pub enum EndReason {
     ChatGone,
     /// The worker is stopping.
     Shutdown,
+    /// Something broke in the worker. The talk so far is kept.
+    Failed,
 }
 
 /// What the person says.

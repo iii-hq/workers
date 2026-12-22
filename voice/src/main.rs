@@ -86,9 +86,19 @@ unsafe fn disable_trace_payloads() {
     unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
 }
 
+/// Logs where a panic was and not its message, which quotes the text when a
+/// text was cut in the wrong place: no word said goes to a log.
+fn keep_words_out_of_panics() {
+    std::panic::set_hook(Box::new(|panic| {
+        let place = panic.location().map(ToString::to_string);
+        eprintln!("voice panicked at {}", place.unwrap_or_default());
+    }));
+}
+
 fn main() -> anyhow::Result<()> {
     // SAFETY: runs first in main, before the runtime or any other thread.
     unsafe { disable_trace_payloads() };
+    keep_words_out_of_panics();
     let cli = Cli::parse();
     #[cfg(voice_accelerator)]
     if cli.sherpa_accelerator_worker {
