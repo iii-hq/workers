@@ -48,10 +48,12 @@ import {
   handoffDeploy,
   handoffPr,
   hasAgentContext,
+  heldCall,
   isFailedDeploy,
   minutesLabel,
   plainMessage,
   servingDeploy,
+  wantsTo,
   when,
   workingOnIds,
 } from './model'
@@ -66,6 +68,7 @@ import type {
   Deploy,
   FeedAsk,
   FeedLine,
+  HeldCall,
   Intent,
   Status,
 } from './types'
@@ -138,22 +141,23 @@ export function WithMiniChat({
   // ponytail: one entry per hand-off ever seen, a few bytes each; prune if it ever matters.
   const id = a?.handoff_id ?? ''
   const [opens, setOpens] = usePaneState<Record<string, boolean>>('iii-cloud:mini:open', {})
-  const stored = opens[id] ?? null
   const setOpen = useCallback((v: boolean) => setOpens((m) => ({ ...m, [id]: v })), [id, setOpens])
-  const open = stored ?? false
+  const slot = useRef<HTMLDivElement>(null)
+  const maxDock = useFit(slot, available)
+  const dock = !narrow && route?.at === 'deploy' && !route.deploy && maxDock >= DOCK.min
+  // By itself it opens only where it is a column of its own (the Check, on a wide pane): over the page it would cover
+  // what the person is using, so there it is the pill, which says the same, until they press it.
+  const open = opens[id] ?? (dock && agentOn(status))
   const want = useRef<'composer' | 'pill' | null>(null)
   const [focus, setFocus] = useState(0)
-  // Only a new piece of work opens it by itself: a new hand-off, or the agent going back to work. A reload keeps
-  // what the person chose.
-  const working = available && agentOn(status) && a?.state === 'working'
-  const wasWorking = useRef<boolean | null>(null)
+  // The window the person wrote in stays when what they asked becomes a hand-off, except on a phone, where it covers
+  // the page.
+  const last = useRef({ id, open })
   useEffect(() => {
-    const was = wasWorking.current
-    wasWorking.current = working
-    if (!agentOn(status)) return
-    if (stored === null) setOpen(!narrow)
-    else if (was === false && working && !narrow) setOpen(true)
-  }, [a?.handoff_id, working])
+    const was = last.current
+    last.current = { id, open }
+    if (id && was.id !== id && was.open && !narrow && opens[id] === undefined) setOpen(true)
+  }, [id, open, narrow, opens, setOpen])
   const show = useCallback(() => {
     setOpen(true)
     setFocus((n) => n + 1)
@@ -191,7 +195,9 @@ export function WithMiniChat({
           close={() => setClosed(true)}
           next={next}
           scope={scope}
-          dock={!narrow && route?.at === 'deploy' && !route.deploy}
+          dock={dock}
+          slot={slot}
+          maxDock={maxDock}
         />
       ) : null}
     </MiniState.Provider>
@@ -202,10 +208,12 @@ export function WithMiniChat({
  * The console has no signal that a screen it placed is still open, so the mini chat hides when "Open full chat"
  * opens that chat beside the page, and comes back at the person's next press or focus on the page.
  */
-function MiniChat(p: Omit<Shared, 'onAway'>) {
+function MiniChat({
+  slot,
+  maxDock,
+  ...p
+}: Omit<Shared, 'onAway'> & { slot: RefObject<HTMLDivElement | null>; maxDock: number }) {
   const [away, setAway] = useState(false)
-  const slot = useRef<HTMLDivElement>(null)
-  const maxDock = useFit(slot)
   // A hand-off that places its chat beside the page hides the window the same way.
   const beside = useChatBeside()
   const seen = useRef(beside)
@@ -230,7 +238,7 @@ function MiniChat(p: Omit<Shared, 'onAway'>) {
   // Docked, the page gives the window a column of the person's width (`--iii-cloud-dock`).
   const [preferred, setWidth] = usePaneState<number>('iii-cloud:mini:dock', DOCK.start)
   const width = Math.min(preferred, maxDock)
-  const docked = p.dock && p.open && !away && width >= DOCK.min
+  const docked = p.dock && p.open && !away
   useLayoutEffect(() => {
     const shell = slot.current?.closest<HTMLElement>('.iii-cloud-shell')
     if (!shell || !docked) return
@@ -291,9 +299,9 @@ function DockEdge({ width, max, onWidth }: { width: number; max: number; onWidth
 /**
  * What the window must clear, measured: the page's own bottom bar (the pill sits above it) and the on-screen keyboard
  * (the sheet shrinks to what is left above it). Both are written as CSS variables on the slot; the sheet and the
- * pill read them on a phone.
+ * pill read them on a phone. Answers the widest column the pane can give the window (`on`: there is a window).
  */
-function useFit(slot: RefObject<HTMLDivElement | null>) {
+function useFit(slot: RefObject<HTMLDivElement | null>, on: boolean) {
   const [maxDock, setMaxDock] = useState(DOCK.max)
   useLayoutEffect(() => {
     const el = slot.current
@@ -307,8 +315,8 @@ function useFit(slot: RefObject<HTMLDivElement | null>) {
       if (width) setMaxDock(Math.min(DOCK.max, Math.floor(width) - 720))
       const lift = bar ? Math.max(0, foot - bar.getBoundingClientRect().top) : 0
       el.style.setProperty('--iii-cloud-mini-lift', `${Math.round(lift)}px`)
-      // The keyboard covers the layout viewport's foot; the visual viewport is what stays above it.
-      const kb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0
+      // The keyboard covers the pane's foot; the visual viewport is what stays above it.
+      const kb = vv ? Math.max(0, foot - vv.height - vv.offsetTop) : 0
       el.style.setProperty('--iii-cloud-mini-kb', `${Math.round(kb)}px`)
       el.style.setProperty('--iii-cloud-mini-vh', vv ? `${Math.round(vv.height)}px` : '100dvh')
     }
@@ -327,7 +335,7 @@ function useFit(slot: RefObject<HTMLDivElement | null>) {
       vv?.removeEventListener('resize', fit)
       vv?.removeEventListener('scroll', fit)
     }
-  }, [slot])
+  }, [slot, on])
   return maxDock
 }
 
@@ -928,6 +936,59 @@ function AskCard({
   )
 }
 
+/**
+ * A call the machine holds for the person's OK: what it would do, and the two answers. When the words don't say all of
+ * it the chat does, beside Approve; when there are no words at all, a name is not enough to say yes to, so the chat
+ * takes Approve's place.
+ */
+function OkCard({
+  held,
+  decided,
+  busy,
+  onAnswer,
+  onChat,
+}: {
+  held: HeldCall
+  decided: boolean | null
+  busy: boolean
+  onAnswer: (allow: boolean) => void
+  onChat?: () => void
+}) {
+  const chat = (label: string, variant: 'primary' | 'ghost') =>
+    onChat ? (
+      <Button variant={variant} onClick={onChat}>
+        {label}
+      </Button>
+    ) : null
+  return (
+    <div className="iii-cloud-mini-body">
+      <div className="iii-cloud-mini-ask" role="status">
+        <Eyebrow>Waits for your OK</Eyebrow>
+        <p>{`Your agent ${wantsTo(held)}.`}</p>
+        {decided !== null ? (
+          <p className="iii-cloud-mini-note">
+            {decided ? 'Approved. Your agent goes on.' : "Denied. Your agent is told, and doesn't do it."}
+          </p>
+        ) : (
+          <>
+            {held.words ? (
+              <Button variant="primary" disabled={busy} onClick={() => onAnswer(true)}>
+                Approve
+              </Button>
+            ) : (
+              chat('Open chat', 'primary')
+            )}
+            {held.words && held.words_cut ? chat('See all of it', 'ghost') : null}
+            <Button variant="secondary" disabled={busy} onClick={() => onAnswer(false)}>
+              Deny
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /** The one button that brings the agent's chat forward; the window hides only if a chat really opened beside it. */
 function OpenChat({ host, session, onAway }: { host: Host; session: string; onAway: () => void }) {
   return (
@@ -971,6 +1032,7 @@ function Active({
   const kind = a.kind ?? s.handoff_brief?.kind
   // A question, or a fix the person paused to ask one: the agent reads and changes nothing, so no fix steps show.
   const asking = kind === 'ask' || (!!a.intent && a.intent !== 'fix')
+  const held = heldCall(a)
   const f = findings(s)
   const left = f.agent.filter((i) => !i.fixed && i.severity === 'block')
   const scoped = agentScope(s) ?? []
@@ -1014,17 +1076,21 @@ function Active({
       : null
     : a.unreachable
       ? 'working'
-      : (asking ? agentAsks(s) : bar?.phase === 'asks')
-        ? 'asks'
-        : asking || (bar && isFloating(bar.phase))
-          ? 'working'
-          : null
+      : held
+        ? 'approval'
+        : (asking ? agentAsks(s) : bar?.phase === 'asks')
+          ? 'asks'
+          : asking || (bar && isFloating(bar.phase))
+            ? 'working'
+            : null
   const session = chatOf(a)
+  // The hold the person answered here: said until the agent goes on, or is held at another call.
+  const [decided, setDecided] = useState<{ at: number; allow: boolean } | null>(null)
   const unsupported = !!a.chat_unsupported
   const { feed, failed, reload } = useFeed(
     host,
     mode && !unsupported ? (a.session_id ?? null) : null,
-    mode === 'working' || mode === 'asks',
+    mode === 'working' || mode === 'asks' || mode === 'approval',
     open,
     a.handoff_id,
     // Every change the worker publishes of the agent reads the chat again.
@@ -1116,13 +1182,16 @@ function Active({
   const heardAt = agoWords(a.last_activity_at ?? a.started_at) || when(a.last_activity_at ?? a.started_at)
   const word = stale
     ? "Can't reach it"
-    : mode === 'asks'
-      ? 'Asks you'
-      : mode === 'done'
-        ? 'Done'
-        : (PHASE_WORD[bar?.phase ?? 'working'] ?? 'Waiting')
-  const mark = stale || mode === 'asks' ? 'warn' : mode === 'done' ? 'ok' : 'live'
-  const unread = !open && (mode === 'asks' || (!!newest && seen !== null && seen !== newest))
+    : mode === 'approval'
+      ? 'Waits for your OK'
+      : mode === 'asks'
+        ? 'Asks you'
+        : mode === 'done'
+          ? 'Done'
+          : (PHASE_WORD[bar?.phase ?? 'working'] ?? 'Waiting')
+  const waits = mode === 'asks' || mode === 'approval'
+  const mark = stale || waits ? 'warn' : mode === 'done' ? 'ok' : 'live'
+  const unread = !open && (waits || (!!newest && seen !== null && seen !== newest))
   const pillWords = stale
     ? "Can't reach your agent"
     : mode === 'working' && bar?.phase === 'working' && at >= 0
@@ -1140,6 +1209,23 @@ function Active({
     const out = await actions.call<AgentSent>(id.split('::')[2], id, { handoff_id: a.handoff_id, ...payload })
     if (out) reload()
     return out
+  }
+  // The chat's own way to answer a held call, for the hold that was read: the gate refuses it when that one is gone.
+  const decide = async (h: HeldCall, allow: boolean) => {
+    const out = await actions.call<{ resolved?: boolean }>(allow ? 'approve' : 'deny', 'approval::resolve', {
+      session_id: h.session_id,
+      function_call_id: h.function_call_id,
+      decision: allow ? 'allow' : 'deny',
+      pending_at: h.pending_at,
+      ...(h.namespace ? { namespace: h.namespace } : {}),
+    })
+    if (!out) return
+    if (out.resolved === false)
+      actions.setError({
+        code: 'NOT_DECIDED',
+        message: 'Nothing was decided: this was already answered, or changed since you read it.',
+      })
+    else setDecided({ at: h.pending_at, allow })
   }
   // The person's words: an answer to a one-question ask, else a turn the worker reads (`intent` from a button).
   const talk = async (t: string, intent?: Intent) => {
@@ -1164,7 +1250,7 @@ function Active({
     s.deploys.some((d) => d.id === scope.deployment_id && isFailedDeploy(d))
   // What this turn may do, said where the person writes: nothing changes until they say to fix.
   const mood =
-    !asking || mode === 'asks' ? null : (
+    !asking || waits ? null : (
       <div className="iii-cloud-mini-body iii-cloud-mini-mood">
         <p className="iii-cloud-mini-note" role="status">
           {kind === 'ask'
@@ -1204,7 +1290,7 @@ function Active({
         key: st.key,
         lead: (
           <MarkIcon
-            mark={st.state === 'done' ? 'ok' : st.state === 'now' ? (mode === 'asks' ? 'warn' : 'work') : 'wait'}
+            mark={st.state === 'done' ? 'ok' : st.state === 'now' ? (waits ? 'warn' : 'work') : 'wait'}
             size="sm"
             ring
             decorative
@@ -1223,7 +1309,7 @@ function Active({
       about={scopeWords(scope, s)}
       mark={mark}
       word={word}
-      since={stale ? `· last heard ${heardAt}` : mode === 'asks' ? '' : `· ${since}`}
+      since={stale ? `· last heard ${heardAt}` : waits ? '' : `· ${since}`}
       onMin={() => {
         want.current = 'pill'
         setOpen(false)
@@ -1298,6 +1384,21 @@ function Active({
           onFile={canOpenIde(host) ? (p) => openInIde(host, { type: 'file', path: inWorkspace(s, p) }) : undefined}
         />
       )}
+      {held && mode === 'approval' ? (
+        <OkCard
+          held={held}
+          decided={decided?.at === held.pending_at ? decided.allow : null}
+          busy={actions.busy === 'approve' || actions.busy === 'deny'}
+          onAnswer={(allow) => void decide(held, allow)}
+          onChat={
+            canOpenChat(host)
+              ? () => {
+                  if (openChatFor(host, held.session_id)) away()
+                }
+              : undefined
+          }
+        />
+      ) : null}
       {mode === 'asks' && !stale ? (
         <div className="iii-cloud-mini-body">
           <AskCard

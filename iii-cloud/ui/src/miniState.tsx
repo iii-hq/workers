@@ -4,6 +4,7 @@
 import { Button } from '@iii-dev/console-ui'
 import { createContext, useContext } from 'react'
 import { MarkIcon } from './marks'
+import { heldCall } from './model'
 import type { Status } from './types'
 
 export type Next = { label: string; run: () => void }
@@ -20,22 +21,25 @@ export function OnItButton({ status }: { status: Status }) {
   const { open, asks, show } = useContext(MiniState)
   // The same words as the bars' phases: a stopped agent isn't "on it", and one that waits says so.
   const state = status.agent?.state
+  const held = heldCall(status.agent)
   const word = status.agent?.unreachable
     ? "Can't reach your agent"
-    : asks
-      ? 'Your agent asks you'
-      : state === 'stalled'
-        ? 'Your agent stopped'
-        : state === 'waiting'
-          ? 'Your agent waits'
-          : status.agent?.intent === 'investigate'
-            ? 'Investigating'
-            : status.agent?.intent === 'ask'
-              ? 'Questions only'
-              : 'Your agent is on it'
+    : held
+      ? "Review your agent's request"
+      : asks
+        ? 'Your agent asks you'
+        : state === 'stalled'
+          ? 'Your agent stopped'
+          : state === 'waiting'
+            ? 'Your agent waits'
+            : status.agent?.intent === 'investigate'
+              ? 'Investigating'
+              : status.agent?.intent === 'ask'
+                ? 'Questions only'
+                : 'Your agent is on it'
   return (
     <Button variant="secondary" className="iii-cloud-onit" aria-pressed={open} onClick={show}>
-      <MarkIcon mark={asks ? 'warn' : 'work'} size="sm" decorative />
+      <MarkIcon mark={asks || held ? 'warn' : 'work'} size="sm" decorative />
       {word}
     </Button>
   )

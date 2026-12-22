@@ -23,6 +23,7 @@ import {
   ui,
   usePage,
   where,
+  windowOpen,
 } from './util'
 
 usePage()
@@ -296,6 +297,7 @@ describe("a failed deployment's record (Env3)", () => {
   })
 
   it('the agent bar is only on the deployment it fixes; another failure keeps its own button', async () => {
+    windowOpen('ho-1')
     const brief = {
       handoff_id: 'h1',
       kind: 'deploy_fix',
@@ -372,6 +374,7 @@ describe("a failed deployment's record (Env3)", () => {
   })
 
   it('with the agent on it, its bar replaces the button: what it does, its chat and Stop, and what comes next', async () => {
+    windowOpen('ho-1')
     const status = { ...envPageStatus, agent: { ...agent('working'), kind: 'deploy_fix' as const } }
     await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), cloud)
     await settle()

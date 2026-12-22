@@ -30,6 +30,7 @@ import {
   deployOrigin,
   failedStage,
   failureWords,
+  heldCall,
   isFailedDeploy,
   LIST_SHOWN,
   minutesLabel,
@@ -46,6 +47,7 @@ import {
   usualOf,
   WATCH_MS,
   waitsFor,
+  wantsTo,
   watchOf,
   wentLiveOf,
   when,
@@ -301,6 +303,16 @@ export function nextAction(
       action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
     }
   }
+  // Its call is held: the button beside this is the agent's window, which takes the answer on this page.
+  const call = heldCall(s.agent)
+  if (call)
+    return {
+      state: 'you',
+      wait: true,
+      primary: true,
+      title: 'Your agent waits for your OK',
+      detail: `It ${wantsTo(call)}.`,
+    }
   // The agent waits for an answer or is stuck: the check needs the person, and a new check would start in its copy.
   if (s.agent && (agentAsks(s) || (s.agent.state === 'stalled' && !chatDidntStart(s)))) {
     return {

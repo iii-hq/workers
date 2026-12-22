@@ -30,6 +30,7 @@ import {
   ui,
   usePage,
   where,
+  windowOpen,
 } from './util'
 
 usePage()
@@ -734,6 +735,7 @@ describe('the deployment', () => {
         question: null,
       },
     } as Status
+    windowOpen('ho-5')
     await mount(fixing, ctx({ at: 'deploy', env: DEV.id, deploy: 'dep-6' }))
     // Its bar says what it does, over the failure it works on; the check comes when its fix is checked.
     expect(title()).toBe('The search worker ran out of memory while starting')
@@ -901,6 +903,7 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
         .filter((t) => /agent|Do it for me/.test(t ?? ''))
     expect(agentButtons()).toEqual(['Fix with your agent'])
     expect(region('Your agent')).toBeNull()
+    windowOpen('ho-1')
     await mount({ ...status(blocked), agent: { ...agent('working'), kind: 'deploy_fix' } } as Status, at, cloudList())
     expect(agentButtons()).toEqual(['Your agent is on it'])
     // The window, open (not the pill), is the one place that says the agent works: no bar repeats it.

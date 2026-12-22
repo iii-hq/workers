@@ -571,24 +571,31 @@
   outline-offset: -2px;
 }
 
-/* A phone: the window is a bottom sheet across the pane, its controls 44 px; the pill is at the bottom edge, and
-   above the bar with the page's action where there is one. */
+/* A narrow pane, or a phone: the window is a bottom sheet across the pane, never past it (the chat beside keeps its
+   buttons), its controls 44 px; the pill is at the bottom edge, and above the bar with the page's action where there is
+   one. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-slot {
   right: 16px;
   /* Above the page's own bottom bar, as measured (useFit); at the edge when there is none. */
   bottom: calc(var(--iii-cloud-mini-lift, 0px) + 16px);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-slot:has(> .iii-cloud-mini) {
+  inset: 0;
+  width: auto;
+  height: auto;
+  pointer-events: none;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini {
-  position: fixed;
   right: 0;
   /* Above the on-screen keyboard (useFit), and no taller than what is left of the screen. */
   bottom: var(--iii-cloud-mini-kb, 0px);
   left: 0;
   width: auto;
-  max-height: min(78dvh, calc(var(--iii-cloud-mini-vh, 100dvh) - 16px));
+  max-height: min(78%, calc(var(--iii-cloud-mini-vh, 100dvh) - 16px));
   overflow-y: auto;
   border-width: 1px 0 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  pointer-events: auto;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-mini-head {
   height: 48px;

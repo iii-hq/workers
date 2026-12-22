@@ -38,6 +38,10 @@ export function usePage() {
 export const lastCall = (calls: { id: string }[]) =>
   calls.filter((c) => c.id !== 'iii-cloud::status').at(-1) as { id: string; payload?: Record<string, unknown> }
 export const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
+/** The person has the agent's window open (it opens by itself only on the Check, in a column of its own). */
+export const windowOpen = (...handoffs: string[]) => {
+  ui.panes['iii-cloud:mini:open'] = Object.fromEntries(handoffs.map((id) => [id, true]))
+}
 /** The page's text as seen: without the screen-reader live region (it repeats the page) and the links' hidden hints. */
 export const text = () => {
   const copy = el.cloneNode(true) as HTMLElement

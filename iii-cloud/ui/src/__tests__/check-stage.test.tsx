@@ -38,7 +38,12 @@ function Live({
 }) {
   const { status } = useStatus(props.host, { refresh: false })
   return status ? (
-    <WithMiniChat host={props.host} status={status} go={props.go}>
+    <WithMiniChat
+      host={props.host}
+      status={status}
+      go={props.go}
+      route={{ at: 'deploy', env: status.project?.environment?.id ?? '' }}
+    >
       <LaunchNote host={props.host} check={status.check?.id} />
       <CheckStage {...props} status={status} narrow={narrow} />
     </WithMiniChat>
@@ -2400,7 +2405,7 @@ describe("the run's last lines", () => {
 
   it('an agent that works still says it works', async () => {
     await stage({ ...rcFixing, agent: { ...rcFixing.agent!, state: 'working' as const } })
-    expect(region('Your agent')?.textContent).toMatch(/Working· \d+ min(About Overview)?Read the check/)
+    expect(region('Your agent')?.textContent).toMatch(/Working· \d+ min.*Read the check/)
   })
 })
 

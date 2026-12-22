@@ -2,6 +2,7 @@ import { formatDuration, formatRelative, unwrapEnvelope } from '@iii-dev/console
 import { clock } from './asked'
 import type { BarPart } from './StageBar'
 import type {
+  AgentRun,
   AgentState,
   AutoMode,
   Check,
@@ -13,6 +14,7 @@ import type {
   DiagnosisView,
   HandoffKind,
   Health,
+  HeldCall,
   Members,
   Problem,
   Run,
@@ -862,6 +864,15 @@ export function runTail(log: string[], max = 6, names: string[] = []): string[] 
   return kept.slice(f, f + max).map((l) => l.raw)
 }
 
+/** The call the agent waits on for the person's OK; null when it waits for nothing of the kind. */
+export function heldCall(a: AgentRun | null | undefined): HeldCall | null {
+  if (!a || a.state !== 'waiting_for_you' || a.question_source !== 'approval' || a.unreachable) return null
+  return a.approval ?? null
+}
+/** "wants to delete testes/dist, with everything in it"; the function's name when the machine has no words for it. */
+export const wantsTo = (h: HeldCall) =>
+  `wants to ${h.words ? h.words.charAt(0).toLowerCase() + h.words.slice(1).replace(/\.$/, '') : `call ${h.function_id}`}`
+
 /**
  * The agent really asks the person something: `waiting_for_you` with `question_source: "agent"`. A text the worker makes
  * from the check's open problems (`"check"`) is a note, not a question. Without the field: a text that does not start with
@@ -1688,7 +1699,9 @@ export function whatWaits(s: Status): string[] {
   const held = s.deploys.find((d) => d.environment_id === s.project?.environment?.id && needsAction(d))
   return [
     s.agent?.state === 'waiting_for_you' && !s.agent.unreachable && !chatDidntStart(s)
-      ? 'your agent has a question'
+      ? heldCall(s.agent)
+        ? 'your agent waits for your OK'
+        : 'your agent has a question'
       : null,
     secrets ? `${plural(secrets, 'secret')} ${secrets === 1 ? 'is' : 'are'} waiting` : null,
     held ? `deploy #${held.number} needs your action` : null,

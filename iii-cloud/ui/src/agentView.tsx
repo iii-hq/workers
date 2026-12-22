@@ -9,18 +9,21 @@ import {
   agentAsks,
   agentScope,
   chatDidntStart,
+  heldCall,
   minutesLabel,
   plural,
   sendLabel,
   UNSENT,
   unsent,
   waitsFor,
+  wantsTo,
   when,
 } from './model'
 import type { AgentRun, Status } from './types'
 
 /** Where the agent is: what the bar and the window say, and which of them show it. */
 export type AgentPhase =
+  | 'approval'
   | 'asks'
   | 'done'
   | 'stalled'
@@ -33,7 +36,8 @@ export type AgentPhase =
   | 'gaveup'
 
 /** The phases the window shows; what only needs a word (send it, done, stopped) stays a bar on the page. */
-export const isFloating = (p: AgentPhase) => ['working', 'starting', 'asks', 'waiting', 'stalled'].includes(p)
+export const isFloating = (p: AgentPhase) =>
+  ['working', 'starting', 'approval', 'asks', 'waiting', 'stalled'].includes(p)
 
 export type AgentBarView = {
   phase: AgentPhase
@@ -49,6 +53,7 @@ export const whereWords = (s: Status, copy = 'in a separate copy') =>
 
 /** What the phases both bars know say: the mark, the title and the chat button. A bar adds its own line under it. */
 const PHASE = {
+  approval: { mark: 'warn', title: () => 'Your agent waits for your OK', chat: 'Open chat' },
   asks: { mark: 'warn', title: () => 'Your agent is waiting for your answer', chat: 'Answer in the chat' },
   done: { mark: 'ok', title: () => "Your agent's part is done", chat: 'Open chat' },
   stalled: { mark: 'warn', title: () => 'Your agent stopped making progress', chat: 'Open chat' },
@@ -148,6 +153,8 @@ export function checkBar(x: {
   if (a.unreachable) return unreachableBar(host, s, a)
   const idle = a.last_activity_at ? now - Date.parse(a.last_activity_at) : 0
   const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, s, a, phase, own)
+  const held = heldCall(a)
+  if (held) return bar('approval', { sub: `It ${wantsTo(held)}.` })
   if (engaged || asks) {
     const note = [folder, nudge?.line].filter(Boolean).join(' ')
     if (asks) return bar('asks', { sub: a.question ?? 'Your agent has a question in its chat.' })
@@ -223,6 +230,8 @@ export function failureBar(host: Host, status: Status, now: number): AgentBarVie
   if (!a || (a.kind ?? status.handoff_brief?.kind) !== 'deploy_fix') return null
   if (a.unreachable) return unreachableBar(host, status, a)
   const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, status, a, phase, own)
+  const held = heldCall(a)
+  if (held) return bar('approval', { sub: `It ${wantsTo(held)}.` })
   if (agentAsks(status)) return bar('asks', { sub: a.question ?? 'It has a question in its chat.' })
   switch (a.state) {
     case 'starting':

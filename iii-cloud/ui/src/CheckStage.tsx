@@ -76,6 +76,7 @@ import {
   envHead,
   envPageUrl,
   fixWords,
+  heldCall,
   inAgentScope,
   isConnected,
   isFailedDeploy,
@@ -233,9 +234,11 @@ export function deployLockReason(
       ? `Your agent's fix of a failed deployment waits${waitsFor(s.agent as AgentRun)}. Tell it in its chat, or check again; its fix goes through the check first.`
       : st === 'stalled'
         ? "Your agent's fix of a failed deployment stopped making progress. Open its chat, or stop it; its fix goes through the check first."
-        : st === 'waiting_for_you'
-          ? 'Your agent asks about the fix of a failed deployment. Answer it in its chat; its fix goes through the check first.'
-          : 'Your agent is fixing a failed deployment. Its fix goes through the check first.'
+        : heldCall(s.agent)
+          ? 'Your agent waits for your OK on the fix of a failed deployment. Its fix goes through the check first.'
+          : st === 'waiting_for_you'
+            ? 'Your agent asks about the fix of a failed deployment. Answer it in its chat; its fix goes through the check first.'
+            : 'Your agent is fixing a failed deployment. Its fix goes through the check first.'
   }
   const other = s.deploys.find(
     (d) =>
@@ -2709,17 +2712,19 @@ export function CheckStage(props: CheckStageProps) {
           {mine ? (
             <>
               <p>
-                {agentAsks(s)
-                  ? 'Your agent is waiting for your answer in its chat.'
-                  : unsent(s.agent)
-                    ? 'The message is in the chat. Send it to start your agent.'
-                    : s.agent?.state === 'stalled'
-                      ? 'Your agent stopped. Open its chat to tell it what to do.'
-                      : s.agent?.state === 'waiting'
-                        ? 'Your agent waits. Check again, or tell it in the chat.'
-                        : l === leader
-                          ? 'Your agent is fixing this'
-                          : 'Your agent fixes this next'}
+                {heldCall(s.agent)
+                  ? 'Your agent waits for your OK.'
+                  : agentAsks(s)
+                    ? 'Your agent is waiting for your answer in its chat.'
+                    : unsent(s.agent)
+                      ? 'The message is in the chat. Send it to start your agent.'
+                      : s.agent?.state === 'stalled'
+                        ? 'Your agent stopped. Open its chat to tell it what to do.'
+                        : s.agent?.state === 'waiting'
+                          ? 'Your agent waits. Check again, or tell it in the chat.'
+                          : l === leader
+                            ? 'Your agent is fixing this'
+                            : 'Your agent fixes this next'}
               </p>
               {canOpenChat(host) && chatOf(s.agent) ? (
                 <Button variant="secondary" onClick={() => void openAgentChat(host, s)}>

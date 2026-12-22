@@ -38,6 +38,7 @@ import {
   deployState,
   doingOfGroup,
   handoffPr,
+  heldCall,
   liveOf,
   minutesLabel,
   needsAction,
@@ -53,6 +54,7 @@ import {
   type Tone,
   tilde,
   unsent,
+  wantsTo,
   when,
   whoName,
 } from './model'
@@ -1411,6 +1413,7 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
       const heard = a.last_activity_at ?? a.started_at
       const base = { kind: 'agent' as const, tone: 'warn' as const, at: a.last_activity_at ?? a.started_at ?? null }
       const stopped = chatDidntStart({ agent: a } as Status)
+      const held = heldCall(a)
       let note: string | null = null
       if (a.unreachable && !a.chat_unsupported)
         add(envId, {
@@ -1431,10 +1434,12 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
         add(envId, {
           ...base,
           word: 'Needs you',
-          detail: `Your agent asks: ${a.question ?? 'it has a question in its chat'}`,
+          detail: held
+            ? `Your agent waits for your OK: it ${wantsTo(held)}`
+            : `Your agent asks: ${a.question ?? 'it has a question in its chat'}`,
           age: heard ? `asked ${agoWords(heard, now)}` : null,
           goes: "your agent's chat",
-          label: a.chat_unsupported ? 'Open' : 'Answer',
+          label: a.chat_unsupported ? 'Open' : held ? 'Review' : 'Answer',
           onClick: press(chat),
         })
       else if (a.state === 'done' && (listed.has(a.handoff_id) || handoffPr(s)?.state === 'OPEN')) {
