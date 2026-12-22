@@ -103,8 +103,8 @@ export interface TestHostOptions {
     /** Catalogue 6, `iii.chat`: false when the environment has no Chat, or has no conversation `session`. */
     chat?: (args: { text: string } | { session: string }, host: TestHost) => boolean | Promise<boolean>
     /**
-     * Catalogue 6, `iii.mic.start`: false when the system or the person says no (`denied`). For a device without a
-     * microphone, throw `new HostError('unsupported', …)`.
+     * Catalogue 6, `iii.mic.start`: false when the person or the system says no (`denied`). Asked until it is true,
+     * which the host remembers. For a device without a microphone, throw `new HostError('unsupported', …)`.
      */
     mic?: (args: { seconds?: number; chunkMs?: number }, host: TestHost) => boolean | Promise<boolean>
   }
@@ -241,7 +241,13 @@ export interface TestHost {
   tree(page?: number): NodeView | null
   prop(target: Target, name: string): unknown
   emit(target: Target, event: string, args?: Json[]): Promise<void>
-  /** A tap: `press`. On an Image (catalogue 6) at `x`, `y`, fractions of the whole picture (its middle by default). */
+  /**
+   * A tap: `press`. On an Image (catalogue 6) at `x`, `y`, fractions of the whole picture (its middle by default).
+   *
+   * In an app of catalogue 6 on, `press`, `longPress`, `itemPress`, `itemLongPress`, `toggle`, `type` and `submit`
+   * throw where a host sends nothing: a control that is off (`enabled`, `loading`) or held, an Image without a picture.
+   * For a press that was on its way when the control went off: `emit(target, 'press')`.
+   */
   press(target: Target, x?: number, y?: number): Promise<void>
   longPress(target: Target, args?: Json[]): Promise<void>
   type(target: Target, texts: string | string[]): Promise<void>
@@ -276,23 +282,32 @@ export interface TestHost {
   open(target: Target, id: string): Promise<void>
   /**
    * A tap on a link of a Markdown, or of an HtmlView's page (catalogue 6): `link [href]` (`href` must be in its text,
-   * before limits.maxMarkdownChars, or in its `html`).
+   * before limits.maxMarkdownChars, or in its `html`). Throws at an HtmlView that shows no page, as in a widget.
    */
   link(target: Target, href: string): Promise<void>
   /**
    * Catalogue 6. A Button or an IconButton held: one phase or several, in an order a finger can make (`['start',
-   * 'out', 'cancel']`). A hold goes on between calls until `release` or `cancel`.
+   * 'out', 'cancel']`). A hold goes on between calls until `release` or `cancel`, until the app leaves the screen
+   * (`env({ visible: false })`, which cancels it), or until the button goes or stops listening: then the SDK itself
+   * calls the handler with `cancel`.
    */
   hold(target: Target, phases: HoldPhase | HoldPhase[]): Promise<void>
-  /** Keys pressed (`j`, `mod+enter`): `shortcut [id]` on the Page on screen that has them. Throws when none has. */
+  /**
+   * Keys pressed (`j`, `mod+enter`): `shortcut [id]` on the Page on screen that has them, a ListDetail's detail before
+   * the Page around it. Throws when none has, when a Sheet, a menu or a dialog is over the page, and when the Page that
+   * has them is no page (in a ListDetail's list only its body is drawn).
+   */
   shortcut(keys: string): Promise<void>
-  /** The picture of an Image or a RemoteScreen with `zoom` moved or enlarged: `region`, the part in view now. */
+  /**
+   * The picture of an Image or a RemoteScreen with `zoom` moved or enlarged: `region`, the part in view now. Throws at
+   * an Image without a picture, and in a widget.
+   */
   region(target: Target, region: [x: number, y: number, w: number, h: number]): Promise<void>
   /** The box of a DataGrid's row tapped: shown at once, then `check [keys]`; `shift` marks every row from the last one. */
   check(target: Target, key: string | number, options?: { shift?: boolean }): Promise<void>
   /** The box in a DataGrid's header tapped (wide window): every row marked, or none when all of them are. */
   checkAll(target: Target): Promise<void>
-  /** A Video got to `seconds`, playing (the default) or not: `time`. */
+  /** A Video got to `seconds`, playing (the default) or not: `time`. Throws at one without a `src`, and in a widget. */
   time(target: Target, seconds: number, playing?: boolean): Promise<void>
   /**
    * The person speaks while a recording runs: `sound` is a time in ms (a steady tone) or 16-bit samples at 16,000 a
@@ -303,7 +318,8 @@ export interface TestHost {
   endRecording(reason?: NonNullable<TestRecording['ended']>['reason'], message?: string): Promise<void>
   /**
    * Reads a file as the app does, in parts through `calls`, and checks every answer: base64, sizes, types, any place in
-   * any order. `file`: a HostFile, or the Image, Video or HtmlView that has one (its own limit and types count then).
+   * any order. `file`: a HostFile, or the Image, Video or HtmlView that has one (its own limit and types count then: an
+   * HtmlView's is `limits.maxHtmlChars`, once decoded).
    * Throws at an answer the app could not use.
    */
   readFile(

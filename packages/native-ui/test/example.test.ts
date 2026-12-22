@@ -1,4 +1,5 @@
 /** examples/hello, catalog2, catalog3, catalog5, catalog6 and widgets build (the known-good bundles for a host) and work in the harness. */
+
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -618,6 +619,18 @@ describe('examples/catalog6', () => {
     expect(last(h, 'ky')).toBe('list both')
     await h.press('ky-sheet')
     await expect(h.shortcut('j')).rejects.toThrow(/Sheet/)
+  })
+
+  it('answers the keys of both pages side by side, and on a phone those of the one on top', async () => {
+    const wide = await open('keys', { env: { windowClass: 'wide' } })
+    await wide.press('ky-row-2')
+    await wide.shortcut('j')
+    expect(last(wide, 'ky')).toBe('detail next')
+    await wide.shortcut('k')
+    expect(last(wide, 'ky')).toBe('list previous')
+    const phone = await open('keys')
+    await phone.press('ky-row-2')
+    await expect(phone.shortcut('k')).rejects.toThrow(/no Page on screen/)
   })
 
   it('records while the button is held, and to where it says later', async () => {

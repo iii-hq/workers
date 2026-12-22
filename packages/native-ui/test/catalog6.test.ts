@@ -97,6 +97,14 @@ describe('a picture', () => {
     await expect(h.press('hold', 0.5, 0.5)).rejects.toThrow(/only an Image/)
   })
 
+  it('has nothing to press, nor to move, before there is one', async () => {
+    const h = await media()
+    await expect(h.press('empty')).rejects.toThrow(/has no picture/)
+    await expect(h.press('address')).rejects.toThrow(/has no picture/)
+    await expect(h.region('empty', [0, 0, 1, 1])).rejects.toThrow(/has no picture/)
+    await expect(h.itemPress('list', 'none')).rejects.toThrow(/has no picture/)
+  })
+
   it('says where in a List too, after the item', async () => {
     const h = await media()
     await h.itemPress('list', 'p1')
@@ -147,6 +155,7 @@ describe('pictures side by side, in a text, and a page', () => {
     await expect(h.link('report', 'https://acme.test/none')).rejects.toThrow(/has no "https:\/\/acme.test\/none"/)
     await expect(h.link('report', '#total')).rejects.toThrow(/stays in the page/)
     await expect(h.link('report', 'javascript:void 0')).rejects.toThrow(/stays in the page/)
+    await expect(h.link('no-page', 'https://acme.test/any')).rejects.toThrow(/shows no page/)
   })
 
   it('and a video says where it is', async () => {
@@ -155,6 +164,18 @@ describe('pictures side by side, in a text, and a page', () => {
     await h.time('video', 3, false)
     expect(log(h)).toBe('1.5 true, 3 false')
     await expect(h.time('video', -1)).rejects.toThrow(/not a moment/)
+    await expect(h.time('no-video', 1)).rejects.toThrow(/plays nothing/)
+  })
+})
+
+describe('in a widget', () => {
+  it('nothing is moved, played, followed or stopped at', async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mountWidget('talk')
+    await expect(h.region('widget-shot', [0, 0, 1, 1])).rejects.toThrow(/has no zoom/)
+    await expect(h.time('widget-video', 1)).rejects.toThrow(/plays nothing/)
+    await expect(h.link('widget-page', 'https://acme.test/orders?day=1&all=1')).rejects.toThrow(/shows no page/)
+    await expect(h.select('widget-scroll', 0)).rejects.toThrow(/no snap in a widget/)
   })
 })
 
@@ -185,8 +206,28 @@ describe('a button held', () => {
     await expect(h.hold('hold', ['out', 'release'])).rejects.toThrow(/release can't come after out/)
     await expect(h.hold('off', 'start')).rejects.toThrow(/is not enabled/)
     await expect(h.hold('talk', 'start')).rejects.toThrow(/another button is held/)
+    await expect(h.press('hold')).rejects.toThrow(/is held/)
     await h.hold('hold', 'cancel')
     await expect(h.hold('talk', 'start')).rejects.toThrow(/not subscribed to hold/)
+  })
+
+  it('is off with enabled, for every touch, and says so for a press that was on its way with emit', async () => {
+    const h = await media()
+    await expect(h.press('off')).rejects.toThrow(/is not enabled/)
+    await expect(h.longPress('off')).rejects.toThrow(/is not enabled/)
+    await expect(h.toggle('off-switch')).rejects.toThrow(/is not enabled/)
+    await expect(h.type('off-field', 'a')).rejects.toThrow(/is not enabled/)
+    await expect(h.submit('off-field')).rejects.toThrow(/is not enabled/)
+    await h.emit('off', 'press')
+    expect(log(h)).toBe('off press')
+  })
+
+  it('is cancelled when the app leaves the screen', async () => {
+    const h = await media()
+    await h.hold('hold', 'start')
+    await h.env({ visible: false })
+    expect(log(h)).toBe('start, cancel')
+    await expect(h.hold('hold', 'release')).rejects.toThrow(/can't come before start/)
   })
 })
 
@@ -210,10 +251,20 @@ describe("a page's shortcuts", () => {
     expect(log(h)).toBe('detail down')
   })
 
-  it('stop under a Sheet', async () => {
-    const h = await media()
+  it('stop under a Sheet and under a dialog', async () => {
+    const h = await media({ ui: { confirm: () => new Promise(() => {}) } })
     await step(h, 'sheet')
     await expect(h.shortcut('j')).rejects.toThrow(/a Sheet is over the page/)
+    const other = await media({ ui: { confirm: () => new Promise(() => {}) } })
+    await other.press('menu')
+    await expect(other.shortcut('j')).rejects.toThrow(/a dialog is over the page/)
+  })
+
+  it('are none of a Page in the list of a ListDetail: only its body is drawn', async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mount('wrong')
+    await expect(h.shortcut('k')).rejects.toThrow(/only its body is drawn/)
+    await expect(h.shortcut('j')).rejects.toThrow(/no Page on screen/)
   })
 })
 
@@ -275,6 +326,37 @@ describe('iii.nav.push from a widget', () => {
       ['order', { id: 'a' }],
     ])
     expect(h.find('order').props?.text).toBe('an order')
+  })
+
+  it('goes, as the Chat does, only within 5 s of a touch of the widget', async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    const widget = await h.mountWidget('talk')
+    const says = () => h.prop('widget-log', 'text')
+    await h.emitObserved('demo::on-widget', null)
+    expect(says()).toBe('start forbidden, open forbidden, push forbidden')
+    expect(h.deck).toEqual([])
+    expect(h.chats).toEqual([])
+    await h.press('widget-nothing')
+    await h.tick(5001)
+    await h.emitObserved('demo::on-widget', null)
+    expect(h.chats).toEqual([])
+    await h.press('widget-nothing')
+    await h.tick(5000)
+    await h.emitObserved('demo::on-widget', null)
+    expect(h.chats).toHaveLength(2)
+    expect(h.deck).toHaveLength(2)
+    await h.unmountWidget(widget)
+  })
+
+  it('takes no touch of a page that has left for one of the widget', async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mountWidget('talk')
+    const page = await h.mount('root')
+    await h.press('hold')
+    await h.unmount(page)
+    await h.emitObserved('demo::on-widget', null)
+    expect(h.chats).toEqual([])
+    expect(h.deck).toEqual([])
   })
 })
 
@@ -456,6 +538,18 @@ describe('iii.mic', () => {
     await none.press('talk')
     expect(log(none)).toBe('mic unsupported, mic unsupported')
   })
+
+  it('asks the person again after a no, and never after a yes', async () => {
+    let asked = 0
+    const h = await media({ calls: worker().calls, ui: { mic: () => ++asked === 2 } })
+    for (let i = 0; i < 4; i++) {
+      await h.press('talk')
+      if (i > 0) await h.press('stop')
+    }
+    expect(asked).toBe(2)
+    expect(log(h)).toMatch(/^mic denied, rate 16000/)
+    expect(h.recordings).toHaveLength(3)
+  })
 })
 
 describe('readFile', () => {
@@ -511,6 +605,26 @@ describe('readFile', () => {
   ])('throws at %s', async (_, message, answer) => {
     const h = await reading((p) => answer(p as Asked))
     await expect(h.readFile('shot', { chunkBytes: 400 })).rejects.toThrow(message)
+  })
+
+  it('reads no page past limits.maxHtmlChars, counted once decoded', async () => {
+    const page = (text: string) => (p: unknown) => {
+      const whole = Buffer.from(text)
+      const { offset, length } = p as Asked
+      const data = whole.subarray(offset, offset + length).toString('base64')
+      return { data, size: whole.length, mime: 'text/html; charset=utf-8' }
+    }
+    const read = async (text: string) => (await media({ calls: { 'demo::page': page(text) } })).readFile('report-file')
+    const most = catalog.limits.maxHtmlChars
+    expect((await read('é'.repeat(most))).size).toBe(2 * most)
+    await expect(read('a'.repeat(most + 1))).rejects.toThrow(/too_big: 2000001 characters/)
+    await expect(read('€'.repeat(most + 1))).rejects.toThrow(/too_big: 6000003 bytes/)
+  })
+
+  it('takes a payload that is an object and a key that is a string', async () => {
+    const h = await reading(serve())
+    await expect(h.readFile({ fn: 'demo::file', payload: [1] as never })).rejects.toThrow(/payload .* not an object/)
+    await expect(h.readFile({ fn: 'demo::file', key: 7 as never })).rejects.toThrow(/key .* not a string/)
   })
 
   it('throws what the function throws, and at a function that is not of the app', async () => {
