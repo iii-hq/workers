@@ -12,21 +12,21 @@
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:bbcc705a364e6b3f324eaeb211962d75152cc0d8f7fcc697f7337bce927c6161",
-    "Cargo.toml": "sha256:d5ee614f45731a5fb193dd140a432a093201d1050be68f92db298abfbdf1bdcd",
+    "Cargo.lock": "sha256:c30c64a3ac4a9106b422ef06c42e30aa666b25667335768d537e2f9844b7e6c1",
+    "Cargo.toml": "sha256:43da3d5dddc9b27a485148c3a47004e4ecdc00f1a77942607cc3fc55002aafff",
     "build.rs": "sha256:42be423ecb8836171fc34b4708d8b0f06456a074940bc64b4a9a99fea414dd08",
-    "cases.json": "sha256:18e9f8d237ef30ee4427d00b14addb9f92e494ece9f08b547c15066fa7b7092d",
+    "cases.json": "sha256:ce2b3f8c4767ee9eea897873e91094377e77d33e84114e860a8c7c1ff0742406",
     "iii.worker.yaml": "sha256:b5e015a1d8bac23361e4c9e1dc9fdc1d01a65e5c339b108b1babefed260c3616",
     "src/config.rs": "sha256:e9f68980eb5089e5e7b0747c98f58d98e1b363068a8f3ea003460116e8dc0936",
     "src/configuration.rs": "sha256:1931d1cdeb0f7a206c11ff0f6ebb1768ba24438db1eb2bf6811e0354d6641eea",
-    "src/connector.rs": "sha256:d91c264017a2ae2713550cfab8b47df595a47df411e82c05604af15cbe03bf1c",
+    "src/connector.rs": "sha256:b1b34e552852f86d98c69c953563c554ce5c43da0064d792ff89e6392ecbd060",
     "src/driver/mod.rs": "sha256:a03cec0d8d9059ca9957f54a6b17f5594618124c47c5e75b068e0143c5b8b302",
     "src/driver/mysql.rs": "sha256:2d09f4cbc33950cc7b3e6874f8ddd81e30a3b1eccd27b5c3ac10612f31452e4d",
     "src/driver/pg_decode.rs": "sha256:dadc5d6e184111cbd36bd6752d6483d1eca764006eb25d82f8fbea16e0f9dcae",
     "src/driver/postgres.rs": "sha256:12d3863209eddcc118bcd2ca9cb87b9c1760567ccd07dd615631c94512390b93",
-    "src/driver/sqlite.rs": "sha256:392e015215983123b2abca61cd5e4b822251ae8e9508fe57ddd41935c6854ca4",
+    "src/driver/sqlite.rs": "sha256:dc03b6dcfd750499eef10bdd5bf3c79c23deb141ccacd6bdffcf0de52c10482a",
     "src/error.rs": "sha256:ec400b2ad2f8e2516c9ad1b029373bda50a209a19a6307025c8f842e700d2c77",
-    "src/fx.rs": "sha256:41b71897428b1ab5bb4f5e70dc2bb2c0e4865340ac3a1d3c316fc7a865f2268b",
+    "src/fx.rs": "sha256:050e4b0e431752d53986cf488c496041f4937338b4222640eaab504395ca5316",
     "src/handle.rs": "sha256:f13548342fa7e4a0759e5ac5423c0a8e864495975de0430cb98b27e43c799f14",
     "src/handlers/begin_transaction.rs": "sha256:3aa7406eeeb336128e61a062c8b47665d54376baaf8b864669eb37eb8700dee1",
     "src/handlers/browse.rs": "sha256:5256dd2aa14a580cc96e9908840cf085aea5e149f1afe446816acfb693e430d3",
@@ -35,8 +35,8 @@
     "src/handlers/catalog/postgres.rs": "sha256:c4fd693563f88db6f1afaf8331c6668a75fe9ea4a9c18e9a6ee1bf8240490f48",
     "src/handlers/catalog/sqlite.rs": "sha256:fc6f8fc846d3d4d971d8593ff8fc0b44dc39238d4638f32ddcdecb4bf5c2ad62",
     "src/handlers/column_stats.rs": "sha256:f2f18957498f0bdd3fcdf9d18d119ddb71269b60f918c2c84371baf25f9bb560",
-    "src/handlers/commit_transaction.rs": "sha256:7834cdaf32315a1105c860f859f071cf77f6f0c6806fff7da58bf15e67524337",
-    "src/handlers/connection_check.rs": "sha256:843653a92b99ebbd03b31dbc01c89a61e4b7a6b11b0506b5fc1125f9ee20d4c0",
+    "src/handlers/commit_transaction.rs": "sha256:33abaec7c3e509a0076c1920e5d0a1a0940a9181d1ff8852ef008941ae7bc8de",
+    "src/handlers/connection_check.rs": "sha256:097067f12cf0feea369a366c127a0a258f1ca7e0b2e2bfb17f7836f968d00c3a",
     "src/handlers/connections.rs": "sha256:d33d844d36160ef83c59a0bd5c2504079155cbccdcc0804cf737ba1fca2bcffd",
     "src/handlers/diagram.rs": "sha256:0f2f01e07375415db5610dc8f0f4f0b59d9a64faa3680ded10144147f1ed10a8",
     "src/handlers/distinct_values.rs": "sha256:335104850a9928e01a6ade5a6fbdded113ec4a5510473f74a3ebc2a4d2399e92",
@@ -52,8 +52,8 @@
     "src/handlers/mod.rs": "sha256:3bbc169d92a9d852451d11b1916699adc5314d78ca4cc6acb5093accb6f374c4",
     "src/handlers/prepare.rs": "sha256:8db04118dbebf29d3db76fd51a148b4551cf54a3f4214f89c50977459d25641e",
     "src/handlers/query.rs": "sha256:637e2b856eb1cb46a24d3c3b1fd98f0c5830e9406a73782aa2048168d2075f8f",
-    "src/handlers/rollback_transaction.rs": "sha256:a4ddfcffd0d320779ec264a4140ac879fbe4f9c78298fb5b4b4a8b21d71fc7c6",
-    "src/handlers/run_statement.rs": "sha256:6d144b605b0e2c198671cc3b1b633dba71a4c3ba196d7388e78b5d8579ec3990",
+    "src/handlers/rollback_transaction.rs": "sha256:f994f9fed7b1caf36ce6ff0fe502ae0fc8f37a49ff8bbb37fe82098b32f6df26",
+    "src/handlers/run_statement.rs": "sha256:d955c97a53fc63c0f7784e355d15f78a2b2362e7ae7bfc936efdb8c39ebd9904",
     "src/handlers/saved.rs": "sha256:8a0773283b6694a6518d94abfc09cd8633681a27c3e44630d33c0e5a8573e21d",
     "src/handlers/schema.rs": "sha256:e7119824f634cbf9b894156d5f1d51d19ac05331a559512d626e8856b9a497dc",
     "src/handlers/table_view.rs": "sha256:cf3ff9080a982408d3d53ded2fb1e9d4f08d8b1202231cd0675ef922680def16",
@@ -64,18 +64,18 @@
     "src/lib.rs": "sha256:8ccc9aace43e1afddf2c33ab08e4d8b9482857c535ab84413ab8b7e05b027585",
     "src/main.rs": "sha256:87c4f8d7ac3a2bb05f4c5433db9b8f735ca027a2e079becbb181929ecfe68079",
     "src/pool/mod.rs": "sha256:57b53e745296fdd1f5d693b2d2e515239cb227f2df963a416d77e01c073fa0e9",
-    "src/pool/mysql.rs": "sha256:d4d90b627498d857e906a94d08fd41eef3a06565bb31ce17df08526128b724e4",
-    "src/pool/postgres.rs": "sha256:d61eed453abd6670fa1278743b232b268b36e0a4b037b3358f36b69597f67fb1",
-    "src/pool/sqlite.rs": "sha256:495c0bd387a2803a48b91de33b93222788fb9d6effb74b48e681a0425d673211",
+    "src/pool/mysql.rs": "sha256:4d999d1c287add1fac5724669d450b29c562a23493cd713b02e08ec71ea3de99",
+    "src/pool/postgres.rs": "sha256:6986f5c52fefd6a47acc254a228d2865091697997e5d6394582b7963a29b7743",
+    "src/pool/sqlite.rs": "sha256:07aebeb75102c8891439f3d1306e6b24beee8927b4b8ed123689a1ea42899ff8",
     "src/pool/tls.rs": "sha256:5ff2d74ff869549bcad015d2a599c2c5b66c2e6c1161c3addc10406410435c4c",
     "src/redaction.rs": "sha256:e3ebb01ec8e84544de24ece44160f2f27d27c91d68acf5b8352b93d22cf04895",
     "src/row_changes/bus.rs": "sha256:102866132b9c39909d5664b2cb54c3880f1aafd488783262c86081d3d6f4bba4",
-    "src/row_changes/capture.rs": "sha256:b351017abaa784648251f71c4e8ca214ca93c2274ededfaa05a77042a7d8d9d0",
+    "src/row_changes/capture.rs": "sha256:eaf25775e7cc037c7587ba06649ea786069857271e6b42925c4178c6e867016d",
     "src/row_changes/mod.rs": "sha256:1a838531de6cbb619724c31c6f5bd0e9ad4f4874c410d49ea5fa8a14a9c3c116",
     "src/row_changes/mysql_binlog.rs": "sha256:c36c01869943927b5aa22985196a7803f7446ccb48dac1d4fc62ef0e2caa835f",
-    "src/row_changes/native.rs": "sha256:a2b0b15fd5c2b2ce5aa972b5d557d4016c118b5d1bb37f94fb39001817034c6a",
+    "src/row_changes/native.rs": "sha256:1988a80bb125cb6bdba4f29bd5e90eb94925dfc91294f5c90c874d34dc527652",
     "src/row_changes/sql.rs": "sha256:9864baeebf118730fecb2a08fe7298c33c1152e3bf1f5f2972019723e4476f3e",
-    "src/row_changes/sqlite_watch.rs": "sha256:20110798324cdee4af3f2e550fbb4ebefd5cb5f2591dfa8f8bdcbd26a96a88e1",
+    "src/row_changes/sqlite_watch.rs": "sha256:bc6c826b7251178ebc7455698ddeaeca7930519697e7cfd6cd9774083448effa",
     "src/runtime.rs": "sha256:2ae832f5155b78ef7b9041660189509abca21321d898d578547a7ecc82e800ba",
     "src/secrets.rs": "sha256:80d247d2edaec4664def337224dfedfa6fab239fe2950f0351d55258eae372f0",
     "src/ssh.rs": "sha256:b569cd6bb0320c4a40ffe2e3c045d0cca7d5b6213c8ebb95492fdc9dc4a122b2",
@@ -160,9 +160,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -171,9 +171,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -182,9 +182,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -193,10 +215,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
@@ -477,9 +508,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -488,9 +519,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -499,9 +530,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -510,18 +563,22 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -669,9 +726,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -680,9 +737,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -691,9 +748,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -702,18 +781,22 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -747,10 +830,93 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
@@ -794,8 +960,8 @@
           "kind": "read",
           "name": "database:TlsClientKey",
           "place": {
-            "file": "/tmp/fx-client.key",
-            "config": "databases.primary.tls.client_key"
+            "file": null,
+            "config": "databases.*.tls.client_key"
           },
           "grade": "in code"
         },
@@ -803,8 +969,8 @@
           "kind": "read",
           "name": "database:TlsClientCert",
           "place": {
-            "file": "/tmp/fx-client.pem",
-            "config": "databases.primary.tls.client_cert"
+            "file": null,
+            "config": "databases.*.tls.client_cert"
           },
           "grade": "in code"
         },
@@ -812,16 +978,16 @@
           "kind": "read",
           "name": "database:TlsCaCert",
           "place": {
-            "file": "/tmp/fx-ca.pem",
-            "config": "databases.primary.tls.ca_cert"
+            "file": null,
+            "config": "databases.*.tls.ca_cert"
           },
           "grade": "in code"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -830,9 +996,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -841,9 +1007,40 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SshPrivateKey",
+          "place": {
+            "file": null,
+            "config": "databases.*.ssh.private_key"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -852,11 +1049,29 @@
         },
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
           },
           "grade": "in code"
         },
@@ -865,7 +1080,7 @@
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
@@ -1180,9 +1395,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -1191,9 +1406,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -1202,9 +1417,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -1213,18 +1450,22 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -1385,9 +1626,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -1396,9 +1637,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -1407,9 +1648,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -1418,18 +1681,22 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -1521,9 +1788,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -1532,9 +1799,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -1543,9 +1810,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -1554,18 +1843,22 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -1638,19 +1931,28 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "seen"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "seen"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -1659,9 +1961,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -1670,9 +1972,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -1681,10 +2005,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
@@ -1799,19 +2132,28 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "seen"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -1820,9 +2162,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -1831,9 +2173,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -1842,10 +2206,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
@@ -2044,9 +2417,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -2055,9 +2428,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -2066,9 +2439,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -2077,18 +2472,22 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -2640,9 +3039,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -2651,9 +3050,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -2662,9 +3061,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -2673,17 +3094,21 @@
         },
         {
           "kind": "read",
-          "name": "database:SqliteFile",
+          "name": "database:SqliteUrlFile",
           "place": {
-            "file": "./data/iii.db",
-            "config": "databases.primary.database",
-            "default": "./data/iii.db"
+            "file": null,
+            "config": "databases.*.url"
           },
           "grade": "in code"
         },
         {
-          "kind": "call",
-          "function": "database::on-row-changed",
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
           "grade": "in code"
         }
       ]
@@ -2840,19 +3265,28 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "seen"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -2861,9 +3295,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -2872,9 +3306,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -2883,10 +3339,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
@@ -3320,9 +3785,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -3331,9 +3796,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -3342,9 +3807,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -3353,18 +3840,22 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -3646,8 +4137,8 @@
           "kind": "read",
           "name": "database:TlsClientKey",
           "place": {
-            "file": "/tmp/fx-client.key",
-            "config": "databases.primary.tls.client_key"
+            "file": null,
+            "config": "databases.*.tls.client_key"
           },
           "grade": "in code"
         },
@@ -3655,8 +4146,8 @@
           "kind": "read",
           "name": "database:TlsClientCert",
           "place": {
-            "file": "/tmp/fx-client.pem",
-            "config": "databases.primary.tls.client_cert"
+            "file": null,
+            "config": "databases.*.tls.client_cert"
           },
           "grade": "in code"
         },
@@ -3664,16 +4155,16 @@
           "kind": "read",
           "name": "database:TlsCaCert",
           "place": {
-            "file": "/tmp/fx-ca.pem",
-            "config": "databases.primary.tls.ca_cert"
+            "file": null,
+            "config": "databases.*.tls.ca_cert"
           },
           "grade": "in code"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -3682,9 +4173,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -3693,9 +4184,40 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SshPrivateKey",
+          "place": {
+            "file": null,
+            "config": "databases.*.ssh.private_key"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -3704,11 +4226,29 @@
         },
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
           },
           "grade": "in code"
         },
@@ -3717,7 +4257,7 @@
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
@@ -3875,7 +4415,7 @@
         "title": "RowChangedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -4063,8 +4603,8 @@
           "kind": "read",
           "name": "database:TlsClientKey",
           "place": {
-            "file": "/tmp/fx-client.key",
-            "config": "databases.primary.tls.client_key"
+            "file": null,
+            "config": "databases.*.tls.client_key"
           },
           "grade": "in code"
         },
@@ -4072,8 +4612,8 @@
           "kind": "read",
           "name": "database:TlsClientCert",
           "place": {
-            "file": "/tmp/fx-client.pem",
-            "config": "databases.primary.tls.client_cert"
+            "file": null,
+            "config": "databases.*.tls.client_cert"
           },
           "grade": "in code"
         },
@@ -4081,16 +4621,16 @@
           "kind": "read",
           "name": "database:TlsCaCert",
           "place": {
-            "file": "/tmp/fx-ca.pem",
-            "config": "databases.primary.tls.ca_cert"
+            "file": null,
+            "config": "databases.*.tls.ca_cert"
           },
           "grade": "in code"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -4099,9 +4639,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -4110,9 +4650,40 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SshPrivateKey",
+          "place": {
+            "file": null,
+            "config": "databases.*.ssh.private_key"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -4121,11 +4692,29 @@
         },
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
           },
           "grade": "in code"
         },
@@ -4134,7 +4723,7 @@
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
@@ -4215,9 +4804,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -4226,9 +4815,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -4237,9 +4826,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -4248,10 +4859,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
@@ -4350,9 +4970,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -4361,9 +4981,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -4372,9 +4992,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -4383,10 +5025,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
@@ -4447,11 +5098,6 @@
             "function": "state::set",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -4485,10 +5131,93 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
@@ -4569,11 +5298,29 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
           },
           "grade": "in code"
         },
@@ -4582,8 +5329,63 @@
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
           },
           "grade": "in code"
         }
@@ -4693,8 +5495,8 @@
           "kind": "read",
           "name": "database:TlsClientKey",
           "place": {
-            "file": "/tmp/fx-client.key",
-            "config": "databases.primary.tls.client_key"
+            "file": null,
+            "config": "databases.*.tls.client_key"
           },
           "grade": "in code"
         },
@@ -4702,8 +5504,8 @@
           "kind": "read",
           "name": "database:TlsClientCert",
           "place": {
-            "file": "/tmp/fx-client.pem",
-            "config": "databases.primary.tls.client_cert"
+            "file": null,
+            "config": "databases.*.tls.client_cert"
           },
           "grade": "in code"
         },
@@ -4711,16 +5513,16 @@
           "kind": "read",
           "name": "database:TlsCaCert",
           "place": {
-            "file": "/tmp/fx-ca.pem",
-            "config": "databases.primary.tls.ca_cert"
+            "file": null,
+            "config": "databases.*.tls.ca_cert"
           },
           "grade": "in code"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -4729,9 +5531,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -4740,9 +5542,40 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SshPrivateKey",
+          "place": {
+            "file": null,
+            "config": "databases.*.ssh.private_key"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -4751,20 +5584,38 @@
         },
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
@@ -5264,9 +6115,9 @@
       "effects": [
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -5275,9 +6126,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -5286,9 +6137,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -5297,18 +6170,22 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
-          "grade": "in code"
         }
       ]
     },
@@ -5361,19 +6238,28 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -5382,9 +6268,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -5393,9 +6279,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -5404,10 +6312,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
@@ -5646,8 +6563,8 @@
           "kind": "read",
           "name": "database:TlsClientKey",
           "place": {
-            "file": "/tmp/fx-client.key",
-            "config": "databases.primary.tls.client_key"
+            "file": null,
+            "config": "databases.*.tls.client_key"
           },
           "grade": "in code"
         },
@@ -5655,8 +6572,8 @@
           "kind": "read",
           "name": "database:TlsClientCert",
           "place": {
-            "file": "/tmp/fx-client.pem",
-            "config": "databases.primary.tls.client_cert"
+            "file": null,
+            "config": "databases.*.tls.client_cert"
           },
           "grade": "in code"
         },
@@ -5664,16 +6581,16 @@
           "kind": "read",
           "name": "database:TlsCaCert",
           "place": {
-            "file": "/tmp/fx-ca.pem",
-            "config": "databases.primary.tls.ca_cert"
+            "file": null,
+            "config": "databases.*.tls.ca_cert"
           },
           "grade": "in code"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -5682,9 +6599,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -5693,9 +6610,40 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SshPrivateKey",
+          "place": {
+            "file": null,
+            "config": "databases.*.ssh.private_key"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -5704,10 +6652,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
@@ -5715,11 +6672,6 @@
         {
           "kind": "call",
           "function": "configuration::get",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "database::on-row-changed",
           "grade": "in code"
         },
         {
@@ -5828,19 +6780,28 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "seen"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -5849,9 +6810,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -5860,9 +6821,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -5871,10 +6854,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "ran"
@@ -5945,19 +6937,28 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -5966,9 +6967,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -5977,9 +6978,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
@@ -5988,10 +7011,19 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
@@ -6075,11 +7107,29 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
           },
           "grade": "in code"
         },
@@ -6088,16 +7138,16 @@
           "name": "database:SqliteFile",
           "place": {
             "file": "./data/iii.db",
-            "config": "databases.primary.database",
+            "config": "databases.*.database",
             "default": "./data/iii.db"
           },
           "grade": "in code"
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.ssh.host",
+          "name": "database:databases.*.ssh.host",
           "place": {
-            "config": "databases.primary.ssh.host",
+            "config": "databases.*.ssh.host",
             "default": "localhost:22",
             "host": "localhost",
             "port": 22
@@ -6106,9 +7156,9 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.host",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.host",
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
@@ -6117,9 +7167,31 @@
         },
         {
           "kind": "connect",
-          "name": "database:databases.primary.url",
+          "name": "database:databases.*.url",
           "place": {
-            "config": "databases.primary.url",
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432

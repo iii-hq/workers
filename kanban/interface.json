@@ -16,8 +16,8 @@
     "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:9384fc3ef672989e5b55cddc9bed08b3aaed84956adb9158a8d873d9ce25fa3b",
-    "Cargo.toml": "sha256:05634a0023f182b5b1305c559961a0827393deb5cd1d7e9d88d5b78fe2d69de7",
+    "Cargo.lock": "sha256:9eaf225d880b05d3d8419762eaa7e73f5ffd75e70af295f1b6c96492e41bd249",
+    "Cargo.toml": "sha256:0227468f19c00b4f2f4617295ed2cb5f93b0dc86c7f8b36e9b317cb0b8c47200",
     "build.rs": "sha256:44d0c2680b4c2e85b6635b38836ea90e4917a6c7d6dd3e1abda320e2c0a7ef3c",
     "cases.json": "sha256:07f79a69cc86b5d7c7cd304a5c4649dd1929508a850c5eccf3cdb01f9e66d9df",
     "iii.worker.yaml": "sha256:7d03b9eb71fa6d880bab89784a493e733dcd3c9637400a118696259e14596d3f",
@@ -289,11 +289,64 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "directory::agents::list",
+          "kind": "read",
+          "name": "iii-directory:GlobalAgentsFolder",
+          "place": {
+            "folder": "~/.iii/agents",
+            "config": "global_agents_folder",
+            "default": "~/.iii/agents"
+          },
           "from": {
             "function": "directory::agents::list",
-            "grade": "unknown"
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "from": {
+            "function": "directory::agents::list",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "directory::agents::list",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "get",
+          "name": "iii-directory:registry_url",
+          "place": {
+            "config": "registry_url",
+            "default": "https://api.workers.iii.dev",
+            "host": "api.workers.iii.dev",
+            "port": 443
+          },
+          "from": {
+            "function": "directory::agents::list",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::health::check",
+          "from": {
+            "function": "directory::agents::list",
+            "grade": "declared"
           }
         }
       ]
@@ -2855,7 +2908,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "kanban::native-ui: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/config-client/src/lib.rs:391, ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, ../crates/native-ui/src/lib.rs:550)"
+        "kanban::native-ui: no case calls it (../crates/native-ui/src/lib.rs:369 did not run), and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": [],
       "effects": []
@@ -4080,7 +4133,7 @@
         "description": "What a `kanban::on-change` observer receives: a ticket event, or a configuration event. Published as the function's request and response format only.",
         "title": "ChangeDelivery"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -5228,7 +5281,7 @@
         "title": "CommentEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -5260,10 +5313,7 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "kanban::on-config-change: ../crates/config-client/src/lib.rs:268: the check cannot read its code: it calls the function that `self.f` holds, which the scan does not follow"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
@@ -12773,7 +12823,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     }

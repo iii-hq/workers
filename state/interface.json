@@ -9,10 +9,10 @@
     "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:0c7b6c24d4b6cc0fa024cf8f428123e0100fd3b9352f1ec0a78178479ccf4c21",
-    "Cargo.toml": "sha256:6dda5aa5b42831738f6bc5c31363dc55985969aaf54b5b6f6c9bedb441356176",
+    "Cargo.lock": "sha256:2293cb0064fff21a4c1f06e5d5e8529660adf0a4e5b133c460a1419e8b607c7f",
+    "Cargo.toml": "sha256:5a6bb0cf594adbd36aa1bb0283400ba9b36b9544a0946065f7854d463de07a9d",
     "build.rs": "sha256:26e51f9a29e35390c355f7c37a1c0051e4cc475e5fe5bf314051ea36ae59afe9",
-    "cases.json": "sha256:68b7a2dc0a29b888f7c77d89c10bc0907ceadedae0c1a338e17f2808e327e633",
+    "cases.json": "sha256:84d7e8d199a3aa2ba9c5f0a4b2070be59bc3cdc1f352735cb14ee335a4431107",
     "iii.worker.yaml": "sha256:e55d427369b7e5fc711f5d0743b99175dd93f6d911f876f5c0a9657963911a8a",
     "native-ui/build.mjs": "sha256:e7fce09c43f53ae9bc3e88f45aaff1f631c93dfe3e1adeae9c9a42a21768fa79",
     "native-ui/src/api.ts": "sha256:92f79a5517d13cc4ac482fecb7deca872eea565e21c927f659f708f5f70f7f66",
@@ -67,6 +67,126 @@
   },
   "build": {},
   "functions": [
+    {
+      "id": "cron::state::compare-and-set",
+      "description": "Internal: atomically update private `cron` bookkeeping state",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Everything a function handler needs; one Arc cloned per registration.",
+        "properties": {
+          "create": {
+            "default": false,
+            "description": "Write only when the scope has no such key. Unlike without `expected`, one that holds `null` is there and stays. Not with `expected`.",
+            "type": "boolean"
+          },
+          "durable": {
+            "default": false,
+            "description": "Persist the scope before acknowledging, including an unmatched retry.",
+            "type": "boolean"
+          },
+          "expected": {
+            "default": null,
+            "description": "The value the caller believes is there. Omit to mean \"expect absent\" \u2014 the set-if-absent form. A stored `null` counts as absent."
+          },
+          "key": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "value": true
+        },
+        "required": ["key", "scope", "value"],
+        "title": "PrivateCompareAndSetInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "current": true,
+          "durable": {
+            "description": "Explicitly acknowledge the requested flush; older workers omit this field. It says the flush succeeded, not that the adapter keeps anything: callers refuse a write without it, in memory too. See `volatile`.",
+            "type": "boolean"
+          },
+          "swapped": {
+            "type": "boolean"
+          },
+          "volatile": {
+            "description": "`true` when the adapter keeps nothing past the worker's process (`kv` with `store_method: in_memory`), so this write dies with it whatever `durable` says. Absent otherwise.",
+            "type": "boolean"
+          }
+        },
+        "required": ["durable", "swapped"],
+        "title": "PrivateCompareAndSetResult",
+        "type": "object"
+      },
+      "grade": "unknown",
+      "errors": [
+        "cron::state::compare-and-set: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1301, src/functions.rs:1330, src/functions.rs:1360)"
+      ],
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "cron::state::get",
+      "description": "Internal: read private `cron` bookkeeping state",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "key": {
+            "description": "Identifier for the value within the scope.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Namespace that groups related keys.",
+            "type": "string"
+          }
+        },
+        "required": ["key", "scope"],
+        "title": "StateGetInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "The raw private value, or null if absent.",
+        "title": "PrivateStateGetResponse",
+        "type": ["string", "number", "boolean", "object", "array", "null"]
+      },
+      "grade": "unknown",
+      "errors": [
+        "cron::state::get: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1301, src/functions.rs:1330, src/functions.rs:1360)"
+      ],
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "cron::state::list",
+      "description": "Internal: list private `cron` bookkeeping state",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "scope": {
+            "description": "Namespace whose keys should be listed as a group.",
+            "type": "string"
+          }
+        },
+        "required": ["scope"],
+        "title": "StateGetGroupInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Private values in the given scope.",
+        "title": "PrivateStateListResponse",
+        "type": ["string", "number", "boolean", "object", "array", "null"]
+      },
+      "grade": "unknown",
+      "errors": [
+        "cron::state::list: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1301, src/functions.rs:1330, src/functions.rs:1360)"
+      ],
+      "laws": [],
+      "effects": []
+    },
     {
       "id": "state::barrier",
       "description": "Fan-in gate for an observer condition: record one arrival and answer `skip` until the expected set has arrived, then `allow` exactly once carrying every arrival's payload.",
@@ -746,7 +866,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "state::native-ui: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, ../crates/native-ui/src/lib.rs:550, src/functions.rs:1301, src/functions.rs:1330 and 1 more)"
+        "state::native-ui: no case calls it (../crates/native-ui/src/lib.rs:369 did not run), and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": [],
       "effects": []
@@ -899,7 +1019,7 @@
         "title": "StateEventData",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
