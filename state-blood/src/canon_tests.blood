@@ -1,0 +1,23 @@
+namespace state_blood
+
+test "sorts keys at every level and keeps the last duplicate" {
+    assert canon.parse(b"{\"b\":1,\"a\":{\"d\":1,\"c\":2},\"b\":3}")?.encode() == "{\"a\":{\"c\":2,\"d\":1},\"b\":3}"
+}
+
+test "integers and floats stay distinct" {
+    assert !canon.same(canon.parse(b"1")?, canon.parse(b"1.0")?)
+    assert canon.same(canon.parse(b"1.0")?, canon.parse(b"1.00")?)
+    assert canon.same(canon.parse(b"1e2")?, canon.parse(b"100.0")?)
+    assert canon.parse(b"1.0")?.encode() == "1.0"
+}
+
+test "integer range follows serde_json" {
+    assert canon.parse(b"18446744073709551615")?.encode() == "18446744073709551615"
+    assert canon.parse(b"-9223372036854775808")?.encode() == "-9223372036854775808"
+    assert canon.same(canon.parse(b"18446744073709551616")?, canon.parse(b"1.8446744073709552e19")?)
+    assert canon.same(canon.parse(b"-0")?, canon.parse(b"0.0")?)
+}
+
+test "refuses a number beyond f64" {
+    assert (try canon.parse(b"1e400")) is .Err(_)
+}
