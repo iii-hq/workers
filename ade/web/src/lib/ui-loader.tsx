@@ -736,13 +736,23 @@ export function startUiLoader(
       if (!advertised.has(path)) dispose(path)
     }
     // Modules first, so a script's setup can import them; styles before
-    // scripts, so a script's first paint has its sheet.
+    // scripts, so a script's first paint has its sheet. Inside each kind, the
+    // worker whose page is on screen goes ahead of the others: a browser
+    // downloads a few at a time, and only that one is waited for.
     const order: Record<UiAssetKind, number> = {
       module: 0,
       style: 1,
       script: 2,
     }
-    const ordered = [...assets].sort((a, b) => order[a.kind] - order[b.kind])
+    const onScreen =
+      typeof window === 'undefined'
+        ? undefined
+        : workerRouteFromHash(window.location.hash)?.scope
+    const behind = (asset: UiAssetRef) =>
+      asset.path.split('/')[0] === onScreen ? 0 : 1
+    const ordered = [...assets].sort(
+      (a, b) => order[a.kind] - order[b.kind] || behind(a) - behind(b),
+    )
     // Every script downloads at once and is set up in order: one after the
     // other, each would wait for the round trips of all before it.
     const downloads = new Map<string, Promise<{ default?: SetupFn }>>()
