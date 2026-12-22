@@ -60,4 +60,20 @@ describe('picture zoom', () => {
     assert.deepEqual(zoomView(FIT, Number.NaN, at, at, image, surface), FIT)
     assert.deepEqual(zoomView(FIT, 0, at, at, image, surface), FIT)
   })
+
+  it('on a trackpad, a picture laid out at the top stays there while it fits', () => {
+    // Trackpad: the picture at the top of a 360x600 pane, the pad below.
+    const top = { left: 0, top: 0, width: 360, height: 225 }
+    const pane = { width: 360, height: 600 }
+    const at = { x: 180, y: 112 }
+    const small = zoomView(FIT, 1.05, at, at, top, pane, 'start')
+    assert.equal(small.y, 0, 'no leap down over the pad')
+    // 2.5x is 562 tall: still fits, still at the top.
+    assert.equal(zoomView(FIT, 2.5, at, at, top, pane, 'start').y, 0)
+    // 4x is 900 tall: it fills the pane with no empty band, as in Touch.
+    const big = zoomView(FIT, 4, at, at, top, pane, 'start')
+    assert.ok(big.y <= 0 && big.y >= 600 - 900)
+    // Centred is still the default (Touch).
+    assert.equal(zoomView(FIT, 1.05, at, at, top, pane).y, (600 - 225 * 1.05) / 2)
+  })
 })

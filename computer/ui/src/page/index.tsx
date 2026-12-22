@@ -37,7 +37,15 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { ChevronLeft, Keyboard, Monitor, Plus } from '@iii-workers/icons'
+import {
+  ChevronLeft,
+  Hand,
+  ImageOff,
+  Keyboard,
+  Monitor,
+  MousePointerClick,
+  Plus,
+} from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ActPayload,
@@ -51,13 +59,53 @@ import {
   startSession,
   stopSession,
 } from '../lib/computer'
-import { describeEndpoint, formatAge, isSandbox } from '../lib/format'
+import {
+  asSentence,
+  describeEndpoint,
+  formatAge,
+  isSandbox,
+} from '../lib/format'
 import { createActQueue } from '../lib/actQueue'
 import { claimOnPage } from '../overlay/store'
 import { explainError } from '../lib/explain-error'
 import { Launcher, type LauncherHandle } from './Launcher'
 import { SessionRail } from './SessionRail'
-import { Viewport, type ViewportHandle } from './Viewport'
+import { type PointerMode, Viewport, type ViewportHandle } from './Viewport'
+
+/** Where the person's own choice of pointer mode is kept (this browser). */
+const POINTER_MODE_KEY = 'iii.computer.pointer-mode'
+/**
+ * Without a choice, a picture drawn under half its real size starts in
+ * Trackpad (its targets are too small to hit with a finger), a larger one in
+ * Touch.
+ */
+const TRACKPAD_BELOW_SCALE = 0.5
+
+/** A mouse (or trackpad) is the main pointer: the same test the stylesheet uses. */
+const MOUSE_FIRST = '(hover: hover) and (pointer: fine)'
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(query).matches,
+  )
+  useEffect(() => {
+    const list = window.matchMedia(query)
+    const update = () => setMatches(list.matches)
+    update()
+    list.addEventListener('change', update)
+    return () => list.removeEventListener('change', update)
+  }, [query])
+  return matches
+}
+
+function readPointerMode(): PointerMode | null {
+  try {
+    const kept = window.localStorage.getItem(POINTER_MODE_KEY)
+    return kept === 'touch' || kept === 'trackpad' ? kept : null
+  } catch {
+    return null
+  }
+}
 
 const NO_SESSIONS: ComputerSessionInfo[] = []
 
@@ -160,6 +208,29 @@ export function ComputerPage({
   const viewportRef = useRef<ViewportHandle>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   const [zoomLevel, setZoomLevel] = useState(1)
+  // Touch or Trackpad: the person's choice, else picked by how small the
+  // picture is drawn (unknown until the first frame: a narrow pane guesses).
+  const [pointerChoice, setPointerChoice] = useState<PointerMode | null>(
+    readPointerMode,
+  )
+  const [fitScale, setFitScale] = useState(0)
+  // With a mouse first there is no choice to make: the picture is the
+  // desktop, and the switch is not shown.
+  const mouseFirst = useMediaQuery(MOUSE_FIRST)
+  const pointerMode: PointerMode = mouseFirst
+    ? 'touch'
+    : (pointerChoice ??
+      ((fitScale > 0 ? fitScale < TRACKPAD_BELOW_SCALE : narrow)
+        ? 'trackpad'
+        : 'touch'))
+  const choosePointerMode = useCallback((mode: PointerMode) => {
+    setPointerChoice(mode)
+    try {
+      window.localStorage.setItem(POINTER_MODE_KEY, mode)
+    } catch {
+      // Not kept past this page: the choice still holds while it is open.
+    }
+  }, [])
 
   // One queue per desktop: acts go out in order, one at a time (see
   // lib/actQueue), and a desktop that stops answering holds up only itself.
@@ -421,93 +492,155 @@ export function ComputerPage({
                   </Button>
                 </header>
                 <div className="cp-ui-stage-body">
-                  <Viewport
-                    ref={viewportRef}
-                    host={host}
-                    sessionId={selected.session_id}
-                    interactive
-                    onClickAt={(x, y, button, repeat) =>
-                      runAct({
-                        action:
-                          button === 'right'
-                            ? 'right_click'
-                            : // A macOS desktop reads a double click off the
-                              // count each posted click carries, never off
-                              // their timing: a double tap says so there.
-                              repeat && selected.os === 'macos'
-                              ? 'double_click'
-                              : 'click',
-                        x,
-                        y,
-                      })
-                    }
-                    onDoubleClickAt={(x, y) =>
-                      runAct({ action: 'double_click', x, y })
-                    }
-                    onScrollAt={(x, y, notches) =>
-                      runAct({ action: 'scroll', x, y, scroll_y: notches })
-                    }
-                    onDrag={(from, to) =>
-                      runAct({
-                        action: 'drag',
-                        x: from.x,
-                        y: from.y,
-                        to_x: to.x,
-                        to_y: to.y,
-                      })
-                    }
-                    onTextInput={(text) => runAct({ action: 'type', text })}
-                    onPressKeys={(keys) => runAct({ action: 'press', keys })}
-                    onKeyboardChange={setKeyboardOpen}
-                    onZoomChange={setZoomLevel}
-                  />
+                  {selected.coordinates?.supported === false ? (
+                    // No screenshots and no coordinate input here (a
+                    // Wayland desktop): say so, rather than wait for a
+                    // picture that never comes.
+                    <div className="cp-ui-nopic">
+                      <StatusPanel
+                        variant="info"
+                        icon={<ImageOff size={16} aria-hidden />}
+                        headline="This desktop has no live picture"
+                        detail={
+                          <>
+                            {asSentence(
+                              selected.coordinates.reason ??
+                                'it takes no screenshots or clicks by position',
+                            )}{' '}
+                            Agents can still read and use its apps through
+                            accessibility (computer::observe, computer::find).
+                            To watch and drive it from here, use a sandbox
+                            desktop or an X11 session.
+                          </>
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <Viewport
+                      ref={viewportRef}
+                      host={host}
+                      sessionId={selected.session_id}
+                      interactive
+                      onClickAt={(x, y, button, repeat) =>
+                        runAct({
+                          action:
+                            button === 'right'
+                              ? 'right_click'
+                              : // A macOS desktop reads a double click off the
+                                // count each posted click carries, never off
+                                // their timing: a double tap says so there.
+                                repeat && selected.os === 'macos'
+                                ? 'double_click'
+                                : 'click',
+                          x,
+                          y,
+                        })
+                      }
+                      onDoubleClickAt={(x, y) =>
+                        runAct({ action: 'double_click', x, y })
+                      }
+                      onScrollAt={(x, y, notches) =>
+                        runAct({ action: 'scroll', x, y, scroll_y: notches })
+                      }
+                      onDrag={(from, to) =>
+                        runAct({
+                          action: 'drag',
+                          x: from.x,
+                          y: from.y,
+                          to_x: to.x,
+                          to_y: to.y,
+                        })
+                      }
+                      onTextInput={(text) => runAct({ action: 'type', text })}
+                      onPressKeys={(keys) => runAct({ action: 'press', keys })}
+                      onKeyboardChange={setKeyboardOpen}
+                      onZoomChange={setZoomLevel}
+                      pointerMode={pointerMode}
+                      onFitScaleChange={setFitScale}
+                    />
+                  )}
                 </div>
                 <StatusBar
                   as="footer"
                   className="cp-ui-status"
                   end={
-                    <>
-                      <span className="cp-ui-hint cp-ui-hint-mouse">
-                        Click the desktop to control it
-                      </span>
-                      <span className="cp-ui-hint cp-ui-hint-mouse">
-                        Shift+Esc releases it
-                      </span>
-                      <span className="cp-ui-hint cp-ui-hint-touch">
-                        Hold to right-click · two fingers scroll · pinch to zoom
-                      </span>
-                      {zoomLevel > 1 ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          className="cp-ui-zoom"
-                          aria-label={`Zoomed ${zoomLevel}×: back to fit`}
-                          // Keeps focus where it is (the soft keyboard's
-                          // field, or the desktop for a hardware keyboard).
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => viewportRef.current?.fitZoom()}
+                    selected.coordinates?.supported === false ? null : (
+                      <>
+                        <span className="cp-ui-hint cp-ui-hint-mouse">
+                          Click the desktop to control it
+                        </span>
+                        <span className="cp-ui-hint cp-ui-hint-mouse">
+                          Shift+Esc releases it
+                        </span>
+                        {pointerMode === 'touch' ? (
+                          <span className="cp-ui-hint cp-ui-hint-touch">
+                            Hold to right-click · two fingers scroll · pinch to
+                            zoom
+                          </span>
+                        ) : null}
+                        {zoomLevel > 1 ? (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="cp-ui-zoom"
+                            aria-label={`Zoomed ${zoomLevel}×: back to fit`}
+                            // Keeps focus where it is (the soft keyboard's
+                            // field, or the desktop for a hardware keyboard).
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => viewportRef.current?.fitZoom()}
+                          >
+                            {zoomLevel}× · Fit
+                          </Button>
+                        ) : null}
+                        <fieldset
+                          className="cp-ui-mode"
+                          aria-label="How touch drives the desktop"
                         >
-                          {zoomLevel}× · Fit
-                        </Button>
-                      ) : null}
-                      <IconButton
-                        className="cp-ui-keyboard"
-                        size="sm"
-                        label={keyboardOpen ? 'Hide keyboard' : 'Show keyboard'}
-                        aria-pressed={keyboardOpen}
-                        // Keeps focus in the hidden field, so a tap here
-                        // closes the keyboard instead of reopening it.
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => viewportRef.current?.toggleKeyboard()}
-                      >
-                        <Keyboard size={16} aria-hidden />
-                      </IconButton>
-                    </>
+                          {(
+                            [
+                              ['touch', 'Touch', Hand],
+                              ['trackpad', 'Trackpad', MousePointerClick],
+                            ] as const
+                          ).map(([mode, label, Icon]) => (
+                            <Button
+                              key={mode}
+                              variant={
+                                pointerMode === mode ? 'secondary' : 'ghost'
+                              }
+                              size="sm"
+                              aria-pressed={pointerMode === mode}
+                              // Keeps focus where it is (the soft keyboard).
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => choosePointerMode(mode)}
+                            >
+                              <Icon size={16} aria-hidden />
+                              {label}
+                            </Button>
+                          ))}
+                        </fieldset>
+                        <IconButton
+                          className="cp-ui-keyboard"
+                          size="sm"
+                          label={
+                            keyboardOpen ? 'Hide keyboard' : 'Show keyboard'
+                          }
+                          aria-pressed={keyboardOpen}
+                          // Keeps focus in the hidden field, so a tap here
+                          // closes the keyboard instead of reopening it.
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => viewportRef.current?.toggleKeyboard()}
+                        >
+                          <Keyboard size={16} aria-hidden />
+                        </IconButton>
+                      </>
+                    )
                   }
                 >
-                  <span className="cp-ui-fact">
-                    {selected.screen.width}x{selected.screen.height}
-                  </span>
+                  {selected.screen.width > 0 ? (
+                    <span className="cp-ui-fact">
+                      {selected.screen.width}x{selected.screen.height}
+                    </span>
+                  ) : null}
                   <span className="cp-ui-fact">
                     {formatAge(selected.last_used_ms)}
                   </span>
