@@ -436,7 +436,7 @@ export function createVoiceConfigForm(host: Host) {
           <SettingsList>
             <SettingsField
               label="Clean up dictation"
-              description="Uses your LLM Router providers."
+              description="Sends the text and the hints to the model below, through your LLM Router providers. The sound is never sent to it."
               controlSize="compact"
               renderControl={(c) => (
                 <Switch

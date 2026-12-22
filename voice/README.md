@@ -28,6 +28,9 @@ Three surfaces, one worker:
    and pronouns corrected from context, fillers and false starts dropped,
    spoken self-corrections applied. Your words, meaning and language stay;
    nothing is added. A slow or missing model hands the raw text back.
+   With the clean-up on, the text and the hints leave for that model; the
+   sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
+   one dictation.
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
    controls above the composer (off by default).
