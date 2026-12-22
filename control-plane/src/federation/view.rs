@@ -266,8 +266,9 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
         .collect();
     let cloud = cloud::shown(ctx, &chosen);
-    let (activities, items, names, usage_by_project, history_seq, active, attention_count, mut summaries) = ctx.store.with_conn(|conn| {
+    let (activities, items, names, usage_by_project, history_seq, active, attention_count, mut summaries, months) = ctx.store.with_conn(|conn| {
         let rows = trim_finished(activities(conn, &chosen, &labels, now)?);
+        let months = usage::Months::read(conn, now)?;
         let summaries = crate::summary::counts(conn, None, now - DAY_MS, now, day_start)?;
         let items = attention(conn, &chosen)?;
         let mut usage = HashMap::new();
@@ -299,7 +300,7 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         }
         let activities: Vec<Value> = rows.into_iter().map(|r| r.value).collect();
         let names = names::read(conn, &chosen, &activities, &items, &cloud.places, now)?;
-        Ok((activities, items, names, usage, history_seq, active, attention_count, summaries))
+        Ok((activities, items, names, usage, history_seq, active, attention_count, summaries, months))
     })?;
     let projects: Vec<Value> = chosen
         .iter()
@@ -317,7 +318,10 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
             if let Some(ids) = cloud.ids.get(id) {
                 value["cloud"] = json!(ids);
             }
-            value["summary"] = summary(summaries.remove(&Some(id.clone())).unwrap_or_default());
+            value["summary"] = summary(
+                summaries.remove(&Some(id.clone())).unwrap_or_default(),
+                months.of(id),
+            );
             value
         })
         .collect();
@@ -348,7 +352,7 @@ const KINDS_MAX: usize = 50;
 
 /// A project's counts as they leave, with what it spent today (Q8: whenever
 /// the machine is linked).
-fn summary(counts: crate::summary::Counts) -> Value {
+fn summary(counts: crate::summary::Counts, month: usage::Month) -> Value {
     let mut kinds: Vec<(String, u64)> = counts.advanced.by_kind.into_iter().collect();
     kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     kinds.truncate(KINDS_MAX);
@@ -366,6 +370,9 @@ fn summary(counts: crate::summary::Counts) -> Value {
             "cost_usd": counts.spend.cost_usd,
             "input_tokens": counts.spend.input_tokens,
             "output_tokens": counts.spend.output_tokens,
+            // Together: iii cloud adds the machines up only within one month.
+            "month": month.month,
+            "month_usd": month.month_usd,
         },
     })
 }

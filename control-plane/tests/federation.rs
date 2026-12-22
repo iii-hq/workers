@@ -753,6 +753,15 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
     );
     assert_eq!(view["projects"].as_array().unwrap().len(), 1);
     assert_eq!(view["projects"][0]["name"], "My-App");
+    // The month in UTC and what was spent in it, or null when nothing said a cost: always both.
+    let spend = &view["projects"][0]["summary"]["spend"];
+    let month = spend["month"].as_str().unwrap();
+    assert!(month.len() == 7 && month.as_bytes()[4] == b'-', "{month}");
+    assert!(
+        spend
+            .get("month_usd")
+            .is_some_and(|m| m.is_null() || m.is_number())
+    );
     assert!(
         view["projects"][0]["usage"].is_object(),
         "usage while the machine counts in the budgets"
@@ -835,6 +844,8 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
         ".projects[].summary.spend.cost_usd",
         ".projects[].summary.spend.input_tokens",
         ".projects[].summary.spend.output_tokens",
+        ".projects[].summary.spend.month",
+        ".projects[].summary.spend.month_usd",
         ".activities[].id",
         ".activities[].kind",
         ".activities[].label",
