@@ -351,7 +351,8 @@ impl NativeListeners {
                 // Where the watcher starts is read here, before the spawn
                 // returns: a write committed once capture is installed is
                 // past it, however late the thread runs.
-                let start = super::sqlite_watch::open_watch(name, &path)?;
+                let start =
+                    super::sqlite_watch::open_watch(name, &path, connector.sqlite_journal())?;
                 let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
                 let bus = Arc::clone(&self.bus);

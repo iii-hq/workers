@@ -97,7 +97,8 @@ pub fn from_connector(
         DriverKind::Sqlite => {
             // Sqlite is local-file; the `tls` block has no meaning for it.
             let url = connector.sqlite_url().unwrap_or_default().to_string();
-            SqlitePool::new(&url, pool_cfg).map(|p| Pool::Sqlite(p.with_db_name(db_name)))
+            SqlitePool::open(&url, pool_cfg, connector.sqlite_journal())
+                .map(|p| Pool::Sqlite(p.with_db_name(db_name)))
         }
         DriverKind::Postgres => PostgresPool::from_connector(connector.clone(), pool_cfg)
             .map(|p| Pool::Postgres(p.with_db_name(db_name))),
@@ -145,6 +146,33 @@ mod tests {
             .err()
             .expect("an error, not a panic");
         assert!(format!("{err}").contains("could not be built"), "{err}");
+    }
+
+    /// The `journal` of an entry decides the mode of its connections; without
+    /// the key they stay as sqlite makes them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_entry_with_a_journal_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, mode, left) in [("plain", "delete", false), ("kept", "persist", true)] {
+            let db = dir.path().join(format!("{name}.db"));
+            let journal = dir.path().join(format!("{name}.db-journal"));
+            let mut entry =
+                crate::config::DatabaseConfig::from_url(format!("sqlite:{}", db.display()));
+            entry.journal = left.then(|| journal.display().to_string());
+            entry.validate(name).unwrap();
+            let Pool::Sqlite(pool) = build(name, &entry).await.unwrap() else {
+                panic!("a sqlite pool");
+            };
+            let conn = pool.acquire().await.unwrap();
+            let found: String = conn
+                .with(|c| {
+                    c.execute_batch("CREATE TABLE t (a INT)")?;
+                    c.query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                })
+                .unwrap();
+            assert_eq!(found, mode, "{name}");
+            assert_eq!(journal.exists(), left, "{name}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

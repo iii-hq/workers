@@ -15,6 +15,7 @@
 //! changelog head, so writes made while no worker was running are not
 //! replayed. At-most-once, a doorbell not a ledger.
 
+use crate::fx::SqliteJournal;
 use crate::fx::SqliteUrlFile;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,6 +30,7 @@ use super::bus::{KEY_CAP, RowChangedEvent, now_ms};
 use super::native::quote_table;
 use super::sql::Op;
 use crate::fx::SqliteFile;
+use crate::pool::sqlite::keep_journal;
 use crate::value::RowValue;
 use iii_sdk::fx::{Fx, Read, Write};
 
@@ -312,11 +314,13 @@ pub(crate) struct WatchStart {
 /// Opens the watcher's connection on `path`, creates the changelog when it
 /// is missing, and reads where the watcher starts. Skips history: only
 /// changes committed after it returns are announced. `None` (logged) when
-/// the database cannot be opened.
-pub(crate) fn open_watch(db_name: &str, path: &Path) -> Option<WatchStart> {
+/// the database cannot be opened. `journal`: the entry has one, see
+/// [`keep_journal`].
+pub(crate) fn open_watch(db_name: &str, path: &Path, journal: bool) -> Option<WatchStart> {
     let conn = match Connection::open(path)
         .fx::<Read<SqliteFile>>()
         .fx::<Read<SqliteUrlFile>>()
+        .fx::<Read<SqliteJournal>>()
     {
         Ok(c) => c,
         Err(e) => {
@@ -325,11 +329,16 @@ pub(crate) fn open_watch(db_name: &str, path: &Path) -> Option<WatchStart> {
         }
     };
     let _ = conn.busy_timeout(Duration::from_secs(5));
+    if journal && let Err(e) = keep_journal(&conn) {
+        tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not keep the journal file");
+        return None;
+    }
     // The changelog may not exist yet (no observer added yet); create
     // it here too so MAX(id) and data_version have something to run against.
     if let Err(e) = ensure_changelog(&conn)
         .fx::<Write<SqliteFile>>()
         .fx::<Write<SqliteUrlFile>>()
+        .fx::<Write<SqliteJournal>>()
     {
         tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not ensure changelog");
         return None;
@@ -354,7 +363,7 @@ fn run_watcher(
     observed: impl Fn() -> bool,
     on_event: impl FnMut(RowChangedEvent) -> bool,
 ) {
-    if let Some(start) = open_watch(db_name, path) {
+    if let Some(start) = open_watch(db_name, path, false) {
         watch(
             db_name, path, start, stop, wake_tx, wake_rx, observed, on_event,
         );
@@ -485,7 +494,8 @@ pub(crate) fn watch(
                     let _ = conn
                         .execute(&format!("DELETE FROM {CHANGELOG} WHERE id <= ?1"), [cursor])
                         .fx::<Write<SqliteFile>>()
-                        .fx::<Write<SqliteUrlFile>>();
+                        .fx::<Write<SqliteUrlFile>>()
+                        .fx::<Write<SqliteJournal>>();
                 }
             }
             Err(e) => {
@@ -868,6 +878,19 @@ mod tests {
         thread.join().unwrap();
     }
 
+    /// The watcher writes too (it makes the changelog and empties it), so its
+    /// connection keeps the journal of an entry that has one.
+    #[test]
+    fn the_watcher_keeps_the_journal_of_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, journal) in [("plain", false), ("kept", true)] {
+            let path = dir.path().join(format!("{name}.db"));
+            let _start = open_watch(name, &path, journal).unwrap();
+            let left = dir.path().join(format!("{name}.db-journal"));
+            assert_eq!(left.exists(), journal, "{name}");
+        }
+    }
+
     /// Where a watcher starts is read when it is opened: a write committed
     /// after `open_watch` returns and before the watcher's thread runs is
     /// delivered.
@@ -886,7 +909,7 @@ mod tests {
             .execute_batch("INSERT INTO items (n) VALUES (1)")
             .unwrap();
 
-        let start = open_watch("primary", &db_path).unwrap();
+        let start = open_watch("primary", &db_path, false).unwrap();
         external
             .execute_batch("INSERT INTO items (n) VALUES (2)")
             .unwrap();
@@ -1016,7 +1039,7 @@ mod tests {
         external
             .execute_batch(&install_sql("items", &["id".into()]).unwrap())
             .unwrap();
-        let start = open_watch("primary", &db_path).unwrap();
+        let start = open_watch("primary", &db_path, false).unwrap();
         // Unobserved: this write wakes the first pass and is skipped.
         external
             .execute_batch("INSERT INTO items (n) VALUES (1)")

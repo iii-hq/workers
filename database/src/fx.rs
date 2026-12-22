@@ -5,8 +5,9 @@
 //! entries under `databases` of its configuration, each with a name that the
 //! user chooses: a key says it as `databases.*.<field>`, `*` for that name.
 //!
-//! Known limit of the sealed start: [`SqliteFile`] is one file, and SQLite
-//! writes `-journal`, `-wal` and `-shm` files beside it.
+//! SQLite writes a second file beside the database, and a sealed start gives
+//! files by name: [`SqliteJournal`] is that file. The `-wal` and `-shm` files
+//! of a database in WAL mode have no key.
 
 use iii_sdk::fx::{Address, Function, Host, Location, Place, Resource};
 
@@ -32,6 +33,21 @@ impl Resource for SqliteUrlFile {
     const PLACE: Place = Place::File {
         path: Location::Config {
             key: "databases.*.url",
+            default: None,
+        },
+    };
+}
+
+/// The rollback journal of a SQLite entry: `journal`, which must be the path of
+/// the database plus `-journal`. SQLite writes it before each write of the
+/// database and looks into it before each read, so each line that writes the
+/// database writes it, and each line that reads the database reads it.
+pub struct SqliteJournal;
+
+impl Resource for SqliteJournal {
+    const PLACE: Place = Place::File {
+        path: Location::Config {
+            key: "databases.*.journal",
             default: None,
         },
     };

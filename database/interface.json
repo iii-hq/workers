@@ -15,18 +15,18 @@
     "Cargo.lock": "sha256:c30c64a3ac4a9106b422ef06c42e30aa666b25667335768d537e2f9844b7e6c1",
     "Cargo.toml": "sha256:43da3d5dddc9b27a485148c3a47004e4ecdc00f1a77942607cc3fc55002aafff",
     "build.rs": "sha256:42be423ecb8836171fc34b4708d8b0f06456a074940bc64b4a9a99fea414dd08",
-    "cases.json": "sha256:ce2b3f8c4767ee9eea897873e91094377e77d33e84114e860a8c7c1ff0742406",
+    "cases.json": "sha256:d02fe47af5903288216cdf5fc029703089513e80fe761d133c765c336da4a892",
     "iii.worker.yaml": "sha256:b5e015a1d8bac23361e4c9e1dc9fdc1d01a65e5c339b108b1babefed260c3616",
-    "src/config.rs": "sha256:e9f68980eb5089e5e7b0747c98f58d98e1b363068a8f3ea003460116e8dc0936",
+    "src/config.rs": "sha256:89430f5998cd5d4d5b4c818f24239b551a8b75d3ca39888186307cd29611ff75",
     "src/configuration.rs": "sha256:1931d1cdeb0f7a206c11ff0f6ebb1768ba24438db1eb2bf6811e0354d6641eea",
-    "src/connector.rs": "sha256:b1b34e552852f86d98c69c953563c554ce5c43da0064d792ff89e6392ecbd060",
+    "src/connector.rs": "sha256:9c7ab3cb89d2762ccd9c9ca65dec842b3e7269fe03acb480836a936299df2337",
     "src/driver/mod.rs": "sha256:a03cec0d8d9059ca9957f54a6b17f5594618124c47c5e75b068e0143c5b8b302",
     "src/driver/mysql.rs": "sha256:2d09f4cbc33950cc7b3e6874f8ddd81e30a3b1eccd27b5c3ac10612f31452e4d",
     "src/driver/pg_decode.rs": "sha256:dadc5d6e184111cbd36bd6752d6483d1eca764006eb25d82f8fbea16e0f9dcae",
     "src/driver/postgres.rs": "sha256:12d3863209eddcc118bcd2ca9cb87b9c1760567ccd07dd615631c94512390b93",
-    "src/driver/sqlite.rs": "sha256:dc03b6dcfd750499eef10bdd5bf3c79c23deb141ccacd6bdffcf0de52c10482a",
+    "src/driver/sqlite.rs": "sha256:75ee7856bf9befd49902f0b4bc86c0323e489e7bf200b0a84182c08860cf3dc0",
     "src/error.rs": "sha256:ec400b2ad2f8e2516c9ad1b029373bda50a209a19a6307025c8f842e700d2c77",
-    "src/fx.rs": "sha256:843cb3fefefad2fe01589fed449b1ec91b48eea9067f9380060ab6b08519b9bc",
+    "src/fx.rs": "sha256:41f65f726c9b6008919a208977e99906909e08ef561ec10d9f9a027aef843e02",
     "src/handle.rs": "sha256:f13548342fa7e4a0759e5ac5423c0a8e864495975de0430cb98b27e43c799f14",
     "src/handlers/begin_transaction.rs": "sha256:3aa7406eeeb336128e61a062c8b47665d54376baaf8b864669eb37eb8700dee1",
     "src/handlers/browse.rs": "sha256:5256dd2aa14a580cc96e9908840cf085aea5e149f1afe446816acfb693e430d3",
@@ -63,19 +63,19 @@
     "src/handlers/tx_sql_guard.rs": "sha256:e955be9b8b18199dc6e46e82d5826cfda7d8da4011ac2a774bccd22c1491f111",
     "src/lib.rs": "sha256:8ccc9aace43e1afddf2c33ab08e4d8b9482857c535ab84413ab8b7e05b027585",
     "src/main.rs": "sha256:87c4f8d7ac3a2bb05f4c5433db9b8f735ca027a2e079becbb181929ecfe68079",
-    "src/pool/mod.rs": "sha256:57b53e745296fdd1f5d693b2d2e515239cb227f2df963a416d77e01c073fa0e9",
+    "src/pool/mod.rs": "sha256:3789a5e9f4b211114573870870040515ae030d57419b44a267067b5073a7e574",
     "src/pool/mysql.rs": "sha256:4d999d1c287add1fac5724669d450b29c562a23493cd713b02e08ec71ea3de99",
     "src/pool/postgres.rs": "sha256:6986f5c52fefd6a47acc254a228d2865091697997e5d6394582b7963a29b7743",
-    "src/pool/sqlite.rs": "sha256:07aebeb75102c8891439f3d1306e6b24beee8927b4b8ed123689a1ea42899ff8",
+    "src/pool/sqlite.rs": "sha256:2daf1f499f355e77a6837ffe850cd0968122b0d66dab082e27d14b9b4b1cb443",
     "src/pool/tls.rs": "sha256:5ff2d74ff869549bcad015d2a599c2c5b66c2e6c1161c3addc10406410435c4c",
     "src/redaction.rs": "sha256:e3ebb01ec8e84544de24ece44160f2f27d27c91d68acf5b8352b93d22cf04895",
     "src/row_changes/bus.rs": "sha256:102866132b9c39909d5664b2cb54c3880f1aafd488783262c86081d3d6f4bba4",
-    "src/row_changes/capture.rs": "sha256:eaf25775e7cc037c7587ba06649ea786069857271e6b42925c4178c6e867016d",
+    "src/row_changes/capture.rs": "sha256:5baa174d0b4c43c8bf19295a9c491300457fab644462e4c6eb8f26892179ad2f",
     "src/row_changes/mod.rs": "sha256:1a838531de6cbb619724c31c6f5bd0e9ad4f4874c410d49ea5fa8a14a9c3c116",
     "src/row_changes/mysql_binlog.rs": "sha256:c36c01869943927b5aa22985196a7803f7446ccb48dac1d4fc62ef0e2caa835f",
-    "src/row_changes/native.rs": "sha256:1988a80bb125cb6bdba4f29bd5e90eb94925dfc91294f5c90c874d34dc527652",
+    "src/row_changes/native.rs": "sha256:c454c5537699588a13cd21c68df50985208d74cb1561279574c8a400345d41e8",
     "src/row_changes/sql.rs": "sha256:9864baeebf118730fecb2a08fe7298c33c1152e3bf1f5f2972019723e4476f3e",
-    "src/row_changes/sqlite_watch.rs": "sha256:bc6c826b7251178ebc7455698ddeaeca7930519697e7cfd6cd9774083448effa",
+    "src/row_changes/sqlite_watch.rs": "sha256:e4be939b6f989231862745c1c6f495926b360d3ca252fbe9a40f755b90aa8be7",
     "src/runtime.rs": "sha256:2ae832f5155b78ef7b9041660189509abca21321d898d578547a7ecc82e800ba",
     "src/secrets.rs": "sha256:80d247d2edaec4664def337224dfedfa6fab239fe2950f0351d55258eae372f0",
     "src/ssh.rs": "sha256:b569cd6bb0320c4a40ffe2e3c045d0cca7d5b6213c8ebb95492fdc9dc4a122b2",
@@ -210,6 +210,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -563,6 +572,15 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -781,6 +799,15 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -828,6 +855,15 @@
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
         {
           "kind": "write",
           "name": "database:SqliteUrlFile",
@@ -899,6 +935,15 @@
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -1063,6 +1108,24 @@
             "file": "./data/iii.db",
             "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -1450,6 +1513,15 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -1681,6 +1753,15 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -1843,6 +1924,15 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -1931,6 +2021,15 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -2000,6 +2099,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -2132,12 +2240,21 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "seen"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
             "config": "databases.*.url"
           },
-          "grade": "in code"
+          "grade": "seen"
         },
         {
           "kind": "write",
@@ -2201,6 +2318,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -2467,6 +2593,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -3094,6 +3229,15 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -3265,6 +3409,15 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -3334,6 +3487,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -3629,7 +3791,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "database::listDatabases: src/config.rs:245 did not run, and the check found no effect in its code: the check cannot read what its code does"
+        "database::listDatabases: src/config.rs:283 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": ["idempotent"],
       "effects": []
@@ -3835,6 +3997,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -4097,7 +4268,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "database::mention::search: src/config.rs:218 did not run, and the check found no effect in its code: the check cannot read what its code does"
+        "database::mention::search: src/config.rs:256 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": ["idempotent"],
       "effects": []
@@ -4240,6 +4411,24 @@
             "file": "./data/iii.db",
             "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -4710,6 +4899,24 @@
           "grade": "in code"
         },
         {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
@@ -4854,6 +5061,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -5025,6 +5241,15 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -5131,6 +5356,15 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -5200,6 +5434,15 @@
             "default": "mysql://localhost:3306",
             "host": "localhost",
             "port": 3306
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -5298,6 +5541,15 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -5312,6 +5564,15 @@
             "file": "./data/iii.db",
             "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -5600,6 +5861,24 @@
             "default": "./data/iii.db"
           },
           "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -6170,6 +6449,15 @@
         },
         {
           "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -6236,6 +6524,15 @@
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
         {
           "kind": "write",
           "name": "database:SqliteUrlFile",
@@ -6307,6 +6604,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -6780,6 +7086,15 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -6849,6 +7164,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -6937,6 +7261,15 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -7006,6 +7339,15 @@
             "default": "postgres://localhost:5432",
             "host": "localhost",
             "port": 5432
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },
@@ -7107,6 +7449,15 @@
       "effects": [
         {
           "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
           "name": "database:SqliteUrlFile",
           "place": {
             "file": null,
@@ -7121,6 +7472,15 @@
             "file": "./data/iii.db",
             "config": "databases.*.database",
             "default": "./data/iii.db"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
           },
           "grade": "in code"
         },

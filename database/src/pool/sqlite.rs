@@ -3,6 +3,7 @@
 use crate::config::PoolConfig;
 use crate::error::DbError;
 use crate::fx::SqliteFile;
+use crate::fx::SqliteJournal;
 use crate::fx::SqliteUrlFile;
 use iii_sdk::fx::{Fx, Read, Write};
 use r2d2::{Pool as R2Pool, PooledConnection};
@@ -50,6 +51,36 @@ fn authorize(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authoriz
     }
 }
 
+/// Makes `c` keep its rollback journal: at the end of each transaction sqlite
+/// clears the file instead of removing it. For an entry with a `journal`,
+/// where a sealed run gives the file by its name: such a file can be written
+/// and not removed. Each connection that writes needs this.
+///
+/// The mode is of the connection, and its first read comes before it: when
+/// that read rolls back a transaction that a stopped writer left, it removes
+/// the journal, which fails here. A connection in exclusive mode clears it.
+/// Not the first try: exclusive mode would hold a database in WAL mode for
+/// this connection only, and WAL stays as it is.
+pub(crate) fn keep_journal(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let pragma = |sql: &str| -> rusqlite::Result<String> { c.query_row(sql, [], |row| row.get(0)) };
+    let mode = match pragma("PRAGMA journal_mode") {
+        Err(rusqlite::Error::SqliteFailure(e, _))
+            if e.extended_code == rusqlite::ffi::SQLITE_IOERR_DELETE =>
+        {
+            pragma("PRAGMA locking_mode = EXCLUSIVE")?;
+            let mode = pragma("PRAGMA journal_mode")?;
+            pragma("PRAGMA locking_mode = NORMAL")?;
+            mode
+        }
+        mode => mode?,
+    };
+    if mode.eq_ignore_ascii_case("delete") {
+        pragma("PRAGMA journal_mode = PERSIST")?;
+    }
+    // The locks of the exclusive mode go with the next read.
+    c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+}
+
 /// A held connection from the pool. Closures run synchronously; callers wrap
 /// in `tokio::task::spawn_blocking`.
 #[derive(Debug)]
@@ -79,7 +110,13 @@ impl SqlitePool {
         }
     }
 
+    #[cfg(test)]
     pub fn new(url: &str, pool_cfg: &PoolConfig) -> Result<Self, DbError> {
+        Self::open(url, pool_cfg, false)
+    }
+
+    /// `journal`: the entry has one, see [`keep_journal`].
+    pub fn open(url: &str, pool_cfg: &PoolConfig, journal: bool) -> Result<Self, DbError> {
         let path = url.strip_prefix("sqlite:").unwrap_or(url);
         let manager = if path == ":memory:" || path.starts_with(":memory:") {
             SqliteConnectionManager::memory()
@@ -104,6 +141,20 @@ impl SqlitePool {
                         ),
                     })?;
             }
+            if journal {
+                // Once, before the pool opens its connections side by side:
+                // two of them cannot roll back the same journal, and a
+                // failure here is reported now, not at the end of the pool's
+                // own retries.
+                rusqlite::Connection::open(path)
+                    .and_then(|c| keep_journal(&c))
+                    .fx::<Write<SqliteFile>>()
+                    .fx::<Write<SqliteUrlFile>>()
+                    .fx::<Write<SqliteJournal>>()
+                    .map_err(|e| DbError::ConfigError {
+                        message: format!("sqlite: could not keep the journal file: {e}"),
+                    })?;
+            }
             SqliteConnectionManager::file(path)
         };
         // No ATTACH, ever: an attached file is any sqlite database on the
@@ -112,7 +163,7 @@ impl SqlitePool {
         // connection. With the limit at zero sqlite refuses every ATTACH —
         // including the internal one VACUUM uses, so VACUUM is not available
         // through the worker.
-        let manager = manager.with_init(|c| {
+        let manager = manager.with_init(move |c| {
             c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
             // No double-quoted-string fallback: an unknown "column" is an
             // error ("no such column"), not a string literal that silently
@@ -120,6 +171,9 @@ impl SqlitePool {
             c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
             c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
             c.authorizer(Some(authorize))?;
+            if journal {
+                keep_journal(c)?;
+            }
             Ok(())
         });
         let inner = R2Pool::builder()
@@ -127,7 +181,8 @@ impl SqlitePool {
             .idle_timeout(Some(Duration::from_millis(pool_cfg.idle_timeout_ms)))
             .build(manager)
             .fx::<Write<SqliteFile>>()
-            .fx::<Write<SqliteUrlFile>>() // opens the file, and creates it
+            .fx::<Write<SqliteUrlFile>>()
+            .fx::<Write<SqliteJournal>>() // opens the file, and creates it
             .map_err(|e| DbError::ConfigError {
                 message: format!("sqlite pool init: {e}"),
             })?;
@@ -158,6 +213,7 @@ impl SqlitePool {
                 .get_timeout(timeout)
                 .fx::<Read<SqliteFile>>()
                 .fx::<Read<SqliteUrlFile>>()
+                .fx::<Read<SqliteJournal>>()
                 .map_err(AcquireFailure::Pool)?;
             // Defense in depth against pool poisoning: if a previous holder
             // leaked an open transaction (the handler-boundary guard blocks
@@ -458,5 +514,168 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result, 1);
+    }
+
+    /// A file sqlite may write and not remove, as in a sealed run: it stands
+    /// in a folder that takes no change. (Root ignores the folder's mode: the
+    /// tests then see an ordinary folder.)
+    #[cfg(unix)]
+    struct Kept {
+        dir: tempfile::TempDir,
+        db: std::path::PathBuf,
+        journal: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Kept {
+        fn new(prepare: impl FnOnce(&std::path::Path)) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("app.db");
+            let journal = dir.path().join("app.db-journal");
+            prepare(&db);
+            for file in [&db, &journal] {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(file)
+                    .unwrap();
+            }
+            let kept = Self { dir, db, journal };
+            kept.folder(0o555);
+            kept
+        }
+
+        fn folder(&self, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(self.dir.path(), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+
+        fn is_enforced(&self) -> bool {
+            std::fs::write(self.dir.path().join("probe"), b"").is_err()
+        }
+
+        fn pool(&self, journal: bool) -> Result<SqlitePool, DbError> {
+            SqlitePool::open(
+                &format!("sqlite:{}", self.db.display()),
+                &PoolConfig::default(),
+                journal,
+            )
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            self.folder(0o755);
+        }
+    }
+
+    #[cfg(unix)]
+    async fn sql(pool: &SqlitePool, sql: &'static str) -> rusqlite::Result<()> {
+        let conn = pool.acquire().await.unwrap();
+        tokio::task::spawn_blocking(move || conn.with(|c| c.execute_batch(sql)))
+            .await
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn count(pool: &SqlitePool) -> i64 {
+        let conn = pool.acquire().await.unwrap();
+        tokio::task::spawn_blocking(move || {
+            conn.with(|c| c.query_row("SELECT count(*) FROM t", [], |r| r.get(0)))
+        })
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kept_journal_is_enough_to_write() {
+        let kept = Kept::new(|_| {});
+        if kept.is_enforced() {
+            let without = kept.pool(false).unwrap();
+            assert!(sql(&without, "CREATE TABLE t (a INT)").await.is_err());
+        }
+        // Every connection of the pool writes, not only the first.
+        let pool = kept.pool(true).unwrap();
+        sql(&pool, "CREATE TABLE t (a INT)").await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..PoolConfig::default().max {
+            let conn = pool.acquire().await.unwrap();
+            conn.with(|c| c.execute_batch("INSERT INTO t VALUES (1)"))
+                .unwrap();
+            held.push(conn);
+        }
+        drop(held);
+        sql(&pool, "BEGIN; DELETE FROM t; ROLLBACK").await.unwrap();
+        assert_eq!(count(&pool).await, i64::from(PoolConfig::default().max));
+        assert!(kept.journal.exists());
+    }
+
+    /// A writer that stopped inside a transaction left a journal with the old
+    /// pages: the next start puts them back, and the pool writes again.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hot_journal_is_rolled_back_and_kept() {
+        let kept = Kept::new(|db| {
+            let live = db.with_file_name("live.db");
+            let c = rusqlite::Connection::open(&live).unwrap();
+            c.execute_batch(
+                "PRAGMA cache_size = 2; PRAGMA cache_spill = 2;
+                 CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+                 INSERT INTO t SELECT i, hex(zeroblob(200)) FROM n;
+                 BEGIN; DELETE FROM t WHERE a > 10; UPDATE t SET b = 'x';",
+            )
+            .unwrap();
+            // The files as they stand inside the transaction.
+            std::fs::copy(&live, db).unwrap();
+            let journal = |db: &std::path::Path| {
+                let mut name = db.as_os_str().to_owned();
+                name.push("-journal");
+                std::path::PathBuf::from(name)
+            };
+            std::fs::copy(journal(&live), journal(db)).unwrap();
+        });
+        assert_ne!(std::fs::read(&kept.journal).unwrap()[..8], [0; 8], "hot");
+        let pool = kept.pool(true).unwrap();
+        assert_eq!(count(&pool).await, 500);
+        sql(&pool, "INSERT INTO t (b) VALUES ('new')")
+            .await
+            .unwrap();
+        assert_eq!(count(&pool).await, 501);
+        assert_eq!(std::fs::read(&kept.journal).unwrap()[..8], [0; 8], "clear");
+        // No connection keeps a lock: another program can write.
+        let other = rusqlite::Connection::open(&kept.db).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        other
+            .pragma_update(None, "journal_mode", "PERSIST")
+            .unwrap();
+        other.execute_batch("DELETE FROM t WHERE a = 1").unwrap();
+    }
+
+    /// The journal key is for the rollback journal: a database in WAL mode
+    /// stays in it, and other connections can use it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_database_in_wal_mode_stays_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.db");
+        let other = rusqlite::Connection::open(&db).unwrap();
+        other
+            .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (a INT)")
+            .unwrap();
+        let url = format!("sqlite:{}", db.display());
+        let pool = SqlitePool::open(&url, &PoolConfig::default(), true).unwrap();
+        let conn = pool.acquire().await.unwrap();
+        let mode: String = conn
+            .with(|c| {
+                c.execute_batch("INSERT INTO t VALUES (1)")?;
+                c.query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            })
+            .unwrap();
+        assert_eq!(mode, "wal");
+        other.execute_batch("INSERT INTO t VALUES (2)").unwrap();
     }
 }

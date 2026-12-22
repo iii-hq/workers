@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+use crate::row_changes::sqlite_watch::sqlite_file_path;
+
 pub const DEFAULT_DB_NAME: &str = "primary";
 pub const DEFAULT_SQLITE_URL: &str = "sqlite:./data/iii.db";
 
@@ -130,6 +132,12 @@ pub struct DatabaseConfig {
     /// path on the engine host (sqlite; `:memory:` for an in-memory one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
+    /// File-backed sqlite: the path of the database plus `-journal`, the file
+    /// sqlite writes beside it. Only a sealed run needs the key: the seal
+    /// gives files by their configured names. With it the worker keeps the
+    /// file between writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<String>,
     #[serde(default)]
     pub pool: PoolConfig,
     #[serde(default)]
@@ -186,6 +194,7 @@ impl DatabaseConfig {
             user: None,
             password: None,
             database: None,
+            journal: None,
             pool: PoolConfig::default(),
             tls: TlsConfig::default(),
             ssh: None,
@@ -207,6 +216,35 @@ impl DatabaseConfig {
             (None, Some(path)) => resolve_sqlite_url(&format!("sqlite:{path}")),
             (None, None) => resolve_sqlite_url(DEFAULT_SQLITE_URL),
         })
+    }
+
+    /// `journal` names the file sqlite uses for this entry, or why not. The
+    /// message gives the right value and never the one found.
+    fn check_journal(&self, name: &str, journal: &str) -> Result<(), String> {
+        if self.driver != DriverKind::Sqlite {
+            return Err(format!(
+                "db `{name}`: `journal` does not apply to {}; only a sqlite file has one",
+                self.driver
+            ));
+        }
+        let path = match (&self.url, &self.database) {
+            (Some(url), _) => sqlite_file_path(url),
+            (None, database) => database.as_deref().and_then(sqlite_file_path),
+        };
+        let Some(path) = path else {
+            return Err(format!(
+                "db `{name}`: `journal` requires a file-backed sqlite database; one in memory \
+                 writes no journal"
+            ));
+        };
+        let expected = format!("{}-journal", path.display());
+        if iii_worker_paths::resolve_path(journal) != iii_worker_paths::resolve_path(&expected) {
+            return Err(format!(
+                "db `{name}`: `journal` must be `{expected}`, the path of the database plus \
+                 `-journal`"
+            ));
+        }
+        Ok(())
     }
 
     /// The server's host and port (postgres/mysql), from either form. A url
@@ -384,6 +422,10 @@ impl DatabaseConfig {
             }
         }
 
+        if let Some(journal) = &self.journal {
+            self.check_journal(name, journal)?;
+        }
+
         for (field, value) in self.sensitive_fields() {
             if value == REDACTED {
                 return Err(format!(
@@ -551,8 +593,8 @@ fn url_retargeting(driver: DriverKind, url: &str) -> Option<String> {
 /// `ssh.Passphrase`) would be silently ignored by the parser — and its value,
 /// possibly a credential, would ride along unused and unnoticed.
 const ENTRY_KEYS: &[&str] = &[
-    "url", "driver", "host", "port", "user", "password", "database", "pool", "tls", "ssh",
-    "display", "folder", "capture",
+    "url", "driver", "host", "port", "user", "password", "database", "journal", "pool", "tls",
+    "ssh", "display", "folder", "capture",
 ];
 const TLS_KEYS: &[&str] = &[
     "mode",
@@ -1267,6 +1309,128 @@ mod tests {
         assert!(matches!(back.databases["p"].driver, DriverKind::Sqlite));
     }
 
+    /// `entry` with a `journal`, as the running worker reads it.
+    fn journal_of(mut entry: Value, journal: &str) -> Result<DatabaseConfig, String> {
+        entry["journal"] = json!(journal);
+        assert!(unknown_entry_keys(&entry).is_empty());
+        WorkerConfig::from_json(&json!({ "databases": { "p": entry } }))
+            .map(|mut c| c.databases.remove("p").unwrap())
+    }
+
+    #[test]
+    fn a_journal_is_the_path_of_the_database_plus_journal() {
+        let abs = |path: &str| iii_worker_paths::resolve_path(path).display().to_string();
+        for (entry, journal) in [
+            (
+                json!({ "url": "sqlite:./data/iii.db" }),
+                "./data/iii.db-journal",
+            ),
+            (
+                json!({ "url": "sqlite:./data/iii.db" }),
+                "data/iii.db-journal",
+            ),
+            (
+                json!({ "url": "sqlite:data/iii.db" }),
+                &abs("data/iii.db-journal"),
+            ),
+            (
+                json!({ "url": "sqlite:file:./x.db?mode=rwc" }),
+                "./x.db-journal",
+            ),
+            (
+                json!({ "url": "sqlite:///data/x.db" }),
+                "/data/x.db-journal",
+            ),
+            (
+                json!({ "driver": "sqlite", "database": "~/x.db" }),
+                "~/x.db-journal",
+            ),
+        ] {
+            let db = journal_of(entry.clone(), journal).unwrap();
+            assert_eq!(db.journal.as_deref(), Some(journal), "{entry}");
+        }
+        for (entry, journal, right) in [
+            (
+                json!({ "url": "sqlite:./data/iii.db" }),
+                "",
+                "./data/iii.db-journal",
+            ),
+            (
+                json!({ "url": "sqlite:./data/iii.db" }),
+                "./data/iii.db",
+                "./data/iii.db-journal",
+            ),
+            (
+                json!({ "url": "sqlite:./data/iii.db" }),
+                "./data/iii.db-wal",
+                "./data/iii.db-journal",
+            ),
+            (
+                json!({ "url": "sqlite:./data/iii.db" }),
+                "/etc/hunter2",
+                "./data/iii.db-journal",
+            ),
+            (
+                json!({ "url": "sqlite:file:./x.db?mode=rwc" }),
+                "./x.db?mode=rwc-journal",
+                "./x.db-journal",
+            ),
+            (
+                json!({ "driver": "sqlite", "database": "a.db" }),
+                "b.db-journal",
+                "a.db-journal",
+            ),
+        ] {
+            let err = journal_of(entry.clone(), journal).unwrap_err();
+            assert!(
+                err.contains(&format!("must be `{right}`")),
+                "{entry}: {err}"
+            );
+            assert!(!err.contains("hunter2"), "a value is never shown: {err}");
+        }
+    }
+
+    #[test]
+    fn only_a_sqlite_file_has_a_journal() {
+        for entry in [
+            json!({ "url": "postgres://u@h/db" }),
+            json!({ "url": "mysql://u@h/db" }),
+            json!({ "driver": "postgres", "host": "h", "user": "u", "database": "db" }),
+        ] {
+            let err = journal_of(entry.clone(), "db-journal").unwrap_err();
+            assert!(
+                err.contains("`journal` does not apply to"),
+                "{entry}: {err}"
+            );
+        }
+        for entry in [
+            json!({ "url": "sqlite::memory:" }),
+            json!({ "url": "sqlite:file::memory:?cache=shared" }),
+            json!({ "driver": "sqlite", "database": ":memory:" }),
+        ] {
+            let err = journal_of(entry.clone(), ":memory:-journal").unwrap_err();
+            assert!(err.contains("requires a file-backed"), "{entry}: {err}");
+        }
+    }
+
+    /// An entry with a wrong journal is one connection that does not come up,
+    /// and an entry without the key is stored as before.
+    #[test]
+    fn a_wrong_journal_fails_its_connection_only() {
+        let c = WorkerConfig::from_json_isolating(&json!({ "databases": {
+            "good": { "url": "sqlite:a.db" },
+            "bad": { "url": "sqlite:b.db", "journal": "a.db-journal" },
+        }}))
+        .unwrap();
+        assert!(
+            c.invalid["bad"].contains("`b.db-journal`"),
+            "{:?}",
+            c.invalid
+        );
+        let good = serde_json::to_value(&c.databases["good"]).unwrap();
+        assert!(good.get("journal").is_none(), "{good}");
+    }
+
     #[test]
     fn capture_native_allows_all_drivers_except_memory_sqlite() {
         for url in [
@@ -1863,8 +2027,8 @@ databases:
         let schema = WorkerConfig::json_schema();
         let props = &schema["definitions"]["DatabaseConfig"]["properties"];
         for field in [
-            "url", "driver", "host", "port", "user", "password", "database", "ssh", "display",
-            "folder",
+            "url", "driver", "host", "port", "user", "password", "database", "journal", "ssh",
+            "display", "folder",
         ] {
             assert!(props.get(field).is_some(), "schema lacks {field}");
         }
