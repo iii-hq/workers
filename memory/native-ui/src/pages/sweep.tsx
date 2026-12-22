@@ -94,6 +94,15 @@ const ROWS = 100
 /** Six and more are one bar. */
 const OFTEN = 6
 const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
+const PANE = 372
+/** Of the columns, by their id. */
+const WIDTHS = { text: 300, where: 128, said: 88, last: 92, told: 116 }
+/** What the table has for a row's words in a window that has no room for all of its columns; null: it has. */
+const cramped = (): number | null => {
+  const { text, where, said, last, told } = WIDTHS
+  const room = iii.env.width - PANE - where - said - last - 1
+  return roomy() || room > text + told ? null : Math.min(text, room - 1)
+}
 
 /** The rows, the one picked among them, and the way to the next one. */
 export function useSweep() {
@@ -315,13 +324,14 @@ function Table(props: { sweep: Sweeping }) {
     const here = places().map((p) => ({ p, n: per.get(p.bank) ?? 0 }))
     const at = moment()
     const ending = base.filter((m) => fits(m, 'ending', at, 0)).length
-    return [
+    const less = cramped()
+    const all: GridColumn<SweepRow>[] = [
       {
         id: 'text',
         title: gone()
           ? `${count(sweep.rows().length, 'one', 'ones')} not told`
           : count(sweep.rows().length, 'memory', 'memories'),
-        width: 300,
+        width: less ?? WIDTHS.text,
         sortable: false,
         summary: {
           kind: 'text',
@@ -332,7 +342,7 @@ function Table(props: { sweep: Sweeping }) {
         id: 'where',
         title: 'Where',
         type: 'choice',
-        width: 128,
+        width: WIDTHS.where,
         options: places().map((p) => ({ value: p.bank, label: p.name, hue: p.hue })),
         summary: {
           kind: 'split',
@@ -344,7 +354,7 @@ function Table(props: { sweep: Sweeping }) {
         id: 'said',
         title: 'Said',
         type: 'number',
-        width: 88,
+        width: WIDTHS.said,
         empty: ' ',
         ...(gone()
           ? {}
@@ -363,19 +373,21 @@ function Table(props: { sweep: Sweeping }) {
       {
         id: 'last',
         title: gone() ? 'Gone' : 'Last',
-        width: 92,
+        width: WIDTHS.last,
         tone: () => 'muted',
         summary: { kind: 'text', text: `${today((m) => m.gone ?? m.last)} today` },
       },
       {
         id: 'told',
         title: 'Told',
-        width: 116,
+        width: WIDTHS.told,
         sortable: !gone(),
         tone: (row) => (row.ends ? 'attention' : 'muted'),
         ...(gone() ? {} : { summary: { kind: 'text' as const, text: `${ending} run${ending === 1 ? 's' : ''} out` } }),
       },
     ]
+    // How it is told is in the pane too, in a sentence.
+    return less === null ? all : all.slice(0, -1)
   })
   const onFilter = (id: string, value: JsonValue) => {
     if (id === 'where') {
@@ -414,7 +426,7 @@ function Pane(props: { sweep: Sweeping }) {
   const { sweep } = props
   const m = sweep.one
   return (
-    <Scroll width={372} testTag="pane">
+    <Scroll width={PANE} testTag="pane">
       <Show when={m()}>
         {(m) => (
           <>

@@ -124,6 +124,7 @@ export function EndingPage(props: { params: JsonObject }) {
             <Column padding={[0, 12, 16, 12]}>
               <Timeline
                 testTag="lanes"
+                labelWidth={300}
                 now={onTime()}
                 nowLabel="Today"
                 zone={clock().timezone}

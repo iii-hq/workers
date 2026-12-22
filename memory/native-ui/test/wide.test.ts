@@ -33,6 +33,23 @@ describe('all it knows', () => {
     ])
   })
 
+  it('has room for all of its columns beside the pane, however narrow a wide window is', async () => {
+    for (const [width, all] of [
+      [900, 4],
+      [1014, 4],
+      [1100, 5],
+      [1368, 5],
+    ]) {
+      await wide(0, world(), width)
+      const columns = host.prop('table', 'columns') as { id: string; width: number }[]
+      expect(columns).toHaveLength(all)
+      const side = shown(host, 'chips') ? 0 : 208
+      const room = width - side - Number(host.prop('pane', 'width'))
+      expect(columns.reduce((n, c) => n + c.width, 0)).toBeLessThan(room)
+      expect(columns[0].width).toBeGreaterThan(200)
+    }
+  })
+
   it('one that ended does not run out: the title of the column counts as the side does', async () => {
     await wide()
     const told = (host.prop('table', 'columns') as { id: string; summary?: { text?: string } }[]).find(
