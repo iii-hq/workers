@@ -31,6 +31,7 @@ whisper-rs = { version = "=0.16.0", default-features = false, features = ["traci
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "process", "fs", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_path_to_error = "0.1"
 serde_yaml_ng = "0.10"
 anyhow = "1"
 tracing = "0.1"
@@ -71,6 +72,10 @@ core-foundation-sys = "0.8"
 
 [patch.crates-io]
 sherpa-onnx-sys = { path = "vendor/sherpa-onnx-sys" }
+
+# The engine tests/trace_payloads.rs plays; the version iii-sdk uses.
+[dev-dependencies.tokio-tungstenite]
+version = "0.28"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

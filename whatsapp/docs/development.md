@@ -62,7 +62,9 @@ timeouts apply live; `database`, `data_dir`, `device_name`, `device_platform` an
 reach WhatsApp only when a device pairs, so relink a device to rename it.
 [iii.worker.yaml](../iii.worker.yaml) contains defaults.
 Give each process its own `data_dir`; sharing live credential databases between
-worker processes is unsupported.
+worker processes is unsupported. A worker that finds its `data_dir` held waits
+up to 10 minutes for the holder to stop (the previous version during a rolling
+deploy) before failing.
 
 The repository release pipeline builds this worker as `go-binary`, with
 `package.json` owning its release version independently of the Go toolchain.

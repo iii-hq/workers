@@ -44,6 +44,12 @@ pub struct FilesystemInfoResponse {
     /// `filesystem_boundary`, or under `auto`, `workspace` when the filesystem
     /// approval hook can widen it, otherwise `configured_roots`.
     pub boundary: crate::filesystem_scope::FilesystemBoundary,
+    /// A send may ask for `workspace` for its own session with
+    /// `options.metadata.fs_scope.boundary`, whatever `boundary` is. Absent
+    /// from a harness that reads no such request: a caller that depends on it
+    /// asks here first.
+    #[serde(default)]
+    pub session_boundary: bool,
 }
 
 /// The resolved default working directory — the value a console pre-fills the
@@ -55,7 +61,8 @@ pub async fn info(
     let cfg = deps.cfg().await;
     Ok(FilesystemInfoResponse {
         default_root: cfg.resolved_default_filesystem_root(),
-        boundary: deps.filesystem_boundary("shell::fs::ls").await,
+        boundary: deps.filesystem_boundary("shell::fs::ls", None).await,
+        session_boundary: true,
     })
 }
 

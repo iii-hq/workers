@@ -7,7 +7,10 @@ let renderQueue = Promise.resolve()
 /** Percentage-only SVGs decode as 300px-wide images in Chromium, which also
  * gives the image viewer the wrong natural size. Export an explicit viewport
  * and a small gutter so strokes, arrowheads and shadows are not edge-clipped. */
-export function normalizeMermaidSvg(source: string): string {
+export function normalizeMermaidSvg(
+  source: string,
+  page: Document = document,
+): string {
   const parsed = new DOMParser().parseFromString(source, 'image/svg+xml')
   const svg = parsed.documentElement as unknown as SVGSVGElement
   if (svg.localName !== 'svg' || parsed.querySelector('parsererror')) {
@@ -34,14 +37,14 @@ export function normalizeMermaidSvg(source: string): string {
   // Measure the FINAL sanitized SVG, not the temporary Mermaid render tree.
   // Font metrics, host CSS and browser layout can leave the original viewBox
   // smaller than its nodes. Extra padding around that stale box cannot fix it.
-  // A shadow root isolates measurement from the chat's .label/svg/text rules.
-  const host = document.createElement('div')
+  // A shadow root isolates measurement from the page's .label/svg/text rules.
+  const host = page.createElement('div')
   host.style.cssText =
     'position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none'
   host.setAttribute('aria-hidden', 'true')
   const shadow = host.attachShadow({ mode: 'closed' })
   shadow.append(svg)
-  document.body.append(host)
+  page.body.append(host)
   try {
     const bounds = svg.getBBox()
     if (
@@ -106,8 +109,13 @@ export function renderMermaid(source: string, theme: Theme): Promise<string> {
     // A same-key request queued behind the first render reuses its result.
     const done = cachedMermaidSvg(source, theme)
     if (done !== undefined) return done
-    const { default: mermaid } = await import('mermaid')
-    await document.fonts?.ready
+    // Drawn and measured in Mermaid's own document: in this one, a diagram
+    // could have the page fetch an address of its choosing.
+    const { mermaidFrame } = await import('@/lib/mermaid-frame')
+    const { mermaid, document: page } = await mermaidFrame()
+    // A colour Mermaid can't read in one diagram's theme makes `initialize`
+    // throw for every diagram after it; its defaults clear that.
+    mermaid.mermaidAPI.globalReset()
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
@@ -131,17 +139,17 @@ export function renderMermaid(source: string, theme: Theme): Promise<string> {
 
     // Layout needs an attached DOM node. Keep all temporary SVG/error nodes
     // inside a hidden host and remove it even when parsing or rendering fails.
-    const host = document.createElement('div')
+    const host = page.createElement('div')
     host.style.cssText = 'position:absolute;left:-100000px;visibility:hidden'
     host.setAttribute('aria-hidden', 'true')
-    document.body.append(host)
+    page.body.append(host)
     try {
       const { svg } = await mermaid.render(
         `ade-mermaid-${++nextDiagramId}`,
         source,
         host,
       )
-      const normalized = normalizeMermaidSvg(svg)
+      const normalized = normalizeMermaidSvg(svg, page)
       renderedDiagrams.set(diagramKey(source, theme), normalized)
       if (renderedDiagrams.size > MAX_CACHED_DIAGRAMS) {
         const [oldest] = renderedDiagrams.keys()

@@ -183,6 +183,24 @@ pub struct ExtTurnRecord {
 }
 
 impl ExtTurnRecord {
+    /// The send this turn runs, as [`TurnRecord::taken`]: none when its agent
+    /// never got the message or was stopped, for then the same send is new.
+    ///
+    /// [`TurnRecord::taken`]: crate::types::turn::TurnRecord::taken
+    fn taken(&self) -> Option<IdemRecord> {
+        let undelivered = self.status == TurnStatus::Failed && self.undelivered_entry_id.is_some();
+        if undelivered || self.stopping || self.status == TurnStatus::Cancelled {
+            return None;
+        }
+        Some(IdemRecord {
+            session_id: self.session_id.clone(),
+            turn_id: self.turn_id.clone(),
+            entry_id: self.user_entry_id.clone()?,
+            ts: self.started_at,
+            person: false,
+        })
+    }
+
     fn opts(&self) -> TurnOpts {
         TurnOpts {
             model: self.model.clone(),
@@ -447,7 +465,7 @@ pub async fn send(
         None => None,
     };
     if let Some(key) = &req.idempotency_key
-        && let Some(first) = crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
+        && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
         super::send::validate_idempotency_session(&first, req.session_id.as_deref())?;
         let mut response = accepted(first.session_id, first.turn_id);
@@ -630,6 +648,7 @@ pub async fn send(
                 entry_id,
                 origin: None,
                 channel: Some(DeliveryChannel::Direct),
+                written_at: None,
                 turn_opts: Some(opts),
                 queued_at: AgentMessage::now_ms(),
             };
@@ -819,6 +838,7 @@ pub(crate) async fn delegate(
             entry_id,
             origin: Some(origin),
             channel: Some(DeliveryChannel::InvokedAgent),
+            written_at: None,
             turn_opts: Some(opts),
             queued_at: AgentMessage::now_ms(),
         };
@@ -863,6 +883,7 @@ async fn queue_notification(
         entry_id,
         origin: origin.cloned(),
         channel: Some(DeliveryChannel::Notification),
+        written_at: None,
         turn_opts: None,
         queued_at: AgentMessage::now_ms(),
     };
@@ -871,6 +892,24 @@ async fn queue_notification(
         .emit_queued(session_id, &row.entry_id, row.queued_at)
         .await;
     Ok(())
+}
+
+/// The earlier send with this key: as it was noted, else as the session's
+/// turn runs it, when the harness died before noting it.
+async fn known_send(
+    deps: &Deps,
+    key: &str,
+    session_id: Option<&str>,
+) -> Result<Option<IdemRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let noted = crate::state::get_idem(&deps.iii, key, timeout).await?;
+    let (None, Some(session_id)) = (&noted, session_id) else {
+        return Ok(noted);
+    };
+    let entry_id = ids::idem_user_entry_id(key);
+    let turn = get_record(deps, session_id).await?;
+    let taken = turn.and_then(|turn| turn.taken());
+    Ok(taken.filter(|send| send.entry_id == entry_id))
 }
 
 /// The `harness_idem` key of a launched notification, apart from send keys.
@@ -1077,6 +1116,10 @@ async fn launch(
         user_entry_id,
         ended_at: None,
     };
+    if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::state::note_sends(&deps.iii, &[send], timeout).await;
+    }
     if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while a turn started"
@@ -1422,7 +1465,10 @@ pub struct AskOpenRequest {
     /// The card's id, unique in the session.
     pub question_id: String,
     /// The question, plus at most one v2 object (`permission`, `trust` or
-    /// `terminal`, each at most 16 KiB) the harness keeps as given.
+    /// `terminal`, each at most 16 KiB) the harness keeps as given. The
+    /// limits this schema gives a question's `options` are a model's: here a
+    /// question may have none (the person types the answer) or up to 12, and
+    /// `free_text: false` makes it take only its options.
     pub request: crate::ask::CardRequest,
 }
 

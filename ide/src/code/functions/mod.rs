@@ -27,6 +27,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 
 use crate::code::change_journal::{self, ChangeDiffInput};
+use crate::code::compose_check;
 use crate::code::state::CodeCells;
 
 /// Tolerant batch input: the canonical shape is `{ "files": [...] }`, but a
@@ -377,10 +378,13 @@ fn register_search(iii: &IIIClient, cells: CodeCells) {
 }
 
 fn register_update_file(iii: &IIIClient, cells: CodeCells) {
+    let fwd = crate::calls::IiiCallFwd::new(iii.clone());
+    let fwd = std::sync::Arc::new(fwd);
     iii.register_function(
         UPDATE_FILE_ID,
         RegisterFunction::new_async(move |req: update_file::UpdateFileInput| {
             let cells = cells.clone();
+            let fwd = fwd.clone();
             async move {
                 let resolver = cells.resolver.read().await.clone();
                 let resolver = resolver.session_scoped(
@@ -388,7 +392,8 @@ fn register_update_file(iii: &IIIClient, cells: CodeCells) {
                     crate::fs::scope_grants(req.fs_scope.as_ref()),
                 );
                 let cfg = cells.config.read().await.clone();
-                update_file::handle_with_journal(resolver, cfg, cells.changes.clone(), req)
+                let changes = cells.changes.clone();
+                compose_check::update_file(fwd.as_ref(), resolver, cfg, changes, req)
                     .await
                     .map_err(Error::from)
             }
@@ -399,10 +404,13 @@ fn register_update_file(iii: &IIIClient, cells: CodeCells) {
 }
 
 fn register_create_file(iii: &IIIClient, cells: CodeCells) {
+    let fwd = crate::calls::IiiCallFwd::new(iii.clone());
+    let fwd = std::sync::Arc::new(fwd);
     iii.register_function(
         CREATE_FILE_ID,
         RegisterFunction::new_async(move |req: create_file::CreateFileInput| {
             let cells = cells.clone();
+            let fwd = fwd.clone();
             async move {
                 let resolver = cells.resolver.read().await.clone();
                 let resolver = resolver.session_scoped(
@@ -410,7 +418,8 @@ fn register_create_file(iii: &IIIClient, cells: CodeCells) {
                     crate::fs::scope_grants(req.fs_scope.as_ref()),
                 );
                 let cfg = cells.config.read().await.clone();
-                create_file::handle_with_journal(resolver, cfg, cells.changes.clone(), req)
+                let changes = cells.changes.clone();
+                compose_check::create_file(fwd.as_ref(), resolver, cfg, changes, req)
                     .await
                     .map_err(Error::from)
             }

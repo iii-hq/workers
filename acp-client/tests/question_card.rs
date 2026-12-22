@@ -519,6 +519,80 @@ async fn a_question_opens_a_card_and_the_answer_goes_back() {
     .await;
 }
 
+// Prevents: a typing slip in a number field reaching the agent as a value its
+// field does not take, or ending the agent's question.
+#[tokio::test]
+async fn a_value_the_field_does_not_take_opens_the_card_again() {
+    let form = json!({"mode": "form", "sessionId": "fake-1", "message": "How many replicas?",
+        "requestedSchema": {"type": "object", "required": ["replicas"], "properties": {
+            "replicas": {"type": "integer", "title": "Replicas", "minimum": 1, "maximum": 10}}}});
+    let question = json!({"method": "elicitation/create", "params": form});
+    let script = json!({"prompts": [{"permission": question, "then": "end"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+
+    let typed = |card: &str, text: &str| json!({"question_id": card, "answers": [{"header": "Replicas", "other": text}]});
+    let slip = answer(&s, typed("q_t1_1", "ten")).await;
+    assert_eq!(slip, json!({"delivered": true}));
+    has_entry(&s, "e_t1_q_t1_2").await;
+    let opened = calls_to(&s, OPEN);
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[1]["question_id"], "q_t1_2");
+    let questions = json!([{"header": "Replicas",
+        "question": "Replicas (a whole number from 1 to 10)", "options": []}]);
+    assert_eq!(
+        opened[0]["request"],
+        json!({"questions": questions, "about": {"why": "How many replicas?"}})
+    );
+    // The line on what the field takes comes before the form's own.
+    assert_eq!(
+        opened[1]["request"],
+        json!({"questions": questions, "about": {"why":
+            "For “Replicas”, “ten” is not a whole number from 1 to 10. How many replicas?"}})
+    );
+    assert_eq!(row_question_id(&s), "q_t1_2");
+    // The agent still waits for its answer.
+    assert!(s.log().into_iter().all(|f| f["id"] != "perm-1"));
+
+    let three = answer(&s, typed("q_t1_2", "3")).await;
+    assert_eq!(three, json!({"delivered": true}));
+    assert_eq!(
+        answer_to(&s, "perm-1").await,
+        accept(json!({"replicas": 3}))
+    );
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
+// Prevents: the person's answers vanishing without a word when the card
+// cannot open again after a typing slip.
+#[tokio::test]
+async fn a_card_that_cannot_open_again_cancels_the_question_with_a_notice() {
+    let form = json!({"mode": "form", "sessionId": "fake-1",
+        "requestedSchema": {"type": "object", "properties": {
+            "replicas": {"type": "integer", "title": "Replicas"}}}});
+    let question = json!({"method": "elicitation/create", "params": form});
+    let script = json!({"prompts": [{"permission": question, "then": "end"}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+
+    s.host
+        .answer_with(OPEN, |_| Err("stale_turn: not the running turn".into()));
+    let slip = json!({"answers": [{"header": "Replicas", "other": "ten"}]});
+    assert_eq!(answer(&s, slip).await, json!({"delivered": true}));
+    assert_eq!(answer_to(&s, "perm-1").await, cancel());
+    has_entry(&s, "e_t1_unshown_2").await;
+    let notice = entry(&s, "e_t1_unshown_2").unwrap();
+    assert_eq!(
+        notice["custom"]["data"],
+        json!({"reason": "question_not_shown", "tone": "warn", "message": "Fake asked a question that could not be shown as a question card, so the agent was told it went unanswered."})
+    );
+    assert!(row_question_id(&s).is_null());
+}
+
 #[tokio::test]
 async fn the_other_text_goes_to_the_paired_field() {
     let s = boot(asks_db("end"), json!({}), fast_run()).await;
@@ -568,7 +642,7 @@ async fn auto_allow_never_answers_a_question() {
 #[tokio::test]
 async fn a_question_the_card_cannot_show_is_cancelled_with_a_notice() {
     let mut form = db_form();
-    form["requestedSchema"]["properties"]["sure"] = json!({"type": "boolean"});
+    form["requestedSchema"]["properties"]["sure"] = json!({"type": "object"});
     let question = json!({"method": "elicitation/create", "params": form});
     let script = json!({"prompts": [{"permission": question}]});
     let s = boot(script, json!({}), fast_run()).await;
