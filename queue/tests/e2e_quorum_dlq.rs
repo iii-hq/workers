@@ -26,8 +26,9 @@ use iii_queue::subscribers::{Invoker, Subscriber};
 use lapin::BasicProperties;
 use lapin::message::Delivery;
 use lapin::options::{
-    BasicConsumeOptions, BasicGetOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
-    ConfirmSelectOptions, ExchangeDeleteOptions, QueueDeleteOptions,
+    BasicCancelOptions, BasicConsumeOptions, BasicGetOptions, BasicNackOptions,
+    BasicPublishOptions, BasicQosOptions, ConfirmSelectOptions, ExchangeDeleteOptions,
+    QueueDeleteOptions,
 };
 use lapin::types::FieldTable;
 use lapin::{Channel, Connection, ConnectionProperties};
@@ -114,11 +115,11 @@ async fn adapter_at(url: &str, invoker: Arc<dyn Invoker>) -> RabbitMQAdapter {
 async fn until_dead(adapter: &RabbitMQAdapter, topic: &str, count: usize) {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let now = adapter.dlq_count(topic).await.unwrap_or(0) as usize;
-        if now == count {
+        let now = adapter.dlq_count(topic).await;
+        if now.as_ref().is_ok_and(|now| *now == count as u64) {
             return;
         }
-        assert!(Instant::now() < deadline, "{now} dead, not {count}");
+        assert!(Instant::now() < deadline, "{now:?} dead, not {count}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -279,6 +280,10 @@ async fn hold(container: &RabbitMqContainer, queue: &str) -> (Connection, Channe
     {
         held.push(delivery.unwrap());
     }
+    // It would be sent again what is handed back, and return it once more.
+    let tag = consumer.tag();
+    let cancelled = channel.basic_cancel(tag.as_str(), BasicCancelOptions::default());
+    cancelled.await.unwrap();
     (connection, channel, held)
 }
 
