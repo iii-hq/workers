@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
+use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
-use crate::config::AgentEntry;
+use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
@@ -462,6 +463,7 @@ impl Turn {
     /// Keeps the process the last turn left in `slot` when it can serve
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
+        let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
         let fits = slot.as_ref().is_some_and(|left| {
             // Two agents can share a launch, hence a fingerprint.
             left.key == self.entry.key
@@ -472,6 +474,8 @@ impl Turn {
                 // W8, D466); how the account was chosen changes nothing.
                 && left.placed.home == self.placed.home
                 && left.placed.account_id() == self.placed.account_id()
+                // At `edits` that folder decides: `cwd` still leads to it.
+                && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
@@ -516,8 +520,17 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
-        let (process, inbound, opened) = loop {
+        let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
+            // Before the process starts: `cwd` can lead elsewhere later. The
+            // process starts in that same folder.
+            // shortcut: off Unix a resolved path is a verbatim one, which programs
+            // refuse as their folder; `cwd` as given there.
+            let folder = ChatFolder::at(Path::new(cwd));
+            let start = match &folder {
+                Some(folder) if cfg!(unix) => folder.path(),
+                _ => Path::new(cwd),
+            };
             let spec = SpawnSpec {
                 command: &entry.command,
                 args: &entry.args,
@@ -527,7 +540,7 @@ impl Turn {
                 // A process serves one conversation for its whole life.
                 session: Some((&self.req.session_id, &harness_id)),
                 path: agent_path.as_deref(),
-                cwd: Path::new(cwd),
+                cwd: start,
                 also: &[],
             };
             let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
@@ -556,7 +569,7 @@ impl Turn {
                 offer = Wire::V1;
                 continue;
             }
-            break (process, inbound, opened);
+            break (process, inbound, opened, folder);
         };
         match opened {
             Ok((acp_session_id, values, new)) => {
@@ -595,10 +608,12 @@ impl Turn {
                     cwd: cwd.to_string(),
                     placed: self.placed.clone(),
                     in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    folder,
                     note_owed,
                     iii_note,
                     subagents,
                     between,
+                    named: Named::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -1682,7 +1697,11 @@ impl Turn {
             Inbound::Request { id, method, params } => {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
-                    false => self.permission(&live.process.rpc, id, params).await,
+                    false => {
+                        let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
+                        self.permission(rpc, folder, &mut live.named, id, params)
+                            .await
+                    }
                 }
                 return None;
             }
@@ -1700,6 +1719,7 @@ impl Turn {
             | Inbound::State { .. }
             | Inbound::ReplayComplete { .. } => return None,
         };
+        live.named.note(session.as_deref(), &update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
@@ -1800,11 +1820,19 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
-    /// The agent asks before a tool call. With `auto_allow` on, a request
-    /// with an allow option is allowed at once, with no card. Otherwise the
-    /// person answers on a card; a request that cannot be one, or that comes
+    /// The agent asks before a tool call. A request the chat's `auto_allow`
+    /// level allows (`"edits"`: a read, or a file change in the chat's
+    /// folder) is answered with its allow option at once, with no card.
+    /// Otherwise the person answers on a card; a request that cannot be one, or that comes
     /// while a card is open, is declined, never allowed on the person's behalf.
-    async fn permission(&mut self, rpc: &RpcClient, mut id: Value, mut params: Value) {
+    async fn permission(
+        &mut self,
+        rpc: &RpcClient,
+        folder: Option<&ChatFolder>,
+        named: &mut Named,
+        mut id: Value,
+        mut params: Value,
+    ) {
         // On v1 the keys the v2 normalizer sets are the agent's own: they never count.
         if rpc.wire() != Wire::V2
             && let Some(map) = params.as_object_mut()
@@ -1820,9 +1848,11 @@ impl Turn {
             let _ = rpc.respond(id, Ok(permission::cancelled()));
             return;
         }
-        if (self.manager).allows_alone(&self.req.session_id, &self.entry.key)
-            && let Some(allow) = permission::allow_option(&params)
-        {
+        let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
+        // The folder the agent was started in: the stored row's can be an older one.
+        let allow = allow::answer(level, &params, folder, named);
+        named.note(params["sessionId"].as_str(), &params["toolCall"]);
+        if let Some(allow) = allow {
             let _ = rpc.respond(id, Ok(permission::selected(&allow)));
             return;
         }
