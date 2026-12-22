@@ -66,6 +66,14 @@
           "string",
           "null"
         ]
+      },
+      "week": {
+        "default": null,
+        "description": "True: told for a week from now, then no more (the `transient` tag, stated now). False: told until a person says otherwise, unless its text names a ticket, a pull request or a commit, which ends with it.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "required": [
