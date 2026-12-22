@@ -79,6 +79,15 @@ pub struct Hold {
     pub functions: Option<FunctionPolicy>,
 }
 
+impl Hold {
+    /// Whether a message may have the session go on in `root`: only further
+    /// inside its folder, since any other would be more to read.
+    pub fn may_move_to(&self, root: &str) -> bool {
+        let own = self.root.as_deref();
+        own.is_some_and(|own| crate::subagent::is_within(root, &[own]))
+    }
+}
+
 /// New-format, names-only skill context. The filter remains live against the
 /// harness catalog; the baseline is the immutable index admitted to the
 /// session's system-prompt prefix.
@@ -337,15 +346,6 @@ impl TurnOptions {
             root: self.filesystem_root().map(str::to_string),
             functions: self.functions.clone(),
         })
-    }
-
-    /// Whether a message may have the session go on in `root`. One held to its
-    /// folder goes only further inside it: any other would be more to read.
-    pub fn may_move_to(&self, root: &str) -> bool {
-        !self.keeps_to_folder()
-            || self
-                .filesystem_root()
-                .is_some_and(|own| crate::subagent::is_within(root, &[own]))
     }
 
     /// Hold this turn to a folder when `prior` was held to one: its own, or
@@ -1439,7 +1439,8 @@ pub(crate) mod tests {
         std::fs::create_dir_all(path("repo/a")).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(folder.path(), path("repo/up")).unwrap();
-        let held = scoped(json!({ "root": path("repo"), "boundary": "workspace" }));
+        let hold = |scope: Value| scoped(scope).hold();
+        let held = hold(json!({ "root": path("repo"), "boundary": "workspace" })).unwrap();
         for inside in ["repo", "repo/", "repo/a", "repo/new"] {
             assert!(held.may_move_to(&path(inside)), "{inside}");
         }
@@ -1450,9 +1451,9 @@ pub(crate) mod tests {
         assert!(!held.may_move_to("a"));
 
         // Held to no folder: any would be one more.
-        assert!(!scoped(json!({ "boundary": "workspace" })).may_move_to(&path("repo")));
-        assert!(scoped(json!({ "root": path("repo") })).may_move_to("/"));
-        assert!(scoped(json!({})).may_move_to("/"));
+        let nowhere = hold(json!({ "boundary": "workspace" })).unwrap();
+        assert!(!nowhere.may_move_to(&path("repo")));
+        assert_eq!(hold(json!({ "root": path("repo") })), None);
     }
 
     #[test]

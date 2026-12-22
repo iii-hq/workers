@@ -960,6 +960,11 @@ async fn start_with_delivery_lock(
     // Before anything of this message is stored.
     if let Some(prev) = prev.as_ref() {
         check_hold(prev, &options)?;
+    } else if options.filesystem_root().is_some()
+        && let Some(session_id) = req.session_id.as_deref()
+        && let Some(hold) = hold_of_a_copy(deps, &cfg, session_id).await?
+    {
+        check_folder(&hold, &options)?;
     }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
@@ -1786,21 +1791,11 @@ fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(),
 /// every client sends all of them with every message. A folder is somebody's
 /// choice, and theirs would show one while the agent reads another.
 fn check_hold(prior: &TurnRecord, incoming: &TurnOptions) -> Result<(), HarnessError> {
-    let moved = incoming
-        .filesystem_root()
-        .filter(|root| !prior.options.may_move_to(root));
-    if let Some(root) = moved {
-        let stays = match prior.options.filesystem_root() {
-            Some(own) => format!("this chat stays in {own}, and {root} is not inside it"),
-            None => format!("this chat has no folder, and {root} would be one"),
-        };
-        return Err(HarnessError::InvalidRequest(format!(
-            "{stays}. Open a new chat to work there."
-        )));
+    if let Some(hold) = prior.options.hold() {
+        return check_folder(&hold, incoming);
     }
     // Its turn would go on with the functions it started with, half held.
-    if incoming.keeps_to_folder() && !prior.options.keeps_to_folder() && !prior.status.is_terminal()
-    {
+    if incoming.keeps_to_folder() && !prior.status.is_terminal() {
         return Err(HarnessError::InvalidRequest(format!(
             "session {} is running a turn that is not held to its folder. Send this when the \
              turn has ended, or to a new session.",
@@ -1808,6 +1803,21 @@ fn check_hold(prior: &TurnRecord, incoming: &TurnOptions) -> Result<(), HarnessE
         )));
     }
     Ok(())
+}
+
+/// A folder outside the one a session is held to is refused.
+fn check_folder(hold: &Hold, incoming: &TurnOptions) -> Result<(), HarnessError> {
+    let root = incoming.filesystem_root();
+    let Some(root) = root.filter(|root| !hold.may_move_to(root)) else {
+        return Ok(());
+    };
+    let stays = match &hold.root {
+        Some(own) => format!("this chat stays in {own}, and {root} is not inside it"),
+        None => format!("this chat has no folder, and {root} would be one"),
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "{stays}. Open a new chat to work there."
+    )))
 }
 
 fn filesystem_root_refresh_needed(current: &TurnOptions, incoming: &TurnOptions) -> bool {
@@ -2893,14 +2903,17 @@ async fn seed_or_merge(
     let skills_explicit = d.skills_explicit;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     let existing = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
-    if existing.is_none()
-        && let Some(hold) = hold_of_a_copy(deps, cfg, session_id).await?
-    {
-        options.stay_held_by(&hold);
+    let copy = match &existing {
+        None => hold_of_a_copy(deps, cfg, session_id).await?,
+        Some(_) => None,
+    };
+    if let Some(hold) = &copy {
+        check_folder(hold, &options)?;
+        options.stay_held_by(hold);
     }
     apply_default_filesystem_root(
         &mut options,
-        existing.is_none(),
+        existing.is_none() && copy.is_none(),
         cfg.resolved_default_filesystem_root().as_deref(),
     );
     match existing {

@@ -877,8 +877,16 @@ async fn lazy_lock(
         crate::state::put_turn(&deps.iii, &seeded_record(&record, session_id), timeout).await?;
     }
     save_lock(deps, &lock).await?;
-    let display = MetaPatch::set(SIDE_CHAT_LOCK, lock.summary()).quiet();
-    if let Err(error) = deps.session().await.patch_meta(session_id, &display).await {
+    let session = deps.session().await;
+    let mut display = MetaPatch::set(SIDE_CHAT_LOCK, lock.summary()).quiet();
+    // It is held from here on as its conversation is, so it says so as well.
+    if record.options.keeps_to_folder()
+        && let Ok(Some((_, conversation))) = session.origin(parent).await
+        && conversation.get(HELD_TO_READS) == Some(&json!(parent))
+    {
+        display.set.insert(HELD_TO_READS.into(), json!(session_id));
+    }
+    if let Err(error) = session.patch_meta(session_id, &display).await {
         tracing::warn!(session_id, %error, "could not show the side chat's lock");
     }
     Ok(Some(lock))
