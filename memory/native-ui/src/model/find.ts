@@ -111,7 +111,7 @@ export function pieces(memories: readonly Memory[], places: readonly Place[]): T
     const rest = own.length - large.reduce((n, [, x]) => n + x, 0)
     const tile = (about: string | null, n: number) => ({
       id: JSON.stringify([p.bank, about]),
-      label: about ?? p.name,
+      label: about ?? (large.length ? 'The rest' : p.name),
       detail: String(n),
       value: n,
       hue: p.hue,

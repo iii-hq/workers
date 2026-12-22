@@ -448,7 +448,8 @@ function AskView() {
   useMemory()
   const asking = useAsking('', () => w.params().question || questions()[0] || '')
   const told = () => (asking.told()?.told ?? []).filter((t) => !t.memory.pinned)
-  const room = () => Math.max(1, Math.floor(((w.box().h || 120) - 34) / LINE))
+  // The question's own line, then 35 a row.
+  const room = () => Math.max(1, Math.floor(((w.box().h || 120) - 30) / 35))
   return (
     <Widget
       testTag="ask-widget"
