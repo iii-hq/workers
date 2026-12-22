@@ -3432,7 +3432,7 @@ mod tests {
             assert_eq!(person_origin(Some(&tui), request), Some("terminal"));
         }
         // A new session has no id yet: it is not a card's answer, but it has an origin.
-        assert_eq!(person_text(None, &new), None);
+        assert!(!is_person(None, &new));
         let stamped = ctx(Some(crate::clients::engine::session_stamp("agent")), None);
         assert_eq!(person_origin(Some(&stamped), &new), None, "an agent's send");
         for worker in AUTOMATED_SENDERS {
