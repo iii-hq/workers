@@ -280,8 +280,18 @@ The message it opens with begins with a sentence of Sentinel's and quotes the
 rest line by line, with no control character in it. What that text could talk
 the agent into is bounded by what the agent can call: it is held to the
 checkout of the worker that failed (`projects`), whatever the harness's own
-filesystem boundary is, and gets no code at all when no checkout is mapped, or
-when the harness is too old to hold a session to a folder.
+filesystem boundary is, and gets no code at all when no checkout is mapped.
+
+A `harness` from before it could hold a session to one folder
+(`harness::filesystem::info` does not answer `session_boundary: true`) gets
+investigations that read no code either: the agent is told so, works from the
+evidence, and the page says "no checkout — evidence only". Update `harness` to
+have it read code again.
+
+On SQLite, the store is a file of the `database` worker's
+(`./data/iii.db` unless its `url` says otherwise), created with the rights any
+new file gets there: on most systems the machine's other users can read it.
+Where that matters, take the right to its folder away from them.
 
 Every field and its default lives in
 [`src/config.rs`](src/config.rs).

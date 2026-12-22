@@ -218,9 +218,15 @@ impl<D: Db> Investigations<D> {
         let session_id = ids::investigation_session_id(&investigation_id);
         let service_name = text(&group, "service_name").unwrap_or_default();
         let repository = config.repository_for_worker(&service_name).cloned();
-        let checkout_ref = match &repository {
-            Some(_) => self.checkouts.version_for(&service_name).await,
-            None => None,
+        let reads_code = match (mode, &repository) {
+            (InvestigationModeV1::Assisted, Some(_)) => self.harness.holds_to_a_folder().await,
+            // A conversation runs under the policy of the person who has it.
+            _ => repository.is_some(),
+        };
+        // The checkout it read: the page says "evidence only" without one.
+        let checkout_ref = match reads_code {
+            true => self.checkouts.version_for(&service_name).await,
+            false => None,
         };
         let worker_version = text(&occurrence, "worker_version");
 
@@ -259,11 +265,6 @@ impl<D: Db> Investigations<D> {
             }));
         }
 
-        let reads_code = match (mode, &repository) {
-            (InvestigationModeV1::Assisted, Some(_)) => self.harness.holds_to_a_folder().await,
-            // A conversation runs under the policy of the person who has it.
-            _ => repository.is_some(),
-        };
         let root = repository
             .as_ref()
             .filter(|_| reads_code)

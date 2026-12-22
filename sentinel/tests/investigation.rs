@@ -571,6 +571,15 @@ async fn an_older_harness_that_cannot_hold_a_session_gets_no_code_to_read() {
         !message.contains("is readable with the `coder::*`"),
         "{message}"
     );
+    let (listed, _) = fixture
+        .store
+        .list_investigations(Some(&fixture.group_id), &[], 0, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed[0].checkout_ref, None,
+        "the page says a checkout only when one was read"
+    );
 }
 
 #[tokio::test]
