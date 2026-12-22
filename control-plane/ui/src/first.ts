@@ -6,6 +6,7 @@
  * One order of states everywhere: waits for you, stuck, running, idle.
  */
 
+import { answersOf } from './approval'
 import { isTerminalAgent, isTerminalWait, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
 import { activityWord, type QueueEntry } from './model'
 import { type MessageRowModel, type PersonRow, perPerson } from './model-messages'
@@ -283,7 +284,7 @@ export function rowButtons(item: AttentionItem): RowButton[] {
     const lead = [item.actions.find((a) => a.id === 'restart'), item.actions.find((a) => a.id === 'inspect')].filter((a) => a != null)
     if (lead.length > 0) return [...lead, ...(lead.length === 1 ? item.actions.filter((a) => a.id === 'dismiss') : [])].map((a) => of(a, a.id === 'inspect' ? 'Open' : a.label))
   }
-  return item.actions.slice(0, 3).map((a) => of(a, a.id === 'inspect' ? 'Open' : a.label))
+  return answersOf(item).slice(0, 3).map((a) => of(a, a.id === 'inspect' ? 'Open' : a.label))
 }
 
 /** A phone row has one button, or Deny and Approve as two squares. */

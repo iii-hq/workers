@@ -63,7 +63,6 @@ export interface WorkHandlers extends NeedsHandlers {
   onAssign: (ticket: ActivitySummary) => void
   onAsk: (activity: ActivitySummary) => void
   onMessage: (activity: ActivitySummary) => void
-  onOpenChat: (activity: ActivitySummary) => void
   onOpen: (activityId: string) => void
   onOpenTicket: (ticket: ActivitySummary) => void
   onOpenPort?: (port: number) => void

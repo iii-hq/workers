@@ -34,6 +34,8 @@ import { CircleHelp, CircleX, Gauge, GitCompareArrows, Hand, LoaderCircle, Lock,
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { executePreview, isStale, respond } from './api'
 import { chatScope } from './api-company'
+import { answersOf, askedBy, askOf } from './approval'
+import { AskWords } from './approval-view'
 import { ContextMenu } from './askbar'
 import { ContextChip } from './askbar'
 import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, terminalAgentWord, terminalWaitText } from './company'
@@ -178,12 +180,14 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
   const [asked, setAsked] = useState<Preview | null>(null)
   const down = useDown(host)
   const Icon = KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand
-  const who = activityWord(item, null) ?? 'Something'
+  const who = askedBy(item, activityWord(item, null) ?? 'Something')
+  const ask = askOf(item)
   const terminal = isTerminalWait(item)
   const text = terminal ? terminalWaitText(terminalAgentWord({ label: who, name: item.activity_label ?? who })) : (item.title ?? attentionKindWord(item.kind))
-  const actions = item.actions.filter((a) => !['inspect', 'review_resources', 'open_session'].includes(a.id))
+  const actions = answersOf(item).filter((a) => !['inspect', 'review_resources', 'open_session'].includes(a.id))
 
   const run = async (action: AttentionAction, input?: string) => {
+    if (action.id === 'open_chat') return openPage(host, { view: 'attention' })
     if (action.open) {
       openPage(host, { ...(action.open.context ?? {}) })
       host.panels?.open({ pageId: action.open.page_id, context: (action.open.context ?? {}) as never })
@@ -268,7 +272,13 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
       </span>
       <span className="cp-co-ntext">
         <b className="cp-ui-trunc">{who}</b>
-        <span className="cp-ui-faint cp-ui-trunc">{text}</span>
+        {ask ? (
+          <span className="cp-ui-faint cp-ap">
+            <AskWords ask={ask} />
+          </span>
+        ) : (
+          <span className="cp-ui-faint cp-ui-trunc">{text}</span>
+        )}
       </span>
       <span className="cp-co-nact">
         {phase === 'done' ? (

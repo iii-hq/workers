@@ -24,6 +24,7 @@ import {
   PRESSURE_FRACTION,
   treeInput,
 } from './board-data'
+import { askLine } from './approval'
 import { buildTimeline, type LaneBy } from './charts'
 import { ArcGauge, GuaranteeMarks, type Mark, NestedGauge, PortGraph, QueueTokens, queueLanes, Treemap, Trend } from './drawings'
 import { coresText, machineCores } from './cores'
@@ -75,7 +76,7 @@ export function RecentlyResolved({ host, activities }: { host: Host; activities:
         {items.map((item) => (
           <span key={item.id} className="cp-ui-token">
             <Check size={16} />
-            <b>{item.title ?? attentionKindWord(item.kind)}</b>
+            <b>{askLine(item) ?? item.title ?? attentionKindWord(item.kind)}</b>
             <span className="cp-ui-faint">
               {resultText(item, activities)}
               {item.resolved_at ? ` · ${formatRelative(item.resolved_at)}` : ''}

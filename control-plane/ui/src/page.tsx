@@ -431,6 +431,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onInspect: onOpen,
     onResources: () => setView('resources'),
     onPreview: ask,
+    onOpenChat: openChatOf,
     onChanged: work.refresh,
   }
 

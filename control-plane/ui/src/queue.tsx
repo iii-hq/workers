@@ -20,7 +20,10 @@ import {
 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { respond } from './api'
+import { answersOf, askedBy, askOf } from './approval'
+import { AskWords } from './approval-view'
 import { fixNote } from './company'
+import { nameOfWork } from './first'
 import { Button } from './held'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
 import { PinMark } from './ui'
@@ -51,6 +54,8 @@ export interface QueueHandlers {
   onResources: () => void
   /** Restart opens the same preview as Stop, with the person's confirmation. */
   onPreview: (request: PreviewRequest) => void
+  /** The chat of the work: the whole call is there. */
+  onOpenChat: (activity: { id: string }) => void
   onChanged: () => void
 }
 
@@ -133,9 +138,13 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
   const [asking, setAsking] = useState<AttentionAction | null>(null)
   const label = activityWord(item, activity)
   const name = item.title ?? activity?.name ?? 'Needs you'
-  const mono = item.subject?.type === 'function_id'
+  const ask = askOf(item)
   const note = fixNote(item)
   const run = async (action: AttentionAction) => {
+    if (action.id === 'open_chat') {
+      if (item.activity_id) handlers.onOpenChat({ id: item.activity_id })
+      return
+    }
     if (isNavigation(action)) {
       if (action.id === 'review_resources') handlers.onResources()
       else if (item.activity_id) handlers.onInspect(item.activity_id)
@@ -163,7 +172,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
       setBusy(null)
     }
   }
-  const actions = item.actions.slice(0, 3)
+  const actions = answersOf(item).slice(0, 3)
   // The first thing that changes something leads; looking at it is never the lead.
   const primary = Math.max(0, actions.findIndex((a) => !isNavigation(a) && a.style !== 'danger' && a.id !== 'dismiss'))
   return (
@@ -175,9 +184,16 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
         <div className="cp-ui-li-x">
           <span className="cp-ui-qk">
             {attentionKindWord(item.kind)}
-            {label ? ` · ${label}` : ''}
+            {!ask && label ? ` · ${label}` : ''}
           </span>
-          <span className={`cp-ui-qn ${mono ? 'is-mono' : ''}`}>{name}</span>
+          {ask ? (
+            <span className="cp-ui-qn is-ask">
+              <b>{askedBy(item, nameOfWork(item, activity))}</b> <AskWords ask={ask} />
+            </span>
+          ) : (
+            <span className="cp-ui-qn">{name}</span>
+          )}
+          {!ask && item.kind === 'approval' && item.description && <span className="cp-ui-qk">{item.description}</span>}
         </div>
         <PinMark n={entry.pin} tone={entry.tone} />
       </div>

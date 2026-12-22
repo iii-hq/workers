@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest'
+import { answersOf, argsText, askedBy, askLine, askOf } from './approval'
+import type { AttentionItem } from './types'
+
+const item = (call: AttentionItem['call'], over: Partial<AttentionItem> = {}): AttentionItem => ({
+  id: 'i', activity_id: 'a', project_id: 'p', source: 'harness', kind: 'approval', severity: 'critical', title: 'Call shell::fs::rm', description: null,
+  subject: { type: 'function_id', value: 'shell::fs::rm' }, actions: [{ id: 'approve', label: 'Approve' }, { id: 'deny', label: 'Deny' }], state: 'open', created_at: 1, call, ...over,
+})
+const call = (o: Partial<NonNullable<AttentionItem['call']>> = {}) => ({ function_id: 'shell::fs::rm', words: null, arguments: null, asked_by: null, ...o })
+
+describe('what an approval would do', () => {
+  it("is said in the machine's words, with who asks", () => {
+    const rm = item(call({ words: 'Delete loja-api/testes/dist, with everything in it', arguments: '{"path":"/w/loja-api/testes/dist"}', asked_by: 'Testes de integração' }))
+    expect(askOf(rm)).toEqual({ words: 'delete loja-api/testes/dist, with everything in it', fn: null, args: null, blind: false })
+    expect(askedBy(rm, 'Agent session')).toBe('Testes de integração')
+    expect(askLine(rm)).toBe('Delete loja-api/testes/dist, with everything in it')
+    expect(answersOf(rm).map((a) => a.id)).toEqual(['approve', 'deny'])
+  })
+  it('without words it is the function and its arguments', () => {
+    const rm = item(call({ arguments: '{"path":"testes/dist","recursive":true}' }))
+    expect(askOf(rm)).toEqual({ words: null, fn: 'shell::fs::rm', args: 'path: testes/dist, recursive: true', blind: false })
+    expect(askLine(rm)).toBe('shell::fs::rm · path: testes/dist, recursive: true')
+    expect(askedBy(rm, 'Agent session')).toBe('Agent session')
+  })
+  it('a name alone is not approved from here: it leads to the chat', () => {
+    for (const blind of [item(undefined), item(null), item(call())]) {
+      expect(askOf(blind)?.blind).toBe(true)
+      expect(answersOf(blind).map((a) => a.id)).toEqual(['open_chat', 'deny'])
+    }
+  })
+  it('what the control plane asks, and any other kind, keeps its own title', () => {
+    expect(askOf(item(null, { subject: null, title: 'An agent wants to stop 2 activities' }))).toBeNull()
+    expect(askOf(item(call({ words: 'Read a' }), { kind: 'question' }))).toBeNull()
+    expect(answersOf(item(null, { subject: null })).map((a) => a.id)).toEqual(['approve', 'deny'])
+  })
+  it('reads the arguments however they come', () => {
+    expect(argsText('{}')).toBe('no arguments')
+    expect(argsText('{"files":["a","b"],"n":2}')).toBe('files: ["a","b"], n: 2')
+    expect(argsText('{"content":"cut in the mid')).toBe('{"content":"cut in the mid')
+  })
+})

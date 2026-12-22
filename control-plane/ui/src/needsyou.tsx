@@ -3,6 +3,8 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
+import { askedBy, askOf } from './approval'
+import { AskWords } from './approval-view'
 import { fetchRecords, respond } from './api'
 import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
 import { asks, failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
@@ -59,8 +61,10 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
   const who = nameOfWork(item, activity)
   if (isTerminalWait(item)) return { who, what: terminalWaitText('').trimStart() }
   switch (item.kind) {
-    case 'approval':
-      return { who, what: item.subject?.value ? <>wants to call <code>{item.subject.value}</code></> : (item.title ?? 'wants your OK') }
+    case 'approval': {
+      const ask = askOf(item)
+      return ask ? { who: askedBy(item, who), what: <AskWords ask={ask} /> } : { who, what: [item.title ?? 'wants your OK', item.description].filter(Boolean).join('. ') }
+    }
     case 'question':
       return { who, what: item.title || item.description ? <>asks <q>{questionText(item)}</q></> : 'has a question for you' }
     case 'orphan':
@@ -220,6 +224,10 @@ export function NeedsYouRow({
   const act = async (action: AttentionAction, input?: string) => {
     setProblem(null)
     setRefused(null)
+    if (action.id === 'open_chat') {
+      if (item.activity_id) handlers.onOpenChat({ id: item.activity_id })
+      return
+    }
     if (isNavigation(action)) {
       if (action.id === 'review_resources') handlers.onResources()
       else if (action.open) handlers.onOpenPane({ activity, item })
@@ -329,7 +337,7 @@ export function NeedsYouRow({
       data-row=""
       data-key={`need:${item.id}`}
       tabIndex={-1}
-      className={`cp-wk-need ${narrow ? 'is-narrow' : ''} ${expanded ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
+      className={`cp-wk-need ${item.kind === 'approval' ? 'is-ask' : ''} ${narrow ? 'is-narrow' : ''} ${expanded ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
     >
       <div className="cp-wk-need-in">
         {narrow ? phone : wide}
