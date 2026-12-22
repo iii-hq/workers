@@ -598,6 +598,17 @@ impl Service {
             let repo = self.store()?.change(|d| {
                 let w = d.watches.get(id).ok_or(Failure::NotFound)?;
                 let repo = &w.spec.repo;
+                if !d.repos.contains_key(repo)
+                    && d.watches.values().any(|other| {
+                        other.spec.repo == *repo
+                            && other.status == WatchState::CleanupPending
+                            && other.lease_id.is_some()
+                    })
+                {
+                    return Err(Failure::Invalid(
+                        "no hook binding remains. Retry pending tunnel release with github::pr::unwatch using only watch_id".into(),
+                    ));
+                }
                 if w.status != WatchState::CleanupPending
                     || !d.repos.get(repo).is_some_and(|h| {
                         h.cleanup_blocked_http_status.is_some() && h.hook_id == Some(hook_id)

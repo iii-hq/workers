@@ -248,9 +248,26 @@ async fn confirmation_requires_exact_blocked_hook_and_no_live_watch() {
     assert!(s.unwatch(confirm(42)).await.is_err());
     assert!(s.store().unwrap().read().unwrap().repos.is_empty());
     assert_eq!(s.status("w2").unwrap().status, WatchState::CleanupPending);
-    assert!(s.unwatch(confirm(42)).await.is_err());
+    // The failed lease belongs to a sibling of the confirmed watch.
+    let error = s.unwatch(confirm(42)).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("github::pr::unwatch using only watch_id")
+    );
     bus.reply("tunnel::release", Ok(Value::Null));
-    s.cleanup().await.unwrap();
+    s.unwatch(UnwatchRequest {
+        watch_id: "w1".into(),
+        confirm_hook_removed: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(bus.calls().len(), 2);
+    assert!(
+        bus.calls()
+            .iter()
+            .all(|call| call.payload["lease_id"] == "lease-w2")
+    );
     assert_eq!(s.status("w1").unwrap().status, WatchState::Stopped);
     assert!(s.status("w1").unwrap().health.last_error.is_none());
     assert_eq!(s.status("w2").unwrap().status, WatchState::Completed);

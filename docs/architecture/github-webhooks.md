@@ -113,8 +113,10 @@ still use the bounded retry policy.
    This confirmation requires a blocked cleanup, a matching stored ID and
    no live watches on that repository. It clears the local binding and retries
    lease release for that repository only, without calling GitHub.
-3. A failed lease release stays pending for maintenance to retry. If there is
-   no known hook ID, restore access and use recovery to reconcile the hook.
+3. If tunnel release fails after confirmation, the binding is already gone.
+   Retry `github::pr::unwatch` with only `{"watch_id":"example"}` or wait for
+   maintenance. Do not repeat the confirmation. If the binding still exists
+   but has no known hook ID, restore access and use recovery to reconcile it.
 
 ## Security and reliability invariants
 
@@ -174,6 +176,12 @@ for both the old document and the new tables during the transaction. **Downgrade
 is not automatic:** old binaries are deliberately blocked from writing to a
 migrated database. Restoring an older backup also requires reconciling GitHub
 hooks and tunnel leases; do not run old and new installations concurrently.
+
+Before rolling back to a worker that supports only SQLite storage version 1,
+resolve every paused cleanup with the current worker using the steps above.
+While any repository has paused cleanup, the database uses version 2 so older
+workers refuse to open it. Resolving the last pause restores version 1 in the
+same transaction. Never change `user_version` by hand to bypass this guard.
 
 Retention runs on the first mutation and then at most once per minute:
 
