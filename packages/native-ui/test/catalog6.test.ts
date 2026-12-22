@@ -49,6 +49,7 @@ describe('the version an app declares', () => {
         'Markdown.images',
         'ListRow.subtitleTone',
         'CodeView.numbers',
+        'Timestamp.size',
         'DataGrid.checked',
         'Diff kind="words"',
         'Chart.ahead',

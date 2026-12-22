@@ -21,6 +21,7 @@ import {
   PatchPage,
   RowsPage,
   SnapPage,
+  TimePage,
   WordsPage,
 } from './doing'
 import { HtmlPage, ImagePage, MarkdownPage, ReportPage, ScreenPage, VideoPage, ZoomPage } from './media'
@@ -40,6 +41,7 @@ const PAGES = [
   ['patch', 'CodeView, a patch', PatchPage],
   ['rows', 'DataGrid, marked rows', RowsPage],
   ['bars', 'Chart, what is ahead', BarsPage],
+  ['time', 'A clock, and a muted track', TimePage],
   ['hold', 'Hold', HoldPage],
   ['keys', 'Page shortcuts', KeysPage],
   ['chat', 'The Chat', ChatPage],
