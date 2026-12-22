@@ -7,6 +7,7 @@ import re
 import subprocess
 import tomllib
 
+import pytest
 import yaml
 
 import deployment_targets
@@ -402,25 +403,33 @@ def test_fixed_ports_are_reserved_before_any_connection() -> None:
     }
 
 
-def test_interface_smoke_names_who_holds_the_engine_port(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("engine_log", "error"), [
+    ("address 0.0.0.0:49134 is already in use", "Port 49134 is already in use, held by: "),
+    # Worded some other way, the wait runs out and the holder is named there.
+    ("cannot listen", "iii engine did not become ready. Port 49134 was held by: "),
+])
+def test_interface_smoke_names_who_holds_the_engine_port(
+    tmp_path: Path, engine_log: str, error: str
+) -> None:
     holder = 'ESTAB 0 0 10.1.0.4:49134 140.82.112.3:443 users:(("cargo",pid=71,fd=9))'
     for name, body in {
         "sudo": 'exec "$@"',
         "ss": f"echo '{holder}'",
         # The engine as it behaves without its port: it logs and stays up.
-        "iii": '[[ "$1" == call ]] && exit 1; echo "address 0.0.0.0:49134 is already in use"; exec sleep 20',
+        "iii": f'[[ "$1" == call ]] && exit 1; echo "{engine_log}"; exec sleep 20',
     }.items():
         stub = tmp_path / name
         stub.write_text(f"#!/usr/bin/env bash\n{body}\n")
         stub.chmod(0o755)
     steps = composite_action("interface-smoke")["runs"]["steps"]
+    start = named_step(steps, "Start III engine")["run"]
     result = subprocess.run(
-        ["bash", "-c", named_step(steps, "Start III engine")["run"]],
+        ["bash", "-c", start.replace("SECONDS + 60", "SECONDS + 3")],
         cwd=tmp_path, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
         stdout=subprocess.PIPE, text=True, timeout=15,
     )
     assert result.returncode == 1
-    assert result.stdout == f"::error::Port 49134 is already in use, held by: {holder}\n"
+    assert result.stdout.startswith(f"::error::{error}{holder}\n")
 
 
 def test_interface_smoke_reads_and_asserts_the_workers_observers() -> None:

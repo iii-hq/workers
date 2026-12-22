@@ -103,7 +103,7 @@ runs:
           sleep 1
         done
 
-        echo "::error::iii engine did not become ready"
+        echo "::error::iii engine did not become ready${holders:+. Port 49134 was held by: $holders}"
         cat iii-engine.log || true
         exit 1
 
