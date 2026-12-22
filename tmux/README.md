@@ -757,6 +757,49 @@ a mark left from an earlier process in the pane never counts), `session_id`, `mo
 failed (cleared by its next account change). Once a pinned pane's Claude Code
 ended, `account` is the account the pane is pinned to.
 
+### Codex windows on an account
+
+`tmux::windows::create` and `tmux::sessions::create` take
+`codex: { account, over_project }` instead of `command` or `claude` (one of
+the three). `account` is `global` (the default) or a Codex account id. With
+`global`, the window runs on the account the project of its folder is pinned
+to for Codex (`harness::accounts::resolve` with `harness: "codex"`, asked as
+for Claude Code above), else on the default account as it is when the window
+opens: the default is a pointer, and a later change of it moves no window.
+The worker that holds the Codex accounts, provider-openai-codex, names the
+account's folder (`provider::openai-codex::accounts::home`):
+
+| Account | Command (`runs`) |
+|---|---|
+| an added account | `env CODEX_HOME=<folder> <codex>` |
+| the built-in one | `<codex>`; `env -u CODEX_HOME <codex>` when tmux's environment sets `CODEX_HOME` |
+| `global`, with no worker naming its folder (none, or one from before this) | `<codex>`, as before |
+
+`<codex>` is the path of the `codex` the worker found (on its `PATH`, else in
+`~/.local/bin`), shell-quoted, so a window whose `PATH` is shorter still runs
+it.
+
+A chosen account (by id, or by a project's pin) whose folder can't be named
+opens nothing, and the error says why in words: the owner doesn't know it,
+it has no folder on this computer, the owner isn't on the engine, or it is
+from before this (it answers `…::accounts::describe` but not `home`); an owner
+that doesn't answer in 5 seconds (`home`, or `describe` when `home` isn't
+there) gives `{"code": "accounts_unavailable",
+"message": "Codex's accounts didn't answer in time, so nothing was opened.
+Try again.", "retry": true}`, for the default account too. It never runs on
+`~/.codex` instead. The pane is marked `@iii_codex_account` (the account id)
+and `@iii_folder`. A window that runs plain `codex` because no worker named
+the default's folder is marked as the built-in account (`default`), never
+as the default it was to run on; `global` only while tmux's environment
+points `CODEX_HOME` elsewhere, as that folder's account is nobody's to say.
+Plain `codex` typed in a shell keeps `~/.codex` (or the `CODEX_HOME` of its
+environment).
+
+Known limits: a window in the folder of a project pinned to a Codex account
+that is gone opens on the default account, as Claude Code's windows do (the
+Chat fails such a turn instead). A tmux from before this ignores `codex` and
+opens a shell: clients read `tmux::windows::create`'s schema first.
+
 ### Moving a pane
 
 `tmux::panes::account` with `account: global` makes a pane follow the global

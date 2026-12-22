@@ -20,6 +20,8 @@ use super::GLOBAL;
 pub const RESOLVE: &str = "harness::accounts::resolve";
 /// This worker's harness, as the harness worker names it.
 const HARNESS: &str = "claude-code";
+/// Codex's account family (harness-hub W8): a Codex window's project pin.
+pub const CODEX: &str = "codex";
 /// How long the harness gets to answer, the first time and once more.
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 
@@ -35,7 +37,7 @@ pub enum AskError {
     Failed(String),
 }
 
-type Answer = Pin<Box<dyn Future<Output = Result<Value, AskError>> + Send>>;
+pub type Answer = Pin<Box<dyn Future<Output = Result<Value, AskError>> + Send>>;
 /// Calls [`RESOLVE`] with a payload and a time limit.
 pub type Ask = Arc<dyn Fn(Value, Duration) -> Answer + Send + Sync>;
 
@@ -82,23 +84,7 @@ impl Projects {
 
     /// The harness on the engine `iii` is connected to.
     pub fn of(iii: IIIClient) -> Self {
-        Self::with(Arc::new(move |payload, wait| {
-            let iii = iii.clone();
-            Box::pin(async move {
-                let request = CallRequest {
-                    function_id: RESOLVE.to_string(),
-                    payload,
-                    action: None,
-                    timeout_ms: Some(wait.as_millis() as u64),
-                };
-                iii.call(request).await.map_err(|error| match error {
-                    Error::Remote { code, .. } if code == "function_not_found" => {
-                        AskError::NotListed
-                    }
-                    error => AskError::Failed(error.to_string()),
-                })
-            })
-        }))
+        Self::with(asking(iii, RESOLVE))
     }
 
     /// The pin of the project that holds `folder` (absolute), `None` for
@@ -106,13 +92,18 @@ impl Projects {
     /// say. Asked for as it was given and, when no project has that, by its
     /// real path (a link into a project; `/tmp` on macOS).
     pub async fn pin_of(&self, folder: &str) -> Result<Option<ProjectPin>, String> {
-        let found = self.resolve(folder).await?;
+        self.pin_in(HARNESS, folder).await
+    }
+
+    /// [`Self::pin_of`] for the accounts of `harness` (a family: `codex`).
+    pub async fn pin_in(&self, harness: &str, folder: &str) -> Result<Option<ProjectPin>, String> {
+        let found = self.resolve(harness, folder).await?;
         if found.pin.is_some() || found.in_project {
             return Ok(found.pin);
         }
         match tokio::fs::canonicalize(folder).await {
             Ok(real) if real != Path::new(folder) => match real.to_str() {
-                Some(real) => Ok(self.resolve(real).await?.pin),
+                Some(real) => Ok(self.resolve(harness, real).await?.pin),
                 None => Ok(None),
             },
             _ => Ok(None),
@@ -120,8 +111,8 @@ impl Projects {
     }
 
     /// One folder's answer. The harness gets two seconds, then five more.
-    async fn resolve(&self, folder: &str) -> Result<Found, String> {
-        let payload = json!({ "harness": HARNESS, "folder": folder });
+    async fn resolve(&self, harness: &str, folder: &str) -> Result<Found, String> {
+        let payload = json!({ "harness": harness, "folder": folder });
         let mut last = String::new();
         for wait in self.waits {
             let answer = tokio::time::timeout(wait, (self.ask)(payload.clone(), wait)).await;
@@ -138,6 +129,26 @@ impl Projects {
         }
         Err(last)
     }
+}
+
+/// Calls `function_id` on the engine `iii` is connected to: one the engine
+/// doesn't list is [`AskError::NotListed`].
+pub fn asking(iii: IIIClient, function_id: &'static str) -> Ask {
+    Arc::new(move |payload, wait| {
+        let iii = iii.clone();
+        Box::pin(async move {
+            let request = CallRequest {
+                function_id: function_id.to_string(),
+                payload,
+                action: None,
+                timeout_ms: Some(wait.as_millis() as u64),
+            };
+            iii.call(request).await.map_err(|error| match error {
+                Error::Remote { code, .. } if code == "function_not_found" => AskError::NotListed,
+                error => AskError::Failed(error.to_string()),
+            })
+        })
+    })
 }
 
 /// What the harness said of a folder.
@@ -223,6 +234,18 @@ mod tests {
                 json!({"harness": "claude-code", "folder": "/tmp/acme api"}),
                 Duration::from_secs(2)
             )]
+        );
+    }
+
+    // Prevents: a Codex window that goes by its project's Claude Code pin
+    // (harness-hub W8).
+    #[tokio::test(start_paused = true)]
+    async fn codex_s_pin_is_asked_for_as_codex_s() {
+        let (projects, calls) = asked(|_| Some(Ok(pinned())));
+        assert_eq!(projects.pin_in(CODEX, "/w").await, Ok(client()));
+        assert_eq!(
+            calls.lock().unwrap()[0].0,
+            json!({"harness": "codex", "folder": "/w"})
         );
     }
 

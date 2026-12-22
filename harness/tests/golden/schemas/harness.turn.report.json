@@ -24,6 +24,27 @@
           }
         ]
       },
+      "RanOn": {
+        "description": "The account a worker ran a turn on instead of the turn's.",
+        "properties": {
+          "id": {
+            "description": "The account id in the turn's family.",
+            "type": "string"
+          },
+          "why": {
+            "default": null,
+            "description": "Why, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "ReportKind": {
         "enum": [
           "progress",
@@ -124,6 +145,17 @@
       }
     },
     "properties": {
+      "account": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RanOn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The account the turn runs on, when the worker put it on another than the turn's `account`: the family's built-in one, as the owner named no folder for it (harness-hub W8, D479). The record and `harness::status` then name it, as `source: \"fallback\"`."
+      },
       "context": {
         "anyOf": [
           {
