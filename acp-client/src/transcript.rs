@@ -1120,17 +1120,19 @@ pub(crate) fn content_lines(content: &Value) -> Vec<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|item| match item.get("type")?.as_str()? {
-            "content" => {
-                let text = item.pointer("/content/text")?.as_str()?;
-                let repeats = !text.trim().is_empty() && text.trim() == before;
-                before = text.trim();
-                (!repeats).then(|| text.to_string())
+        .filter_map(|item| match item.get("type").and_then(Value::as_str) {
+            Some("content") => {
+                // An item that is no text (an image) ends the run of repeats.
+                let text = item.pointer("/content/text").and_then(Value::as_str);
+                let said = text.map(str::trim).unwrap_or_default();
+                let repeats = !said.is_empty() && said == before;
+                before = said;
+                text.filter(|_| !repeats).map(str::to_string)
             }
             kind => {
                 before = "";
                 let path = item.get("path").and_then(Value::as_str);
-                path.filter(|_| kind == "diff")
+                path.filter(|_| kind == Some("diff"))
                     .map(|path| format!("Edited {path}"))
             }
         })
@@ -1461,6 +1463,9 @@ mod tests {
             ])),
             ["", " ", "Edited a.rs", "Edited a.rs", "a", "a b"]
         );
+        // Nor is one said again after an item that is no text.
+        let image = json!({"type": "content", "content": {"type": "image", "data": "", "mimeType": "image/png"}});
+        assert_eq!(lines(json!([item("OK"), image, item("OK")])), ["OK", "OK"]);
         // A text said again after another one is no repeat of a result.
         assert_eq!(
             lines(json!([

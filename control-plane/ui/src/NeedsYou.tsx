@@ -251,9 +251,12 @@ export function NeedsYou({
   const fillFromChat = useCallback(
     (item: QuestionNeed, index: number, proposal: { option?: string; text?: string }) => {
       const text = proposal.option ?? proposal.text ?? ''
+      const selection = selectionFromSideChat(item.entry.questions[index], text)
+      // Text for a question that takes only its options answers nothing.
+      if (selection.picked.length === 0 && !selection.text) return
       setDrafts((current) => {
         const next = [...(current[item.id] ?? item.entry.questions.map(recommendedSelection))]
-        next[index] = selectionFromSideChat(item.entry.questions[index], text)
+        next[index] = selection
         return { ...current, [item.id]: next }
       })
       setFocused(item)

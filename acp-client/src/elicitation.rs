@@ -88,17 +88,27 @@ impl Typed {
         if self.takes == Takes::Text {
             return within(text.chars().count() as f64).then(|| json!(text));
         }
-        let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
-        let whole = n.fract() == 0.0;
-        if !within(n) || (self.takes == Takes::WholeNumber && !whole) {
-            return None;
+        // Digits are checked and sent as typed: past 2^53 a float rounds them.
+        if let Ok(typed) = text.parse::<i128>() {
+            let within = self.min.is_none_or(|min| typed >= min.ceil() as i128)
+                && self.max.is_none_or(|max| typed <= max.floor() as i128);
+            return match (within, i64::try_from(typed), u64::try_from(typed)) {
+                (false, ..) => None,
+                (true, Ok(n), _) => Some(json!(n)),
+                (true, _, Ok(n)) => Some(json!(n)),
+                // Too large to send whole: only a number field takes it, rounded.
+                (true, ..) => (self.takes == Takes::Number).then(|| json!(typed as f64)),
+            };
         }
-        // A whole number goes as one, as typed when a float would round it.
-        Some(match (text.parse::<i64>(), whole && n.abs() < 9e15) {
-            (Ok(typed), _) => json!(typed),
-            (Err(_), true) => json!(n as i64),
-            (Err(_), false) => json!(n),
-        })
+        let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+        // `3.0` and `1e3` are whole numbers too, while a float holds them.
+        let whole = n.fract() == 0.0 && n.abs() < 9e15;
+        match self.takes {
+            _ if !within(n) => None,
+            _ if whole => Some(json!(n as i64)),
+            Takes::WholeNumber => None,
+            _ => Some(json!(n)),
+        }
     }
 }
 
@@ -194,7 +204,9 @@ pub fn form(params: &Value) -> Option<Form> {
         // A field to type in and a yes or no are asked by their own title;
         // the description (a placeholder, a note) follows it.
         let labelled = asks && (typed.is_some() || property["type"] == "boolean");
-        let note = Some(description).filter(|d| labelled && !d.is_empty());
+        // Bounded, so the question itself always has room.
+        let note = single_line(description, MAX_DESCRIPTION_CHARS);
+        let note = Some(note.as_str()).filter(|note| labelled && !note.is_empty());
         let question = if titled || labelled {
             message_asked |= title.trim() == message.trim();
             title.trim()
@@ -889,6 +901,77 @@ mod tests {
         // A dismissed card and a skipped field have nothing typed.
         let dismissed = answer(json!([{"header": "Name", "other": "a"}]), true);
         assert_eq!(mistyped(&form, &dismissed), None);
+    }
+
+    // Prevents: a whole number past what a float holds getting by its bound,
+    // or reaching the agent as another number than the one typed.
+    #[test]
+    fn a_whole_number_is_checked_and_sent_as_typed() {
+        let typed = |takes, max| Typed {
+            takes,
+            min: None,
+            max,
+        };
+        let capped = typed(Takes::WholeNumber, Some(9007199254740992.0));
+        let sent = |field: &Typed, text: &str| field.value(text).map(|value| value.to_string());
+        assert_eq!(
+            sent(&capped, "9007199254740992").as_deref(),
+            Some("9007199254740992")
+        );
+        assert_eq!(sent(&capped, "9007199254740993"), None);
+        let whole = typed(Takes::WholeNumber, None);
+        assert_eq!(
+            sent(&whole, "18446744073709551615").as_deref(),
+            Some("18446744073709551615")
+        );
+        assert_eq!(
+            sent(&whole, "-9223372036854775808").as_deref(),
+            Some("-9223372036854775808")
+        );
+        // Past what an integer can be sent as, a whole-number field takes nothing.
+        assert_eq!(sent(&whole, "18446744073709551616"), None);
+        assert_eq!(sent(&whole, "1e30"), None);
+        assert_eq!(sent(&whole, "1e3").as_deref(), Some("1000"));
+        // A number field takes it as the float it is.
+        let number = typed(Takes::Number, None);
+        assert_eq!(
+            number.value("18446744073709551616"),
+            Some(json!(18446744073709551616.0))
+        );
+        assert_eq!(number.value("1.5"), Some(json!(1.5)));
+        // A bound with a fraction still holds for a whole number.
+        let half = Typed {
+            takes: Takes::WholeNumber,
+            min: Some(1.5),
+            max: Some(3.5),
+        };
+        assert_eq!(half.value("1"), None);
+        assert_eq!(half.value("2"), Some(json!(2)));
+        assert_eq!(half.value("3"), Some(json!(3)));
+        assert_eq!(half.value("4"), None);
+    }
+
+    // Prevents: a long description pushing the question itself off the card,
+    // and the card past the length the harness takes.
+    #[test]
+    fn a_long_description_leaves_room_for_the_question() {
+        let long = "x".repeat(1000);
+        let params = with(
+            json!({"name": {"type": "string", "title": "Service name", "description": long,
+                "minLength": 2}}),
+            Value::Null,
+        );
+        let card = request(&params);
+        let question = card["questions"][0]["question"].as_str().unwrap();
+        assert!(question.starts_with("Service name (xxx"), "{question}");
+        assert!(
+            question.ends_with("x; at least 2 characters long)"),
+            "{question}"
+        );
+        assert_eq!(
+            question.chars().count(),
+            "Service name (; at least 2 characters long)".len() + MAX_DESCRIPTION_CHARS
+        );
     }
 
     #[test]

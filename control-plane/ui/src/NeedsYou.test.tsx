@@ -673,6 +673,41 @@ describe('decision bindings from Overview', () => {
   })
 })
 
+describe('a side-chat answer for a question that takes only its options', () => {
+  it('leaves the card as it was when the answer is none of them', async () => {
+    const requests: DecisionChatRequest[] = []
+    const chat = {
+      rebindDecisionChat: vi.fn(async (request: DecisionChatRequest) => {
+        requests.push(request)
+        return { update: vi.fn(), detach: vi.fn(), close: vi.fn() }
+      }),
+      openDecisionChat: vi.fn(),
+    }
+    const data = {
+      ...controlPlaneFixture,
+      items: controlPlaneFixture.items.map((item) =>
+        item.kind === 'question'
+          ? {
+              ...item,
+              entry: {
+                ...item.entry,
+                questions: item.entry.questions.map((question) => ({ ...question, free_text: false })),
+              },
+            }
+          : item,
+      ),
+    }
+    await render({ data, initialView: 'overview', chat, iii: client(vi.fn()) })
+    const csv = requests.find((request) => request.questionId === 'csv')
+    expect(csv).toBeDefined()
+    await act(() => csv?.onUseAnswer(0, { text: 'Accept semicolons after the preview.' }))
+    expect(container.textContent).not.toContain('Filled from the side chat')
+    // One of its options still fills the card.
+    await act(() => csv?.onUseAnswer(0, { option: 'Accept semicolons too' }))
+    expect(container.textContent).toContain('Filled from the side chat')
+  })
+})
+
 describe('narrow pane and phone presentation', () => {
   const renderNarrow = async () =>
     act(() =>

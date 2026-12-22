@@ -213,6 +213,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **omp's "Fill in the form" is no longer a card's question or its reason.** omp sends that
   message for a form with no text of its own; a lone dropdown showed it in place of the
   question.
+- **An agent's error that is only a text reads as that text.** A failed turn showed an
+  agent's JSON-RPC error whose `data` is a text, or `{"details": "..."}` as ACP's SDK sends
+  it, as raw JSON with `\n` for its line breaks (a signed-out omp's "No model selected").
+  It now reads `<message>: <text>`, with the lines the agent wrote. Other data stays as JSON.
+- **A whole number is checked and sent as typed.** In a question card's number field, digits
+  past 2^53 were compared with the field's bounds, and could be sent, as a rounded float. A
+  whole-number field now takes only what can be sent as an integer.
 
 - A question whose free text is named `<key>__other`, as omp's are, has its
   question in the title: the card shows the title in full as the question
