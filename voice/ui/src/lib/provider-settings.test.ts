@@ -16,7 +16,7 @@ describe('the provider a model goes to', () => {
     expect(modelProvider(' elevenlabs::eleven_v3 ', models)).toBe('elevenlabs')
     // A named provider the list does not know may still be registered with the router.
     expect(modelProvider('newcomer::voice', models)).toBe('newcomer')
-    expect(modelProvider('newcomer::voice', null)).toBe('newcomer')
+    expect(modelProvider('newcomer::voice', null)).toBeNull()
     expect(modelProvider('eleven_v3', models)).toBe('elevenlabs')
     expect(modelProvider('tts-1', models)).toBeNull()
     expect(modelProvider('say', models)).toBeNull()
@@ -24,8 +24,10 @@ describe('the provider a model goes to', () => {
     expect(modelProvider('', models)).toBeNull()
   })
 
-  it('keeps an id that only contains `::` as its own id, as the router does', () => {
-    expect(modelProvider('odd::id', models)).toBe('local')
+  it('asks when a registered prefix could override a literal catalog id', () => {
+    expect(modelProvider('odd::id', models)).toBeNull()
+    expect(settingsFate({ model: 'local::m', settings }, { model: 'odd::id', settings }, models)).toBe('unresolved')
+    expect(modelProvider('odd::id', [...models, { provider: 'odd', id: 'm' }])).toBe('odd')
   })
 })
 

@@ -1,0 +1,112 @@
+import { Children, isValidElement, type ReactNode, type ReactElement } from 'react'
+import type { Host } from '@iii-dev/console-ui'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { VoicesSection } from '../page/VoicesSection'
+import { PresetEditor } from '../page/PresetEditor'
+import { ChainSettingsNote } from '../page/ChainSettingsNote'
+import { useSettingsChanged } from './settings-events'
+
+// Run the section's handlers and hooks without a DOM, as in controls.test.
+const hooks = vi.hoisted(() => ({ cursor: 0, slots: [] as any[], effects: [] as Array<() => void | (() => void)> }))
+vi.mock('react', async (original) => ({
+  ...await original<typeof import('react')>(),
+  useId: () => 'editor',
+  useCallback: (fn: unknown) => fn,
+  useRef(initial: unknown) {
+    return hooks.slots[hooks.cursor++] ??= { current: initial }
+  },
+  useState(initial: any) {
+    const i = hooks.cursor++
+    if (!(i in hooks.slots)) hooks.slots[i] = typeof initial === 'function' ? initial() : initial
+    return [hooks.slots[i], (next: any) => { hooks.slots[i] = typeof next === 'function' ? next(hooks.slots[i]) : next }]
+  },
+  useEffect: (fn: () => void) => { hooks.effects.push(fn) },
+}))
+vi.mock('@iii-dev/console-ui', () => ({
+  ShadcnInput: 'input', ShadcnButton: 'button', IconButton: 'button', ConfirmDialog: 'dialog', StatusPanel: 'aside',
+}))
+vi.mock('./router', () => ({ useRouterSpeechModels: () => ({ models: [] }), routerModelOptions: () => [] }))
+vi.mock('./playback', () => ({ useBrowserPlayback: () => ({
+  state: { phase: 'idle' }, play: (synthesize: () => Promise<unknown>) => synthesize(),
+}) }))
+
+function elements(node: ReactNode): ReactElement<any>[] {
+  return Children.toArray(node).flatMap((child) =>
+    isValidElement<{ children?: ReactNode; actions?: ReactNode }>(child)
+      ? [child, ...elements(child.props.children), ...elements(child.props.actions)] : [])
+}
+const events = { addEventListener: vi.fn(), removeEventListener: vi.fn() }
+beforeEach(() => {
+  hooks.cursor = 0
+  hooks.slots = []
+  hooks.effects = []
+  vi.stubGlobal('window', { ...events, setInterval: vi.fn(), clearInterval: vi.fn() })
+  vi.stubGlobal('document', { ...events, visibilityState: 'visible' })
+})
+afterEach(() => { vi.unstubAllGlobals() })
+
+it('locks the entire pending preset draft, including provider choices', () => {
+  const editor = PresetEditor({
+    id: null, preset: { chain: [{ model: 'a' }, { model: 'b' }], tags: { tag: 'hi', placement: 'sentence' } },
+    busy: true, notice: null, takenIds: [], models: [], voices: [], onSave: vi.fn(), onCancel: vi.fn(),
+  })
+  const controls = elements(editor)
+  const note = controls.find((item) => item.type === ChainSettingsNote)!
+  const choices = elements(ChainSettingsNote({ ...note.props, fate: 'unresolved' }))
+  const inputs = [...controls, ...choices].filter(({ props }) => props.onChange || props.onClick)
+  expect(inputs.length).toBeGreaterThan(15)
+  for (const { props } of inputs) expect(props.disabled).toBe(true)
+})
+
+it('refreshes on a worker reconnect and removes the listener on unmount', () => {
+  const reload = vi.fn()
+  const off = vi.fn()
+  const connect = vi.fn((_fn: (state: unknown) => void) => off)
+  useSettingsChanged({ iii: { on: () => vi.fn(), observe: () => vi.fn(), addConnectionStateListener: connect } } as unknown as Host, reload)
+  const dispose = hooks.effects[0]()
+  const change = connect.mock.calls[0][0]
+  change('disconnected')
+  expect(reload).not.toHaveBeenCalled()
+  change('connected')
+  expect(reload).toHaveBeenCalledOnce()
+  dispose?.()
+  expect(off).toHaveBeenCalledOnce()
+})
+
+function section() {
+  const settings = { version: 3, speed: 1, presets: { a: { chain: [{ model: 'a' }] } }, languages: {}, modes: [], cleanup: {} }
+  const call = vi.fn().mockResolvedValueOnce(settings)
+  const host = { iii: { call } } as unknown as Host
+  const view = () => {
+    hooks.cursor = 0
+    return elements(VoicesSection({ host, onNotice: vi.fn(), refreshSignal: 0 }))
+  }
+  view()
+  // Only run the mount read. Router and event hooks have separate tests.
+  hooks.effects[0]()
+  return { view, call, settings }
+}
+
+it('asks storage for changes and previews the displayed revision', async () => {
+  const { view, call } = section()
+  await Promise.resolve()
+  expect(call).toHaveBeenCalledWith('voice::settings::get', { refresh: true })
+  call.mockResolvedValueOnce({ model: 'a' })
+  view().find(({ props }) => props['aria-label'] === 'Preview a')!.props.onClick()
+  expect(call).toHaveBeenLastCalledWith('voice::speak', expect.objectContaining({
+    preset: 'a', if_speech_version: 3, max_attempts: 1,
+  }), { timeoutMs: 130_000 })
+})
+
+it.each([false, true])('synchronizes the speed after saving (further edit %s)', async (edit) => {
+  const { view, call, settings } = section()
+  await Promise.resolve()
+  const speed = () => view().find(({ props }) => props['aria-label'] === 'Default speed')!.props
+  speed().onChange({ target: { value: '1.5' } })
+  call.mockResolvedValueOnce({ version: 4 }).mockResolvedValueOnce({ ...settings, version: 5, speed: 2 })
+  view().find((item) => item.type === 'form' && elements(item).some(({ props }) =>
+    props['aria-label'] === 'Default speed'))!.props.onSubmit({ preventDefault: vi.fn() })
+  if (edit) speed().onChange({ target: { value: '1.75' } })
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3))
+  expect(speed().value).toBe(edit ? '1.75' : '2')
+})

@@ -57,7 +57,7 @@ export const SPEED_MIN = 0.25
 export const SPEED_MAX = 4
 
 export function speechSettings(iii: ExtensionIii): Promise<SpeechSettings> {
-  return iii.call<SpeechSettings>('voice::settings::get', {})
+  return iii.call<SpeechSettings>('voice::settings::get', { refresh: true })
 }
 
 export function saveSpeechSettings(iii: ExtensionIii, settings: SpeechSettings): Promise<{ version: number }> {

@@ -7,10 +7,12 @@ import { ShadcnButton } from '@iii-dev/console-ui'
 import type { SettingsFate } from '../lib/provider-settings'
 
 export function ChainSettingsNote({
+  disabled,
   fate,
   names,
   onChoose,
 }: {
+  disabled: boolean
   fate: SettingsFate
   /** The entry's provider setting names. */
   names: readonly string[]
@@ -33,10 +35,10 @@ export function ChainSettingsNote({
         The router's models cannot tell whether this model has the provider its {count} (
         <span className="voice-mono">{names.join(', ')}</span>) were made for. Name the provider as provider::model, or
         say what to do:{' '}
-        <ShadcnButton variant="ghost" size="sm" onClick={() => onChoose(true)}>
+        <ShadcnButton disabled={disabled} variant="ghost" size="sm" onClick={() => onChoose(true)}>
           Keep them
         </ShadcnButton>
-        <ShadcnButton variant="ghost" size="sm" onClick={() => onChoose(false)}>
+        <ShadcnButton disabled={disabled} variant="ghost" size="sm" onClick={() => onChoose(false)}>
           Drop them
         </ShadcnButton>
       </span>

@@ -31,12 +31,13 @@ export type SettingsFate =
 export function modelProvider(model: string, models: readonly RouterSpeechModel[] | null): string | null {
   const trimmed = model.trim()
   const at = trimmed.indexOf('::')
-  if (at > 0) {
-    const prefix = trimmed.slice(0, at).trim()
-    // The router splits only a prefix it knows as a provider; an id that
-    // merely contains `::` keeps meaning itself.
-    const listedId = models?.some((m) => m.id === trimmed) && !models.some((m) => m.provider === prefix)
-    if (!listedId) return prefix || null
+  if (at > 0 && at + 2 < trimmed.length) {
+    const prefix = trimmed.slice(0, at)
+    // A registered provider can have no TTS rows. In that case the router
+    // splits the prefix even when another provider lists the entire id.
+    if (!models) return null
+    if (models.some((m) => m.provider === prefix)) return prefix
+    return models.some((m) => m.id === trimmed) ? null : prefix
   }
   if (!trimmed || !models) return null
   const owners = new Set(models.filter((m) => m.id === trimmed).map((m) => m.provider))

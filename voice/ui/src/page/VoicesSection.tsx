@@ -201,14 +201,17 @@ export function VoicesSection({
       setHeard((all) => withoutHeard(all, id))
       const preset = settings.presets[id]
       const attempts = preset.fallback === 'fail' ? 1 : preset.chain.filter((entry) => entry.where !== 'device').length
-      const reply = await speak(host.iii, { text: sample, text_format: 'plain', preset: id }, attempts)
+      const reply = await speak(host.iii, {
+        text: sample, text_format: 'plain', preset: id, if_speech_version: settings.version,
+      }, attempts)
       // Stopped or restarted meanwhile: this reply no longer describes what plays.
       if (previews.current.isCurrent(run)) setHeard((all) => ({ ...all, [id]: reply }))
       return reply
     })
   }
 
-  const saveRecord = (next: SpeechSettings, done: string) => write(saveSpeechSettings(host.iii, next), done)
+  const saveRecord = (next: SpeechSettings, done: string, onSuccess?: () => void) =>
+    write(saveSpeechSettings(host.iii, next), done, onSuccess)
 
   if (editing) {
     return (
@@ -481,12 +484,13 @@ export function VoicesSection({
               className="voice-inline-actions"
               onSubmit={(event) => {
                 event.preventDefault()
-                if (speedValue !== null && speedValue !== settings.speed) {
+                if (!busy && speedValue !== null && speedValue !== settings.speed) {
                   const saved = speedDraft.text
-                  void saveRecord(withSpeed(settings, speedValue), `Voices read at ${speedValue}×.`).then((ok) => {
-                    // An edit typed while the save ran stays a draft.
-                    if (ok) setSpeedDraft((draft) => speedOnSaved(draft, saved))
-                  })
+                  // Release the submitted text before the reload, so a later
+                  // revision can replace it. Keep edits made during the save.
+                  void saveRecord(withSpeed(settings, speedValue), `Voices read at ${speedValue}×.`, () =>
+                    setSpeedDraft((draft) => speedOnSaved(draft, saved)),
+                  )
                 }
               }}
             >

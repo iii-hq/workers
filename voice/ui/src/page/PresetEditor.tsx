@@ -136,6 +136,7 @@ export function PresetEditor({
       <Facts>
         <Fact label="Name" hint="What people see in pickers.">
           <ShadcnInput
+            disabled={busy}
             className="voice-language-input"
             aria-label="Preset name"
             value={rest.label ?? ''}
@@ -154,6 +155,7 @@ export function PresetEditor({
             <span className="voice-mono voice-row-value">{initialId}</span>
           ) : (
             <ShadcnInput
+              disabled={busy}
               className="voice-language-input"
               aria-label="Preset id"
               value={id}
@@ -181,6 +183,7 @@ export function PresetEditor({
                 return (
                   <li key={key} className="voice-chain-entry">
                     <ShadcnInput
+                      disabled={busy}
                       aria-label={`Model for ${label}`}
                       list={`${formId}-models`}
                       value={entry.model}
@@ -194,6 +197,7 @@ export function PresetEditor({
                     />
                     {pickable ? (
                       <OptionSelect
+                        disabled={busy}
                         aria-label={`Voice for ${label}`}
                         value={entry.voice ?? ''}
                         options={listed}
@@ -201,6 +205,7 @@ export function PresetEditor({
                       />
                     ) : (
                       <ShadcnInput
+                        disabled={busy}
                         aria-label={`Voice for ${label}`}
                         value={entry.voice ?? ''}
                         onChange={(event) => setEntry(key, (e) => ({ ...e, voice: event.target.value }))}
@@ -210,6 +215,7 @@ export function PresetEditor({
                       />
                     )}
                     <OptionSelect
+                      disabled={busy}
                       aria-label={`Where ${label} renders`}
                       value={entry.where ?? ''}
                       options={PLACES}
@@ -225,7 +231,7 @@ export function PresetEditor({
                         size="sm"
                         variant="ghost"
                         label={`Move ${label} up`}
-                        disabled={index === 0}
+                        disabled={busy || index === 0}
                         onClick={() => setRows((all) => moveItem(all, index, -1))}
                       >
                         <ArrowUp />
@@ -234,7 +240,7 @@ export function PresetEditor({
                         size="sm"
                         variant="ghost"
                         label={`Move ${label} down`}
-                        disabled={index === rows.length - 1}
+                        disabled={busy || index === rows.length - 1}
                         onClick={() => setRows((all) => moveItem(all, index, 1))}
                       >
                         <ArrowDown />
@@ -244,12 +250,14 @@ export function PresetEditor({
                         variant="ghost"
                         className="voice-model-remove"
                         label={`Remove ${label}`}
+                        disabled={busy}
                         onClick={() => setRows((all) => all.filter((row) => row.key !== key))}
                       >
                         <X />
                       </IconButton>
                     </span>
                     <ChainSettingsNote
+                      disabled={busy}
                       fate={fates[index]}
                       names={Object.keys(entry.settings ?? {})}
                       onChoose={(keep) => choose(key, keep)}
@@ -260,6 +268,7 @@ export function PresetEditor({
             </ol>
             <div className="voice-inline-actions">
               <ShadcnButton
+                disabled={busy}
                 variant="secondary"
                 size="sm"
                 onClick={() => {
@@ -277,6 +286,7 @@ export function PresetEditor({
         </Fact>
         <Fact label="When a voice fails">
           <OptionSelect
+            disabled={busy}
             aria-label="When a voice fails"
             value={rest.fallback ?? 'chain'}
             options={FALLBACKS}
@@ -289,6 +299,7 @@ export function PresetEditor({
         >
           <span className="voice-inline-actions">
             <OptionSelect
+              disabled={busy}
               aria-label="Where the tag goes"
               value={rest.tags?.placement ?? ''}
               options={PLACEMENTS}
@@ -304,6 +315,7 @@ export function PresetEditor({
             />
             {rest.tags ? (
               <ShadcnInput
+                disabled={busy}
                 className="voice-tag-input"
                 aria-label="Tag"
                 value={rest.tags.tag}
