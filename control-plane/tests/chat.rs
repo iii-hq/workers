@@ -1897,6 +1897,40 @@ async fn a_message_goes_again_when_its_function_ends_and_not_when_nothing_change
 
 // --- the names of the work, sealed for each browser (§5.1) -------------------------------------------
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_asks_for_the_names_of_older_work_of_the_shared_projects() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let hidden = sentinel("hidden");
+    let mut other = session("s2", Some("p2"));
+    other.name = hidden.clone();
+    w.put(session("s1", Some("p1"))).await;
+    w.put(other).await;
+    let (known, away) = (session_id("s1"), session_id("s2"));
+    let found = until(10, || async {
+        let asked = json!({ "activity_ids": [known, away, "nope"] });
+        let (msg, answer) = w.chat("names", asked).await;
+        assert_eq!(answer["status"], "completed", "{answer}");
+        assert!(!answer.to_string().contains("Session s1"), "{answer}");
+        let frames = w.reply(&a, &msg).await;
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["type"], "names");
+        (frames[0]["names"] != json!({})).then(|| frames[0]["names"].clone())
+    })
+    .await
+    .expect("the name of the shared work");
+    assert_eq!(found, json!({ known: "Session s1" }), "and of nothing else");
+    for bad in [
+        json!({}),
+        json!({ "activity_ids": [1] }),
+        json!({ "activity_ids": (0..201).map(|i| i.to_string()).collect::<Vec<_>>() }),
+    ] {
+        let (_, answer) = w.chat("names", bad).await;
+        assert_eq!(reason(&answer), "invalid_input");
+    }
+}
+
 impl Rig {
     /// `federation::view` as the iii-cloud worker asks for it, with the sets iii cloud has.
     async fn names(&self, have: Value) -> Value {

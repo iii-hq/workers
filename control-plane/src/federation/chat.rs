@@ -5,7 +5,7 @@
 //! browser alone. Nothing the person wrote or the agent answered is stored in
 //! this machine's database or written to the log.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -59,6 +59,8 @@ const MAX_CONVERSATIONS: usize = 100;
 const FRAME_BUDGET: usize = 40 * 1024;
 const MAX_MESSAGE_TEXT: usize = 24 * 1024;
 const PAGE: u32 = 100;
+/// The most activities one `names` asks about.
+const MAX_NAMES: usize = 200;
 /// The `chat_watches.conversation` of the watch of the list of conversations.
 const LIST_WATCH: &str = "@conversations";
 
@@ -478,6 +480,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         "watch" => watch(&asked),
         "item" => item_op(&asked).await,
         "respond" => respond(&asked).await,
+        "names" => names(&asked),
         _ => refuse("invalid_input"),
     };
     answer(ctx, command, &key, msg_id, &op, done).await
@@ -516,7 +519,7 @@ async fn answer(
     }
     let op = matches!(
         op,
-        "conversations" | "open" | "send" | "read" | "watch" | "item" | "respond"
+        "conversations" | "open" | "send" | "read" | "watch" | "item" | "respond" | "names"
     )
     .then_some(op);
     (target, audited(outcome, op))
@@ -1078,6 +1081,50 @@ fn watch_row(asked: &Asked<'_>, id: &str, after: Option<&str>) -> Done {
         Ok(false) => Done::refused(id, "busy"),
         Err(_) => Done::new(id, failed("failed")),
     }
+}
+
+// --- names -------------------------------------------------------------------------------------------
+
+/// The names of older work, for the days the sealed set does not cover (§5.1.6).
+fn names(asked: &Asked<'_>) -> Done {
+    let ids: Option<BTreeSet<String>> = asked.request["activity_ids"]
+        .as_array()
+        .filter(|ids| ids.len() <= MAX_NAMES)
+        .and_then(|ids| {
+            ids.iter()
+                .map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        });
+    let Some(ids) = ids else {
+        return Done::refused("", "invalid_input");
+    };
+    let projects = shared(&asked.ctx.store);
+    match super::names::of_activities(asked.ctx, &projects, &ids) {
+        Ok(found) => {
+            let mut done = Done::new("", ok());
+            done.frames = names_frames(found);
+            done
+        }
+        Err(_) => Done::new("", failed("read_failed")),
+    }
+}
+
+/// The names in as many frames as the seal's ceiling asks for, at least one.
+fn names_frames(names: BTreeMap<String, String>) -> Vec<Value> {
+    let mut frames = vec![json!({ "type": "names", "names": {} })];
+    let mut size = 0;
+    for (id, name) in names {
+        let bytes = json!([id, name]).to_string().len();
+        if size > 0 && size + bytes > FRAME_BUDGET {
+            frames.push(json!({ "type": "names", "names": {} }));
+            size = 0;
+        }
+        size += bytes;
+        if let Some(frame) = frames.last_mut() {
+            frame["names"][id] = json!(name);
+        }
+    }
+    frames
 }
 
 // --- item --------------------------------------------------------------------------------------------
@@ -1852,6 +1899,33 @@ mod tests {
         let none = messages_frames("act", Vec::new(), None);
         assert_eq!(none.len(), 1);
         assert_eq!(none[0]["messages"], json!([]));
+    }
+
+    #[test]
+    fn names_are_cut_into_frames_that_fit_and_there_is_always_one() {
+        assert_eq!(
+            names_frames(BTreeMap::new()),
+            vec![json!({ "type": "names", "names": {} })]
+        );
+        let name = "\u{1F680}".repeat(120);
+        let all: BTreeMap<String, String> = (0..MAX_NAMES)
+            .map(|i| {
+                (
+                    format!("default:harness:agent.session:{i:03}"),
+                    name.clone(),
+                )
+            })
+            .collect();
+        let frames = names_frames(all.clone());
+        assert!(frames.len() > 1);
+        let mut told = BTreeMap::new();
+        for frame in &frames {
+            assert!(frame.to_string().len() < FRAME_BUDGET + 1024);
+            for (id, name) in frame["names"].as_object().unwrap() {
+                told.insert(id.clone(), name.as_str().unwrap().to_owned());
+            }
+        }
+        assert_eq!(told, all);
     }
 
     #[test]

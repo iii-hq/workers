@@ -6,7 +6,7 @@
 //! Never in a set: the title of an item, a command, a path, or the text of a
 //! question, an approval or a message. Those stay in the chat's `item`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -463,6 +463,24 @@ pub(super) fn missing(
         }
     }
     Ok(sets)
+}
+
+/// The names of up to 200 activities, for the chat's `names` (§5.1.6): one that may not be
+/// told, or that does not exist, is left out without a reason.
+pub(super) fn of_activities(
+    ctx: &Ctx,
+    projects: &BTreeMap<String, SharedProject>,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>, crate::store::StoreError> {
+    ctx.store.with_conn(|conn| {
+        let mut names = BTreeMap::new();
+        for id in ids {
+            if let Some(name) = named(conn, projects, id)?.and_then(|n| n.name) {
+                names.insert(id.clone(), name);
+            }
+        }
+        Ok(names)
+    })
 }
 
 #[cfg(test)]
