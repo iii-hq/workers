@@ -279,6 +279,13 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   - A read-write exact file that the host deleted or replaced during the
     start, before the locks, refuses it (S501) and is named. SQLite deletes
     its journal at a commit, and the guest would undo that commit.
+  - A database whose transaction did not end, and that the worker cannot roll
+    back, refuses the start (S501). So does a read-write journal without its
+    read-write database.
+  - A write or a truncate of a granted `-journal` that could name a
+    super-journal fails (EIO): SQLite on the host would delete the file of
+    that name. A writable folder has no such check (README, "A database in a
+    writable folder").
 
 ### Security
 

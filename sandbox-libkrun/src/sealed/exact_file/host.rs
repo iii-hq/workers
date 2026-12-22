@@ -1,11 +1,12 @@
 // Copyright Motia LLC and/or licensed to Motia LLC under one or more
 // contributor license agreements. Licensed under the Elastic License 2.0.
 
+use super::sqlite::{ends_with_magic, misplaces_magic};
 use futures::StreamExt;
 use iii_filesystem::{EXACT_FILE_OPEN_FLAGS, GrantMode};
 use iii_sdk::{InputStream, OutputStream};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, Read, Write},
     net::Shutdown,
@@ -21,6 +22,9 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
+/// A journal write is held whole; no FUSE write is longer (`MAX_BUFFER_SIZE`
+/// of the server).
+const MAX_JOURNAL_WRITE: u64 = 1 << 20;
 const ERR: fn(i32) -> io::Error = io::Error::from_raw_os_error;
 type Slots = Vec<(File, GrantMode)>;
 type Ended = Box<dyn Fn() -> bool + Send + Sync>;
@@ -222,7 +226,17 @@ pub(crate) struct Owner {
     locks: Mutex<Vec<super::sqlite::HostLock>>,
 }
 impl Owner {
+    #[cfg(test)]
     pub(crate) fn new(g: [u8; 32], files: Slots) -> io::Result<(Self, (UnixStream, UnixStream))> {
+        Self::with_journals(g, files, HashSet::new())
+    }
+    /// `journals`: the slots that are the rollback journal of an SQLite
+    /// database (`sqlite::admit`); their writes are checked.
+    pub(crate) fn with_journals(
+        g: [u8; 32],
+        files: Slots,
+        journals: HashSet<usize>,
+    ) -> io::Result<(Self, (UnixStream, UnixStream))> {
         for (file, mode) in &files {
             if !file.metadata()?.is_file() {
                 return Err(ERR(libc::EINVAL));
@@ -269,7 +283,7 @@ impl Owner {
             .enable_io()
             .build()?;
         let worker = spawn_service(session, move |channels| {
-            if let Err(e) = rt.block_on(serve(g, files, ctrl, bytes, channels)) {
+            if let Err(e) = rt.block_on(serve(g, files, journals, ctrl, bytes, channels)) {
                 channels.lost(format_args!("service: {e}"));
             }
         })?;
@@ -436,6 +450,7 @@ impl tokio::io::AsyncRead for Positioned {
 async fn serve(
     g: [u8; 32],
     files: Slots,
+    journals: HashSet<usize>,
     mut ctrl: UnixStream,
     bytes: UnixStream,
     channels: &Channels,
@@ -502,6 +517,7 @@ async fn serve(
             reply(&mut ctrl, &g, seq, Err(ERR(libc::ENOENT)))?;
             continue;
         };
+        let journal = usize::try_from(slot).is_ok_and(|i| journals.contains(&i));
         let access = handles
             .get(&handle)
             .filter(|&&(s, _)| s == slot)
@@ -570,6 +586,7 @@ async fn serve(
             }
             4 if *mode == GrantMode::ReadOnly => Err(ERR(libc::EROFS)),
             4 if access == Some(0) => Err(ERR(libc::EBADF)),
+            4 if journal && size > MAX_JOURNAL_WRITE => Err(ERR(libc::EFBIG)),
             4 => {
                 reply(&mut ctrl, &g, seq, Ok(0))?;
                 // Limit the SDK reader itself: it cannot consume a subsequent payload.
@@ -580,8 +597,9 @@ async fn serve(
                 let mut stopped = false;
                 let mut killed = false;
                 let mut error = None;
+                let mut whole = Vec::new();
                 while received < size {
-                    let piece = input
+                    let mut piece = input
                         .next()
                         .await
                         .ok_or_else(|| ERR(libc::EPIPE))?
@@ -590,6 +608,14 @@ async fn serve(
                         return Err(ERR(libc::ECANCELED));
                     }
                     received += piece.len() as u64;
+                    if journal {
+                        // Check it whole, before its first byte is there.
+                        whole.extend_from_slice(&piece);
+                        if received < size {
+                            continue;
+                        }
+                        piece = std::mem::take(&mut whole).into();
+                    }
                     if !stopped {
                         // Never hold admission while waiting for peer bytes.
                         let _gate = channels.admission.lock().unwrap_or_else(|p| p.into_inner());
@@ -602,7 +628,13 @@ async fn serve(
                             killed = true;
                             kill_set_id(file)
                         };
-                        match ready.and_then(|()| file.write_at(&piece, offset + written)) {
+                        let allowed = ready.and_then(|()| {
+                            if journal && misplaces_magic(file, offset, &piece)? {
+                                return Err(ERR(libc::EIO));
+                            }
+                            Ok(())
+                        });
+                        match allowed.and_then(|()| file.write_at(&piece, offset + written)) {
                             Ok(n) => {
                                 written += n as u64;
                                 stopped = n < piece.len();
@@ -623,20 +655,20 @@ async fn serve(
                 Ok(0)
             }
             // Truncate to `offset`, by handle or (0) by name. The size limit
-            // is that of a write.
+            // is that of a write. No admission gate, as a sync: a big file
+            // takes seconds, and `drain` waits for it.
             6 if *mode == GrantMode::ReadOnly => Err(ERR(libc::EROFS)),
             6 if handle != 0 && !matches!(access, Some(1 | 2)) => Err(ERR(libc::EBADF)),
             6 if (size, flags) != (0, 0) => Err(ERR(libc::EINVAL)),
             6 if offset > i64::MAX as u64 => Err(ERR(libc::EOVERFLOW)),
-            6 => {
-                let _gate = channels.admission.lock().unwrap_or_else(|p| p.into_inner());
-                if channels.closed.load(Ordering::SeqCst) {
-                    return Err(ERR(libc::ECANCELED));
+            6 => (|| {
+                if journal && ends_with_magic(file, offset)? {
+                    return Err(ERR(libc::EIO));
                 }
-                kill_set_id(file)
-                    .and_then(|()| file.set_len(offset))
-                    .map(|()| 0)
-            }
+                kill_set_id(file)?;
+                file.set_len(offset)?;
+                Ok(0)
+            })(),
             // Sync the host file: all, or (`flags` 1) its data. No admission
             // gate: a revoke must not wait for the disk.
             7 if access.is_none() => Err(ERR(libc::EBADF)),

@@ -314,6 +314,140 @@ fn a_sync_reaches_the_host_file_and_returns_its_error() -> io::Result<()> {
     Ok(())
 }
 
+const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+/// What makes SQLite delete `/etc/victim` when it stands at the end of a
+/// hot journal: the page number, the name, its length and sum, the magic.
+fn super_journal() -> Vec<u8> {
+    let name = b"/etc/victim";
+    let sum: u32 = name.iter().map(|&b| u32::from(b)).sum();
+    let mut record = vec![0, 0, 0, 1];
+    record.extend(name);
+    record.extend((name.len() as u32).to_be_bytes());
+    record.extend(sum.to_be_bytes());
+    record.extend(MAGIC);
+    record
+}
+/// A journal with content `start` in slot 0 and any other file in slot 1.
+fn journal_owner(start: &[u8]) -> io::Result<(Owner, [File; 2], [Slot; 2], [u64; 2])> {
+    let files = [tempfile::tempfile()?, tempfile::tempfile()?];
+    for file in &files {
+        file.write_all_at(start, 0)?;
+    }
+    let mode = GrantMode::ReadWrite;
+    let slots = files
+        .iter()
+        .map(|f| Ok((f.try_clone()?, mode)))
+        .collect::<io::Result<_>>()?;
+    let (owner, lanes) = Owner::with_journals(G, slots, [0].into())?;
+    let client = Client::new(G, lanes, vec![mode, mode])?;
+    let slots = [client.slot(0)?, client.slot(1)?];
+    let handles = [open(&slots[0], 2)?, open(&slots[1], 2)?];
+    Ok((owner, files, slots, handles))
+}
+
+/// SQLite reads the name of a super-journal from the last 16 bytes of a
+/// journal, and deletes the file with that name. The bytes that would make
+/// it one never reach a journal, whole or in parts, in any order.
+#[test]
+fn a_journal_never_gets_a_super_journal() -> io::Result<()> {
+    let record = super_journal();
+    let len = record.len();
+    let refused = |e: io::Error| assert_eq!(e.raw_os_error(), Some(libc::EIO));
+    let start = [&[7u8; 700][..], &[0; 100]].concat();
+    // At the end, inside with bytes after it, and before the end of a file.
+    for (offset, after) in [
+        (800, 0),
+        (800, 5000),
+        (1536 - len, 0),
+        (1536 - len, 4096),
+        (3, 0),
+    ] {
+        let (_owner, files, slots, handles) = journal_owner(&start)?;
+        let bytes = [&record[..], &vec![0; after]].concat();
+        refused(write(&slots[0], handles[0], offset as u64, &bytes).unwrap_err());
+        assert_eq!(witness(&files[0]), start, "{offset} {after}");
+        // Any other file takes them.
+        assert_eq!(
+            write(&slots[1], handles[1], offset as u64, &bytes)?,
+            bytes.len()
+        );
+    }
+    // One byte at a time, in both directions: the magic never gets complete.
+    for backwards in [false, true] {
+        let (_owner, files, slots, handles) = journal_owner(&start)?;
+        let mut errors = 0;
+        for i in 0..len {
+            let i = if backwards { len - 1 - i } else { i };
+            if let Err(e) = write(&slots[0], handles[0], 800 + i as u64, &record[i..=i]) {
+                refused(e);
+                errors += 1;
+            }
+        }
+        assert_eq!(errors, 1);
+        let file = witness(&files[0]);
+        assert!(!file.windows(8).any(|w| w == MAGIC), "{backwards}");
+    }
+    Ok(())
+}
+
+/// The magic is also the start of each journal header, on a sector. That
+/// one is written as before, but it never becomes the end of the file.
+#[test]
+fn a_journal_header_is_written_but_never_ends_the_file() -> io::Result<()> {
+    let (_owner, files, [slot, _], [h, _]) = journal_owner(b"")?;
+    let refused = |e: io::Error| assert_eq!(e.raw_os_error(), Some(libc::EIO));
+    let header = [&MAGIC[..], &[9; 504]].concat();
+    for offset in [0, 512, 8192] {
+        assert_eq!(write(&slot, h, offset, &header)?, 512);
+        assert_eq!(write(&slot, h, offset, &header[..28])?, 28);
+    }
+    let whole = witness(&files[0]);
+    assert_eq!(whole.len(), 8704);
+    for end in [8, 520, 8200] {
+        refused(slot.truncate(None, end).unwrap_err());
+        refused(slot.truncate(Some(h), end).unwrap_err());
+    }
+    refused(write(&slot, h, 8704, &MAGIC).unwrap_err());
+    refused(write(&slot, h, 9216, &MAGIC).unwrap_err());
+    assert_eq!(witness(&files[0]), whole);
+    for size in [8704, 8199, 9000, 512, 28, 0] {
+        slot.truncate(Some(h), size)?;
+        assert_eq!(slot.size()?, size);
+    }
+    Ok(())
+}
+
+/// The owner checks a journal write whole, before any byte of it is on the
+/// host: a full disk or the end of the owner can stop between two parts.
+#[test]
+fn a_journal_write_is_checked_before_its_first_byte() -> io::Result<()> {
+    let file = tempfile::tempfile()?;
+    let slots = vec![(file.try_clone()?, GrantMode::ReadWrite)];
+    let (_owner, (mut ctrl, mut data)) = Owner::with_journals(G, slots, [0].into())?;
+    ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
+    skip_hello(&mut ctrl, &[2])?;
+    request(&mut ctrl, G, [1, 2, 0, 0, 0, 0, 2])?;
+    let (_, _, _, h) = reply(&mut ctrl)?;
+    // A header in two parts, cut after its magic.
+    request(&mut ctrl, G, [2, 4, 0, h, 0, 512, 0])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 2, 0, 0));
+    data.write_all(&MAGIC)?;
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(witness(&file).is_empty());
+    data.write_all(&[9; 504])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 2, 0, 512));
+    assert_eq!(witness(&file).len(), 512);
+    // More than the largest FUSE write is refused before its bytes.
+    let most = 1 << 20;
+    request(&mut ctrl, G, [3, 4, 0, h, 0, most + 1, 0])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 3, libc::EFBIG as u64, 0));
+    request(&mut ctrl, G, [4, 4, 0, h, 512, most, 0])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 4, 0, 0));
+    data.write_all(&vec![1; most as usize])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 4, 0, most));
+    Ok(())
+}
+
 /// A regular file whose `fsync` fails (EINVAL).
 #[cfg(target_os = "linux")]
 fn cannot_sync() -> io::Result<File> {

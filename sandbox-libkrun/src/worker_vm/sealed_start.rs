@@ -60,78 +60,34 @@ use crate::sealed::control::EXACT_FILES_NEED_VM;
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
 }
-/// `exact_file::lock_databases`, off the executor (it reads every file). A
-/// database that cannot be locked refuses the start. So does a writable file
-/// that lost its name since its pin: SQLite deletes its journal at a commit,
-/// and the guest would undo that commit from the pinned one. The check is
-/// after the locks: from then on, no host SQLite commits.
+/// `exact_file::admit` by the host paths, off the executor (it reads every
+/// file). Its refusal names the file.
 #[cfg(any(target_os = "linux", sealed_hvf))]
-async fn lock_databases(
+async fn admit_exact(
     files: Vec<(File, iii_filesystem::GrantMode)>,
     slots: &[crate::sealed::boot_plan::ExactSlot],
     mounts: &[crate::wire::SealMount],
 ) -> Result<
     (
         Vec<(File, iii_filesystem::GrantMode)>,
-        Vec<crate::sealed::exact_file::HostLock>,
+        crate::sealed::exact_file::Admitted,
     ),
     SandboxError,
 > {
-    use crate::sealed::exact_file::{in_use, lock_databases};
-    let guests: Vec<_> = slots.iter().map(|s| s.guest_path.clone()).collect();
-    let hosts: Vec<_> = guests
+    let hosts: Vec<_> = slots
         .iter()
-        .map(|guest| {
-            let mount = mounts.iter().find(|m| m.guest_path == *guest);
-            mount.map_or(guest, |m| &m.host_path).clone()
+        .map(|slot| {
+            let mount = mounts.iter().find(|m| m.guest_path == slot.guest_path);
+            mount.map_or(&slot.guest_path, |m| &m.host_path).clone()
         })
         .collect();
-    let refused = SandboxError::SourceRejected;
     tokio::task::spawn_blocking(move || {
-        let locks = lock_databases(&files, &guests).map_err(|(i, e)| {
-            let path = &hosts[i];
-            refused(if in_use(&e) {
-                format!(
-                    "exact file {path} is an SQLite database in use on the host, by another \
-                     program or another sealed worker: close it there, then start this worker again"
-                )
-            } else {
-                format!("exact file {path}: cannot read it or take SQLite's lock on it: {e}")
-            })
-        })?;
-        for ((file, mode), path) in files.iter().zip(&hosts) {
-            if *mode == iii_filesystem::GrantMode::ReadOnly {
-                continue;
-            }
-            match names(Path::new(path), file) {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Err(refused(format!(
-                        "exact file {path} was deleted or replaced on the host during this start: \
-                         close the program that uses it, make sure that the file exists, then \
-                         start this worker again"
-                    )));
-                }
-                Err(e) => return Err(refused(format!("exact file {path}: cannot check it: {e}"))),
-            }
-        }
-        Ok((files, locks))
+        let admitted = crate::sealed::exact_file::admit(&files, &hosts)
+            .map_err(SandboxError::SourceRejected)?;
+        Ok((files, admitted))
     })
     .await
     .map_err(boot_error)?
-}
-
-/// Whether `path` is still a name of the pinned file. The pin keeps its
-/// identity from a second use, also when the file has no name left.
-#[cfg(any(target_os = "linux", sealed_hvf))]
-fn names(path: &Path, pin: &File) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let pin = pin.metadata()?;
-    match std::fs::symlink_metadata(path) {
-        Ok(m) => Ok((m.dev(), m.ino()) == (pin.dev(), pin.ino())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
 }
 /// The jail's own refusal of a raw file grant keeps the manager's S305; a
 /// failed group drop gets the preflight's S300 text; every other backend
@@ -1054,11 +1010,15 @@ impl WorkerVms {
                     .map(|(_, mode, fd)| Ok((fd.try_clone()?, mode)))
                     .collect::<io::Result<Vec<_>>>()
                     .map_err(boot_error)?;
-                let (files, locks) = lock_databases(files, &plan.mediated_files, mounts).await?;
+                let (files, admitted) = admit_exact(files, &plan.mediated_files, mounts).await?;
                 process.check_start()?;
-                let (owner, channels) =
-                    crate::sealed::exact_file::Owner::new(generation, files).map_err(boot_error)?;
-                owner.hold(locks);
+                let (owner, channels) = crate::sealed::exact_file::Owner::with_journals(
+                    generation,
+                    files,
+                    admitted.journals,
+                )
+                .map_err(boot_error)?;
+                owner.hold(admitted.locks);
                 let ordered = waiter.order_exact(&owner, &plan.workload.scratch, &run)?;
                 grants.exact = Some(Arc::new(owner));
                 process.watch_exact(grants.exact.as_ref().unwrap(), ordered)?;

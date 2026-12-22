@@ -241,6 +241,13 @@ process starts.
   (for example dirty pages of a shared mapping) when a run stops is lost.
   A file the worker unlinks or renames over stays usable through the
   descriptors it holds, when it has no other link.
+- **A database in a writable folder.** Do not grant a folder read-write when
+  a host program opens an SQLite database in it. The worker can write a
+  journal beside the database that names any file of the host user, and SQLite
+  on the host (before 3.54) deletes that file at its next read of the
+  database, also after the worker ended. Nothing in the folder grant stops
+  this, and there is no host lock. Grant the database and its `-journal` as
+  exact files: there the adapter refuses such a journal.
 - **Folder admission.** A writable folder must not be, or hold, another
   folder or an exact file of the run (a read-only folder may hold others),
   and must not hold iii state outside a `.iii` folder. Some file systems are
@@ -301,9 +308,24 @@ process starts.
   each connection: the default (`DELETE`) and `WAL` fail, because they delete
   or make files. After a crash, the first connection must set
   `locking_mode=EXCLUSIVE` before its first read, or the recovery fails. A
-  host program that uses the database between two starts deletes the journal:
-  make it again, empty. With `journal_mode=MEMORY` or `OFF` no journal is
-  needed, and a crash can corrupt the database.
+  host program that uses the database between two starts deletes the journal.
+  Make an empty one only if it is missing: after a crash, the journal that is
+  there has the only copy of the old rows. With `journal_mode=MEMORY` or `OFF`
+  no journal is needed, and a crash can corrupt the database.
+- **What the start checks.** It is refused (S501), and the error names the
+  file, when a database has a transaction that did not end and the worker
+  cannot roll it back: its journal is not granted read-write with it, or the
+  transaction was of more than one database. Open the database with SQLite on
+  the host first. A read-write journal without its read-write database is
+  refused too, because SQLite on the host writes the journal into the
+  database.
+- **What a worker can write in a journal.** A journal can name a
+  super-journal, and SQLite on the host deletes the file of that name when it
+  plays the journal: any file of the host user. So in a read-write exact file
+  with a name that ends in `-journal`, a write or a truncate that makes such
+  a name possible fails (EIO). SQLite in the worker never needs one here. The
+  same error comes when a page of the database itself holds the bytes of an
+  SQLite journal.
 - **The host lock of a database.** File locks do not cross between the guest
   and the host. So the adapter holds SQLite's own lock on the host file for
   the life of the grant. Read-write: every other SQLite program gets "database
@@ -314,8 +336,10 @@ process starts.
   database in use refuses the start (S501): for a read-write grant, any open
   transaction or WAL connection; for a read-only one, a commit or a live
   read-write grant. A file is a database when it starts with SQLite's header,
-  or is empty and has its `-journal` granted read-write. No other file is
-  locked. A program that ignores file locks is not stopped.
+  or when its `-journal` is granted read-write with it. So an encrypted
+  database, which has no such header, is locked only with its journal, and
+  never by a read-only grant. No other file is locked. A program that ignores
+  file locks is not stopped.
 - **A writable exact file keeps its name during the start.** The adapter opens
   the file early in the start and never opens it again by name. When the host
   deletes the file, or replaces it by a rename, before the locks are taken,
@@ -323,10 +347,9 @@ process starts.
   this to the `-journal` at each commit. After the locks, a rename or a delete
   is not seen: the worker keeps the file that it has.
 - **Reads of a live database.** With a read-only grant they can still be
-  wrong, with no error: after a host writer crashed, its uncommitted rows,
-  until a host process recovers the file; and in a WAL database, which opens
-  only with `immutable=1`, a part of a checkpoint, and no row that is still in
-  the `-wal` file.
+  wrong, with no error, when the database is not locked (it is encrypted) or
+  is in WAL mode: it then opens only with `immutable=1`, and the worker can
+  read a part of a checkpoint, and no row that is still in the `-wal` file.
 
 The current sealed network supports unicast IPv4 peers. A trusted resolver pins
 one address per declared name at setup; an unsupported or unresolved peer fails
