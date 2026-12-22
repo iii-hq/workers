@@ -1160,6 +1160,25 @@ async fn a_policy_narrowed_during_generation_applies_before_dispatch() {
     assert_eq!(turn["functions_acknowledged"], json!([999]));
 }
 
+/// A stop and a message after it can reach the record while its model request
+/// is in flight: the turn ends for the one, and the next answers the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_a_stop_during_generation_gets_its_own_turn() {
+    for (written_at, continues) in [(6, true), (4, false)] {
+        let stopped = json!({"abort": true, "stopped_at": 5, "written_at": written_at});
+        let (result, calls, _) = generate_observed(
+            text_reply(0.25)["message"].clone(),
+            json!({ "during_generate": stopped }),
+        )
+        .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Cancelled);
+        let next = calls
+            .iter()
+            .any(|(function, _)| function == "harness::turn");
+        assert_eq!(next, continues);
+    }
+}
+
 /// A live phase written after the terminal projection would leave a finished
 /// session `working`: nothing writes its status again until the next turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4417,6 +4436,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     let stored_turn = turn.clone();
     let generated_turn = turn.clone();
     let narrow_during_generate = hooks["narrow_during_generate"].as_bool() == Some(true);
+    // `during_generate`: fields another call writes on the record meanwhile.
+    let during_generate = hooks["during_generate"].clone();
     // `stream_frames`: content frames the provider streams before its `done`,
     // each one written to the reply (no coalescing).
     let stream_frames: Vec<String> = hooks["stream_frames"]
@@ -4453,6 +4474,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                         "allow": ["session::get"], "deny": [], "expose": "agent_call"
                     });
                     turn["functions_acknowledged"] = json!([999]);
+                }
+                for (field, value) in during_generate.as_object().into_iter().flatten() {
+                    generated_turn.lock().unwrap()[field] = value.clone();
                 }
                 let frames: Vec<_> = stream_frames
                     .iter()

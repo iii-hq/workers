@@ -1091,7 +1091,7 @@ async fn seed_child(
             lineage: &lineage,
             caller_holds_session_lock: false,
             skills_explicit: requested_skills.is_some(),
-            person: false,
+            written_at: None,
             inherits_prompt: false,
             budget_ledger: None,
         },

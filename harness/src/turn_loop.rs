@@ -3801,6 +3801,13 @@ async fn reseed_after_finalize_drain(
     // session continuing, so its depth still counts against the spawn budget
     // and its console nesting must not flatten.
     let lineage = crate::functions::send::TurnLineage::continuing(record);
+    // A stop that only ended the turn's compaction (D158) is spent: it is not
+    // about the messages that waited for it.
+    let spent = |at| match record.compaction_stopped {
+        true => deps.cancels.tick(None),
+        false => at,
+    };
+    let written_at = record.written_at.map(spent);
     if let Err(e) = crate::functions::send::seed_new(
         deps,
         &cfg,
@@ -3808,7 +3815,7 @@ async fn reseed_after_finalize_drain(
         record.options.clone(),
         Some(&*record),
         crate::functions::send::Opening {
-            written_at: record.written_at,
+            written_at,
             ..Default::default()
         },
         &lineage,
@@ -4945,6 +4952,12 @@ pub(crate) async fn finalize_cancelled(
     // the stop crossed IS that next send, and gets the turn.
     let stopped_at = deps.cancels.stopped_at(&record.turn_id);
     record.stopped_at = record.stopped_at.max(stopped_at);
+    if record.stopped_at.is_none() {
+        // Nothing says when it was asked for, as when the harness died before
+        // it noted the stop: then what still waits is answered, and nothing
+        // that the turn already took in.
+        record.stopped_at = Some(record.written_at.unwrap_or_default() + 1);
+    }
     note_waiting(deps, record, cfg.session_timeout_ms).await;
     if record.written_after_stop() {
         // What the next turn answers comes after it.

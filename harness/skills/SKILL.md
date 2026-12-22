@@ -83,8 +83,9 @@ Consumer-facing:
   off a turn; returns fast or merges into a running turn (steering).
 - `harness::stop` — request cancellation of an in-flight turn. What already
   waited in its queue goes to the transcript unanswered; a person's message
-  (sent with an `idempotency_key`) that comes during or after the stop gets the
-  next turn. The stop cascades to spawned children and kills the
+  (sent with an `idempotency_key`) that comes after the stop gets the next turn,
+  and one that came just before it, with its turn not started yet, is stopped
+  too. The stop cascades to spawned children and kills the
   `shell::exec_bg` jobs the stopped sessions started through their own function
   calls (the harness stamps those with the session; jobs started by observer
   deliveries or `fp::pipe` steps are unowned and survive). It does not end a
