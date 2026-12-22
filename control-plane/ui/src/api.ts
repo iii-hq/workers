@@ -174,6 +174,13 @@ export function fetchResolved(iii: ExtensionIii): Promise<AttentionItem[]> {
     .then((r) => r.items)
 }
 
+/** The records of these items, once closed: approved, denied or dismissed, and by whom. */
+export function fetchClosed(iii: ExtensionIii, ids: readonly string[]): Promise<AttentionItem[]> {
+  return iii
+    .call<{ items: AttentionItem[] }>('control-plane::attention::list', { state: 'all', limit: 200 })
+    .then((r) => r.items.filter((i) => i.state !== 'open' && ids.includes(i.id)))
+}
+
 export interface ResourcesView {
   summary: ResourcesSummary
   cpu: UsagePoint[]

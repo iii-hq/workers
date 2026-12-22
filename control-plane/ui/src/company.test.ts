@@ -12,6 +12,7 @@ import {
   contextBlock,
   contextOf,
   countWords,
+  closedWords,
   doneChip,
   fingerprintText,
   isTerminalWait,
@@ -128,6 +129,29 @@ describe('needs you', () => {
     expect(doneChip('Approved', { origin: 'channel', actor: { id: 'slack' } })).toBe('Approved · Slack')
     expect(doneChip('Answered', { origin: 'channel', actor: { id: 'telegram' } })).toBe('Answered · Telegram')
     expect(doneChip('Approved', { origin: 'cloud' })).toBe('Approved · iii cloud')
+  })
+})
+
+describe('a row that closed by itself', () => {
+  const approval = { kind: 'approval', activity_kind: 'agent.session' }
+  const by = (type: string, over: object = {}) => ({ origin: 'local', actor: { type }, ...over })
+  it('says the answer the machine recorded, and where it was given', () => {
+    expect(closedWords(approval, { state: 'resolved', resolved_by: by('user', { origin: 'channel', actor: { type: 'user', id: 'slack' } }) })).toEqual({ text: 'can call it now', chip: 'Approved · Slack' })
+    expect(closedWords(approval, { state: 'dismissed', resolved_by: by('cloud_user', { origin: 'cloud' }) })).toEqual({ text: 'was denied', chip: 'Denied · iii cloud' })
+    expect(closedWords({ kind: 'question' }, { state: 'resolved', resolved_by: by('user') })).toEqual({ text: 'got your answer', chip: 'Answered' })
+    expect(closedWords({ kind: 'failure' }, { state: 'dismissed', resolved_by: by('user') })?.text).toBe('was dismissed')
+  })
+  it('never says an answer nobody gave: a row that left the filter, work that ended, no record', () => {
+    expect(closedWords(approval, undefined)).toBeNull()
+    expect(closedWords(approval, { state: 'resolved', resolved_by: null })).toBeNull()
+    expect(closedWords(approval, { state: 'resolved', resolved_by: { type: 'system', reason: 'provider_no_longer_lists_it' } })).toBeNull()
+  })
+  it('a terminal went on by itself, unless the person answered it from iii cloud', () => {
+    const wait = { kind: 'action_required', activity_kind: 'terminal.agent' }
+    expect(closedWords(wait, { state: 'resolved', resolved_by: null })).toEqual({ text: 'went on', chip: 'Answered · Terminal' })
+    expect(closedWords(wait, { state: 'resolved', resolved_by: { type: 'system', reason: 'activity_ended' } })).toBeNull()
+    expect(closedWords(wait, undefined)).toBeNull()
+    expect(closedWords(wait, { state: 'resolved', resolved_by: by('cloud_user', { origin: 'cloud' }) })).toEqual({ text: 'got your answer', chip: 'Answered · iii cloud' })
   })
 })
 

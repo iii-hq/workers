@@ -2,8 +2,8 @@ import { Badge, Button, IconButton, Input, StatusPanel } from '@iii-dev/console-
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { fetchResolved, respond } from './api'
-import { channelTrail, doneChip, isTerminalWait, questionText, terminalWaitText, terminalWentOn } from './company'
+import { fetchClosed, respond } from './api'
+import { channelTrail, closedWords, doneChip, isTerminalWait, questionText, terminalWaitText } from './company'
 import { failedStep, failureWords, nameOfWork, needRows, phoneButtons, type RowButton, rowButtons } from './first'
 import { KIND_ICON } from './kinds'
 import { useReducedMotion } from './media'
@@ -332,22 +332,18 @@ export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: Que
 }
 
 /** A row that closed by itself while the panel was open: held 1.5 s with where it was answered, then it leaves. */
-function ClosedRow({ item, resolved, narrow, leaving, reduced }: { item: AttentionItem; resolved: AttentionItem | null; narrow: boolean; leaving: boolean; reduced: boolean }) {
-  const by = resolved?.resolved_by ?? null
-  const wentOn = isTerminalWait(item) && terminalWentOn(resolved ?? { resolved_by: null })
-  const verb = wentOn ? 'Answered' : item.kind === 'question' ? 'Answered' : item.kind === 'approval' ? 'Approved' : 'Done'
-  const chip = wentOn ? 'Answered · Terminal' : doneChip(verb, by)
-  const who = nameOfWork(item, null)
+function ClosedRow({ item, activity, words, narrow, leaving, reduced }: { item: AttentionItem; activity: ActivitySummary | null; words: { text: string; chip: string }; narrow: boolean; leaving: boolean; reduced: boolean }) {
+  const who = nameOfWork(item, activity)
   return (
     <div role="listitem" className={`cp-wk-need ${narrow ? 'is-narrow' : ''} ${leaving ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}>
       <div className="cp-wk-need-in">
         <div className="cp-wk-need-l1">
           <Tile item={item} activity={null} done />
           <span className="cp-wk-need-t">
-            <b>{who}</b> <span className="cp-wk-what">{wentOn ? 'went on' : verb === 'Approved' ? 'can call it now' : 'got your answer'}</span>
+            <b>{who}</b> <span className="cp-wk-what">{words.text}</span>
           </span>
           <span className="cp-wk-need-a">
-            <Badge variant="ok">{chip}</Badge>
+            <Badge variant="ok">{words.chip}</Badge>
           </span>
         </div>
       </div>
@@ -386,7 +382,7 @@ export function NeedsYouPanel({
   const reduced = useReducedMotion()
   const visible = items.filter((i) => i.kind !== 'resource_warning' && !isMessageItem(i))
   const { people, entries: shown, more } = needRows(messages, queueEntries(visible, known, visible.length).shown, total)
-  const [closed, setClosed] = useState<{ item: AttentionItem; resolved: AttentionItem | null; leaving: boolean; at: number }[]>([])
+  const [closed, setClosed] = useState<{ item: AttentionItem; words: { text: string; chip: string }; leaving: boolean; at: number }[]>([])
   const seen = useRef<Map<string, { item: AttentionItem; at: number }>>(new Map())
   const timers = useRef<number[]>([])
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
@@ -395,11 +391,14 @@ export function NeedsYouPanel({
     const gone = [...seen.current.values()].filter((s) => !now.has(s.item.id) && !visible.some((v) => v.id === s.item.id))
     seen.current = now
     if (gone.length === 0) return
-    void fetchResolved(handlers.host.iii)
+    const ids = gone.map((g) => g.item.id)
+    void fetchClosed(handlers.host.iii, ids)
       .catch(() => [] as AttentionItem[])
-      .then((resolved) => {
+      .then((records) => {
         for (const { item, at } of gone) {
-          const row = { item, at, resolved: resolved.find((r) => r.id === item.id) ?? null, leaving: false }
+          const words = closedWords(item, records.find((r) => r.id === item.id))
+          if (!words) continue
+          const row = { item, at, words, leaving: false }
           setClosed((c) => [...c, row])
           timers.current.push(
             window.setTimeout(() => {
@@ -432,7 +431,7 @@ export function NeedsYouPanel({
           e.type === 'open' ? (
             <NeedsYouRow key={e.value.item.id} entry={e.value} handlers={handlers} narrow={narrow} now={now} step={e.value.item.kind === 'failure' ? failedStep(e.value.activity, known) : null} />
           ) : (
-            <ClosedRow key={`closed:${e.value.item.id}`} item={e.value.item} resolved={e.value.resolved} narrow={narrow} leaving={e.value.leaving} reduced={reduced} />
+            <ClosedRow key={`closed:${e.value.item.id}`} item={e.value.item} activity={known.find((a) => a.id === e.value.item.activity_id) ?? null} words={e.value.words} narrow={narrow} leaving={e.value.leaving} reduced={reduced} />
           ),
         )}
       </div>

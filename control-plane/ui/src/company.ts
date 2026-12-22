@@ -228,7 +228,27 @@ export function doneChip(verb: string, by: { actor?: { id?: string; type?: strin
 /** A terminal wait that closed without the person: "went on", with the chip "Answered · Terminal". */
 export function terminalWentOn(item: Pick<AttentionItem, 'resolved_by'>): boolean {
   const type = item.resolved_by?.actor?.type
-  return type != null && type !== 'user'
+  return type != null && type !== 'user' && type !== 'cloud_user'
+}
+
+/**
+ * What a row that closed by itself says while it leaves: the answer, and where it was given. Null when nobody answered (it left
+ * the filter, its work ended, the machine doesn't say): the row then goes without a word, never as an answer nobody gave.
+ */
+export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'>, record: Pick<AttentionItem, 'state' | 'resolved_by'> | null | undefined): { text: string; chip: string } | null {
+  if (!record) return null
+  const by = record.resolved_by
+  const type = by?.actor?.type ?? by?.type
+  // The terminal's own worker clears its wait without a signature: the agent went on there.
+  if (isTerminalWait(item) && (!by || terminalWentOn(record))) return { text: 'went on', chip: 'Answered · Terminal' }
+  if (!by || !type || type === 'system') return null
+  return answer(item.kind, record.state, by)
+}
+
+function answer(kind: string, state: string, by: NonNullable<AttentionItem['resolved_by']>): { text: string; chip: string } {
+  if (kind === 'approval') return state === 'dismissed' ? { text: 'was denied', chip: doneChip('Denied', by) } : { text: 'can call it now', chip: doneChip('Approved', by) }
+  if (state === 'dismissed') return { text: 'was dismissed', chip: doneChip('Dismissed', by) }
+  return kind === 'question' || kind === 'action_required' ? { text: 'got your answer', chip: doneChip('Answered', by) } : { text: 'is done', chip: doneChip('Done', by) }
 }
 
 // --- the briefing (§1.4) -------------------------------------------------------------
