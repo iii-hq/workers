@@ -49,6 +49,8 @@ pub struct SendError {
     pub message: String,
     /// The side chat does not exist any more.
     pub gone: bool,
+    /// Something in it waits for the person's tap.
+    pub waits: bool,
 }
 
 /// What a call needs from outside: its side chat, a voice, and the app.
@@ -85,12 +87,22 @@ enum Note {
         number: u64,
         result: Result<String, SendError>,
     },
-    /// Words that were not sent: something waits for the person.
+    /// Words the harness did not take: something waits for the person.
     Held {
         number: u64,
-        text: String,
+        waits: Option<Vec<Approval>>,
+    },
+    /// Words the harness gave back: something began to wait for the person
+    /// before the agent read this message.
+    Returned(String),
+    Undelivered {
+        entry_id: String,
+        waits: Option<Vec<Approval>>,
+    },
+    /// What a cut stops has stopped.
+    CutDone {
         heard: Option<String>,
-        waits: Vec<Approval>,
+        answer: oneshot::Sender<(CallState, Option<String>)>,
     },
     Sound {
         index: u64,
@@ -119,6 +131,8 @@ enum Job {
     Stop(String),
     /// Stop the turn that took send number so.
     StopSend(u64),
+    /// Say when everything before it is done.
+    Tell(oneshot::Sender<()>),
     Send {
         number: u64,
         text: String,
@@ -240,7 +254,9 @@ impl Call {
         })
     }
 
-    /// Stop what is being said. Answers how far it was heard.
+    /// Stop what is being said, and wait until the agent's turn has stopped, or
+    /// for as long as somebody would: a message sent before that would join
+    /// the turn and stop with it. Answers how far it was heard.
     pub async fn cut(
         &self,
         playing: Option<Playing>,
@@ -489,8 +505,17 @@ async fn run(
                     }
                     Note::End(reason) => machine.end(reason),
                     Note::Sent { number, result: Ok(turn_id) } => machine.sent(number, turn_id),
-                    Note::Held { number, text, heard, waits } => {
-                        machine.held(number, text, heard, waits);
+                    Note::Held { number, waits } => machine.held(number, waits),
+                    Note::Returned(entry_id) => {
+                        let (world, notes) = (world.clone(), notes.clone());
+                        tasks.spawn(async move {
+                            let waits = world.waiting().await.ok();
+                            let _ = notes.send(Note::Undelivered { entry_id, waits });
+                        });
+                    }
+                    Note::Undelivered { entry_id, waits } => machine.returned(&entry_id, waits),
+                    Note::CutDone { heard, answer } => {
+                        let _ = answer.send((machine.state(), heard));
                     }
                     Note::Sent { number, result: Err(error) } => {
                         machine.send_failed(number, error.message);
@@ -590,10 +615,14 @@ async fn run(
         {
             let _ = answer.send(machine.state());
         }
-        if let Some((answer, heard)) = cut
-            && ended.is_none()
-        {
-            let _ = answer.send((machine.state(), heard));
+        if let Some((answer, heard)) = cut {
+            let (tell, told) = oneshot::channel();
+            let _ = jobs.send(Job::Tell(tell));
+            let notes = notes.clone();
+            tasks.spawn(async move {
+                let _ = tokio::time::timeout(END_WAIT, told).await;
+                let _ = notes.send(Note::CutDone { heard, answer });
+            });
         }
         if let Some(reason) = ended {
             tracing::info!(call_id = %call_id, reason = ?reason, secs = machine.secs(), "call ended");
@@ -641,27 +670,22 @@ async fn chat(
                 Some((_, Err(SendError { gone: false, .. }))) => world.stop(None).await,
                 _ => {}
             },
+            Job::Tell(done) => {
+                let _ = done.send(());
+            }
             Job::Send { .. } if closing.load(Ordering::Relaxed) => {}
             Job::Send {
                 number,
                 text,
                 heard,
             } => {
-                // The call learns of an approval a moment after it began to
-                // wait: words said by then must not go past it.
-                if let Ok(waits) = world.waiting().await
-                    && !waits.is_empty()
-                {
-                    let _ = notes.send(Note::Held {
-                        number,
-                        text,
-                        heard,
-                        waits,
-                    });
-                    continue;
-                }
                 let key = idempotency_key(&call_id, number);
                 let result = world.send(&text, &key, heard.as_deref()).await;
+                if matches!(result, Err(SendError { waits: true, .. })) {
+                    let waits = world.waiting().await.ok();
+                    let _ = notes.send(Note::Held { number, waits });
+                    continue;
+                }
                 last = Some((number, result.clone()));
                 let _ = notes.send(Note::Sent { number, result });
             }
@@ -725,7 +749,9 @@ pub async fn ask(
 #[async_trait]
 impl World for Chat {
     async fn send(&self, text: &str, key: &str, heard: Option<&str>) -> Result<String, SendError> {
-        let mut voice = json!({});
+        // Words said must not go past what waits for a tap, also when it began
+        // to wait after they were sent.
+        let mut voice = json!({ "returnable": true });
         if let Some(heard) = heard {
             voice["heard"] = json!(heard);
         }
@@ -742,11 +768,13 @@ impl World for Chat {
                 gone: ["session/not_found", "needs an existing session_id"]
                     .iter()
                     .any(|sign| message.contains(sign)),
+                waits: message.contains("waits_for_person"),
                 message,
             })?;
         text_of(&answer, "turn_id").ok_or_else(|| SendError {
             message: "the harness did not say which turn takes them".into(),
             gone: false,
+            waits: false,
         })
     }
 
@@ -883,13 +911,14 @@ fn text_of(value: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-const FOLLOWED: [(&str, &str); 6] = [
+const FOLLOWED: [(&str, &str); 7] = [
     ("session::on-message-added", "input.session_id"),
     ("session::on-message-updated", "input.session_id"),
     ("session::on-deleted", "input.session_id"),
     ("harness::on-turn-started", "input.session_id"),
     ("harness::on-turn-completed", "input.session_id"),
     ("harness::on-needs-you", "input.root_session_id"),
+    ("harness::on-message-returned", "input.session_id"),
 ];
 
 fn observe(iii: &IIIClient, session_id: &str) -> Vec<ObserverHandle> {
@@ -940,6 +969,7 @@ fn read_event(function_id: &str, event: &Value) -> Option<Note> {
             }),
         }),
         "harness::on-needs-you" => Some(Note::Look),
+        "harness::on-message-returned" => Some(Note::Returned(text_of(event, "entry_id")?)),
         "session::on-deleted" => Some(Note::Gone),
         _ => None,
     }
@@ -1040,11 +1070,19 @@ mod tests {
             heard: Option<&str>,
         ) -> Result<String, SendError> {
             tokio::time::sleep(self.send_takes).await;
+            if !self.waits.lock().unwrap().is_empty() {
+                return Err(SendError {
+                    message: "waits_for_person".into(),
+                    gone: false,
+                    waits: true,
+                });
+            }
             self.did(format!("send {key} {text} {heard:?}"));
             if self.gone {
                 return Err(SendError {
                     message: "session/not_found".into(),
                     gone: true,
+                    waits: false,
                 });
             }
             Ok(format!("t_{}", key.rsplit('-').next().unwrap()))
@@ -1243,10 +1281,15 @@ mod tests {
             ..Fake::default()
         });
         call.says("Run the sync.").await;
-        assert_eq!(call.cut().await, (CallState::Listening, None));
+        let (answer, answered) = oneshot::channel();
+        let playing = None;
+        let _ = call.notes.send(Note::Cut { playing, answer });
         // The turn is told before the send answers, and it was fast.
         let _ = call.notes.send(Note::TurnStarted("t_1".into()));
         call.writes("t_1", "I will run it now. And", false).await;
+        assert_eq!(answered.await, Ok((CallState::Listening, None)));
+        // What is typed from here on starts a turn of its own.
+        assert_eq!(call.world.all().last().unwrap(), "stop Some(\"t_1\")");
         tokio::time::sleep(Duration::from_secs(2)).await;
         call.writes("t_1", "I will run it now. And then I. So", false)
             .await;
@@ -1308,6 +1351,43 @@ mod tests {
         let words = back.words.clone().unwrap();
         assert_eq!(words.text, "Yes, go ahead.");
         assert!(words.is_final && words.entry_id.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_the_agent_had_not_read_come_back_when_something_waits() {
+        // Before the send answered, and after.
+        for send_takes in [Duration::from_secs(1), Duration::ZERO] {
+            let call = Running::new(Fake {
+                send_takes,
+                ..Fake::default()
+            });
+            call.settle().await;
+            call.says("Yes, go ahead.").await;
+            let entry_id = "e_idem_c_1-1".to_string();
+            let _ = call.notes.send(Note::Returned(entry_id.clone()));
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            // Told twice, shown once.
+            let _ = call.notes.send(Note::Returned(entry_id));
+            let (world, summary) = call.end(EndReason::Stopped).await;
+            assert_eq!(summary.turns[0].entry_id, None);
+            let events = world.events.lock().unwrap();
+            let words: Vec<_> = events.iter().filter_map(|e| e.words.clone()).collect();
+            assert_eq!(words.len(), 2, "{words:?}");
+            assert_eq!(words[1].text, "Yes, go ahead.");
+            assert!(words[1].is_final && words[1].entry_id.is_none());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_answers_in_time_whatever_does_not_stop() {
+        let call = Running::new(Fake {
+            send_takes: Duration::from_secs(30),
+            ..Fake::default()
+        });
+        call.says("Run it.").await;
+        let started = Instant::now();
+        assert_eq!(call.cut().await, (CallState::Listening, None));
+        assert_eq!(started.elapsed(), END_WAIT);
     }
 
     /// A call as the worker keeps it, with nothing running behind it.

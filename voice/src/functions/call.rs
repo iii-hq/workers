@@ -114,9 +114,9 @@ fn refused(call_id: &str, refused: Refused) -> String {
     }
 }
 
-/// Whether the request schema of `harness::send` knows `options.voice`. A
-/// harness without it takes spoken words for typed ones, which answer a
-/// question of the agent.
+/// Whether the request schema of `harness::send` knows `options.voice`, and
+/// can give a message back. A harness without it takes spoken words for typed
+/// ones, which answer a question of the agent and go past an approval.
 fn takes_voice(send: &Value) -> bool {
     fn within<'a>(schema: &'a Value, root: &'a Value) -> Vec<&'a Value> {
         let named = schema["$ref"]
@@ -137,7 +137,8 @@ fn takes_voice(send: &Value) -> bool {
     }
     within(&send["properties"]["options"], send)
         .iter()
-        .any(|options| options["properties"]["voice"].is_object())
+        .flat_map(|options| within(&options["properties"]["voice"], send))
+        .any(|voice| voice["properties"]["returnable"].is_object())
 }
 
 /// The side chat exists and is one, and this harness can say what waits for
@@ -413,17 +414,27 @@ mod tests {
                         "anyOf": [{ "$ref": "#/definitions/SendOptions" }, { "type": "null" }],
                     },
                 },
-                "definitions": { "SendOptions": { "properties": options } },
+                "definitions": {
+                    "SendOptions": { "properties": options },
+                    "SpokenMessage": { "properties": { "returnable": { "type": "boolean" } } },
+                },
             })
         };
+        let spoken = json!([{ "$ref": "#/definitions/SpokenMessage" }, { "type": "null" }]);
         assert!(takes_voice(&schema(
-            json!({ "voice": { "type": "object" }, "metadata": {} })
+            json!({ "voice": { "anyOf": spoken }, "metadata": {} })
         )));
+        let heard = json!({ "properties": { "heard": { "type": "string" } } });
+        assert!(
+            !takes_voice(&schema(json!({ "voice": heard }))),
+            "it cannot give words back"
+        );
         assert!(!takes_voice(&schema(
             json!({ "metadata": { "description": "voice" } })
         )));
         assert!(!takes_voice(&Value::Null));
-        let inline = json!({ "properties": { "options": { "properties": { "voice": {} } } } });
+        let inline = json!({ "properties": { "options": { "properties": { "voice": {
+            "properties": { "returnable": {} } } } } } });
         assert!(takes_voice(&inline));
     }
 

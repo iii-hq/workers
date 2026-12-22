@@ -145,6 +145,9 @@ pub struct Machine {
     stopped: u64,
     /// What was heard of a speech cut with no words after it yet.
     cut_at: Option<String>,
+    /// What went with the words of a send: how far the speech before them was
+    /// heard.
+    cuts: HashMap<u64, String>,
 
     turn: Option<String>,
     /// When something was last heard of the turn.
@@ -196,6 +199,7 @@ impl Machine {
             answered: 0,
             stopped: 0,
             cut_at: None,
+            cuts: HashMap::new(),
             turn: None,
             turn_news: 0.0,
             ended_turns: HashSet::new(),
@@ -403,10 +407,14 @@ impl Machine {
         }
         self.sent += 1;
         self.reply_from = self.said.len();
+        let heard = self.cut_at.take();
+        if let Some(heard) = &heard {
+            self.cuts.insert(self.sent, heard.clone());
+        }
         self.effects.push(Effect::Send {
             number: self.sent,
             text: text.to_string(),
-            heard: self.cut_at.take(),
+            heard,
         });
         entry_id(&self.call_id, self.sent)
     }
@@ -508,20 +516,34 @@ impl Machine {
     }
 
     pub fn send_failed(&mut self, number: u64, error: String) {
+        self.answered = number;
         self.unsent(number);
         self.error(format!("Your words did not reach the agent: {error}"));
     }
 
-    /// Something began to wait for the person while words were on their way:
-    /// they were held back, and come back as said while it waits.
-    pub fn held(&mut self, number: u64, text: String, heard: Option<String>, waits: Vec<Approval>) {
-        self.unsent(number);
-        self.waiting(waits);
+    /// The harness refused send `number`: something waits for the person.
+    pub fn held(&mut self, number: u64, waits: Option<Vec<Approval>>) {
+        self.answered = number;
+        self.returned(&entry_id(&self.call_id, number), waits);
+    }
+
+    /// Something began to wait for the person before the agent read these
+    /// words: it never will, and they come back as said while it waits.
+    pub fn returned(&mut self, entry: &str, waits: Option<Vec<Approval>>) {
+        if let Some(waits) = waits {
+            self.waiting(waits);
+        }
+        let Some(number) = (1..=self.sent).find(|n| entry_id(&self.call_id, *n) == entry) else {
+            return;
+        };
+        let Some(text) = self.unsent(number) else {
+            return;
+        };
         if self.ended.is_some() || number <= self.stopped {
             return;
         }
-        if heard.is_some() {
-            self.cut_at = heard;
+        if let Some(heard) = self.cuts.remove(&number) {
+            self.cut_at = Some(heard);
         }
         self.push(CallEvent {
             words: Some(Words {
@@ -533,12 +555,15 @@ impl Machine {
         });
     }
 
-    fn unsent(&mut self, number: u64) {
-        self.answered = number;
+    /// Send `number` is no message after all. Answers its words, once.
+    fn unsent(&mut self, number: u64) -> Option<String> {
         let entry = entry_id(&self.call_id, number);
-        for turn in &mut self.turns {
-            turn.entry_id.take_if(|id| *id == entry);
-        }
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|turn| turn.entry_id.as_ref() == Some(&entry))?;
+        turn.entry_id = None;
+        Some(turn.text.clone())
     }
 
     pub fn turn_started(&mut self, turn_id: String) {
@@ -1442,6 +1467,27 @@ mod tests {
         let mut call = Call::new();
         let (events, effects) = call.step(1.0, |m| assert!(m.cut(None).is_none()));
         assert!(events.is_empty() && effects.is_empty());
+    }
+
+    #[test]
+    fn words_given_back_leave_the_cut_to_the_next_ones() {
+        let mut call = speaking();
+        call.step(7.0, |m| {
+            m.cut(None);
+        });
+        let (_, effects) = call.says(9.0, "Yes, go ahead.");
+        assert_eq!(effects, [send(2, "Yes, go ahead.", Some("The wait"))]);
+        let waits = Some(vec![approval("ny_1")]);
+        let (events, _) = call.step(9.1, |m| m.held(2, waits));
+        let back = events.last().unwrap();
+        assert_eq!(back.state, CallState::NeedsApproval);
+        assert_eq!(back.words.as_ref().unwrap().entry_id, None);
+        call.step(10.0, |m| m.waiting(Vec::new()));
+        let (_, effects) = call.says(12.0, "Never mind.");
+        assert_eq!(effects, [send(3, "Never mind.", Some("The wait"))]);
+        // Somebody else's message in the side chat is not the call's.
+        let (events, _) = call.step(12.1, |m| m.returned("e_idem_app-1", None));
+        assert!(events.is_empty(), "{events:?}");
     }
 
     #[test]
