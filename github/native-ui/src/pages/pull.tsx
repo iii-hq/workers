@@ -309,6 +309,7 @@ function Thumbs(props: { at: Ref; artifact: ArtifactCard; most: number }) {
             width={THUMB / 2}
             height={THUMB}
             fit="cover"
+            anchor="top"
             radius={10}
             onPress={() => show(m.url)}
           />
@@ -432,7 +433,8 @@ export function Checks(props: { item: Item }) {
   const steps = () =>
     checks().map((c) => ({
       title: checkName(c.name),
-      detail: c.outcome === 'running' ? 'Running' : took(c.started, c.completed) || undefined,
+      detail: c.outcome === 'running' ? 'Running' : undefined,
+      end: c.outcome === 'running' ? undefined : took(c.started, c.completed) || undefined,
       state: stepState(c.outcome),
     }))
   const bad = () => checks().filter((c) => c.outcome === 'failed' || c.outcome === 'cancelled')
@@ -648,6 +650,7 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
     <Button
       testTag="approve"
       kind="outline"
+      keys={props.bind && !said() ? 'a' : undefined}
       weight={p.weight ?? 0}
       visible={reviews()}
       icon={said() ? 'check' : undefined}
@@ -662,6 +665,7 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
       <Button
         testTag="merge"
         kind="primary"
+        keys={props.bind ? 'm' : undefined}
         weight={p.weight ?? 0}
         width={p.width}
         visible={merges()}

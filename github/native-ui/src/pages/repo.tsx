@@ -190,7 +190,7 @@ export function RepoPage(props: { params: JsonObject }) {
       title={name()}
       subtitle={main.value()?.archived ? 'Archived: nothing changes here' : undefined}
       actions={
-        <>
+        <Row gap={8} align="center">
           <Button
             testTag="new-issue"
             kind="outline"
@@ -208,7 +208,7 @@ export function RepoPage(props: { params: JsonObject }) {
             label="Another repository"
             onPress={() => void change()}
           />
-        </>
+        </Row>
       }
     >
       <Show when={main.value()} fallback={<Waiting of={main} />}>
@@ -413,7 +413,7 @@ function Out(props: { milestone: Milestone; left: GitHubCard[]; me: Person; on: 
       </Row>
       <Meter
         values={[m().closed, props.left.filter((c) => why(c, props.me).tone === 'danger').length]}
-        hues={['green', 'rose']}
+        tones={['success', 'danger']}
         labels={['In', 'Stopped']}
         max={m().open + m().closed}
         thickness={6}

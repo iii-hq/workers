@@ -64,7 +64,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
           <Text role="small" tone={says()?.tone === 'default' ? 'muted' : (says()?.tone ?? 'muted')} maxLines={1}>
             {says()?.text ?? ''}
           </Text>
-          <Button testTag="approve" kind="outline" small visible={may()} onPress={() => yes(approve)}>
+          <Button testTag="approve" kind="outline" small keys="a" visible={may()} onPress={() => yes(approve)}>
             Approve
           </Button>
           <IconButton
@@ -140,6 +140,7 @@ function Made(props: { at: Ref; artifact: ArtifactCard; on: boolean; pick: () =>
     <ListRow
       testTag={`pick-${a().number}`}
       title={a().name}
+      titleLines={2}
       subtitle={[a().kind === 'html' ? 'A report' : what(a()), a().behind ? freshness(a().behind).text : '']
         .filter(Boolean)
         .join(', ')}
@@ -160,6 +161,7 @@ function Made(props: { at: Ref; artifact: ArtifactCard; on: boolean; pick: () =>
               width={48}
               height={48}
               fit="cover"
+              anchor="top"
               radius={8}
             />
           )}
@@ -181,10 +183,11 @@ function VersionList(props: { of: Versions }) {
           title: `Version ${v.version}`,
           detail: [
             v.behind === 0 ? 'The newest commit' : v.behind ? freshness(v.behind).text : 'An older commit',
-            v.commit ? `${v.commit.sha.slice(0, 7)} ${v.commit.headline}` : '',
+            v.commit?.headline ?? '',
           ]
             .filter(Boolean)
             .join('. '),
+          end: v.commit?.sha.slice(0, 7),
           state: v.version === props.of.shown()?.version ? 'done' : 'pending',
         }))}
         onSelect={(i: number) => {
@@ -318,6 +321,7 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }
                         width={52}
                         height={72}
                         fit="cover"
+                        anchor="top"
                         radius={6}
                       />
                     </Show>

@@ -85,7 +85,7 @@ function WaitingView() {
       <Ready of={pending}>
         {(p) => (
           <Column weight={1} justify="spaceBetween">
-            <Text testTag="waiting-count" role="display">
+            <Text testTag="waiting-count" role="display" size={48}>
               {n(p()) || 'Nothing'}
             </Text>
             <Column gap={8}>
@@ -336,6 +336,7 @@ const Shot = (props: { at: Ref; url: string; name: string; width?: number }) => 
     file={fileOf(props.at.repo, props.at.number, props.url)}
     a11yLabel={props.name || 'Picture'}
     fit="cover"
+    anchor="top"
     radius={8}
     height={-1}
     width={props.width ?? -1}
@@ -628,10 +629,10 @@ function Holds(props: { overview: Overview; milestone: Milestone; most: number }
   const stuck = () => left().filter((l) => l.said.tone === 'danger').length
   return (
     <Column weight={1} justify="spaceBetween" gap={6}>
-      <Text testTag="release-in" role="title">{`${m().closed} of ${m().open + m().closed} in`}</Text>
+      <Text testTag="release-in" role="title" size={28}>{`${m().closed} of ${m().open + m().closed} in`}</Text>
       <Meter
         values={[m().closed, stuck()]}
-        hues={['green', 'rose']}
+        tones={['success', 'danger']}
         labels={['In', 'Stopped']}
         max={m().open + m().closed}
         thickness={8}

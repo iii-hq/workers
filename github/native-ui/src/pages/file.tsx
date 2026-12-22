@@ -372,6 +372,7 @@ function Desk(props: { of: Reading }) {
                   </Text>
                   <Button
                     testTag="mark-read"
+                    keys="v"
                     small
                     kind="outline"
                     icon={of.file()?.viewed ? 'check' : undefined}
@@ -485,6 +486,7 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
         >
           <Button
             testTag="review-yes"
+            keys="a"
             width={-1}
             kind="primary"
             loading={busy() === 'yes'}
