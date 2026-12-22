@@ -366,6 +366,25 @@ describe('Control plane Needs you interactions', () => {
     expect(container.textContent).not.toContain('Or answer in your own words')
     expect(container.querySelectorAll('.control-plane-answer-field input[type="radio"]')).toHaveLength(2)
   })
+  it('asks for the answer itself when a question has no options', async () => {
+    const data = {
+      ...controlPlaneFixture,
+      questions: controlPlaneFixture.questions.map((row) =>
+        row.harness
+          ? {
+              ...row,
+              harness: {
+                ...row.harness,
+                questions: row.harness.questions.map((question) => ({ ...question, options: [] })),
+              },
+            }
+          : row,
+      ),
+    }
+    await render({ data, initialSelectedId: 'csv' })
+    expect(container.textContent).toContain('Type your answer')
+    expect(container.textContent).not.toContain('Or answer in your own words')
+  })
   it('sends dismissed for scope questions and never offers it for security', async () => {
     const call = vi.fn().mockResolvedValue({
       ...(controlPlaneFixture.items.find((item) => item.id === 'csv') as QuestionNeed).entry,

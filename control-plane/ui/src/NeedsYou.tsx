@@ -870,13 +870,13 @@ export function NeedDetail({
                     {question.free_text === false ? null : (
                       <>
                         <label className="control-plane-free-label" htmlFor={`${inputId}-${index}`}>
-                          Or answer in your own words
+                          {question.options.length === 0 ? 'Type your answer' : 'Or answer in your own words'}
                         </label>
                         <Input
                           id={`${inputId}-${index}`}
                           value={selections[index]?.text ?? ''}
                           onChange={(text) => onSelection(index, typeAnswer(question, text))}
-                          placeholder="Type a different answer"
+                          placeholder={question.options.length === 0 ? 'Your answer' : 'Type a different answer'}
                         />
                       </>
                     )}

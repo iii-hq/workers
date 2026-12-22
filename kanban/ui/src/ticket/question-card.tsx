@@ -205,7 +205,7 @@ export function QuestionCard({
                   {item.free_text === false ? null : (
                     <>
                       <label className="kb-question__why" htmlFor={`${uid}-other-${index}`}>
-                        Or answer in your own words
+                        {item.options.length === 0 ? 'Type your answer' : 'Or answer in your own words'}
                       </label>
                       <Input
                         aria-describedby={`${uid}-question-${index}`}
@@ -216,7 +216,7 @@ export function QuestionCard({
                             current.map((value, at) => (at === index ? textSelection(item, text) : value)),
                           )
                         }
-                        placeholder="Type a different answer"
+                        placeholder={item.options.length === 0 ? 'Your answer' : 'Type a different answer'}
                         value={selection.other}
                       />
                     </>
