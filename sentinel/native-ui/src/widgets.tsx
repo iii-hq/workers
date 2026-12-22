@@ -59,6 +59,7 @@ import {
   SURE,
   sinceText,
   upper,
+  workerOf,
 } from './model/words'
 import { sinceBars } from './pages/look'
 import { quietFrom, stoppedAt } from './pages/quiet'
@@ -338,7 +339,7 @@ function NeedRow(props: { card: Card; said: string | null; ids: readonly string[
         zone={clock().timezone}
         hue={hueOf(p().worker)}
         title={p().title}
-        subtitle={props.said ?? `${p().worker} · ${standing(props.card)}, ${errorsText(props.card)}`}
+        subtitle={props.said ?? `${workerOf(props.card)} · ${standing(props.card)}, ${errorsText(props.card)}`}
         onPress={() => openProblem(p().id)}
       />
       <Row gap={8}>

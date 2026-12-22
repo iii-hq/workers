@@ -34,7 +34,7 @@ import type { Problem, Rule } from '../model/api'
 import { dailyOf, isGoing, paceText, waitOf } from '../model/hours'
 import type { Card as ProblemCard } from '../model/problems'
 import { clockTime, DAY, daysAway, HOUR } from '../model/time'
-import { aboutText, dayName, sameRule } from '../model/words'
+import { aboutText, dayName, sameRule, UNREAD, upper } from '../model/words'
 import { clock, done, hueOf, isActing, now, sameClock } from '../store'
 import { Section } from '../ui'
 import { Missing, useSubject } from './problem'
@@ -100,6 +100,7 @@ function Editor(props: { card: ProblemCard; hours: ReturnType<ReturnType<typeof 
     return kind() !== 'occurrences' || w === null ? null : Math.max(now(), p().last + n() * w)
   }
   const means = () => {
+    if (props.card.ignored) return upper(UNREAD)
     if (kind() === 'forever') return 'You don’t hear it again, unless you ask to'
     if (kind() === 'version_change') return `You hear it again after ${p().version}`
     const at = ends()
@@ -183,13 +184,17 @@ function Editor(props: { card: ProblemCard; hours: ReturnType<ReturnType<typeof 
               </Card>
             </Show>
           </Column>
-          <Section testTag="means" title="WHAT THAT MEANS" aside={pace()}>
+          <Section testTag="means" title="WHAT THAT MEANS" aside={props.card.ignored ? null : pace()}>
             <Text role="strong">{means()}</Text>
-            <Ahead card={props.card} times={props.hours.times} wait={wait()} ends={ends()} quiet={kind()} />
+            <Show when={!props.card.ignored}>
+              <Ahead card={props.card} times={props.hours.times} wait={wait()} ends={ends()} quiet={kind()} />
+            </Show>
           </Section>
           <Section title="MEANWHILE" rows>
             <Column>
-              <ListRow icon="hash" title="Each one is still counted" subtitle="You see the count under Silenced" />
+              <Show when={!props.card.ignored}>
+                <ListRow icon="hash" title="Each one is still counted" subtitle="You see the count under Silenced" />
+              </Show>
               <ListRow
                 icon="archive"
                 title="Only the last one is kept in full"

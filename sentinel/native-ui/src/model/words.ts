@@ -116,6 +116,9 @@ export function labelOf(c: Card, clock: Clock, now: number): Label {
 /** Why nobody hears whether one goes on, or comes back. */
 export const UNREAD = 'its worker is ignored now'
 
+/** `backup`; `backup, ignored now`: beside the name, where a narrow row does not cut it. */
+export const workerOf = (c: Card): string => (c.ignored ? `${c.problem.worker}, ignored now` : c.problem.worker)
+
 /** `quiet since 11:30`; `the last one at 11:30` when nobody can tell whether it stopped. */
 const stoppedText = (c: Card, clock: Clock, now: number): string =>
   c.stopped
@@ -145,8 +148,7 @@ export function firstSentence(text: string, most = 120): string {
 /** The row of one that does not need a person now. */
 export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: string | null): string {
   const p = c.problem
-  // Beside the worker's name, where a narrow row does not cut it.
-  const said = [c.ignored ? `${p.worker}, ignored now` : p.worker]
+  const said = [workerOf(c)]
   if (c.taken) said.push(p.link ? 'its fix is linked' : 'its fix was sent to a chat')
   else if (asksYou(c)) said.push('its agent waits for your answer')
   else if (isLooking(c)) said.push('an agent is looking')
@@ -302,7 +304,7 @@ export function stateLine(c: Card, clock: Clock, now: number, often?: string | n
             : c.found
               ? 'cause found'
               : (often ?? 'open')
-  return `${p.worker} · ${state}${c.going ? ', still going' : ''}`
+  return `${workerOf(c)} · ${state}${c.going ? ', still going' : ''}`
 }
 
 /** The big words of a problem's page. */

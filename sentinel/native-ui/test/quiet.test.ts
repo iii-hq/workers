@@ -180,6 +180,7 @@ describe('the silenced ones', () => {
     w.status = { ...STATUS, ignore_services: ['mailer', 'checkout'] }
     const none = await on('quiet', {}, w)
     expect(read(none, 'silenced-list')[1]).toBe('3 of ignored workers')
+    expect(none.prop('quiet-page', 'subtitle')).toBe('São Paulo time')
   })
 
   it('are heard again, with a way back', async () => {

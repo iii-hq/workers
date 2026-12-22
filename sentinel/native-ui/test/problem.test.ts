@@ -2,7 +2,7 @@
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { DAY } from '../src/model/time'
-import { look, NOW } from './data'
+import { look, NOW, STATUS } from './data'
 import { called, changed, read, type World, world } from './fake'
 import { isOpen, on, shown, steps, WIDE } from './kit'
 
@@ -252,6 +252,20 @@ describe('one with no cause', () => {
     const host = await on('problem', { id: 'grp_reset' })
     await host.press('silence')
     expect(shown(host, 'silence-page')).toBe(true)
+  })
+
+  it('is not promised back while its worker is ignored', async () => {
+    const w = world()
+    const page = () => on('silence', { id: 'grp_reset' }, w)
+    const heard = await page()
+    expect(read(heard, 'means')).toContainEqual(expect.stringMatching(/^You hear it again/))
+    expect(read(heard, 'silence-page')).toContain('Each one is still counted')
+    expect(shown(heard, 'ahead')).toBe(true)
+    w.status = { ...STATUS, ignore_services: ['backup'] }
+    const deaf = await page()
+    expect(read(deaf, 'means')).toEqual(['WHAT THAT MEANS', 'Its worker is ignored now'])
+    expect(read(deaf, 'silence-page')).not.toContain('Each one is still counted')
+    expect(shown(deaf, 'ahead')).toBe(false)
   })
 
   it('is looked into again from the error and with the hint of the person', async () => {

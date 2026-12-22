@@ -54,8 +54,12 @@ import { AlsoOpen, idOf, silencedKnown } from './today'
 
 /** `What it watches` and what is silenced, as a page of its own. */
 export function QuietPage(props: { params: JsonObject }) {
+  const subtitle = () => {
+    const { older, unread } = silencedKnown()
+    return `${older || unread ? '' : 'Still counted · '}${zoneLine(clock())}`
+  }
   return (
-    <Page testTag="quiet-page" title="Silenced" subtitle={reading() ? `Still counted · ${zoneLine(clock())}` : null}>
+    <Page testTag="quiet-page" title="Silenced" subtitle={reading() ? subtitle() : null}>
       <Show when={reading()} fallback={<Waiting what="the problems" />}>
         <Scroll weight={1} onRefresh={() => void load()}>
           <Column gap={20} padding={[16, 0, 32, 0]}>
