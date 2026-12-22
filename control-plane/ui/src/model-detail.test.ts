@@ -13,6 +13,7 @@ import {
   lensSentence,
   managementChip,
   mastNextRun,
+  mastTime,
   mastWord,
   originAction,
   originLinkWord,
@@ -173,6 +174,16 @@ describe('an ended terminal agent reads like any ended activity (D-27)', () => {
     expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'completed', health: 'ok', attention_count: 0, reason: null })).toBe('Finished')
     expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'failed', health: 'ok', attention_count: 0, reason: null })).toBe('Failed')
     expect(mastWord({ kind: 'terminal.agent', provider: 'tmux', observed_state: 'running', health: 'ok', attention_count: 0, reason: 'idle' })).toBe('Idle')
+  })
+})
+
+describe('a schedule that was removed (D-85)', () => {
+  it('says since when it is gone, not how long it existed as if it had run', () => {
+    const at = { started_at: Date.now() - 4 * 60_000 - 7_000, finished_at: Date.now() }
+    expect(mastWord({ kind: 'schedule', provider: 'cron', observed_state: 'stopped', health: 'ok', attention_count: 0, reason: null })).toBe('Removed')
+    expect(mastTime({ kind: 'schedule', provider: 'cron', ...at })).not.toContain('ran')
+    expect(mastTime({ kind: 'shell.job', provider: 'shell', ...at })).toMatch(/^ran /)
+    expect(mastTime({ kind: 'shell.job', provider: 'shell', started_at: null, finished_at: null })).toBeNull()
   })
 })
 

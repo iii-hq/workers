@@ -104,6 +104,8 @@ const isItsActivity = (row: Pick<ScheduleRow, 'id'>, a: ActivitySummary) => a.pr
 
 const activityOf = (row: Pick<ScheduleRow, 'id'>, activities: readonly ActivitySummary[]): ActivitySummary | null => activities.find((a) => isItsActivity(row, a)) ?? null
 
+export const inProject = (row: Pick<ScheduleRow, 'id'>, activities: readonly ActivitySummary[], project: string | null): boolean => !project || activityOf(row, activities)?.project_id === project
+
 export const scheduleOf = (activity: ActivitySummary | null, rows: readonly ScheduleRow[] | undefined): ScheduleRow | null => (activity && rows?.find((row) => isItsActivity(row, activity))) ?? null
 
 const STARTS_ICON = { agent: Bot, workflow: Workflow, function: Zap } as const
@@ -182,7 +184,7 @@ export function SchedulesView(props: SchedulesProps) {
   const lanes = lanesOf(all, now)
   const q = search.trim().toLowerCase()
   const keep = (r: ScheduleRow) =>
-    (!project || activityOf(r, activities)?.project_id === project) &&
+    inProject(r, activities, project) &&
     (!q || [scheduleName(r).name, doesOf(r).word, cadenceOf(r, clock, now), ownerOf(r).word].some((w) => w.toLowerCase().includes(q)))
   const { rows, internal } = splitHousekeeping(sortSchedules(all.rows.filter(keep), sort))
   if (rows.length + internal.length === 0) {

@@ -312,6 +312,8 @@ describe('a finished row never says it lives (D-6)', () => {
     expect(statusOf(act({ kind: 'shell.job', management: 'observed', observed_state: 'completed', finished_at: 1 }), 'shell', ctx).word).toBe('Finished')
     expect(statusOf(act({ kind: 'terminal.agent', observed_state: 'completed', finished_at: 1 }), 'terminal', ctx).word).toBe('Finished')
     expect(statusOf(act({ kind: 'shell.job', management: 'observed' }), 'shell', ctx).word).toBe('Running')
+    // A schedule does not finish: somebody removed it (D-85).
+    expect(statusOf(act({ kind: 'schedule', observed_state: 'stopped', finished_at: 1 }), 'schedule', ctx).word).toBe('Removed')
   })
 })
 

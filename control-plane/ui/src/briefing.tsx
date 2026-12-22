@@ -257,7 +257,7 @@ export function Briefing({ summary: live, scope, onScope, projects: rows, select
       <div className={`cp-fs-brief ${phone ? 'is-phone' : ''}`}>
         <button type="button" className="cp-fs-brief-t" aria-expanded={open} aria-label={[title, words.length ? words.map((w) => w.text).join(', ') : 'nothing new'].join(': ')} disabled={!summary} onClick={() => setOpen(!open)} />
         {old != null || live.loading ? <LoaderCircle size={16} className="iii-ui-spin" aria-hidden="true" /> : <History size={16} aria-hidden="true" />}
-        <b>{title}</b>
+        {open && summary ? <ScopeMenu scope={scope} onScope={onScope} /> : <b>{title}</b>}
         {!summary && <Skeleton className="cp-ui-sk" style={{ width: 160 }} />}
         {summary && words.length === 0 && <span className="cp-ui-faint">Nothing new</span>}
         {phone && <span className="cp-ui-sp" />}
@@ -286,7 +286,6 @@ export function Briefing({ summary: live, scope, onScope, projects: rows, select
       {open && summary && (
         <div className="cp-co-body">
           <div className="cp-co-head">
-            <ScopeMenu scope={scope} onScope={onScope} />
             <span className="cp-ui-sp cp-co-spent">
               <span className="cp-co-k">Spent today</span> <span className="cp-ui-mono">{money(summary.machine.cost_today_usd)}</span>
             </span>

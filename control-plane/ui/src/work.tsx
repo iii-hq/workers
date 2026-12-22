@@ -270,6 +270,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   )
 
   const project = filters.project !== 'all' ? filters.project : null
+  const messagesHere = project ? needMessages.filter((m) => m.project?.id === project) : needMessages
   const cloudOf = (projectId: string | null, inside: boolean) => (projectId && cloudHandlers ? cloudView(summary?.projects.find((p) => p.project_id === projectId), inside) : null)
   // The invitation of a project with no link is only for who is looking at that project.
   const cloud = (projectId: string | null) => {
@@ -345,7 +346,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
       {beside !== 'preview' && (
         <NeedsYouPanel
           items={asked}
-          messages={lens ? [] : project ? needMessages.filter((m) => m.project?.id === project) : needMessages}
+          messages={lens ? [] : messagesHere}
           known={all}
           total={lens ? asked.length : project ? (summary ? counts.wait : here.filter((i) => i.waits).length) : snapshot.openAttention}
           above={lens ? 0 : here.filter((i) => above.has(i.id)).length}
@@ -360,12 +361,12 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
       {beside == null && (
         <div className="cp-fs-row">
           {!(lens && (phone || narrow)) && <Counts words={schedulesOnly ? (scheduleCounts ? scheduleWords(scheduleCounts) : []) : countLine(counts, { heavy: heavyCount, outside: project || phone || narrow ? 0 : outsideCount(active) })} />}
-          <FilterBar filters={filters} onFilters={onFilters} projects={projects} messages={needMessages.length} schedules={scheduleCounts?.total ?? 0} phone={phone || narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
+          <FilterBar filters={filters} onFilters={onFilters} projects={projects} messages={messagesHere.length} schedules={scheduleCounts?.total ?? 0} phone={phone || narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
         </div>
       )}
       {messagesOnly && (
         <MessagesView
-          rows={project ? needMessages.filter((m) => m.project?.id === project) : needMessages}
+          rows={messagesHere}
           by={groupBy}
           onBy={onGroupBy}
           handlers={msg}

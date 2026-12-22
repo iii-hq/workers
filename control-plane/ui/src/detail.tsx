@@ -20,7 +20,7 @@ import {
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { formatBytes, formatDuration, formatRelative } from '@iii-dev/console-ui/format'
+import { formatBytes, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { Activity, ArrowLeft, Check, ChevronDown, ChevronRight, Cloud, Eye, Link, Maximize2, MessageSquare, RefreshCw, RotateCcw, TriangleAlert, Unplug, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
@@ -56,6 +56,7 @@ import {
   lensSentence,
   managementChip,
   mastNextRun,
+  mastTime,
   mastWord,
   originAction,
   originChip,
@@ -286,6 +287,7 @@ function DetailBody({
   const originName = scheduleId ? (handlers.nameOf?.(scheduleId) ?? null) : null
   const sentence = outside ? outsideSentence(activity, formatRelative(activity.started_at ?? Number.NaN)) : lensSentence(activity, lens, parent, port)
   const agoFinished = formatRelative(activity.finished_at ?? activity.last_seen_at ?? Number.NaN)
+  const time = mastTime(activity)
   const messageCopy = messageBoxCopy(activity)
   const outsidePanel = outside ? outsideDetailPanel(activity) : null
   return (
@@ -298,11 +300,7 @@ function DetailBody({
           {nextRunWord ? (
             <span className="cp-ui-meta">{`· ${nextRunWord}`}</span>
           ) : (
-            activity.started_at != null && (
-              <span className="cp-ui-meta">
-                {`· ${activity.finished_at != null ? `ran ${formatDuration((activity.finished_at ?? 0) - activity.started_at)}` : formatRelative(activity.started_at)}`}
-              </span>
-            )
+            time && <span className="cp-ui-meta">{`· ${time}`}</span>
           )}
           <span className="cp-ui-sp cp-ui-hrow is-tight">
             <Chip>{managementChip(activity)}</Chip>

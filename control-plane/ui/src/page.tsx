@@ -29,7 +29,7 @@ import { CloudLinksDialog } from './cloud-links-view'
 import type { CloudHandlers } from './cloud-row'
 import { contextOf, isTicket } from './company'
 import { DoneLine, useQuestion } from './confirm-view'
-import { ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
+import { inProject, ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
 import { ownedBy, scheduleCounts, scheduleName, splitHousekeeping } from './schedules-model'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { attentionLine, newBrowsers, othersChip, projectChips } from './first'
@@ -47,7 +47,7 @@ import { bulkCounts, flagsOf, isScheduled } from './model-work'
 import { NewWork } from './newwork'
 import { openInTerminal } from './outside'
 import { PreviewHost } from './preview'
-import { QueueCard, type QueueHandlers } from './queue'
+import { AttentionCards, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
 import { pictureOf, readPicture } from './picture'
 import { useStarted } from './started'
@@ -88,6 +88,9 @@ function openView(host: Host, view: ViewId) {
 export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps) {
   const paneKey = pane.paneId || pane.tabId || 'main'
   const [view, setView] = usePaneState<ViewId>(`control-plane:view:${paneKey}`, 'work')
+  // "4 new browsers" leads to the list of them, at the end of Sharing.
+  const [toBrowsers, setToBrowsers] = useState(false)
+  const arrived = useCallback(() => setToBrowsers(false), [])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [filters, setFilters] = useState<Filters>(NO_FILTERS)
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ project: 'all', kind: 'all', origin: 'any' })
@@ -433,13 +436,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       body = (
         <div className="cp-ui-col">
           {(all.length > 0 || people.length > 0) && <span className="cp-ui-meta">{attentionLine(snapshot?.openAttention ?? 0, all)}</span>}
-          {people.length > 0 && (
-            <div className="cp-ms-attn" role="list" aria-label="Messages">
-              {people.map((r) => (
-                <MessageRow key={r.itemId} row={r} handlers={mh} narrow={small} now={snapshot?.at ?? Date.now()} />
-              ))}
-            </div>
-          )}
           {all.length === 0 && people.length === 0 ? (
             <EmptyState
               icon={Activity}
@@ -449,11 +445,15 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               compact
             />
           ) : (
-            <div className="cp-ui-q is-all" role="list" aria-label="Needs you">
-              {all.map((entry, i) => (
-                <QueueCard key={entry.item.id} entry={entry} big={i === 0 && entry.tone === 'fail'} handlers={queueHandlers} />
-              ))}
-            </div>
+            <AttentionCards entries={all} handlers={queueHandlers}>
+              {people.length > 0 && (
+                <div className="cp-ms-attn" role="list" aria-label="Messages">
+                  {people.map((r) => (
+                    <MessageRow key={r.itemId} row={r} handlers={mh} narrow={small} now={snapshot?.at ?? Date.now()} />
+                  ))}
+                </div>
+              )}
+            </AttentionCards>
           )}
           <RecentlyResolved host={host} activities={[...(raw?.active ?? []), ...(raw?.completed ?? [])]} />
         </div>
@@ -473,7 +473,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else if (view === 'policies') {
       body = <PoliciesView host={host} projects={projects} />
     } else {
-      body = <SharingView host={host} active={active} />
+      body = <SharingView host={host} active={active} toBrowsers={toBrowsers} onBrowsers={arrived} />
     }
   } else if (state === 'loading' && !starting) body = <WorkSkeleton phone={small} />
   else if (starting && !pictured) body = null
@@ -592,14 +592,17 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               selectedProjectId={filters.project !== 'all' ? filters.project : null}
               onSelectProject={(id) => setFilters({ ...filters, project: id ?? 'all' })}
               newBrowsers={browsers}
-              onOpenBrowsers={() => setView('sharing')}
+              onOpenBrowsers={() => {
+                setToBrowsers(true)
+                setView('sharing')
+              }}
               asOf={following.state === 'reconnecting' && !pictured ? following.at : null}
               phone={small}
             />
           }
           messageHandlers={messageHandlers}
           messageRows={messageRows}
-          scheduleCounts={schedules.data && scheduleCounts(splitHousekeeping(schedules.data.rows).rows)}
+          scheduleCounts={schedules.data && scheduleCounts(splitHousekeeping(schedules.data.rows.filter((r) => inProject(r, active, filters.project !== 'all' ? filters.project : null))).rows)}
           schedules={
             <SchedulesView
               data={schedules}

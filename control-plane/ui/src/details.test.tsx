@@ -1,0 +1,115 @@
+// @vitest-environment jsdom
+// D-85: the details of the Console that made people stop to think.
+import type { Host } from '@iii-dev/console-ui'
+import { MessageCircle } from '@iii-workers/icons'
+import { act, type InputHTMLAttributes, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+vi.mock('@iii-dev/console-ui', async () => {
+  const { createElement } = await import('react')
+  const none = () => null
+  const drop = new Set(['acts', 'variant', 'size', 'checked', 'asChild', 'label', 'onChange', 'onValueChange', 'align', 'options'])
+  const tag = (name: string) => (p: Record<string, unknown>) => createElement(name, { ...Object.fromEntries(Object.entries(p).filter(([k]) => !drop.has(k))), 'aria-label': p['aria-label'] ?? p.label } as InputHTMLAttributes<HTMLInputElement>)
+  const plain = ({ children }: { children?: ReactNode }) => createElement('span', null, children)
+  const known: Record<string, unknown> = { Button: tag('button'), IconButton: tag('button'), Input: tag('input'), Select: tag('select'), Switch: tag('input'), DropdownMenuTrigger: plain, DropdownMenu: plain, DropdownMenuContent: none, StatusPanel: none, EmptyState: none, Skeleton: none, Eyebrow: plain, Badge: plain, Dialog: none, useConfirm: () => ({ confirm: async () => true, dialog: null }), usePaneState: (_: string, first: unknown) => [first, () => undefined] }
+  return new Proxy(known, { get: (t, k) => (k === 'then' ? undefined : (t[k as string] ?? none)), has: (_, k) => k !== 'then' })
+})
+vi.mock('./filters', () => ({ FilterBar: (p: { messages: number }) => `Messages ${p.messages}.` }))
+import { Briefing } from './briefing'
+import { ChatFromCloudPanel } from './channels'
+import { CHANNEL_ICON } from './messages'
+import type { QueueEntry } from './model'
+import type { MessageRowModel } from './model-messages'
+import { NO_FILTERS } from './model-work'
+import { AttentionCards, type QueueHandlers } from './queue'
+import type { SummaryResponse } from './types'
+import { EveryPicker, viewerZone, zoneWord } from './when'
+import { WorkView, type WorkViewProps } from './work'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let box: HTMLElement
+let root: Root
+beforeEach(() => {
+  box = document.createElement('div')
+  document.body.append(box)
+  root = createRoot(box)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  box.remove()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+const show = (ui: ReactNode) => act(async () => root.render(ui))
+
+it('the briefing says since when once, open or folded', async () => {
+  const none = { total: 0, by_kind: {} }
+  const counts = { advanced: none, stuck: { failed: 0, unknown: 0, orphan: 0, queued: 0 }, waiting_on_you: { approval: 0, question: 0, action_required: 0, conflict: 0 }, running: 0, spend: { cost_usd: 0 }, tickets: {} }
+  const summary = { data: { projects: [], other_work: counts, machine: { cost_today_usd: 1 } } as unknown as SummaryResponse, error: null, loading: false, refresh: () => undefined }
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  await show(<Briefing summary={summary as never} scope="since_last_look" onScope={() => undefined} projects={[]} selectedProjectId={null} onSelectProject={() => undefined} newBrowsers={0} onOpenBrowsers={() => undefined} asOf={null} phone={false} />)
+  const said = () => box.textContent?.split('Since you last looked').length
+  expect(said()).toBe(2)
+  await act(async () => box.querySelector<HTMLButtonElement>('.cp-fs-brief-t')?.click())
+  expect(box.textContent).toContain('Spent today')
+  expect(said()).toBe(2)
+})
+
+it('a time is said with its zone', async () => {
+  expect(zoneWord('UTC')).toBe('UTC')
+  await show(<EveryPicker when={{ form: { kind: 'days', days: [0, 1, 2, 3, 4, 5, 6], times: ['06:00'] } as never, timezone: viewerZone() }} onWhen={() => undefined} />)
+  expect(box.querySelector('input[type=time]')?.nextElementSibling?.textContent).toBe(zoneWord(viewerZone()))
+})
+
+it('Attention has what is critical before the messages, and the rest after them', async () => {
+  const entry = (pin: number, title: string, severity: string) => ({ pin, tone: severity === 'critical' ? 'fail' : 'warn', activity: null, item: { id: title, kind: 'failure', severity, title, actions: [], activity_id: null } }) as unknown as QueueEntry
+  await show(
+    <AttentionCards entries={[entry(1, 'Release failed', 'critical'), entry(2, 'Which language?', 'warning')]} handlers={{} as QueueHandlers}>
+      <p>Messages</p>
+    </AttentionCards>,
+  )
+  const at = ['Release failed', 'Messages', 'Which language?'].map((t) => box.textContent?.indexOf(t) ?? -1)
+  expect(at.every((i) => i >= 0)).toBe(true)
+  expect(at).toEqual([...at].sort((a, b) => a - b))
+})
+
+it('"new browsers" leads to the browsers, and stays there while what is above still loads', async () => {
+  vi.useFakeTimers()
+  let grow: () => void = () => undefined
+  vi.stubGlobal('ResizeObserver', class { constructor(f: () => void) { grow = f } observe() {} disconnect() { grow = () => undefined } })
+  const seen: string[] = []
+  Element.prototype.scrollIntoView = function () { seen.push(this.getAttribute('aria-label') ?? '') }
+  const federation = { sharing: true, chat: true, link: { state: 'connected' }, chat_keys: [{ id: 'k', label: 'Chrome on Linux', created_at: 1, blocked_at: null, fingerprint: '0123456789abcdef' }] } as never
+  let shown = true
+  const panel = () => show(<ChatFromCloudPanel host={{} as Host} federation={federation} apply={async () => null} shown={shown} onShown={() => (shown = false)} />)
+  await panel()
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Chat from iii cloud')
+  grow()
+  expect(seen).toEqual(['Chat from iii cloud', 'Chat from iii cloud'])
+  // The person moves: it lets go.
+  dispatchEvent(new Event('wheel'))
+  expect(shown).toBe(false)
+  await panel()
+  grow()
+  expect(seen).toHaveLength(2)
+})
+
+it('the number of Messages is of the project on screen', async () => {
+  const row = (id: string, project: string) => ({ itemId: id, threadId: id, who: id, channel: 'slack', where: '', firstLine: '', project: { id: project, name: project }, at: 1, count: 1, risk: null }) as MessageRowModel
+  const props = {
+    snapshot: { active: [], completed: [], attention: [], openAttention: 3, projects: [], status: {}, at: 1 },
+    summary: null, order: [], machine: null, heavy: [], perCore: null, handlers: {}, onFilters: () => undefined, selectedId: null, onSelect: () => undefined, onOpenAttention: () => undefined, phone: false,
+    started: { items: [], leave: () => undefined, refresh: () => undefined }, messageHandlers: {}, messageRows: [row('a', 'shop'), row('b', 'shop'), row('c', 'api')], schedules: null, scheduleCounts: null, groupBy: 'project', onGroupBy: () => undefined,
+  } as unknown as WorkViewProps
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  await show(<WorkView {...props} filters={NO_FILTERS} />)
+  expect(box.textContent).toContain('Messages 3.')
+  await show(<WorkView {...props} filters={{ ...NO_FILTERS, project: 'shop' }} />)
+  expect(box.textContent).toContain('Messages 2.')
+})
+
+it('WhatsApp is a message, on the avatar as everywhere else', () => {
+  expect(CHANNEL_ICON.whatsapp).toBe(MessageCircle)
+})

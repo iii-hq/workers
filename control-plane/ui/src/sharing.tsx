@@ -737,7 +737,7 @@ function SharingOn({ host, f, apply, active, onOpen }: { host: Host; f: Federati
   )
 }
 
-export function SharingView({ host, active }: { host: Host; active: ActivitySummary[] }) {
+export function SharingView({ host, active, toBrowsers, onBrowsers }: { host: Host; active: ActivitySummary[]; toBrowsers?: boolean; onBrowsers?: () => void }) {
   const read = useCallback(() => fetchFederation(host.iii), [host])
   const live = useRead(host, 'federation', read, FEDERATION_EVENTS)
   const apply = useApply(host, live.refresh)
@@ -816,7 +816,7 @@ export function SharingView({ host, active }: { host: Host; active: ActivitySumm
     <div className="cp-sh">
       {body}
       {showChannels && <ChannelsPanel host={host} />}
-      {chatKey && f && <ChatFromCloudPanel host={host} federation={f} apply={apply} />}
+      {chatKey && f && <ChatFromCloudPanel host={host} federation={f} apply={apply} shown={toBrowsers} onShown={onBrowsers} />}
     </div>
   )
 }

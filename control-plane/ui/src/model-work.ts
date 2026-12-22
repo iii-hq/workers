@@ -221,8 +221,10 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
     case 'failed':
       return base('alert', 'Failed', ctx.step ?? null)
     case 'completed':
-    case 'stopped':
-      return base('ok', 'Finished', minutesWord(a.finished_at, ctx.now) ? `${minutesWord(a.finished_at, ctx.now)} ago` : null)
+    case 'stopped': {
+      const ago = minutesWord(a.finished_at, ctx.now)
+      return base('ok', kind === 'schedule' && a.observed_state === 'stopped' ? 'Removed' : 'Finished', ago ? `${ago} ago` : null)
+    }
     case 'unknown':
       return base('ghost', "Can't see it", kind === 'worker' ? disconnectedSince(a, ctx.now) : 'worker disconnected', { hollow: true })
     default:

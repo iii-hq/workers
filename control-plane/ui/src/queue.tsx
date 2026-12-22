@@ -18,7 +18,7 @@ import {
   Shield,
   Unplug,
 } from '@iii-workers/icons'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { respond } from './api'
 import { answersOf, askedBy, askOf } from './approval'
 import { AskWords, CommandList } from './approval-view'
@@ -234,6 +234,26 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
         />
       )}
     </div>
+  )
+}
+
+/** Everything that waits, whole: what is critical before the messages, and the rest after them. */
+export function AttentionCards({ entries, handlers, children }: { entries: readonly QueueEntry[]; handlers: QueueHandlers; children?: ReactNode }) {
+  const cards = (label: string, some: readonly QueueEntry[]) =>
+    some.length > 0 && (
+      <div className="cp-ui-q is-all" role="list" aria-label={label}>
+        {some.map((entry) => (
+          <QueueCard key={entry.item.id} entry={entry} big={entry.pin === 1 && entry.tone === 'fail'} handlers={handlers} />
+        ))}
+      </div>
+    )
+  const critical = (e: QueueEntry) => e.item.severity === 'critical'
+  return (
+    <>
+      {cards('Critical', entries.filter(critical))}
+      {children}
+      {cards('Needs you', entries.filter((e) => !critical(e)))}
+    </>
   )
 }
 

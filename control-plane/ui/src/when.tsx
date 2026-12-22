@@ -11,6 +11,9 @@ import { type Clock, daysOf, EVERY_DAYS, EVERY_MORNING, expressionOf, type Form,
 /** The browser's: the clock the person reads every time on. */
 export const viewerZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone
 
+/** The zone in a word beside the time: "UTC", "GMT-3". */
+export const zoneWord = (timezone: string, at = Date.now()): string => new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'short' }).formatToParts(at).find((p) => p.type === 'timeZoneName')?.value ?? timezone
+
 /** The person's clock before the cron worker has told theirs: the offset the browser is at. */
 export const browserClock = (now: number): Clock => ({ timezone: viewerZone(), now, offsets: [{ from: 0, seconds: -new Date(now).getTimezoneOffset() * 60 }] })
 
@@ -40,6 +43,7 @@ export function EveryPicker({ when, onWhen, disabled, lead }: { when: When; onWh
       <Select aria-label="Which day" className="cp-ev-day" value={picked.day} options={EVERY_DAYS} disabled={disabled} onChange={(day) => set(day, picked.time)} />
       <span className="cp-ui-faint">at</span>
       <Input type="time" aria-label="At what time" className="cp-ev-time" value={picked.time} disabled={disabled} onChange={(time) => set(picked.day, time)} />
+      <span className="cp-ui-faint" title={when.timezone}>{zoneWord(when.timezone)}</span>
     </span>
   )
 }

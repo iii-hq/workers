@@ -4,6 +4,7 @@
  * sentences, the status chips, the origin link's words and the tags.
  */
 
+import { formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { isTerminalAgent, isTicket, ORIGIN_WORD, originKey, type OriginKey, terminalAgentWord, terminalStatus, ticketKey, ticketTitle } from './company'
 import { kindWord, managedByIii, pathOf, stateWord } from './model'
 import { isScheduled, nextRun } from './model-work'
@@ -42,7 +43,16 @@ export function mastWord(activity: Pick<ActivityDetail, 'kind' | 'provider' | 'o
   const live = !ENDED_STATES.includes(activity.observed_state)
   if (live && isTerminalAgent(activity.kind)) return terminalStatus(activity, activity.attention_count > 0).word
   if (live && isScheduled(activity) && (activity.observed_state === 'waiting' || activity.observed_state === 'running')) return 'Scheduled'
+  if (isScheduled(activity) && activity.observed_state === 'stopped') return 'Removed'
   return stateWord(activity.observed_state)
+}
+
+/** How long it ran, or since when it is as it says. A schedule exists, it does not run: its age is not a duration. */
+export function mastTime(activity: Pick<ActivityDetail, 'kind' | 'provider' | 'started_at' | 'finished_at'>): string | null {
+  const { started_at: from, finished_at: to } = activity
+  if (to != null && isScheduled(activity)) return formatRelative(to)
+  if (from == null) return null
+  return to != null ? `ran ${formatDuration(to - from)}` : formatRelative(from)
 }
 
 /** "next run in 5 min" for a schedule that waits for its next run; nothing for anything else. */

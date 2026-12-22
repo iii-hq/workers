@@ -21,7 +21,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Avatar } from '@iii-dev/native-ui-web/parts'
-import { Ban, Bot, Check, ChevronDown, ChevronRight, Ellipsis, ExternalLink, Folder, Hash, LoaderCircle, Mail, Reply, Send, ShieldAlert, Smartphone, Sparkles, X } from '@iii-workers/icons'
+import { Ban, Bot, Check, ChevronDown, ChevronRight, Ellipsis, ExternalLink, Folder, Hash, LoaderCircle, Mail, MessageCircle, Reply, Send, ShieldAlert, Sparkles, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { Host } from '@iii-dev/console-ui'
 import { fetchThread, respond } from './api'
@@ -50,7 +50,7 @@ import {
 import type { ActivitySummary, AttentionItem, ProjectRow, ThreadAnswer } from './types'
 import { Age } from './ui'
 
-export const CHANNEL_ICON = { slack: Hash, email: Mail, whatsapp: Smartphone, telegram: Send } as const
+export const CHANNEL_ICON = { slack: Hash, email: Mail, whatsapp: MessageCircle, telegram: Send } as const
 
 export function ChannelGlyph({ channel }: { channel: string | null }) {
   const Icon = isMessageChannel(channel) ? CHANNEL_ICON[channel] : Send

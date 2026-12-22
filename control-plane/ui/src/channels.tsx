@@ -443,7 +443,28 @@ export function ChannelsPanel({ host }: { host: Host }) {
 
 // --- Chat from iii cloud --------------------------------------------------------------------------
 
-export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; federation: Federation; apply: Apply }) {
+/** `shown`: the person came to see its browsers, so it comes into view, once. */
+export function ChatFromCloudPanel({ federation: f, apply, shown, onShown }: { host?: Host; federation: Federation; apply: Apply; shown?: boolean; onShown?: () => void }) {
+  const place = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const at = place.current
+    if (!shown || !at) return
+    const show = () => at.scrollIntoView({ block: 'start' })
+    show()
+    at.focus({ preventScroll: true })
+    // What is above it still loads and would push it away: it stays until that settles, or the person moves.
+    const grows = new ResizeObserver(show)
+    if (at.parentElement) grows.observe(at.parentElement)
+    const done = () => onShown?.()
+    const timer = setTimeout(done, 2000)
+    const moves = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const
+    for (const m of moves) addEventListener(m, done, { passive: true })
+    return () => {
+      grows.disconnect()
+      clearTimeout(timer)
+      for (const m of moves) removeEventListener(m, done)
+    }
+  }, [shown, onShown])
   const { confirm, dialog } = useConfirm()
   const [error, setError] = useState<string | null>(null)
   const state = chatPanelState(f)
@@ -457,7 +478,7 @@ export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; fede
     if (await confirm({ title, description, confirmLabel: label, tone: blocked ? 'danger' : 'default' })) await run({ chat_key: { id: key.id, blocked } })
   }
   return (
-    <section className="cp-ch" aria-label="Chat from iii cloud">
+    <section ref={place} tabIndex={-1} className="cp-ch is-place" aria-label="Chat from iii cloud">
       <header className="cp-ch-top">
         <div>
           <h3 className="cp-sh-h3">Chat from iii cloud</h3>
