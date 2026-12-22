@@ -173,36 +173,54 @@ pub struct Target {
     pub process: ProcessIdentity,
     pub project_id: Option<String>,
     pub wants_ports: bool,
+    /// The row of a port nobody owns (provider `ports`): measured like any
+    /// other, but never the owner of a port.
+    pub port_row: bool,
+    /// The port such a row stands for, from its external id
+    /// (`<port>:<pid>:<start_time>`).
+    pub port: Option<u16>,
 }
 
+/// The active activities with a process, but the heavy processes outside iii
+/// (provider `processes`): they come from `top`, which leaves out every
+/// target's tree, so as a target one would hide itself and leave (D-44).
 pub fn load_targets(conn: &Connection) -> rusqlite::Result<Vec<Target>> {
     let mut statement = conn.prepare(
-        "SELECT id, process, project_id, local_port_targets FROM activities
+        "SELECT id, process, project_id, local_port_targets, provider, external_id FROM activities
          WHERE process IS NOT NULL AND process != 'null'
-           AND observed_state NOT IN ('stopped','completed','failed')",
+           AND observed_state NOT IN ('stopped','completed','failed')
+           AND COALESCE(provider, '') != ?1",
     )?;
     let rows = statement
-        .query_map([], |r| {
+        .query_map([outside::PROVIDER], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows
         .into_iter()
-        .filter_map(|(key, process, project_id, ports)| {
+        .filter_map(|(key, process, project_id, ports, provider, external_id)| {
             let process: ProcessIdentity = serde_json::from_str(&process).ok()?;
             let wants_ports = ports
                 .and_then(|p| serde_json::from_str::<Vec<u16>>(&p).ok())
                 .is_some_and(|p| !p.is_empty());
+            let port_row = provider.as_deref() == Some(ports::PROVIDER);
+            let port = external_id
+                .filter(|_| port_row)
+                .and_then(|id| id.split(':').next()?.parse().ok());
             Some(Target {
                 key,
                 process,
                 project_id,
                 wants_ports,
+                port_row,
+                port,
             })
         })
         .collect())
@@ -302,6 +320,10 @@ pub fn parse(answer: &Value, now: i64) -> Parsed {
                         rss_bytes: p["rss_bytes"].as_u64().unwrap_or(0),
                         cwd: p["cwd"].as_str().map(str::to_owned),
                         in_container: p["container"].is_string(),
+                        app: p["app_pid"]
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .map(|pid| (pid, p["app_start_time"].as_u64().unwrap_or(0))),
                     })
                 })
                 .collect()
@@ -343,17 +365,39 @@ pub fn apply(
     let by_key: HashMap<&str, &ProcSample> =
         parsed.samples.iter().map(|s| (s.key.as_str(), s)).collect();
     let live: Vec<&ProcSample> = parsed.samples.iter().filter(|s| s.live()).collect();
-    let candidates: Vec<(&str, &[u32])> = live
+    let port_rows: HashMap<&str, Option<u16>> = targets
+        .iter()
+        .filter(|t| t.port_row)
+        .map(|t| (t.key.as_str(), t.port))
+        .collect();
+    type Tree<'a> = (&'a str, &'a [u32]);
+    let (rows_of_ports, candidates): (Vec<Tree>, Vec<Tree>) = live
         .iter()
         .map(|s| (s.key.as_str(), s.pids.as_slice()))
-        .collect();
+        .partition(|(key, _)| port_rows.contains_key(key));
     let mut listeners = parsed.listeners.clone();
     let mut listening: HashMap<&str, Vec<u16>> = HashMap::new();
     if let Some(list) = listeners.as_mut() {
         for listener in list.iter_mut() {
-            if let Some(owner) = ports::owner_of(&candidates, listener.pid) {
+            // A port's own row lists the port but does not own it: as its
+            // owner, the port would stop being nobody's and its row would end,
+            // then come back at the next sample (D-44).
+            let owner = ports::owner_of(&candidates, listener.pid);
+            if let Some(owner) = owner {
                 listener.activity_id = Some(owner.to_owned());
-                let found = listening.entry(owner).or_default();
+            }
+            // A program on several ports has a row per port: each lists its own.
+            let own_row = || {
+                rows_of_ports
+                    .iter()
+                    .find(|(key, pids)| {
+                        pids.contains(&listener.pid)
+                            && port_rows.get(key).copied().flatten() == Some(listener.port)
+                    })
+                    .map(|(key, _)| *key)
+            };
+            if let Some(key) = owner.or_else(own_row) {
+                let found = listening.entry(key).or_default();
                 if !found.contains(&listener.port) {
                     found.push(listener.port);
                 }
@@ -667,6 +711,8 @@ mod tests {
             },
             project_id: None,
             wants_ports: false,
+            port_row: false,
+            port: None,
         };
         let sample = |key: &str, cpu: f64, rss: u64, pids: &[u32]| ProcSample {
             key: key.into(),
@@ -829,5 +875,146 @@ mod tests {
         );
         let outcome = store.with_tx(|c| apply(c, &parsed, &targets, 1)).unwrap();
         assert_eq!(outcome.project_rss["p"], 900);
+    }
+
+    fn put_from(store: &Store, id: &str, provider: &str, pid: u32) {
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO activities (id, provider, observed_state, process)
+                     VALUES (?1, ?2, 'running', ?3)",
+                    params![id, provider, format!("{{\"pid\":{pid},\"start_time\":1}}")],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+    }
+
+    fn put_port(store: &Store, id: &str, pid: u32, port: u16) {
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "INSERT INTO activities (id, provider, external_id, observed_state, process)
+                     VALUES (?1, 'ports', ?2, 'running', ?3)",
+                    params![
+                        id,
+                        format!("{port}:{pid}:1"),
+                        format!("{{\"pid\":{pid},\"start_time\":1}}")
+                    ],
+                )
+                .map(|_| ())
+            })
+            .unwrap();
+    }
+
+    fn ports_of(store: &Store, id: &str) -> Option<String> {
+        store
+            .with_conn(|c| {
+                c.query_row(
+                    "SELECT listening_ports FROM activities WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap()
+    }
+
+    /// D-44: a program listening on several ports has a row per port, and
+    /// each row lists its own port, not every port of the program.
+    #[test]
+    fn each_port_row_lists_only_its_own_port() {
+        let store = Store::open_in_memory().unwrap();
+        put_port(&store, "p41000", 70, 41000);
+        put_port(&store, "p41001", 70, 41001);
+        let targets = store.with_conn(load_targets).unwrap();
+        let parsed = parse(
+            &json!({
+                "samples": [
+                    { "key": "p41000", "alive": true, "same_process": true, "rss_bytes": 10, "pids": [70] },
+                    { "key": "p41001", "alive": true, "same_process": true, "rss_bytes": 10, "pids": [70] },
+                ],
+                "listeners": [
+                    { "protocol": "tcp", "address": "0.0.0.0", "port": 41000, "pid": 70, "start_time": 1 },
+                    { "protocol": "tcp", "address": "0.0.0.0", "port": 41001, "pid": 70, "start_time": 1 },
+                ],
+            }),
+            1,
+        );
+        let outcome = store.with_tx(|c| apply(c, &parsed, &targets, 1)).unwrap();
+        assert!(
+            outcome
+                .listeners
+                .unwrap()
+                .iter()
+                .all(|l| l.activity_id.is_none())
+        );
+        assert_eq!(ports_of(&store, "p41000").as_deref(), Some("[41000]"));
+        assert_eq!(ports_of(&store, "p41001").as_deref(), Some("[41001]"));
+    }
+
+    /// D-44: a heavy program outside iii is measured by `top`, which leaves
+    /// out every target's tree; as a target it would hide itself and leave.
+    #[test]
+    fn a_heavy_program_outside_iii_is_never_a_target() {
+        let store = Store::open_in_memory().unwrap();
+        put_from(&store, "heavy", "processes", 40);
+        put_from(&store, "worker", "engine", 10);
+        let targets = store.with_conn(load_targets).unwrap();
+        let keys: Vec<&str> = targets.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(keys, ["worker"]);
+    }
+
+    /// D-44: the row of a port nobody owns lists its port but never owns it,
+    /// so the port stays nobody's and the row does not end at the next sample;
+    /// an activity of iii whose tree holds the program still owns the port.
+    #[test]
+    fn a_port_row_shows_its_port_and_never_owns_it() {
+        let store = Store::open_in_memory().unwrap();
+        put_port(&store, "port-row", 50, 8088);
+        put_port(&store, "port-row-2", 60, 3000);
+        put_from(&store, "server", "engine", 55);
+        let targets = store.with_conn(load_targets).unwrap();
+        let parsed = parse(
+            &json!({
+                "samples": [
+                    { "key": "port-row", "alive": true, "same_process": true, "rss_bytes": 10, "pids": [50] },
+                    { "key": "port-row-2", "alive": true, "same_process": true, "rss_bytes": 10, "pids": [60] },
+                    { "key": "server", "alive": true, "same_process": true, "rss_bytes": 10, "pids": [55, 60] },
+                ],
+                "listeners": [
+                    { "protocol": "tcp", "address": "0.0.0.0", "port": 8088, "pid": 50, "start_time": 1 },
+                    { "protocol": "tcp", "address": "0.0.0.0", "port": 3000, "pid": 60, "start_time": 1 },
+                ],
+            }),
+            1,
+        );
+        let outcome = store.with_tx(|c| apply(c, &parsed, &targets, 1)).unwrap();
+        let listeners = outcome.listeners.unwrap();
+        assert_eq!(listeners[0].activity_id, None, "8088 is still nobody's");
+        assert_eq!(listeners[1].activity_id.as_deref(), Some("server"));
+        assert_eq!(ports_of(&store, "port-row").as_deref(), Some("[8088]"));
+        assert_eq!(ports_of(&store, "server").as_deref(), Some("[3000]"));
+    }
+
+    /// D-49: Chrome's processes are one app, the browser the system names,
+    /// though the browser itself is not among the heaviest.
+    #[test]
+    fn the_processes_of_one_app_are_one_row_by_the_app_the_system_names() {
+        let renderer = |pid: u64| {
+            json!({ "pid": pid, "start_time": 7, "ppid": 15, "name": "chrome-headless-shell",
+                    "cpu_percent": 40.0, "rss_bytes": 100, "cwd": "/work",
+                    "app_pid": 10, "app_start_time": 5 })
+        };
+        let parsed = parse(
+            &json!({ "top": [renderer(20), renderer(21), renderer(22)] }),
+            1,
+        );
+        assert_eq!(parsed.top[0].app, Some((10, 5)));
+        let apps = outside::apps(&parsed.top);
+        assert_eq!(apps.len(), 1, "{apps:?}");
+        assert_eq!((apps[0].pid, apps[0].start_time), (10, 5));
+        assert_eq!(apps[0].name, "chrome-headless-shell");
+        assert_eq!(apps[0].process_count, 3);
+        assert_eq!(apps[0].cpu_percent, 120.0);
     }
 }

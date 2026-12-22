@@ -178,11 +178,6 @@ export function terminalWaitText(who: string): string {
   return `${who} waits for you in the terminal`
 }
 
-/** The item of a browser asking to chat (Q7, variant A: a new key can chat; the person may block it). */
-export function isBrowserKey(item: Pick<AttentionItem, 'kind' | 'source' | 'title'>): boolean {
-  return item.kind === 'action_required' && item.source === 'federation'
-}
-
 // --- needs you: channel trail and done chips (§1.5) --------------------------------
 
 export const CHANNEL_WORD: Record<string, string> = {
@@ -334,8 +329,9 @@ export function spendFill(spend: BriefingProject['spend']): { fill: number; warn
   return { fill, warn: fill >= 0.8 }
 }
 
+/** "$x.xx"; nothing spent, or nothing counted yet, is "$0.00". */
 export function money(value: number | null | undefined): string {
-  return value == null ? '—' : `$${value.toFixed(2)}`
+  return `$${(value ?? 0).toFixed(2)}`
 }
 
 /** 8 px marks plus a 3 px gap: when they no longer fit one line the strip becomes a bar. */
@@ -374,10 +370,6 @@ export function quietLine(projects: number): string {
   return `Nothing moved since you last looked. ${projects} ${projects === 1 ? 'project' : 'projects'}, all quiet.`
 }
 
-export function otherMachinesLine(machines: number, needing: number): { text: string; needs: string | null } {
-  return { text: `Your ${machines === 1 ? 'other machine' : `${machines} other machines`}`, needs: needing > 0 ? `${needing} needs you` : null }
-}
-
 export type BriefingScope = 'since_last_look' | 'today' | '7d'
 
 export const BRIEFING_SCOPES: { value: BriefingScope; label: string }[] = [
@@ -385,62 +377,6 @@ export const BRIEFING_SCOPES: { value: BriefingScope; label: string }[] = [
   { value: 'today', label: 'Today' },
   { value: '7d', label: 'Last 7 days' },
 ]
-
-// --- the count sentence of the Work tab (work-B §2) -------------------------------------
-
-export interface SentenceInput {
-  needYou: number
-  /** How many of them are a person who wrote (a message). */
-  people?: number
-  /** Rows that run outside iii. */
-  outside?: number
-  running: number
-  /** Projects with something running; rows without a project count in `other`. */
-  projects: number
-  /** Running rows that belong to no project ("Other work"). */
-  other?: number
-  heavy: number
-  filteredProject: string | null
-  kindFilter: string | null
-  search: string
-}
-
-export interface SentencePart {
-  id: 'need' | 'running' | 'heavy' | 'quiet' | 'idle' | 'showing' | 'search' | 'outside'
-  text: string
-  tone?: 'warn' | 'ok'
-}
-
-/** "n need you, n of them a person": a person for one, people for more. Nothing about people when none wait. */
-export function needSentence(needYou: number, people: number): string {
-  const head = `${needYou} ${needYou === 1 ? 'needs' : 'need'} you`
-  if (people <= 0) return head
-  return `${head}, ${people} of them ${people === 1 ? 'a person' : 'people'}`
-}
-
-export function countSentence(i: SentenceInput): SentencePart[] {
-  if (i.search) return [{ id: 'search', text: 'Filtered by name' }]
-  if (i.kindFilter) return [{ id: 'showing', text: `Showing ${i.kindFilter}${i.filteredProject ? ` in ${i.filteredProject}` : ''}` }]
-  const parts: SentencePart[] = []
-  if (i.needYou > 0) parts.push({ id: 'need', text: needSentence(i.needYou, i.people ?? 0), tone: 'warn' })
-  else if (i.running > 0) parts.push({ id: 'quiet', text: 'Nothing needs you', tone: 'ok' })
-  if (i.running === 0 && i.needYou === 0) return [{ id: 'idle', text: 'Nothing is running', tone: 'ok' }]
-  if (i.running > 0) {
-    const other = i.other ?? 0
-    const inProjects = `${i.projects} ${i.projects === 1 ? 'project' : 'projects'}`
-    const where = i.filteredProject
-      ? `in ${i.filteredProject}`
-      : other === 0
-        ? `in ${inProjects}`
-        : i.projects === 0
-          ? 'in Other work'
-          : `in ${inProjects} and Other work`
-    parts.push({ id: 'running', text: `${i.running} running ${where}` })
-  }
-  if (i.heavy > 0) parts.push({ id: 'heavy', text: `${i.heavy} using a lot of CPU` })
-  if ((i.outside ?? 0) > 0) parts.push({ id: 'outside', text: `${i.outside} outside iii` })
-  return parts
-}
 
 // --- the chat (§3) ---------------------------------------------------------------------
 

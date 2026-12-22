@@ -6,6 +6,7 @@
  */
 
 import { channelState, channelWord } from './company'
+import { resolverText } from './model'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
 /**
@@ -21,8 +22,6 @@ export const UNLINKED_NEEDS_YOU = false
  */
 export const SIGN_AGENT_REPLIES = true
 
-/** Message rows Needs you shows before "n more messages from n people". */
-export const MESSAGE_ROWS = 3
 
 export const CHANNELS_WITH_MESSAGES = ['slack', 'email', 'whatsapp', 'telegram'] as const
 export type MessageChannelId = (typeof CHANNELS_WITH_MESSAGES)[number]
@@ -44,6 +43,14 @@ export function threadIdOf(item: Pick<AttentionItem, 'id' | 'activity_id'>): str
   return ITEM_ID.exec(item.id)?.[1] ?? item.activity_id
 }
 
+/**
+ * The thread a row of the tree opens: a message thread's activity is its thread, and it opens the message screen,
+ * not the activity detail. `null` for any other row.
+ */
+export function messageThreadOf(id: string | null, rows: readonly Pick<ActivitySummary, 'id' | 'kind'>[]): string | null {
+  return rows.find((r) => r.id === id)?.kind === 'message.thread' ? id : null
+}
+
 export function toMs(at: number | string | null | undefined): number | null {
   if (at == null) return null
   if (typeof at === 'number') return at
@@ -56,6 +63,25 @@ export function waitingMessages(messages: readonly ThreadMessage[]): ThreadMessa
   let from = messages.length
   while (from > 0 && messages[from - 1]?.role === 'contact') from -= 1
   return messages.slice(from)
+}
+
+// --- the result (7) ---------------------------------------------------------------------------
+
+/**
+ * What Recently resolved says beside an item. A message says how it was answered (the guide's results); anything
+ * else, and a message the control plane closed on its own, says who closed it.
+ */
+export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activity_id' | 'resolved_by'>, activities: readonly Pick<ActivitySummary, 'id' | 'started_from'>[]): string {
+  const by = item.resolved_by
+  if (!isMessageItem(item)) return resolverText(by)
+  if (item.state === 'dismissed') return 'Dismissed'
+  const type = by?.actor?.type ?? by?.type
+  if (!by || (by.origin !== 'channel' && type !== 'agent' && type !== 'user' && type !== 'cloud_user')) return resolverText(by)
+  const channel = (by.origin === 'channel' ? by.actor?.id : null) ?? activities.find((a) => a.id === item.activity_id)?.started_from
+  const word = isMessageChannel(channel) ? channelWord(channel) : null
+  if (by.origin === 'channel') return `Answered in ${word ?? 'the channel'}`
+  const answered = type === 'agent' ? 'Answered by the agent, as you' : 'Answered by you'
+  return word ? `${answered} · ${word}` : answered
 }
 
 // --- the row ----------------------------------------------------------------------------------
@@ -134,29 +160,6 @@ export function perPerson(rows: readonly MessageRowModel[]): PersonRow[] {
   for (const r of [...rows].sort(newestFirst)) by.set(personKey(r), [...(by.get(personKey(r)) ?? []), r])
   return [...by.values()].map((all) => ({ ...(all[0] as MessageRowModel), count: all.reduce((n, r) => n + r.count, 0), all })).sort(newestFirst)
 }
-
-export interface MessagePart {
-  shown: PersonRow[]
-  more: { messages: number; people: number; avatars: PersonRow[] } | null
-}
-
-/** At most `cap` rows, then "n more messages from n people". */
-export function messagePart(rows: readonly MessageRowModel[], cap = MESSAGE_ROWS): MessagePart {
-  const people = perPerson(rows)
-  const rest = people.slice(cap)
-  return {
-    shown: people.slice(0, cap),
-    more: rest.length === 0 ? null : { messages: rest.reduce((n, p) => n + p.count, 0), people: rest.length, avatars: rest.slice(0, 3) },
-  }
-}
-
-export function moreMessagesLine(more: { messages: number; people: number }): { strong: string; rest: string } {
-  return { strong: `${more.messages} more ${more.messages === 1 ? 'message' : 'messages'}`, rest: `from ${more.people} ${more.people === 1 ? 'person' : 'people'}` }
-}
-
-// --- the count sentence -------------------------------------------------------------------------
-
-export { needSentence } from './company'
 
 // --- the Messages view ----------------------------------------------------------------------------
 
@@ -447,8 +450,9 @@ export function waitWord(at: number | null, now: number): string {
   return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`
 }
 
+/** The first letter of a name, past what leads it ("@bob" is B); a phone number gives its first digit. */
 export function initialOf(name: string): string {
-  return (name.trim()[0] ?? '?').toUpperCase()
+  return (/\p{L}/u.exec(name)?.[0] ?? /\p{N}/u.exec(name)?.[0] ?? '?').toUpperCase()
 }
 
 /** The column of a ticket in words, from the kanban status the context carries. */

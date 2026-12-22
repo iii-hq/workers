@@ -166,6 +166,15 @@ impl Data {
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            "session::messages-tail" => {
+                let all = self.messages.get(session).cloned().unwrap_or_default();
+                let end = p["before_entry_id"].as_str().map_or(all.len(), |id| {
+                    all.iter().position(|e| e["entry_id"] == id).unwrap_or(0)
+                });
+                let start = end.saturating_sub(p["limit"].as_u64().unwrap_or(50) as usize);
+                Ok(json!({ "messages": all[start..end], "has_more": start > 0,
+                    "oldest_entry_id": all[start..end].first().map(|e| e["entry_id"].clone()) }))
+            }
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
@@ -4942,6 +4951,7 @@ async fn a_transcript_reads_the_session_without_arguments_or_results() {
             external_id: "s".into(),
             after: None,
             limit: Some(50),
+            last: false,
         },
     )
     .await
@@ -4968,10 +4978,130 @@ async fn a_transcript_reads_the_session_without_arguments_or_results() {
                 external_id: "s".into(),
                 after: None,
                 limit: Some(limit),
+                last: false,
             },
         )
         .await
         .unwrap_err();
         assert!(refused.to_string().contains("invalid_input"), "{refused}");
     }
+}
+
+fn agent_entry(id: &str, content: Value, streaming: bool) -> Value {
+    json!({ "entry_id": id, "message": { "role": "assistant", "timestamp": 2, "stop_reason": "end",
+        "model": "m", "provider": "p", "content": content, "streaming": streaming } })
+}
+
+fn call_block(id: &str) -> Value {
+    json!({ "type": "function_call", "id": id, "function_id": "shell::exec", "arguments": {} })
+}
+
+fn result_entry(id: &str, call: &str, is_error: bool) -> Value {
+    json!({ "entry_id": id, "message": { "role": "function_result", "timestamp": 3,
+        "function_call_id": call, "function_id": "shell::exec", "is_error": is_error,
+        "details": null, "content": [] } })
+}
+
+/// 5.7.3: a page says which calls of each message failed, by position, and
+/// asks for the results without their content.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transcript_says_which_calls_failed_without_reading_their_results() {
+    let stack = Stack::new().await;
+    stack.data.lock().unwrap().messages.insert(
+        "s".into(),
+        vec![
+            agent_entry(
+                "e1",
+                json!([call_block("a"), { "type": "text", "text": "Two at once" }, call_block("b"), call_block("c")]),
+                false,
+            ),
+            result_entry("e2", "a", false),
+            result_entry("e3", "c", true),
+            result_entry("e4", "b", true),
+            agent_entry("e5", json!([call_block("d")]), false),
+            result_entry("e6", "d", false),
+            agent_entry("e7", json!([{ "type": "text", "text": "Done" }]), false),
+        ],
+    );
+    let page = crate::activity::conversation::transcript(
+        &stack.deps,
+        iii_activity::TranscriptRequest {
+            external_id: "s".into(),
+            after: None,
+            limit: Some(50),
+            last: false,
+        },
+    )
+    .await
+    .unwrap();
+    let failed: Vec<&[u32]> = page.messages.iter().map(|m| m.failed.as_slice()).collect();
+    assert_eq!(failed, [&[1, 2][..], &[], &[]]);
+    let data = stack.data.lock().unwrap();
+    let asked: Vec<&Value> = data
+        .calls
+        .iter()
+        .filter(|(id, _)| id == "session::messages")
+        .map(|(_, payload)| payload)
+        .collect();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["roles"], json!(["function_result"]));
+    assert_eq!(asked[1]["content"], "usage");
+}
+
+/// 5.4.2: `last` reads from the end, takes the reply still being written and
+/// goes past messages that only call functions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_words_of_the_agent_are_read_from_the_end() {
+    let stack = Stack::new().await;
+    let last = async || {
+        crate::activity::conversation::transcript(
+            &stack.deps,
+            iii_activity::TranscriptRequest {
+                external_id: "s".into(),
+                after: Some("ignored".into()),
+                limit: None,
+                last: true,
+            },
+        )
+        .await
+        .unwrap()
+        .messages
+    };
+    let set = |entries: Vec<Value>| {
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .messages
+            .insert("s".into(), entries);
+    };
+    let text = |text: &str| json!([{ "type": "text", "text": text }]);
+    let person = json!({ "entry_id": "p", "message": { "role": "user", "timestamp": 1,
+        "content": [{ "type": "text", "text": "Go on" }] } });
+
+    set(vec![person.clone()]);
+    assert!(last().await.is_empty(), "it never spoke");
+
+    set(vec![
+        agent_entry("e1", text("Before"), false),
+        person.clone(),
+        agent_entry("e2", text("Reading the lo"), true),
+    ]);
+    let said = last().await;
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].text, "Reading the lo");
+
+    // Many steps after the last words: more than one page back.
+    let mut entries = vec![person, agent_entry("e1", text("Looking"), false)];
+    for i in 0..40 {
+        entries.push(agent_entry(
+            &format!("c{i}"),
+            json!([call_block(&format!("k{i}"))]),
+            false,
+        ));
+    }
+    set(entries);
+    assert_eq!(last().await[0].text, "Looking");
+    let data = stack.data.lock().unwrap();
+    assert!(!data.calls.iter().any(|(id, _)| id == "session::messages"));
 }

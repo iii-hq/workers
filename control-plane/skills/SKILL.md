@@ -47,7 +47,9 @@ nothing.
 
 - Approve, deny or answer an item: `control-plane::attention::respond`.
 - Stop, pause, resume or restart work, start new work
-  (`{action: "start", target: {project_id}, args: {kind, input}}`), tell
+  (`{action: "start", target: {project_id}, args: {kind, input}}`; with
+  `args.when: {expression, timezone}` it runs on a schedule instead of now,
+  six cron fields such as `0 0 9 * * *`), tell
   another agent something (`{action: "message", target: {activity_id}, args:
   {text}}`) or delegate a ticket (`{action: "delegate", target: {activity_id}}`):
   `control-plane::commands::preview`, then `control-plane::commands::execute`

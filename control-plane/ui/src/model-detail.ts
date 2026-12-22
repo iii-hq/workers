@@ -257,65 +257,6 @@ export function messageBoxCopy(activity: Pick<ActivityDetail, 'kind'>): { open: 
 
 // --- the preview's blast (§7) ------------------------------------------------------------
 
-export type BlastEffect = 'stop' | 'keep' | 'aff' | 'skip' | 'uses'
-
-export interface BlastTag {
-  effect: BlastEffect
-  text: string
-}
-
-/** What an action will do to what it touches: "Will run", "Will pause", "Will stop". */
-export function willWord(verb: string): string {
-  return ['run', 'pause', 'resume', 'restart'].includes(verb) ? `Will ${verb}` : 'Will stop'
-}
-
-/** The first tile's hint: memory only fits what stops running; Run and Resume say what starts. */
-function willHint(verb: string, memory: string | null): string {
-  if (verb === 'run') return 'Starts a run now'
-  if (verb === 'resume') return 'Runs on its schedule again'
-  return memory ?? 'Nothing running'
-}
-
-/** True when the action deletes the item: the Stop of a saved schedule (the machine says `deleted`; an older one does not). */
-export function deletesItem(item: Pick<PreviewItem, 'effect'>, verb: string, kind?: string | null): boolean {
-  return item.effect != null ? item.effect === 'deleted' : verb === 'stop' && kind === 'schedule'
-}
-
-export const DELETES_SCHEDULE = 'Deletes the saved schedule: it will not run again.'
-
-/** The tag a row shows while the preview is open. */
-export function blastTag(effect: BlastEffect, port?: number | null, verb = 'stop'): BlastTag {
-  switch (effect) {
-    case 'stop':
-      return { effect, text: willWord(verb) }
-    case 'keep':
-      return { effect, text: 'Kept · shared' }
-    case 'aff':
-      return { effect, text: port != null ? `Loses :${port}` : 'Loses its target' }
-    case 'uses':
-      return { effect, text: port != null ? `Uses :${port}` : 'Uses it' }
-    default:
-      return { effect, text: 'Skipped' }
-  }
-}
-
-export interface BlastTile {
-  effect: 'stop' | 'keep' | 'aff' | 'skip'
-  n: number
-  word: string
-  hint: string
-}
-
-/** The four tiles of the panel, in the order of the board. */
-export function blastTiles(preview: Preview, verb: string, memory: string | null): BlastTile[] {
-  return [
-    { effect: 'stop', n: preview.will_apply.length, word: willWord(verb), hint: willHint(verb, memory) },
-    { effect: 'keep', n: preview.kept_shared.length, word: 'Kept', hint: 'Used by other work' },
-    { effect: 'aff', n: preview.impacted.length, word: 'Lose their target', hint: 'Something they use stops' },
-    { effect: 'skip', n: preview.skipped.length, word: 'Skipped', hint: "Can't do this" },
-  ]
-}
-
 /** The panel's title: "Stop Agent session?", "Pause background work?", "Stop unused work?". */
 export function previewHeadline(action: string, target: { selector?: string }, title: string): string {
   if (target.selector === 'background') return 'Pause background work?'
@@ -344,46 +285,6 @@ export function sharedNote(kept: PreviewItem[], verb: string): string | null {
   if (!first) return null
   const rest = kept.length > 1 ? ` and ${kept.length - 1} more` : ''
   return `Also ${verb} ${first.name}${rest}. Work that uses ${kept.length === 1 ? 'it' : 'them'} would lose ${kept.length === 1 ? 'it' : 'them'}.`
-}
-
-/** What a settled command says: "Stopped 3", "Paused 2". */
-export function doneHeadline(action: string, n: number): string {
-  const past: Record<string, string> = { stop: 'Stopped', pause: 'Paused', resume: 'Resumed', restart: 'Restarted', close: 'Closed' }
-  return `${past[action] ?? 'Done'} ${n}`
-}
-
-/** The blast lens of a one-target preview: the target, what it takes down with it, and who uses what is kept. */
-export function blastLens(
-  preview: Preview,
-  targetId: string,
-  title: string,
-  names: ReadonlyMap<string, { label: string; kind: string }>,
-): LensModel {
-  const seen = new Set<string>([targetId])
-  const children: LensPill[] = []
-  for (const item of [...preview.will_apply, ...preview.kept_shared, ...preview.impacted, ...preview.skipped]) {
-    if (seen.has(item.activity_id)) continue
-    seen.add(item.activity_id)
-    const known = names.get(item.activity_id)
-    children.push({ id: item.activity_id, name: item.label ?? known?.label ?? item.name, kind: known?.kind ?? 'other', note: item.name })
-  }
-  const usedBy: LensPill[] = []
-  for (const item of preview.kept_shared) {
-    for (const id of item.used_by ?? []) {
-      if (seen.has(id)) continue
-      seen.add(id)
-      const known = names.get(id)
-      usedBy.push({ id, name: known?.label ?? 'Other work', kind: known?.kind ?? 'other', note: known ? undefined : id })
-    }
-  }
-  return {
-    origin: { key: 'you', label: 'You' },
-    steps: [],
-    self: { id: targetId, name: title, kind: names.get(targetId)?.kind ?? 'other' },
-    cut: false,
-    children,
-    usedBy,
-  }
 }
 
 const PAST: Record<string, string> = { stop: 'stopped', pause: 'paused', resume: 'resumed', restart: 'restarted', close: 'closed' }

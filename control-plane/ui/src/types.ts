@@ -344,6 +344,10 @@ export interface PreviewRequest {
   target: PreviewTarget
   /** What to call the target in the panel title: "Project A", "Shell job". */
   title: string
+  /** Where the click was: the question about one thing opens there, in one line. Without it, in the panel. */
+  from?: 'row' | 'detail'
+  /** What it does, when the caller knows better than the action's own words. */
+  note?: string
 }
 
 // --- sharing ---------------------------------------------------------------------
@@ -463,6 +467,8 @@ export interface SummaryCounts {
   stuck: { failed: number; unknown: number; orphan: number; queued: number }
   waiting_on_you: { approval: number; question: number; action_required: number; conflict: number; message?: number }
   running: number
+  /** Agent sessions open and quiet at their prompt, out of `running`. */
+  idle?: number
   spend: { cost_usd: number | null; input_tokens: number; output_tokens: number; budget_usd?: number | null }
   scheduled?: number
   tickets?: { in_progress: number; no_agent: number }
@@ -476,6 +482,7 @@ export interface ProjectSummary extends SummaryCounts {
 export interface OtherMachines {
   machines: number
   needing_you: number
+  offline?: number
   at?: number | null
 }
 

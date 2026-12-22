@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +13,8 @@ use common::*;
 use iii_activity::{
     ActivityRecord, CommandRequest, CommandResponse, CommandStatus, ExecutionContext, Handlers,
     KindManifest, MessageRequest, MessageResponse, ObservedState, Origin, ProviderManifest,
-    ProviderRuntime, SnapshotPage, StartRequest, StartResponse, with_context,
+    ProviderRuntime, SnapshotPage, StartRequest, StartResponse, TranscriptMessage,
+    TranscriptRequest, TranscriptResponse, with_context,
 };
 use iii_sdk::{Error, IIIClient, RegisterFunction};
 use serde_json::{Value, json};
@@ -35,6 +37,10 @@ struct World {
     held: Arc<Mutex<Vec<ActivityRecord>>>,
     starts: Arc<Mutex<Vec<Started>>>,
     messages: Arc<Mutex<Vec<MessageRequest>>>,
+    /// What the fake harness answers to `transcript`, by session.
+    said: Arc<Mutex<HashMap<String, Vec<TranscriptMessage>>>>,
+    /// The sessions whose transcript was asked for, with `last`.
+    read: Arc<Mutex<Vec<(String, bool)>>>,
     _provider: Arc<IIIClient>,
 }
 
@@ -68,7 +74,10 @@ async fn world() -> Option<World> {
     let held: Arc<Mutex<Vec<ActivityRecord>>> = Arc::default();
     let starts: Arc<Mutex<Vec<Started>>> = Arc::default();
     let messages: Arc<Mutex<Vec<MessageRequest>>> = Arc::default();
-    let (snapshot, seen, said) = (held.clone(), starts.clone(), messages.clone());
+    let (snapshot, seen, got) = (held.clone(), starts.clone(), messages.clone());
+    let said: Arc<Mutex<HashMap<String, Vec<TranscriptMessage>>>> = Arc::default();
+    let read: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+    let (spoken, reads) = (said.clone(), read.clone());
     let manifest = ProviderManifest::new("harness", "1.0.0")
         .kind(
             KindManifest::new("agent.session", "Agent session")
@@ -88,11 +97,24 @@ async fn world() -> Option<World> {
     })
     .command(|_: CommandRequest| async { Ok::<_, Error>(CommandResponse::completed()) })
     .message(move |request: MessageRequest| {
-        said.lock().unwrap().push(request);
+        got.lock().unwrap().push(request);
         async {
             Ok::<_, Error>(MessageResponse {
                 status: CommandStatus::Completed,
                 reason: None,
+            })
+        }
+    })
+    .transcript(move |request: TranscriptRequest| {
+        let messages = spoken.lock().unwrap().get(&request.external_id).cloned();
+        reads
+            .lock()
+            .unwrap()
+            .push((request.external_id, request.last));
+        async move {
+            Ok::<_, Error>(TranscriptResponse {
+                messages: messages.unwrap_or_default(),
+                cursor: None,
             })
         }
     })
@@ -101,6 +123,7 @@ async fn world() -> Option<World> {
         let external = request
             .external_id
             .clone()
+            .or_else(|| request.input["session"].as_str().map(str::to_owned))
             .unwrap_or_else(|| "sess-new".into());
         let activity = iii_activity::activity_id("default", "harness", "agent.session", &external);
         let scope_written = scope_row(&db, &activity);
@@ -136,6 +159,8 @@ async fn world() -> Option<World> {
         held,
         starts,
         messages,
+        said,
+        read,
         _provider: provider,
     })
 }
@@ -244,6 +269,284 @@ async fn new_work_is_the_persons_and_says_where_it_came_from() {
     .to_string();
     assert!(err.contains("no_default_model"), "{err}");
     assert!(err.contains("Settings"), "{err}");
+}
+
+fn words(role: &str, text: &str) -> TranscriptMessage {
+    TranscriptMessage {
+        id: format!("e-{}", text.len()),
+        role: role.into(),
+        text: text.into(),
+        calls: vec![],
+        failed: vec![],
+        at: 7,
+    }
+}
+
+/// 5.4: what the person or their conversation started is listed until they
+/// open it, with the agent's last sentence, then the answer's first line.
+#[tokio::test]
+async fn what_the_person_started_is_listed_until_they_open_it() {
+    let Some(w) = world().await else { return };
+    let opened = call(
+        &w.person,
+        "control-plane::chat::open",
+        json!({ "scope": { "type": "company" }, "message": "What needs me?" }),
+    )
+    .await
+    .unwrap();
+    let chat = opened["session_id"].as_str().unwrap().to_owned();
+    w.put(record("agent.session", &chat, None)).await;
+    w.wait_for(opened["activity_id"].as_str().unwrap()).await;
+
+    let start = |session: &str| {
+        json!({ "project_id": "p1", "kind": "agent.session",
+                                         "input": { "message": "Fix it", "session": session } })
+    };
+    let mine = call(&w.person, "control-plane::work::start", start("s-mine"))
+        .await
+        .unwrap()["activity_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asked = with_context(
+        &agent(&chat),
+        call(&w.person, "control-plane::work::start", start("s-asked")),
+    )
+    .await
+    .unwrap()["activity_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A session a channel started is nobody's here: its agent starts nothing.
+    let mut from_channel = record("agent.session", "s-slack", Some("p1"));
+    from_channel.context.started_from = Some("slack".into());
+    w.put(from_channel).await;
+    w.wait_for(&iii_activity::activity_id(
+        "default",
+        "harness",
+        "agent.session",
+        "s-slack",
+    ))
+    .await;
+    with_context(
+        &agent("s-slack"),
+        call(&w.person, "control-plane::work::start", start("s-theirs")),
+    )
+    .await
+    .unwrap_err();
+    for session in ["s-mine", "s-asked", "s-theirs"] {
+        w.put(record("agent.session", session, Some("p1"))).await;
+    }
+    w.wait_for(&mine).await;
+    w.wait_for(&asked).await;
+    w.said.lock().unwrap().insert(
+        "s-mine".into(),
+        vec![words("agent", "I read **the log**. Running the tests")],
+    );
+    // A provider from before `last` answers with the beginning of the conversation.
+    w.said.lock().unwrap().insert(
+        "s-asked".into(),
+        vec![words("person", "Fix it"), words("agent", "On it")],
+    );
+    w.read.lock().unwrap().clear();
+
+    let listed = async || {
+        call(&w.person, "control-plane::work::started", json!({}))
+            .await
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let items = listed().await;
+    let ids: Vec<&str> = items
+        .iter()
+        .map(|i| i["activity_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [asked.as_str(), mine.as_str()]);
+    assert_eq!(items[1]["line"], "Running the tests");
+    assert_eq!(items[1]["external_id"], "s-mine");
+    assert_eq!(items[1]["project_id"], "p1");
+    assert_eq!(items[1]["observed_state"], "running");
+    assert_eq!(items[1]["cost_usd"], Value::Null);
+    assert_eq!(items[0]["line"], Value::Null);
+    assert!(w.read.lock().unwrap().iter().all(|(_, last)| *last));
+    let running = call(
+        &w.person,
+        "control-plane::activities::result",
+        json!({ "activity_id": mine }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(running["text"], Value::Null, "nothing ended yet");
+
+    // It ended its turn: the answer's first line, read once.
+    let answer = "## The build is **fixed**\n\nTwo tests were wrong.";
+    w.said
+        .lock()
+        .unwrap()
+        .insert("s-mine".into(), vec![words("agent", answer)]);
+    let mut done = record("agent.session", "s-mine", Some("p1"));
+    done.observed_state = ObservedState::Completed;
+    done.reason = Some("idle".into());
+    done.started_at = Some(1_000);
+    done.finished_at = Some(61_000);
+    w.put(done).await;
+    let item = until(5, || async {
+        listed()
+            .await
+            .into_iter()
+            .find(|i| i["activity_id"] == mine.as_str() && i["observed_state"] == "completed")
+    })
+    .await
+    .expect("ended");
+    assert_eq!(item["line"], "The build is fixed");
+    assert_eq!(item["reason"], "idle");
+    let reads = || {
+        let read = w.read.lock().unwrap();
+        read.iter().filter(|(id, _)| id == "s-mine").count()
+    };
+    let before = reads();
+    listed().await;
+    assert_eq!(reads(), before, "an answer that ended is read once");
+    let result = call(
+        &w.person,
+        "control-plane::activities::result",
+        json!({ "activity_id": mine }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["text"], answer);
+    assert_eq!(result["at"], 7);
+    assert_eq!(result["took_ms"], 60_000);
+    assert_eq!(result["cost_usd"], Value::Null);
+    assert_eq!(result["input_tokens"], Value::Null);
+
+    // Only the person takes it off the list.
+    let body = json!({ "activity_id": mine });
+    with_context(
+        &agent("s-slack"),
+        call(&w.person, "control-plane::work::opened", body.clone()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(listed().await.len(), 2);
+    call(&w.person, "control-plane::work::opened", body)
+        .await
+        .unwrap();
+    let left = listed().await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["activity_id"], asked.as_str());
+}
+
+/// 5.3.4: with `when`, the work is a schedule of the cron, with the project,
+/// the folder, the model and a name; nothing starts now.
+#[tokio::test]
+async fn work_with_a_time_is_a_schedule_of_the_cron() {
+    let Some(w) = world().await else { return };
+    let start = |input: Value, extra: Value| {
+        let mut body = json!({ "project_id": "p1", "kind": "agent.session", "input": input,
+                               "when": { "expression": "0 0 9 * * *", "timezone": "America/Sao_Paulo" } });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call(&w.person, "control-plane::work::start", body)
+    };
+    let morning = json!({ "message": "Read the logs\nand say what broke" });
+    let refused = |answer: Result<Value, Error>| answer.unwrap_err().to_string();
+
+    // Without the cron, and without a default model, it says which is missing.
+    let err = refused(start(morning.clone(), json!({})).await);
+    assert!(err.contains("no_default_model"), "{err}");
+    let other = connect(&w._engine.url, "settings-fake").await;
+    other.register_function(
+        "harness::chat-settings::get",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "settings": { "default_model": { "model": "acme::small" } } }))
+        }),
+    );
+    other.register_function(
+        "directory::agents::list",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "agents": [
+                { "id": "own-model", "model": "acme::big" }, { "id": "no-model" },
+            ]}))
+        }),
+    );
+    let err = until(5, || async {
+        let err = refused(start(morning.clone(), json!({})).await);
+        err.contains("provider_unavailable").then_some(err)
+    })
+    .await
+    .expect("the settings answer");
+    assert!(err.contains("cron"), "{err}");
+
+    let created: Arc<Mutex<Vec<(Value, ExecutionContext)>>> = Arc::default();
+    let seen = created.clone();
+    other.register_function(
+        "cron::schedules::create",
+        RegisterFunction::new_async(move |mut request: Value| {
+            let seen = seen.clone();
+            // The engine's own mark of who called.
+            request.as_object_mut().unwrap().remove("_caller_worker_id");
+            async move {
+                if request["expression"] == "never" {
+                    return Err(Error::Remote {
+                        code: "INVALID_SCHEDULE".into(),
+                        message: "`never` is not a schedule".into(),
+                        stacktrace: None,
+                    });
+                }
+                seen.lock()
+                    .unwrap()
+                    .push((request, ExecutionContext::current()));
+                Ok::<_, Error>(json!({ "schedule": { "id": "s-1" }, "durable": true }))
+            }
+        }),
+    );
+    let made = until(5, || async { start(morning.clone(), json!({})).await.ok() })
+        .await
+        .expect("scheduled");
+    assert_eq!(
+        made,
+        json!({ "activity_id": common::schedules::schedule_id("s-1") })
+    );
+    let (request, context) = created.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        request,
+        json!({
+            "name": "Read the logs", "expression": "0 0 9 * * *", "timezone": "America/Sao_Paulo",
+            "target": { "agent": { "prompt": "Read the logs\nand say what broke",
+                                   "model": "acme::small", "folder": "/work/app" } },
+        })
+    );
+    assert_eq!(context.project_id.as_deref(), Some("p1"));
+    assert_eq!(context.started_from.as_deref(), Some("console"));
+
+    // A profile's own model is the profile's to say; one without takes the default.
+    for (profile, model) in [
+        ("own-model", Value::Null),
+        ("no-model", json!("acme::small")),
+    ] {
+        let input = json!({ "message": "x".repeat(200), "agent": profile });
+        start(input, json!({})).await.unwrap();
+        let (request, _) = created.lock().unwrap().pop().unwrap();
+        assert_eq!(request["target"]["agent"]["profile"], profile);
+        assert_eq!(request["target"]["agent"]["model"], model);
+        assert_eq!(request["name"].as_str().unwrap().len(), 120);
+    }
+
+    // What cannot be scheduled is refused, in the cron's words when they are its.
+    let err = refused(start(morning.clone(), json!({ "ticket_id": "t" })).await);
+    assert!(err.contains("invalid_request"), "{err}");
+    let never = json!({ "when": { "expression": "never", "timezone": "UTC" } });
+    let err = refused(start(morning, never).await);
+    assert!(err.contains("`never` is not a schedule"), "{err}");
+    let nothing_now = call(&w.person, "control-plane::work::started", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(nothing_now["items"], json!([]));
+    assert!(w.starts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

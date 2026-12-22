@@ -190,6 +190,10 @@ While `control-plane::federation::get` says sharing is on, the worker
 - sends the redacted view (`PUT /me/machines/{id}/view`) after each
   `control-plane::on-federation-changed` whose revision is new, and every 30 s anyway (also when nothing changed) so the
   machine stays online; the budgets in the answer go to `control-plane::federation::budgets`;
+- sends the names of the work in the same `PUT`, beside the view: ciphertext the control plane seals for the
+  person's browsers. It asks only for the sets iii cloud said it lacks (`names_have`), and a name that changed
+  alone goes at once. An iii cloud that does not take them is not sent them again until its commands stream opens
+  anew;
 - keeps `GET /me/machines/{id}/commands/stream` open (Server-Sent Events, resumed with
   `Last-Event-ID`), hands each command, work offers included, to `control-plane::remote::execute`
   and posts the answer (`POST /me/machines/{id}/commands/{command_id}/result`). It never reads
@@ -201,10 +205,11 @@ While `control-plane::federation::get` says sharing is on, the worker
   up to 50. An unreachable iii cloud is tried again only while a frame is under 120 s old; older frames,
   and frames with no link or no sign-in, are dropped. Frames live in memory only and `enc`/`ct` are
   never logged (counts and codes only). A `chat` command is a command like the others;
-- passes the stream's `others` event (`{machines, needing_you}`: the person's other linked machines and how
-  many have an open item) to `control-plane::federation::others`, newest value only and again on the next
-  pass when the control plane is away; when sharing ends, the worker signs out or the machine is removed it
-  sends `{machines: 0, needing_you: 0}` once. `iii-cloud::machine::status` carries `url`, the configured
+- passes the stream's `others` event (`{machines, needing_you, offline, waiting}`: the person's other linked
+  machines, how many have an open item, how many are off, and how many items wait on the ones that are on) to
+  `control-plane::federation::others`, newest value only and again on the next pass when the control plane is
+  away; when sharing ends, the worker signs out or the machine is removed it sends zeros once.
+  `iii-cloud::machine::status` carries `url`, the configured
   iii cloud address without a trailing slash, in every state;
 - with history sync on, reads `control-plane::federation::history` from the sequence iii cloud
   keeps and sends batches of up to 500 (`POST /me/machines/{id}/history`).

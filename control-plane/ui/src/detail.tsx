@@ -24,10 +24,11 @@ import {
 import { formatBytes, formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
 import { Activity, ArrowLeft, ChevronDown, ChevronRight, Cloud, Eye, Link, Maximize2, MessageSquare, RefreshCw, TriangleAlert, Unplug, X } from '@iii-workers/icons'
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { type DetailSnapshot, } from './api'
 import { fetchOrigin } from './api-company'
 import { PAGE_ID } from './chat-slots'
+import { useQuestion } from './confirm-view'
 import { glyphIcon } from './glyphs'
 import { Lens } from './lens'
 import { useDetail, useRelations } from './live'
@@ -67,6 +68,7 @@ import type { ActivityDetail, ActivitySummary, HistoryEntry, OriginLink, Preview
 import { CountTile, FactList, Sparkline } from './ui'
 import { ToneDot } from './work'
 
+const NOTHING: ReadonlySet<string> = new Set()
 const NOT_FOUND = /not.?found|no such/i
 
 /** The state of the activity over its history: one bar per stretch, markers for commands. */
@@ -224,6 +226,7 @@ function DetailBody({
   onPreview,
   onOpenHistory,
   onChanged,
+  line,
 }: {
   host: Host
   data: DetailSnapshot
@@ -234,6 +237,8 @@ function DetailBody({
   onPreview: (request: PreviewRequest) => void
   onOpenHistory: () => void
   onChanged: () => void
+  /** The question in one line, in the place of the actions. */
+  line: ReactNode | null
 }) {
   const { explain } = data
   const activity = data.get.activity
@@ -327,7 +332,7 @@ function DetailBody({
           headline="Watched"
           detail="iii can see this but doesn't manage it. Adopt it to be able to stop it from here."
           action={
-            <Button size="sm" variant="secondary" onClick={() => onPreview({ action: 'adopt', target: { activity_id: activity.id }, title: activity.name })}>
+            <Button size="sm" variant="secondary" onClick={() => onPreview({ action: 'adopt', target: { activity_id: activity.id }, title: activity.name, from: 'detail' })}>
               Adopt
             </Button>
           }
@@ -384,7 +389,7 @@ function DetailBody({
       <HistoryLane entries={data.history} activity={activity} onOpenHistory={onOpenHistory} />
       <TechnicalDetails activity={activity} />
       {orphan && <span className="cp-ui-vh">{tone}</span>}
-      <DetailFooter mood={mood} host={host} activity={activity} orphan={orphan ?? null} narrow={narrow} handlers={handlers} onPreview={onPreview} onChanged={onChanged} />
+      {line ? <div className="cp-ui-dt-foot">{line}</div> : <DetailFooter mood={mood} host={host} activity={activity} orphan={orphan ?? null} narrow={narrow} handlers={handlers} onPreview={onPreview} onChanged={onChanged} />}
     </div>
   )
 }
@@ -424,7 +429,7 @@ function DetailFooter({
               if (o.id === 'stop') handlers.onStopOutside?.(activity as ActivitySummary, e.currentTarget)
               else if (o.id === 'open_terminal') handlers.onOpenTerminal?.(activity as ActivitySummary)
               else if (o.id === 'open_port' && port != null) window.open(`http://localhost:${port}`, '_blank', 'noopener')
-              else onPreview({ action: o.id, target: { activity_id: activity.id }, title: activity.name })
+              else onPreview({ action: o.id, target: { activity_id: activity.id }, title: activity.name, from: 'detail' })
             }}
           >
             {o.id === 'stop' ? 'Stop…' : o.id === 'open_port' && port != null ? `Open :${port}` : o.label}
@@ -436,7 +441,7 @@ function DetailFooter({
   return (
     <footer className={`cp-ui-dt-foot ${narrow ? 'is-bar' : ''}`}>
       {actions.map((action) => (
-        <Button key={action} size={size} variant="secondary" onClick={() => onPreview({ action, target: { activity_id: activity.id }, title: activity.name })}>
+        <Button key={action} size={size} variant="secondary" onClick={() => onPreview({ action, target: { activity_id: activity.id }, title: activity.name, from: 'detail' })}>
           {actionButton(action)}
         </Button>
       ))}
@@ -488,8 +493,7 @@ export function detailCrumbs(
  *   onClose                 close details (side) / Back (drill)
  *   onOpen(id)              open another activity (a pill, a crumb)
  *   onNavigate(view)        History, Policies, Attention
- *   onPreview(request)      when given, Stop/Pause/Restart/Adopt go to the Work tab's own preview panel;
- *                           when absent the panel opens its own dialog
+ *   onPreview(request)      Stop/Pause/Restart/Adopt ask the page, which answers with `line` or its panel
  *   onMaximize()            "Open in its own pane" (side only)
  *   cpuCount                `resources::summary.machine.cpu_count`, for "n% of this machine"
  *   onOpenChat, onOpenLink  see DetailHandlers
@@ -509,6 +513,7 @@ export function DetailPanel({
   nameOf,
   onStopOutside,
   onOpenTerminal,
+  line,
 }: {
   host: Host
   activityId: string
@@ -516,27 +521,17 @@ export function DetailPanel({
   onClose: () => void
   onOpen: (id: string) => void
   onNavigate: (view: 'work' | 'attention' | 'resources' | 'history' | 'policies' | 'sharing') => void
-  onPreview?: (request: PreviewRequest) => void
+  onPreview: (request: PreviewRequest) => void
+  line: ReactNode | null
   onMaximize?: () => void
   cpuCount?: number | null
 } & DetailHandlers) {
   const live = useDetail(host, activityId)
-  const [own, setOwn] = useState<PreviewRequest | null>(null)
-  const [projects, setProjects] = useState<ProjectRow[]>([])
-  useEffect(() => {
-    if (onPreview) return
-    host.iii
-      .call<{ projects: ProjectRow[] }>('control-plane::projects::list', {})
-      .then((r) => setProjects(r.projects ?? []))
-      .catch(() => {})
-  }, [host, onPreview])
   const detail = live.data
   const activity = detail?.get.activity
   const Icon = activity ? kindGlyph(activity.kind) : Activity
   const drill = layout === 'drill'
-  const send = onPreview ?? setOwn
   const gone = live.error != null && NOT_FOUND.test(live.error)
-  const known = useMemo(() => new Map(activity ? [[activity.id, activity as ActivitySummary]] : []), [activity])
   return (
     <aside className={`cp-ui-dt ${drill ? 'is-drill' : 'is-side'}`} aria-label="Activity details">
       {drill ? (
@@ -596,25 +591,13 @@ export function DetailPanel({
             cpuCount={cpuCount}
             handlers={{ onOpenChat, onOpenLink, nameOf, onStopOutside, onOpenTerminal }}
             onOpen={onOpen}
-            onPreview={send}
+            onPreview={onPreview}
+            line={line}
             onOpenHistory={() => onNavigate('history')}
             onChanged={live.refresh}
           />
         ) : null}
       </div>
-      {!onPreview && (
-        <PreviewHost
-          host={host}
-          request={own}
-          known={known}
-          projects={projects}
-          onClose={() => setOwn(null)}
-          onSettled={live.refresh}
-          onOpenHistory={() => onNavigate('history')}
-          onOpenPolicies={() => onNavigate('policies')}
-          onOpenAttention={() => onNavigate('attention')}
-        />
-      )}
     </aside>
   )
 }
@@ -646,11 +629,20 @@ export function ActivityDetailPage({
 } & DetailHandlers) {
   const live = useDetail(host, activityId)
   const { ref, narrow } = useContainerNarrow({ below: 720 })
-  const [request, setRequest] = useState<PreviewRequest | null>(null)
   const detail = live.data
   const activity: ActivitySummary | ActivityDetail | undefined = detail?.get.activity
   const Icon = activity ? glyphIcon(glyphOf(activity.kind)) : Activity
-  const known = useMemo(() => new Map(activity ? [[activity.id, activity as ActivitySummary]] : []), [activity])
+  const rows = useMemo(() => (activity ? [activity as ActivitySummary] : []), [activity])
+  const question = useQuestion({
+    host,
+    active: rows,
+    unused: NOTHING,
+    phone: narrow,
+    onSettled: live.refresh,
+    onOpenHistory: () => onNavigate('history'),
+    onOpenPolicies: () => onNavigate('policies'),
+    onOpenAttention: () => onNavigate('attention'),
+  })
   const [projects, setProjects] = useState<ProjectRow[]>([])
   useEffect(() => {
     host.iii
@@ -682,6 +674,7 @@ export function ActivityDetailPage({
       <PageBody side={pane.panelSide}>
         <PageMain>
           <div className="cp-ui-pane" ref={ref}>
+            {question.done}
             {activityId == null ? (
               <EmptyState icon={Activity} title="No activity open" description="Choose an activity in Work to see why it runs and what it uses." action={onBack ? { label: 'Back to Work', onClick: onBack } : undefined} />
             ) : gone ? (
@@ -709,7 +702,8 @@ export function ActivityDetailPage({
                 cpuCount={cpuCount}
                 handlers={{ onOpenChat, onOpenLink, nameOf }}
                 onOpen={onOpen}
-                onPreview={setRequest}
+                onPreview={question.ask}
+                line={question.line}
                 onOpenHistory={() => onNavigate('history')}
                 onChanged={live.refresh}
               />
@@ -722,12 +716,12 @@ export function ActivityDetailPage({
         </PageMain>
       </PageBody>
       <PreviewHost
-        host={host}
-        request={request}
-        known={known}
+        request={question.panel ? question.request : null}
+        controls={question.controls}
+        found={question.found}
+        known={question.known}
         projects={projects}
-        onClose={() => setRequest(null)}
-        onSettled={live.refresh}
+        onClose={() => question.ask(null)}
         onOpenHistory={() => onNavigate('history')}
         onOpenPolicies={() => onNavigate('policies')}
         onOpenAttention={() => onNavigate('attention')}

@@ -11,15 +11,14 @@ import {
   contextState,
   groupMessages,
   howWords,
+  initialOf,
   lineText,
   type MessageRowModel,
-  messagePart,
   messageRow,
-  moreMessagesLine,
-  needSentence,
   perPerson,
   refusalCode,
   refusalWords,
+  resultText,
   sendsAsLine,
   splitMessages,
   threadIdOf,
@@ -27,6 +26,7 @@ import {
   waitingMessages,
   whereWords,
   isAnswered,
+  messageThreadOf,
   settleUnlinked,
 } from './model-messages'
 import type { ActivitySummary, AttentionItem, ThreadAnswer } from './types'
@@ -75,7 +75,7 @@ describe('the row', () => {
   })
 })
 
-describe('Q13 and the fold after three', () => {
+describe('Q13 and one row per person', () => {
   it('keeps the unlinked ones out of Needs you with option (a)', () => {
     expect(UNLINKED_NEEDS_YOU).toBe(false)
     const { needs, other } = splitMessages([row(), row({ itemId: 'b', project: null })])
@@ -85,23 +85,6 @@ describe('Q13 and the fold after three', () => {
   it('shows one row per person with their count, newest first', () => {
     const people = perPerson([row({ itemId: 'a', at: 1 }), row({ itemId: 'b', at: 5, count: 2 }), row({ itemId: 'c', who: 'Kim', at: 3 })])
     expect(people.map((p) => [p.who, p.count, p.itemId])).toEqual([['Alex', 3, 'b'], ['Kim', 1, 'c']])
-  })
-  it('folds after three people into "n more messages from n people"', () => {
-    const rows = ['A', 'B', 'C', 'D', 'E'].map((who, i) => row({ itemId: who, who, at: 10 - i, count: who === 'D' ? 2 : 1 }))
-    const part = messagePart(rows)
-    expect(part.shown.map((p) => p.who)).toEqual(['A', 'B', 'C'])
-    expect(part.more).toMatchObject({ messages: 3, people: 2 })
-    expect(moreMessagesLine({ messages: 3, people: 2 })).toEqual({ strong: '3 more messages', rest: 'from 2 people' })
-    expect(moreMessagesLine({ messages: 1, people: 1 })).toEqual({ strong: '1 more message', rest: 'from 1 person' })
-    expect(messagePart(rows.slice(0, 3)).more).toBeNull()
-  })
-})
-
-describe('the count sentence', () => {
-  it('says how many of them are a person', () => {
-    expect(needSentence(3, 2)).toBe('3 need you, 2 of them people')
-    expect(needSentence(1, 1)).toBe('1 needs you, 1 of them a person')
-    expect(needSentence(2, 0)).toBe('2 need you')
   })
 })
 
@@ -246,5 +229,63 @@ describe('Q13 (a): nothing unlinked counts', () => {
     expect(isAnswered([{ role: 'contact' }])).toBe(false)
     expect(isAnswered([{ role: 'contact' }, { role: 'person' }])).toBe(true)
     expect(isAnswered([{ role: 'person' }, { role: 'contact' }])).toBe(false)
+  })
+})
+
+describe('opening a row of the Work tree', () => {
+  const rows = [
+    { id: 'default:messages:message.thread:slack:0f3a', kind: 'message.thread' },
+    { id: 'a2', kind: 'agent.session' },
+  ] as ActivitySummary[]
+  it('takes a message thread to the message screen, as Needs you does', () => {
+    const id = 'default:messages:message.thread:slack:0f3a'
+    expect(messageThreadOf(id, rows)).toBe(id)
+    expect(messageThreadOf(id, rows)).toBe(threadIdOf({ id: `control-plane:message:${id}:4`, activity_id: id }))
+  })
+  it('leaves everything else to the activity detail', () => {
+    expect(messageThreadOf('a2', rows)).toBeNull()
+    expect(messageThreadOf('not-loaded', rows)).toBeNull()
+    expect(messageThreadOf(null, rows)).toBeNull()
+  })
+})
+
+describe('the result of a resolved message', () => {
+  const message = (resolved_by: AttentionItem['resolved_by'], o: Partial<AttentionItem> = {}) => ({ kind: 'message', state: 'resolved', activity_id: 't1', resolved_by, ...o }) as AttentionItem
+  const threads = [{ id: 't1', started_from: 'slack' }] as ActivitySummary[]
+  const say = (item: AttentionItem) => resultText(item, threads)
+
+  it('says it was answered in the channel itself', () => {
+    expect(say(message({ origin: 'channel', actor: { type: 'user', id: 'slack' } }))).toBe('Answered in Slack')
+    expect(resultText(message({ origin: 'channel', actor: { type: 'user', id: 'telegram' } }), [])).toBe('Answered in Telegram')
+  })
+  it('says the person answered, from the Console or from iii cloud', () => {
+    expect(say(message({ origin: 'local', actor: { type: 'user', id: 'local' } }))).toBe('Answered by you · Slack')
+    expect(say(message({ origin: 'cloud', actor: { type: 'cloud_user' } }))).toBe('Answered by you · Slack')
+  })
+  it('says the agent answered', () => {
+    expect(say(message({ origin: 'local', actor: { type: 'agent' } }))).toBe('Answered by the agent, as you · Slack')
+    expect(say(message({ origin: 'cloud', actor: { type: 'agent' } }))).toBe('Answered by the agent, as you · Slack')
+  })
+  it('says it was dismissed', () => {
+    expect(say(message({ origin: 'local', actor: { type: 'user', id: 'local' } }, { state: 'dismissed' }))).toBe('Dismissed')
+  })
+  it('leaves the channel out when nothing names it', () => {
+    expect(resultText(message({ origin: 'local', actor: { type: 'user' } }), [])).toBe('Answered by you')
+  })
+  it('keeps the closings of the control plane and of other items as they read', () => {
+    expect(say(message({ type: 'system', reason: 'activity_ended' }))).toBe('closed on its own')
+    expect(say(message({ origin: 'local', actor: { type: 'user' } }, { kind: 'approval' }))).toBe('by you · here')
+  })
+})
+
+describe('the initial of an avatar', () => {
+  it('is the first letter, past the @ of a Telegram name', () => {
+    expect(initialOf('@bob')).toBe('B')
+    expect(initialOf(' #érica')).toBe('É')
+    expect(initialOf('Alex')).toBe('A')
+  })
+  it('takes a digit when there is no letter, and ? when there is neither', () => {
+    expect(initialOf('+55 11 99999')).toBe('5')
+    expect(initialOf('  ')).toBe('?')
   })
 })

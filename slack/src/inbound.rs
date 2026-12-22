@@ -256,6 +256,15 @@ async fn name_of(deps: &Deps, user: &str) -> String {
     }
 }
 
+/// The person's name as Slack shows it to others, when both who they are and
+/// their name are known.
+pub async fn person_name(deps: &Deps) -> Option<String> {
+    let person = person(deps).await?;
+    let name = name_of(deps, &person).await;
+    // `name_of` answers the id when Slack does not say the name.
+    (name != person).then_some(name)
+}
+
 /// `#name` of a channel, when Slack says it.
 async fn channel_label(deps: &Deps, channel: &str) -> Option<String> {
     let key = format!("#{channel}");
@@ -266,6 +275,49 @@ async fn channel_label(deps: &Deps, channel: &str) -> Option<String> {
     let label = format!("#{}", info["channel"]["name"].as_str()?);
     Cache::remember(&deps.runtime.inbound.names, &key, label.clone());
     Some(label)
+}
+
+/// Slack markup as the plain text the contract asks for: the person's own
+/// mention is "@you", anybody else's "@name", a channel "#name". Other markup
+/// stays as Slack wrote it.
+async fn plain(deps: &Deps, text: &str, person: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        let Some(end) = rest[start..].find('>').map(|end| start + end) else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let inner = &rest[start + 1..end];
+        let (target, label) = inner.split_once('|').unwrap_or((inner, ""));
+        if let Some(user) = target.strip_prefix('@') {
+            if user == person {
+                out.push_str("@you");
+            } else {
+                out.push('@');
+                match label.trim_start_matches('@') {
+                    "" => out.push_str(&name_of(deps, user).await),
+                    label => out.push_str(label),
+                }
+            }
+        } else if let Some(channel) = target.strip_prefix('#') {
+            match label.trim_start_matches('#') {
+                "" => match channel_label(deps, channel).await {
+                    Some(name) => out.push_str(&name),
+                    None => out.push_str(&format!("#{channel}")),
+                },
+                label => {
+                    out.push('#');
+                    out.push_str(label);
+                }
+            }
+        } else {
+            out.push_str(&rest[start..=end]);
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -465,7 +517,7 @@ impl Say<'_> {
                 kind: place.kind,
                 label,
             }),
-            text: cut_text(self.text),
+            text: cut_text(&plain(deps, self.text, self.person).await),
             attachments: self.files.iter().map(attachment).collect(),
             at: ts_ms(self.ts).unwrap_or_else(now_ms),
             earlier,
@@ -513,7 +565,7 @@ impl Say<'_> {
                     label: name_of(deps, user).await,
                     me: user == self.person,
                 },
-                text: cut_text(text),
+                text: cut_text(&plain(deps, text, self.person).await),
                 at: ts_ms(ts).unwrap_or_else(now_ms),
             });
         }

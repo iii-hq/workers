@@ -12,7 +12,7 @@ use common::*;
 use iii_activity::channel::{
     self, ChannelManifest, DeliverResponse, InboundFrom, InboundMessage, InboundRefusalReason,
     InboundReplyRequest, InboundReplyResponse, InboundWhere, InboundWhereKind, InboundWhy, SendsAs,
-    WithdrawResponse,
+    StatusResponse, WithdrawResponse,
 };
 use iii_sdk::{Error, IIIClient, RegisterFunction};
 use serde_json::{Value, json};
@@ -22,6 +22,8 @@ struct Slack {
     replies: Vec<InboundReplyRequest>,
     /// `sent` or the refusal code (`window_closed`, `no_user_token`).
     mode: String,
+    /// The person's name as `slack::attention::status` answers it.
+    person: Option<String>,
 }
 
 #[derive(Default)]
@@ -132,10 +134,24 @@ async fn world() -> Option<World> {
     let slack = connect(&engine.url, "slack-fake").await;
     let slack_seen: Arc<Mutex<Slack>> = Arc::new(Mutex::new(Slack {
         mode: "sent".into(),
+        person: Some("Ada".into()),
         ..Slack::default()
     }));
     let mut manifest = ChannelManifest::new("slack", "Slack", "dm");
     manifest.inbound = Some(channel::InboundManifest::new("slack", SendsAs::Person));
+    manifest.status = Some("slack::attention::status".into());
+    let on_status = slack_seen.clone();
+    channel::register_status(&slack, &manifest, move |_| {
+        let person = on_status.lock().unwrap().person.clone();
+        async move {
+            Ok::<_, Error>(StatusResponse {
+                ready: true,
+                account: Some("Acme".into()),
+                window: None,
+                person,
+            })
+        }
+    });
     channel::register(
         &slack,
         &manifest,
@@ -616,7 +632,11 @@ async fn the_agents_reply_carries_the_mark_and_a_draft_is_edited_before_it_is_se
     .await
     .expect("the agent's reply went out");
     assert!(sent.text.starts_with("Deploy is fine."), "{}", sent.text);
-    assert!(sent.text.ends_with("sent by your agent"), "{}", sent.text);
+    assert!(
+        sent.text.ends_with("— sent by Ada's agent"),
+        "{}",
+        sent.text
+    );
     let thread = until(10, || async {
         let thread = w.thread(&id).await;
         (thread["messages"].as_array().unwrap().len() == 2).then_some(thread)
@@ -625,6 +645,13 @@ async fn the_agents_reply_carries_the_mark_and_a_draft_is_edited_before_it_is_se
     .unwrap();
     assert_eq!(thread["messages"][1]["role"], "agent");
     assert!(w.items("open").await.is_empty());
+    // The item says the agent answered it, asked for on this machine.
+    let closed = w.items("resolved").await;
+    assert_eq!(
+        closed[0]["resolved_by"]["actor"]["type"], "agent",
+        "{closed:?}"
+    );
+    assert_eq!(closed[0]["resolved_by"]["origin"], "local", "{closed:?}");
     // The person's own edited text has no mark.
     let id2 = w.receive(inbound("T:D5", "m1", "Again?")).await;
     let item2 = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
@@ -634,6 +661,16 @@ async fn the_agents_reply_carries_the_mark_and_a_draft_is_edited_before_it_is_se
         "Yes."
     );
     let _ = id2;
+    // A channel that does not say who the person is: the line names nobody.
+    w.slack_seen.lock().unwrap().person = None;
+    w.receive(inbound("T:D6", "m1", "And now?")).await;
+    let item3 = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item3, "agent_reply", json!({ "text": "Fine." }))
+        .await;
+    assert_eq!(
+        w.slack_seen.lock().unwrap().replies.last().unwrap().text,
+        "Fine.\n\n— sent by an agent"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

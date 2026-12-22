@@ -5,13 +5,13 @@
 //! browser alone. Nothing the person wrote or the agent answered is stored in
 //! this machine's database or written to the log.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iii_activity::{
-    Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority,
-    CallerCheck, IIICLOUD_REFERENCE, MessageRequest, Origin, TranscriptRequest, now_ms,
+    Actor, Authority, CallerCheck, IIICLOUD_REFERENCE, MessageRequest, Origin, TranscriptRequest,
+    now_ms,
 };
 use iii_sdk::{
     CallAction, CallRequest, Error, IIIClient, ObserverHandle, RegisterFunction, Source,
@@ -38,8 +38,8 @@ pub const FRAMES: &str = "control-plane::on-chat-frames";
 /// Where `session::on-message-added` is observed into, only while a watch lives.
 const WAKE: &str = "control-plane::on-chat-message";
 const MESSAGE_ADDED: &str = "session::on-message-added";
-/// The prefix of the item raised for a key that is new on this machine.
-pub const KEY_ITEM_PREFIX: &str = "control-plane:chat-key:";
+/// The prefix of the item an older version raised for a key that was new on this machine.
+const KEY_ITEM_PREFIX: &str = "control-plane:chat-key:";
 
 /// How long a `watch` lasts unless the browser renews it.
 const WATCH_MS: i64 = 5 * 60 * 1000;
@@ -59,6 +59,8 @@ const MAX_CONVERSATIONS: usize = 100;
 const FRAME_BUDGET: usize = 40 * 1024;
 const MAX_MESSAGE_TEXT: usize = 24 * 1024;
 const PAGE: u32 = 100;
+/// The most activities one `names` asks about.
+const MAX_NAMES: usize = 200;
 /// The `chat_watches.conversation` of the watch of the list of conversations.
 const LIST_WATCH: &str = "@conversations";
 
@@ -71,7 +73,12 @@ pub struct State {
     observer: Mutex<Option<ObserverHandle>>,
     /// The `(key, item)` pairs already sent as `item` frames.
     sent_items: Mutex<HashSet<(String, String)>>,
+    /// The messages after the cursor of each watch that were already sent, by `(key, conversation)`.
+    sent_messages: Mutex<HashMap<(String, String), Sent>>,
 }
+
+/// A digest of each message as it was last sent, by its id: never its text.
+type Sent = HashMap<String, u64>;
 
 impl State {
     pub(crate) fn wake(&self) {
@@ -80,6 +87,10 @@ impl State {
 
     fn sent(&self) -> std::sync::MutexGuard<'_, HashSet<(String, String)>> {
         self.sent_items.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sent_messages(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Sent>> {
+        self.sent_messages.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -118,25 +129,36 @@ pub struct ChatFramesEvent {
 
 // --- the keys -------------------------------------------------------------------------------
 
-struct Key {
-    id: String,
-    public_key: String,
-    blocked: bool,
+pub(super) struct Key {
+    pub(super) id: String,
+    pub(super) public_key: String,
+    pub(super) blocked_at: Option<i64>,
+}
+
+fn key_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Key> {
+    Ok(Key {
+        id: row.get(0)?,
+        public_key: row.get(1)?,
+        blocked_at: row.get(2)?,
+    })
+}
+
+/// Every key iii cloud says is alive, the blocked ones included.
+pub(super) fn live_keys(store: &Store) -> Result<Vec<Key>, StoreError> {
+    store.with_conn(|c| {
+        c.prepare("SELECT id, public_key, blocked_at FROM chat_keys ORDER BY created_at, id")?
+            .query_map([], key_of)?
+            .collect()
+    })
 }
 
 fn key_row(store: &Store, id: &str) -> Option<Key> {
     store
         .with_conn(|c| {
             c.query_row(
-                "SELECT id, public_key, blocked_at IS NOT NULL FROM chat_keys WHERE id = ?1",
+                "SELECT id, public_key, blocked_at FROM chat_keys WHERE id = ?1",
                 [id],
-                |r| {
-                    Ok(Key {
-                        id: r.get(0)?,
-                        public_key: r.get(1)?,
-                        blocked: r.get(2)?,
-                    })
-                },
+                key_of,
             )
             .optional()
         })
@@ -182,53 +204,9 @@ fn valid_key_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// The item of a key that is new here (Q7, variant A): the key already works; the person may
-/// look at it or block it.
-fn key_item(id: &str, label: Option<&str>, public_key: &str) -> AttentionRecord {
-    let name = label.unwrap_or("an unnamed browser");
-    let fingerprint = seal::fingerprint(public_key).unwrap_or_default();
-    let mut block = AttentionAction::new("block", "Block");
-    block.style = Some("danger".into());
-    AttentionRecord {
-        id: format!("{KEY_ITEM_PREFIX}{id}"),
-        activity_id: None,
-        project_id: None,
-        source: "control-plane".into(),
-        kind: "action_required".into(),
-        severity: AttentionSeverity::Info,
-        title: "A new browser can chat with this machine".into(),
-        description: format!(
-            "{name}, key {fingerprint}. It signed in to iii cloud with your account. Block it if it is not yours."
-        ),
-        subject: None,
-        actions: vec![AttentionAction::new("review", "Review…"), block],
-        state: AttentionState::Open,
-        created_at: now_ms(),
-        resolved_at: None,
-        resolved_by: None,
-    }
-}
-
-/// What "Review…" shows: the key of a browser, to compare with the one its own screen shows.
-pub fn review_key(store: &Store, id: &str) -> Option<Value> {
-    let (label, public_key, blocked): (Option<String>, String, bool) = store
-        .with_conn(|c| {
-            c.query_row(
-                "SELECT label, public_key, blocked_at IS NOT NULL FROM chat_keys WHERE id = ?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-        })
-        .ok()
-        .flatten()?;
-    Some(json!({
-        "id": id, "label": label, "fingerprint": seal::fingerprint(&public_key), "blocked": blocked,
-    }))
-}
-
 /// `control-plane::federation::chat_keys`: replaces the list with iii cloud's, keeping what the
-/// person blocked. A key that is not on the list is revoked.
+/// person blocked. A key that is not on the list is revoked. A new one works at once, and gets
+/// the names of the work in the next pass; Sharing lists it, with Block.
 pub async fn apply_keys(ctx: &Arc<Ctx>, request: ChatKeysRequest) -> Result<AppliedFlag, Error> {
     CallerCheck::new(IIICLOUD_REFERENCE)
         .require(&ctx.iii)
@@ -251,26 +229,22 @@ pub async fn apply_keys(ctx: &Arc<Ctx>, request: ChatKeysRequest) -> Result<Appl
     let (added, removed) = ctx
         .store
         .with_tx(|conn| {
-            let mut known: Vec<String> = Vec::new();
-            {
-                let mut statement = conn.prepare("SELECT id FROM chat_keys")?;
-                for id in statement.query_map([], |r| r.get::<_, String>(0))? {
-                    known.push(id?);
-                }
-            }
-            let mut added = Vec::new();
+            let known: Vec<(String, String)> = conn
+                .prepare("SELECT id, public_key FROM chat_keys")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut added = false;
             for (id, public_key, label, created_at) in &listed {
                 conn.execute(
                     "INSERT INTO chat_keys (id, public_key, label, created_at) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(id) DO UPDATE SET public_key = excluded.public_key, label = excluded.label",
                     params![id, public_key, label, created_at.unwrap_or(now)],
                 )?;
-                if !known.contains(id) {
-                    added.push((id.clone(), label.clone(), public_key.clone()));
-                }
+                added |= !known.iter().any(|(k, public)| k == id && public == public_key);
             }
             let removed: Vec<String> = known
                 .into_iter()
+                .map(|(id, _)| id)
                 .filter(|id| !listed.iter().any(|(listed_id, ..)| listed_id == id))
                 .collect();
             for id in &removed {
@@ -283,25 +257,32 @@ pub async fn apply_keys(ctx: &Arc<Ctx>, request: ChatKeysRequest) -> Result<Appl
     ctx.chat
         .sent()
         .retain(|(key, _)| !removed.iter().any(|gone| gone == key));
-    let system = crate::attention::itself();
-    for id in &removed {
-        crate::attention::close_and_tell(
-            ctx,
-            &format!("{KEY_ITEM_PREFIX}{id}"),
-            &system,
-            "dismissed",
-        )
-        .await;
-    }
-    for (id, label, public_key) in added {
-        let _ = crate::attention::raise(ctx, key_item(&id, label.as_deref(), &public_key)).await;
+    if added {
+        ctx.federation.announce_again();
     }
     Ok(AppliedFlag { applied: true })
 }
 
-/// Blocks, or allows again, one browser's key (only the person asks: `federation::set` and
-/// the answer to the item of a new key).
-pub async fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Error> {
+/// A new browser no longer waits on the person (§5.1.8): what an older version left open goes.
+async fn close_key_items(ctx: &Ctx) {
+    let open: Vec<String> = ctx
+        .store
+        .with_conn(|c| {
+            c.prepare("SELECT id FROM attention WHERE state = 'open' AND substr(id, 1, ?1) = ?2")?
+                .query_map(
+                    params![KEY_ITEM_PREFIX.len() as i64, KEY_ITEM_PREFIX],
+                    |r| r.get(0),
+                )?
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in open {
+        crate::attention::close_and_tell(ctx, &id, &crate::attention::itself(), "dismissed").await;
+    }
+}
+
+/// Blocks, or allows again, one browser's key (only the person asks: `federation::set`).
+pub(super) fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Error> {
     let changed = ctx
         .store
         .with_tx(|conn| {
@@ -321,14 +302,8 @@ pub async fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Error
     }
     if blocked {
         ctx.chat.sent().retain(|(key, _)| key.as_str() != id);
-        crate::attention::close_and_tell(
-            ctx,
-            &format!("{KEY_ITEM_PREFIX}{id}"),
-            &Authority::local_user(),
-            "resolved",
-        )
-        .await;
     }
+    ctx.federation.announce_again();
     Ok(())
 }
 
@@ -433,7 +408,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
     let Some(key) = key_row(&ctx.store, key_id) else {
         return early("key_unknown");
     };
-    if key.blocked {
+    if key.blocked_at.is_some() {
         return early("key_blocked");
     }
     // 5.
@@ -505,6 +480,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         "watch" => watch(&asked),
         "item" => item_op(&asked).await,
         "respond" => respond(&asked).await,
+        "names" => names(&asked),
         _ => refuse("invalid_input"),
     };
     answer(ctx, command, &key, msg_id, &op, done).await
@@ -543,7 +519,7 @@ async fn answer(
     }
     let op = matches!(
         op,
-        "conversations" | "open" | "send" | "read" | "watch" | "item" | "respond"
+        "conversations" | "open" | "send" | "read" | "watch" | "item" | "respond" | "names"
     )
     .then_some(op);
     (target, audited(outcome, op))
@@ -989,6 +965,7 @@ async fn transcript(
                 external_id: conversation.external_id.clone(),
                 after: after.map(str::to_owned),
                 limit: Some(limit),
+                last: false,
             }),
             action: None,
             timeout_ms: Some(30_000),
@@ -1086,6 +1063,10 @@ fn watch_row(asked: &Asked<'_>, id: &str, after: Option<&str>) -> Done {
             "INSERT OR REPLACE INTO chat_watches (key_id, conversation, cursor, expires_at) VALUES (?1, ?2, ?3, ?4)",
             params![asked.key.id, id, after, now + WATCH_MS],
         )?;
+        // It starts over: nothing was sent to it yet.
+        ctx.chat
+            .sent_messages()
+            .remove(&(asked.key.id.clone(), id.clone()));
         Ok(true)
     });
     match kept {
@@ -1100,6 +1081,50 @@ fn watch_row(asked: &Asked<'_>, id: &str, after: Option<&str>) -> Done {
         Ok(false) => Done::refused(id, "busy"),
         Err(_) => Done::new(id, failed("failed")),
     }
+}
+
+// --- names -------------------------------------------------------------------------------------------
+
+/// The names of older work, for the days the sealed set does not cover (§5.1.6).
+fn names(asked: &Asked<'_>) -> Done {
+    let ids: Option<BTreeSet<String>> = asked.request["activity_ids"]
+        .as_array()
+        .filter(|ids| ids.len() <= MAX_NAMES)
+        .and_then(|ids| {
+            ids.iter()
+                .map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        });
+    let Some(ids) = ids else {
+        return Done::refused("", "invalid_input");
+    };
+    let projects = shared(&asked.ctx.store);
+    match super::names::of_activities(asked.ctx, &projects, &ids) {
+        Ok(found) => {
+            let mut done = Done::new("", ok());
+            done.frames = names_frames(found);
+            done
+        }
+        Err(_) => Done::new("", failed("read_failed")),
+    }
+}
+
+/// The names in as many frames as the seal's ceiling asks for, at least one.
+fn names_frames(names: BTreeMap<String, String>) -> Vec<Value> {
+    let mut frames = vec![json!({ "type": "names", "names": {} })];
+    let mut size = 0;
+    for (id, name) in names {
+        let bytes = json!([id, name]).to_string().len();
+        if size > 0 && size + bytes > FRAME_BUDGET {
+            frames.push(json!({ "type": "names", "names": {} }));
+            size = 0;
+        }
+        size += bytes;
+        if let Some(frame) = frames.last_mut() {
+            frame["names"][id] = json!(name);
+        }
+    }
+    frames
 }
 
 // --- item --------------------------------------------------------------------------------------------
@@ -1365,6 +1390,7 @@ async fn drop_observer(ctx: &Ctx) {
 /// Seals frames for the browsers that watch a conversation, while one does. With nobody
 /// watching nothing is observed, read, sealed or sent (D62).
 pub async fn run(ctx: Arc<Ctx>) {
+    close_key_items(&ctx).await;
     loop {
         if live_watches(&ctx) == 0 {
             drop_observer(&ctx).await;
@@ -1403,7 +1429,7 @@ fn watches(ctx: &Ctx) -> Vec<Watch> {
                         key: Key {
                             id: r.get(0)?,
                             public_key: r.get(1)?,
-                            blocked: false,
+                            blocked_at: None,
                         },
                         conversation: r.get(2)?,
                         cursor: r.get(3)?,
@@ -1431,6 +1457,7 @@ async fn tick(ctx: &Arc<Ctx>) {
             .store
             .with_conn(|c| c.execute("DELETE FROM chat_watches", []).map(|_| ()));
         ctx.chat.sent().clear();
+        ctx.chat.sent_messages().clear();
         return;
     }
     if !ctx.iii.is_observed(FRAMES) {
@@ -1440,7 +1467,9 @@ async fn tick(ctx: &Arc<Ctx>) {
         return;
     };
     let mut open_items: HashSet<(String, String)> = HashSet::new();
+    let mut live: HashSet<(String, String)> = HashSet::new();
     for watch in watches(ctx) {
+        live.insert((watch.key.id.clone(), watch.conversation.clone()));
         if watch.conversation == LIST_WATCH {
             watch_list(ctx, &machine_id, &watch);
             continue;
@@ -1449,38 +1478,108 @@ async fn tick(ctx: &Arc<Ctx>) {
             drop_watch(ctx, &watch);
             continue;
         };
-        let mut cursor = watch.cursor.clone();
-        for _ in 0..4 {
-            let Ok((messages, next)) =
-                transcript(ctx, &conversation, cursor.as_deref(), PAGE).await
-            else {
-                break;
-            };
-            if messages.is_empty() {
-                break;
-            }
-            let count = messages.len();
-            let bodies = messages_frames(&watch.conversation, messages, next.as_deref());
-            let frames = seal_frames(ctx, &machine_id, &watch.key, None, bodies);
-            if frames.is_empty() {
-                break;
-            }
-            send_frames(ctx, frames);
-            cursor = next;
-            let _ = ctx.store.with_conn(|c| {
-                c.execute(
-                    "UPDATE chat_watches SET cursor = ?3 WHERE key_id = ?1 AND conversation = ?2",
-                    params![watch.key.id, watch.conversation, cursor],
-                )
-                .map(|_| ())
-            });
-            if count < PAGE as usize {
-                break;
-            }
-        }
+        messages(ctx, &machine_id, &watch, &conversation).await;
         items(ctx, &machine_id, &watch, &conversation, &mut open_items).await;
     }
     ctx.chat.sent().retain(|pair| open_items.contains(pair));
+    ctx.chat
+        .sent_messages()
+        .retain(|pair, _| live.contains(pair));
+}
+
+/// What is new in a watched conversation (§5.7.4). The functions a message calls run after the
+/// agent wrote it, so the cursor stays before the last message while that one has calls: it is
+/// read again at each look and sent again only when it says something else.
+async fn messages(ctx: &Arc<Ctx>, machine_id: &str, watch: &Watch, conversation: &Allowed) {
+    let pair = (watch.key.id.clone(), watch.conversation.clone());
+    let mut cursor = watch.cursor.clone();
+    for _ in 0..4 {
+        let Ok((page, next)) = transcript(ctx, conversation, cursor.as_deref(), PAGE).await else {
+            return;
+        };
+        let Some(last) = page.last() else {
+            return;
+        };
+        let count = page.len();
+        let last_id = last["id"].as_str().map(str::to_owned);
+        let running =
+            last["role"] == "agent" && last["calls"].as_array().is_some_and(|c| !c.is_empty());
+        let keep = if running {
+            before_last(ctx, conversation, cursor.as_deref(), count).await
+        } else {
+            next.clone()
+        };
+        let digests: Sent = page
+            .iter()
+            .filter_map(|m| Some((m["id"].as_str()?.to_owned(), digest(m))))
+            .collect();
+        let sent = ctx
+            .chat
+            .sent_messages()
+            .get(&pair)
+            .cloned()
+            .unwrap_or_default();
+        let fresh: Vec<Value> = page
+            .into_iter()
+            .filter(|m| {
+                m["id"]
+                    .as_str()
+                    .is_none_or(|id| sent.get(id) != digests.get(id))
+            })
+            .collect();
+        let nothing = fresh.is_empty();
+        if !nothing {
+            let bodies = messages_frames(&watch.conversation, fresh, keep.as_deref());
+            let frames = seal_frames(ctx, machine_id, &watch.key, None, bodies);
+            if frames.is_empty() {
+                return;
+            }
+            send_frames(ctx, frames);
+        }
+        ctx.chat.sent_messages().insert(pair.clone(), digests);
+        if keep != watch.cursor {
+            let _ = ctx.store.with_conn(|c| {
+                c.execute(
+                    "UPDATE chat_watches SET cursor = ?3 WHERE key_id = ?1 AND conversation = ?2",
+                    params![watch.key.id, watch.conversation, keep],
+                )
+                .map(|_| ())
+            });
+        }
+        // Entries that are no message can fill the page after the one that waits: look past them.
+        if running && nothing && next.is_some() && next != last_id {
+            cursor = next;
+        } else if count < PAGE as usize {
+            return;
+        } else {
+            cursor = keep;
+        }
+    }
+}
+
+/// The cursor before the last of the `count` messages after `after`. A cursor is the provider's
+/// own, so it is asked for: one message less.
+async fn before_last(
+    ctx: &Ctx,
+    conversation: &Allowed,
+    after: Option<&str>,
+    count: usize,
+) -> Option<String> {
+    let stay = after.map(str::to_owned);
+    if count < 2 {
+        return stay;
+    }
+    match transcript(ctx, conversation, after, count as u32 - 1).await {
+        Ok((page, cursor)) if page.len() < count => cursor.or(stay),
+        _ => stay,
+    }
+}
+
+fn digest(message: &Value) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    message.to_string().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The list of conversations, sent when it differs from what this browser last got. The cursor
@@ -1800,6 +1899,33 @@ mod tests {
         let none = messages_frames("act", Vec::new(), None);
         assert_eq!(none.len(), 1);
         assert_eq!(none[0]["messages"], json!([]));
+    }
+
+    #[test]
+    fn names_are_cut_into_frames_that_fit_and_there_is_always_one() {
+        assert_eq!(
+            names_frames(BTreeMap::new()),
+            vec![json!({ "type": "names", "names": {} })]
+        );
+        let name = "\u{1F680}".repeat(120);
+        let all: BTreeMap<String, String> = (0..MAX_NAMES)
+            .map(|i| {
+                (
+                    format!("default:harness:agent.session:{i:03}"),
+                    name.clone(),
+                )
+            })
+            .collect();
+        let frames = names_frames(all.clone());
+        assert!(frames.len() > 1);
+        let mut told = BTreeMap::new();
+        for frame in &frames {
+            assert!(frame.to_string().len() < FRAME_BUDGET + 1024);
+            for (id, name) in frame["names"].as_object().unwrap() {
+                told.insert(id.clone(), name.as_str().unwrap().to_owned());
+            }
+        }
+        assert_eq!(told, all);
     }
 
     #[test]

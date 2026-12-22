@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_5.sql"),
     include_str!("schema_6.sql"),
     include_str!("schema_7.sql"),
+    include_str!("schema_8.sql"),
 ];
 
 /// The columns [`summary_row`] reads.
@@ -46,7 +47,9 @@ pub const SUMMARY_COLUMNS: &str =
       ORDER BY l.created_at DESC LIMIT 1),
     COALESCE((SELECT r.started_from FROM activities r WHERE r.id = activities.root_id AND r.id <> activities.id),
              started_from),
-    (SELECT c.scope FROM chat_scopes c WHERE c.activity_id = activities.id)";
+    (SELECT c.scope FROM chat_scopes c WHERE c.activity_id = activities.id),
+    CASE WHEN kind IN ('process.listener', 'process.outside', 'container', 'terminal.agent')
+      THEN attributes END";
 
 /// The ports an activity targets that an activity it uses listens on.
 fn used_ports(targets: Option<String>, listened: Option<String>) -> Option<Vec<u16>> {
@@ -110,6 +113,9 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
         queue_position: row.get::<_, Option<i64>>(30)?.map(|p| p.max(0) as u32),
         started_from: row.get(31)?,
         chat_scope: row.get(32)?,
+        attributes: row
+            .get::<_, Option<String>>(33)?
+            .and_then(|text| serde_json::from_str(&text).ok()),
     })
 }
 
@@ -335,6 +341,7 @@ impl Store {
         eq("owner_type", &filter.owner_type);
         eq("root_id", &filter.root_id);
         eq("management", &filter.management);
+        eq("started_from_ref", &filter.started_from_ref);
         if let Some(kinds) = filter.kinds.as_ref().filter(|k| !k.is_empty()) {
             let marks: Vec<String> = kinds
                 .iter()
@@ -454,7 +461,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 7);
+        assert_eq!(first.schema_version().unwrap(), 8);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);
@@ -511,6 +518,23 @@ mod tests {
             None,
         );
         assert_eq!(by_text.len(), 1, "% and _ in the text are literal");
+        store
+            .conn()
+            .execute(
+                "UPDATE activities SET started_from_ref = 'sched' WHERE id = 'bb'",
+                [],
+            )
+            .unwrap();
+        let (by_schedule, _) = list(
+            ActivityFilter {
+                state: Some(ActivityStateFilter::All),
+                started_from_ref: Some("sched".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        let ids: Vec<&str> = by_schedule.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["bb"], "the runs of one schedule");
         let (first, cursor) = list(
             ActivityFilter {
                 state: Some(ActivityStateFilter::All),

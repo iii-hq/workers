@@ -41,6 +41,9 @@ pub struct ActivityFilter {
     /// Default `active`.
     pub state: Option<ActivityStateFilter>,
     pub text: Option<String>,
+    /// What started it, as its origin says: the activity id of a schedule
+    /// finds the runs of that schedule.
+    pub started_from_ref: Option<String>,
     /// What the caller may read; set by the control plane, never by the caller.
     #[serde(skip)]
     #[schemars(skip)]
@@ -118,6 +121,11 @@ pub struct ActivitySummary {
     /// The scope of a conversation: `company`, `project`, `activity` or `shared`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_scope: Option<String>,
+    /// What runs outside iii (a port nobody owns, a heavy process, a container,
+    /// an agent outside tmux) carries its attributes in the list, where the
+    /// Console groups and names it (D-48): its compose project, its state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<Value>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -246,11 +254,28 @@ pub struct ResourcesSummary {
     pub machine: Option<Value>,
     pub by_project: Vec<Value>,
     pub top: Vec<ActivitySummary>,
+    /// What is heavy now, in iii or outside it, heaviest first.
+    pub heavy: Vec<Heavy>,
     pub ports: Vec<Value>,
     pub cost_today: Option<Value>,
     pub capabilities: ResourceCapabilities,
     /// `present` or `missing`.
     pub system_worker: String,
+}
+
+/// A work that takes much of the machine: a tree counts as one, at its root.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Heavy {
+    pub activity_id: String,
+    pub name: String,
+    pub kind: String,
+    pub project_id: Option<String>,
+    /// `cpu` or `memory`: what passed its limit.
+    pub why: String,
+    /// Percent of one core.
+    pub cpu_percent: f64,
+    pub rss_bytes: u64,
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -503,6 +528,10 @@ pub struct SharedViewResponse {
     pub projects: Vec<Json>,
     pub activities: Vec<Json>,
     pub attention: Vec<Json>,
+    /// The names of the work iii cloud lacks, sealed for each browser; only
+    /// when the request says which ones it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<crate::federation::names::NamesSet>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

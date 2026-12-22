@@ -1,69 +1,33 @@
 /**
- * The Work tab, direction B (work-B.md, empresa.md §1): a count sentence with
- * the bulk actions, a filter row, the result slot, the briefing slot, Needs
- * you, the high-CPU panel, one Panel per project with its treegrid, and the
- * Workers panel.
+ * The Work tab under the projects strip (design/revisao.md §2.1): what needs the person, the briefing's line,
+ * the counts with the filters, then one panel per project with its tree, what runs outside iii and the workers.
  *
- * Props of `WorkView`:
- * - `snapshot`, `machine`: what `useWork` / `useMachine` give;
- * - `handlers`: what a row asks of the page (`WorkPageHandlers`);
- * - `filters` / `onFilters`: controlled, so the briefing card and the ask bar
- *   can set the Project filter;
- * - `selectedId` / `onSelect`: the row with its detail open;
- * - `columns`: `detail` while the side panel is open (Name, Status, CPU, Memory, ⋯);
- * - `briefing`, `result`: slots for the briefing panel and the result StatusPanel;
- * - `blast`: while a preview is open, the effect on each row (tint and tag);
- * - `dim`, `catchingUp`: the page is unresponsive, or still reconciling;
- * - `onOpenAttention`, `onShowCompleted`-free: finished rows live in each project's fold.
+ * The page owns the filters and the selection, so the strip, the tree and the ask bar agree. With a panel open
+ * beside it, the tab keeps what the panel is about: Needs you and the tree beside a detail, the tree alone
+ * beside a preview.
  */
 
-import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuGroup,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-  EmptyState,
-  IconButton,
-  SearchField,
-  SegmentedControl,
-  Select,
-  Skeleton,
-  StatusDot,
-  StatusPanel,
-} from '@iii-dev/console-ui'
-import { Activity, ArrowUpDown, Ellipsis, ListFilter, LoaderCircle, Pause, Plus, Search, SearchX } from '@iii-workers/icons'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button, EmptyState, Skeleton, StatusDot, StatusPanel } from '@iii-dev/console-ui'
+import { Activity, LoaderCircle, SearchX } from '@iii-workers/icons'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import type { WorkSnapshot } from './api'
-import { countSentence, STARTED_BY_FILTER } from './company'
+import { FilterBar } from './filters'
+import { countLine, countsOf } from './first'
+import { Counts, StripSkeleton } from './first-view'
 import { type MessageHandlers, MessagesView, OtherMessages } from './messages'
-import { type GroupBy, GROUP_BY, isMessageItem, type MessageRowModel, splitMessages } from './model-messages'
+import { type GroupBy, isMessageItem, type MessageRowModel, splitMessages } from './model-messages'
 import { outsideCount, outsideParts } from './model-outside'
-import { OutsideGlyph } from './outside'
 import { useWidth } from './media'
 import { toneOf, type Tone } from './model'
 import {
-  activeFilterCount,
-  bulkCounts,
+  countsAsRunning,
   filterWork,
   type Filters,
   flagsOf,
   heavyPanel,
   isFiltered,
-  countsAsRunning,
   isScheduled,
   isWorker,
-  KIND_FILTER,
-  kindPlural,
-  type KindFilter,
   NO_FILTERS,
   noMatch,
   SORTS,
@@ -71,17 +35,17 @@ import {
   workGroups,
 } from './model-work'
 import { NeedsYouPanel } from './needsyou'
-import type { ResourcesSummary, ActivitySummary } from './types'
-import { type BlastEffect, FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
+import type { ActivitySummary, ResourcesSummary, SummaryResponse } from './types'
+import { FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
 
-export type { Filters, BlastEffect }
+export type { Filters }
 export { NO_FILTERS }
 export type WorkPageHandlers = Omit<WorkHandlers, 'onShow' | 'projectName'>
 
 /** What the message rows and the message screen ask of the page, beyond what the tree asks. */
 export type MessagePageHandlers = Omit<MessageHandlers, 'host' | 'projects' | 'onChanged'>
 
-const TONE_DOT = { run: 'accent', wait: 'warn', fail: 'alert', queued: 'ink', unknown: 'ghost', done: 'ok', paused: 'warn' } as const
+const TONE_DOT = { run: 'accent', wait: 'warn', fail: 'alert', queued: 'ink', unknown: 'ghost', done: 'ok', paused: 'ink' } as const
 
 /** The dot of an activity's state, for the detail and the preview. */
 export function ToneDot({ activity }: { activity: Pick<ActivitySummary, 'observed_state'> }) {
@@ -91,6 +55,10 @@ export function ToneDot({ activity }: { activity: Pick<ActivitySummary, 'observe
 
 export interface WorkViewProps {
   snapshot: WorkSnapshot
+  /** The counts of the machine, the same iii cloud shows; without it the page counts its own rows. */
+  summary: SummaryResponse | null
+  /** The projects in the strip's order. */
+  order: readonly string[]
   machine: ResourcesSummary | null
   handlers: WorkPageHandlers
   filters: Filters
@@ -98,10 +66,13 @@ export interface WorkViewProps {
   selectedId: string | null
   onSelect: (id: string | null) => void
   onOpenAttention: () => void
-  columns?: 'full' | 'detail'
+  /** What sits beside the tab. */
+  beside?: 'detail' | 'preview' | null
+  phone: boolean
   briefing?: ReactNode
   result?: ReactNode
-  blast?: ReadonlyMap<string, { effect: BlastEffect; text: string }> | null
+  marks?: TreeCtx['marks']
+  line?: TreeCtx['line']
   dim?: boolean
   catchingUp?: boolean
   /** The messages: opening one, its channel, and which channels are disconnected. */
@@ -197,207 +168,20 @@ function useTreeKeys(root: React.RefObject<HTMLDivElement | null>) {
   return { onKeyDown, onFocus }
 }
 
-// --- the count sentence and the bulk actions -------------------------------------------------
-
-function Sentence({ parts, onPart, catchingUp }: { parts: ReturnType<typeof countSentence>; onPart: (id: string) => void; catchingUp?: boolean }) {
-  return (
-    <p className="cp-wk-sentence" aria-live="polite">
-      {parts.map((p, i) => {
-        const clickable = p.id === 'need' || p.id === 'running' || p.id === 'heavy'
-        const text = (
-          <>
-            {p.tone && <StatusDot tone={p.tone === 'warn' ? 'warn' : 'ok'} />}
-            {p.id === 'outside' && <OutsideGlyph />}
-            <span>{p.text}</span>
-          </>
-        )
-        return (
-          <span key={p.id}>
-            {i > 0 && <span className="cp-ui-ghost cp-wk-sep"> · </span>}
-            {clickable ? (
-              <button type="button" className="cp-wk-part" onClick={() => onPart(p.id)}>
-                {text}
-              </button>
-            ) : (
-              <span className="cp-wk-part">{text}</span>
-            )}
-          </span>
-        )
-      })}
-      {catchingUp && (
-        <span className="cp-wk-chip">
-          <LoaderCircle size={16} className="iii-ui-spin" /> Catching up
-        </span>
-      )}
-    </p>
-  )
-}
-
-// --- the filter row ---------------------------------------------------------------------------
-
-function FilterRow({
-  filters,
-  onFilters,
-  projects,
-  needs,
-  messages,
-  narrow,
-  groupBy,
-  onGroupBy,
-}: {
-  filters: Filters
-  onFilters: (f: Filters) => void
-  projects: { id: string; name: string; needs: number }[]
-  needs: number
-  messages: number
-  narrow: boolean
-  groupBy: GroupBy
-  onGroupBy: (by: GroupBy) => void
-}) {
-  const [searching, setSearching] = useState(false)
-  const set = (patch: Partial<Filters>) => onFilters({ ...filters, ...patch })
-  const projectOptions = [{ value: 'all', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name, description: p.needs > 0 ? `${p.needs} needs you` : undefined }))]
-  const startedOptions = STARTED_BY_FILTER.map((o) => ({ value: o.value as string, label: o.label, description: o.value === 'outside' ? "Programs iii didn't start" : undefined }))
-  const show = (
-    <SegmentedControl<Filters['show']>
-      aria-label="Show"
-      variant="radio"
-      value={filters.show}
-      onChange={(v) => set({ show: v })}
-      options={[
-        { value: 'all', label: 'All', icon: false },
-        { value: 'needs', label: needs > 0 ? `Needs you ${needs}` : 'Needs you', icon: false },
-        { value: 'messages', label: messages > 0 ? `Messages ${messages}` : 'Messages', icon: false },
-      ]}
-    />
-  )
-  if (narrow) {
-    const n = activeFilterCount(filters)
-    return (
-      <div className="cp-wk-filters is-narrow" role="group" aria-label="Filter and sort the work">
-        <IconButton label="Search by name" size="lg" variant="ghost" aria-pressed={searching || filters.search !== ''} onClick={() => setSearching(!searching)}>
-          <Search size={16} />
-        </IconButton>
-        {show}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant={n > 0 ? 'secondary' : 'ghost'} size="lg" className={n > 0 ? 'is-set' : undefined}>
-              <ListFilter size={16} />
-              {n > 0 ? `Filters · ${n}` : 'Filters'}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Project</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                <DropdownMenuRadioGroup value={filters.project} onValueChange={(v) => set({ project: v })}>
-                  {projectOptions.map((o) => (
-                    <DropdownMenuRadioItem key={o.value} value={o.value}>
-                      {o.label}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Kind</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                <DropdownMenuRadioGroup value={filters.kind} onValueChange={(v) => set({ kind: v as KindFilter })}>
-                  {KIND_FILTER.map((o) => (
-                    <DropdownMenuRadioItem key={o.value} value={o.value}>
-                      {o.label}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            {filters.show === 'messages' && (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>Group by</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
-                  <DropdownMenuRadioGroup value={groupBy} onValueChange={(v) => onGroupBy(v as GroupBy)}>
-                    {GROUP_BY.map((o) => (
-                      <DropdownMenuRadioItem key={o.value} value={o.value}>
-                        {o.label}
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            )}
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Started by</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                <DropdownMenuRadioGroup value={filters.startedBy} onValueChange={(v) => set({ startedBy: v as Filters['startedBy'] })}>
-                  {startedOptions.map((o) => (
-                    <DropdownMenuRadioItem key={o.value} value={o.value}>
-                      {o.label}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton label="Sort" size="lg" variant={filters.sort !== 'tree' ? 'secondary' : 'ghost'}>
-              <ArrowUpDown size={16} />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Sort</DropdownMenuLabel>
-              <DropdownMenuRadioGroup value={filters.sort} onValueChange={(v) => set({ sort: v as Filters['sort'] })}>
-                {SORTS.map((o) => (
-                  <DropdownMenuRadioItem key={o.value} value={o.value}>
-                    {o.label}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {(searching || filters.search !== '') && (
-          <SearchField className="cp-wk-search-wide" aria-label="Filter by name" placeholder="Filter by name" value={filters.search} onChange={(v) => set({ search: v })} autoFocus />
-        )}
-      </div>
-    )
-  }
-  return (
-    <div className="cp-wk-filters" role="group" aria-label="Filter and sort the work">
-      <SearchField className="cp-wk-search" aria-label="Filter by name" placeholder="Filter by name" value={filters.search} onChange={(v) => set({ search: v })} />
-      {show}
-      <Select<string> aria-label="Project" className={filters.project !== 'all' ? 'is-set' : undefined} value={filters.project} options={projectOptions} onChange={(v) => set({ project: v })} />
-      <Select<string> aria-label="Kind" className={filters.kind !== 'all' ? 'is-set' : undefined} value={filters.kind} options={KIND_FILTER.map((k) => ({ value: k.value as string, label: k.label }))} onChange={(v) => set({ kind: v as KindFilter })} />
-      <Select<string> aria-label="Started by" className={filters.startedBy !== 'all' ? 'is-set' : undefined} value={filters.startedBy} options={[{ value: 'all', label: 'Started by: All' }, ...startedOptions.slice(1).map((o) => ({ value: o.value, label: o.label }))]} onChange={(v) => set({ startedBy: v as Filters['startedBy'] })} />
-      <span className="cp-ui-sp">
-        <Select<string> aria-label="Sort" className={filters.sort !== 'tree' ? 'is-set' : undefined} value={filters.sort} options={SORTS.map((s) => ({ value: s.value as string, label: s.label }))} onChange={(v) => set({ sort: v as Filters['sort'] })} />
-      </span>
-    </div>
-  )
-}
-
 // --- states ---------------------------------------------------------------------------------------
 
-export function WorkSkeleton() {
+export function WorkSkeleton({ phone }: { phone: boolean }) {
   return (
     <div className="cp-wk-work" role="status" aria-label="Loading what runs on this machine">
-      <p className="cp-wk-sentence">
-        <LoaderCircle size={16} className="iii-ui-spin" /> Loading what runs on this machine…
-      </p>
-      <div className="cp-wk-filters is-skeleton" aria-hidden="true">
-        {[220, 120, 120, 100, 120].map((w, i) => (
-          <Skeleton key={i} className="cp-ui-sk" style={{ width: w, height: 32 }} />
-        ))}
-      </div>
-      {[0, 1].map((p) => (
-        <div key={p} className="cp-wk-panel" aria-hidden="true">
+      <StripSkeleton phone={phone} />
+      {[3, 4, 2].map((rows) => (
+        <div key={rows} className="cp-wk-panel" aria-hidden="true">
           <div className="cp-wk-ph">
             <Skeleton className="cp-ui-sk" style={{ width: 120, height: 12 }} />
           </div>
           <div className="cp-wk-grid">
-            {[0, 1, 2].map((r) => (
+            {Array.from({ length: rows }, (_, r) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: placeholders have no identity
               <div key={r} className="cp-wk-skrow">
                 <Skeleton className="cp-ui-sk" style={{ width: `${40 + r * 12}%`, height: 12 }} />
                 <Skeleton className="cp-ui-sk" style={{ width: 90, height: 12 }} />
@@ -428,7 +212,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, columns = 'full', briefing, result, blast = null, dim, catchingUp, messageHandlers, messageRows, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -439,6 +223,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
     [widthRef],
   )
   const narrow = width > 0 && width < 720
+  const tight = beside != null || (width > 0 && width < 860)
   const keys = useTreeKeys(rootRef)
   const now = snapshot.at
   const { active, completed, attention, projects } = snapshot
@@ -447,7 +232,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   const orphanItems = useMemo(() => new Map(attention.filter((i) => i.kind === 'orphan' && i.activity_id).map((i) => [i.activity_id as string, i])), [attention])
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
   const projectName = useCallback((id: string | null) => (id ? (names.get(id) ?? id) : null), [names])
-  const groups = useMemo(() => workGroups(active, completed, projects, attention), [active, completed, projects, attention])
+  const groups = useMemo(() => workGroups(active, completed, projects, attention, order), [active, completed, projects, attention, order])
   const needItems = useMemo(() => attention.filter((i) => i.kind !== 'resource_warning'), [attention])
   const { needs: needMessages, other: otherMessages } = useMemo(() => splitMessages(messageRows), [messageRows])
   const messageItems = needItems.filter(isMessageItem).length
@@ -459,7 +244,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   const filtered = matched.active
   const visibleIds = useMemo(() => (filtering ? new Set([...filtered, ...matched.finished].map((a) => a.id)) : null), [filtering, filtered, matched.finished])
   const heavyRows = useMemo(() => active.filter((a) => flags.heavy.has(a.id)), [active, flags.heavy])
-  const bulk = useMemo(() => bulkCounts(active, flags, byId), [active, flags, byId])
+  const all = useMemo(() => [...active, ...completed], [active, completed])
 
   const scrollTo = useCallback(
     (id: string) => {
@@ -470,90 +255,39 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   )
   const full: WorkHandlers = useMemo(() => ({ ...handlers, onShow: scrollTo, projectName }), [handlers, scrollTo, projectName])
 
+  const running = useCallback(
+    (projectId: string | null) => {
+      if (!summary) return null
+      return (projectId ? summary.projects.find((p) => p.project_id === projectId) : summary.other_work)?.running ?? 0
+    },
+    [summary],
+  )
+
   const ctx: TreeCtx = {
     byId,
     all: active,
+    known: all,
     flags,
     orphanItems,
     now,
     cpuCount: machine?.machine?.cpu_count ?? null,
-    memTotal: machine?.machine?.memory_total ?? null,
     selectedId,
-    columns,
+    tight,
     narrow,
-    blast,
+    marks,
+    line,
     handlers: full,
     onSelect,
     projectName,
-  }
-
-  const runningRows = active.filter(countsAsRunning)
-  const running = runningRows.length
-  const projectCount = new Set(runningRows.filter((a) => a.project_id).map((a) => a.project_id)).size
-  const parts = countSentence({
-    needYou: needTotal,
-    people: needMessages.length,
-    outside: outsideCount(active),
     running,
-    projects: projectCount,
-    other: runningRows.filter((a) => !a.project_id).length,
-    heavy: heavyRows.length,
-    filteredProject: filters.project !== 'all' ? projectName(filters.project) : null,
-    kindFilter: filters.kind !== 'all' ? kindPlural(filters.kind) : null,
-    search: filters.search.trim(),
-  })
-  const onPart = (id: string) => {
-    if (id === 'need') onFilters({ ...filters, show: 'needs' })
-    else if (id === 'running') onFilters(NO_FILTERS)
-    else if (id === 'heavy') onFilters({ ...filters, sort: 'cpu' })
   }
 
-  const background = () => handlers.onPreview({ action: 'pause', target: { selector: 'background' }, title: 'background work' })
-  const unused = () => handlers.onPreview({ action: 'stop', target: { selector: 'unused' }, title: 'unused work' })
-  const bulkWide = (
-    <div className="cp-wk-bulk">
-      {bulk.background > 0 && (
-        <Button size="sm" variant="ghost" onClick={background}>
-          <Pause size={16} />
-          Pause background work ({bulk.background})
-        </Button>
-      )}
-      {bulk.unused > 0 && (
-        <Button size="sm" variant="ghost" onClick={unused}>
-          Review unused ({bulk.unused})
-        </Button>
-      )}
-      <Button size="sm" variant="primary" onClick={handlers.onNewWork}>
-        <Plus size={16} />
-        New work
-      </Button>
-    </div>
-  )
-  const bulkNarrow = (
-    <div className="cp-wk-bulk is-narrow">
-      <Button size="lg" variant="primary" onClick={handlers.onNewWork}>
-        <Plus size={16} />
-        New work
-      </Button>
-      {bulk.background > 0 && (
-        <Button className="cp-wk-bulk-main" size="lg" variant="secondary" onClick={background}>
-          Pause background work ({bulk.background})
-        </Button>
-      )}
-      {bulk.unused > 0 && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton label="More actions" size="lg" variant="secondary">
-              <Ellipsis size={16} />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={unused}>Review unused ({bulk.unused})</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-    </div>
-  )
+  const project = filters.project !== 'all' ? filters.project : null
+  const counts = useMemo(() => {
+    if (summary) return countsOf(summary, project)
+    const rows = active.filter((a) => countsAsRunning(a) && (!project || a.project_id === project))
+    return { wait: 0, stuck: 0, run: rows.length, idle: 0 }
+  }, [summary, project, active])
 
   const outside = useMemo(() => outsideParts(active), [active])
   const msg: MessageHandlers = useMemo(
@@ -571,24 +305,43 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
   const showOther = groups.other && (!filtering || [...filtered, ...matched.finished].some((a) => a.project_id == null))
   const nothingMatches = filtering && filtered.length === 0 && matched.finished.length === 0
   const none = nothingMatches ? noMatch(filters, filters.project !== 'all' ? projectName(filters.project) : null) : null
-  const projectOptions = groups.projects.filter((g) => g.projectId).map((g) => ({ id: g.projectId as string, name: g.title, needs: g.needYou }))
   const sortChip = SORTS.find((s) => s.value === filters.sort)?.chip ?? ''
-  const startOnly = filters.show === 'needs'
   const messagesOnly = filters.show === 'messages'
   const outsideOnly = filters.startedBy === 'outside'
+  const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
     <div ref={setRoot} className={`cp-wk-work ${narrow ? 'is-narrow' : ''} ${dim ? 'is-dim' : ''}`} onKeyDown={keys.onKeyDown} onFocus={keys.onFocus}>
-      <div className={`cp-wk-count ${narrow ? 'is-narrow' : ''}`}>
-        <Sentence parts={parts} onPart={onPart} catchingUp={catchingUp} />
-        {narrow ? bulkNarrow : bulkWide}
-      </div>
-      <FilterRow filters={filters} onFilters={onFilters} projects={projectOptions} needs={needTotal} messages={needMessages.length} narrow={narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
       {result}
-      {briefing}
-      {messagesOnly ? (
+      {beside !== 'preview' && !messagesOnly && (
+        <NeedsYouPanel
+          items={project ? needItems.filter((i) => i.project_id === project) : needItems}
+          messages={project ? needMessages.filter((m) => m.project?.id === project) : needMessages}
+          known={all}
+          total={project ? (summary ? counts.wait : needItems.filter((i) => i.project_id === project).length) : needTotal}
+          handlers={full}
+          messageHandlers={msg}
+          narrow={narrow}
+          now={now}
+          onOpenAttention={onOpenAttention}
+          dim={catchingUp}
+        />
+      )}
+      {beside == null && briefing}
+      {beside == null && (
+        <div className="cp-fs-row">
+          <Counts words={countLine(counts, { heavy: heavyRows.length, outside: project || phone || narrow ? 0 : outsideCount(active) })} />
+          {catchingUp && (
+            <span className="cp-wk-chip">
+              <LoaderCircle size={16} className="iii-ui-spin" /> Catching up
+            </span>
+          )}
+          <FilterBar filters={filters} onFilters={onFilters} projects={projects} messages={needMessages.length} phone={phone || narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
+        </div>
+      )}
+      {messagesOnly && (
         <MessagesView
-          rows={needMessages}
+          rows={project ? needMessages.filter((m) => m.project?.id === project) : needMessages}
           by={groupBy}
           onBy={onGroupBy}
           handlers={msg}
@@ -596,23 +349,6 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
           now={now}
           other={<OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />}
         />
-      ) : (
-        <>
-          {(!filtering || startOnly || needTotal > 0) && (
-            <NeedsYouPanel
-              items={needItems}
-              activities={active}
-              total={needTotal}
-              handlers={full}
-              narrow={narrow}
-              now={now}
-              onOpenAttention={onOpenAttention}
-              dim={catchingUp}
-              messages={{ rows: needMessages, handlers: msg, onShowAll: () => onFilters({ ...filters, show: 'messages' }) }}
-            />
-          )}
-          {!filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />}
-        </>
       )}
       {!messagesOnly && heavy && (
         <StatusPanel
@@ -647,6 +383,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
               compact
             />
           </section>
+          {others}
           <OutsidePanel parts={outside} ctx={ctx} problem={outsideProblem} dockerDown={dockerDown} />
           <WorkersPanel rows={groups.workers} ctx={ctx} />
         </>
@@ -668,6 +405,7 @@ export function WorkView({ snapshot, machine, handlers, filters, onFilters, sele
             <ProjectPanel key={g.id} group={g} ctx={ctx} index={i} total={shownGroups.length} forceOpen={filtering} visibleIds={visibleIds} />
           ))}
           {showOther && groups.other && <ProjectPanel key="other" group={groups.other} ctx={ctx} index={shownGroups.length} total={shownGroups.length + 1} forceOpen={filtering} visibleIds={visibleIds} />}
+          {others}
           {(!filtering || outsideOnly) && <OutsidePanel parts={outside} ctx={ctx} problem={outsideProblem} dockerDown={dockerDown} />}
           {!filtering && <WorkersPanel rows={groups.workers} ctx={ctx} />}
         </>

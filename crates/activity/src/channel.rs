@@ -335,6 +335,9 @@ pub struct StatusResponse {
     pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<ChannelWindow>,
+    /// The person's name as this channel shows them to others ("Ada").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 /// The input of `<c>::origin::link`: the `started_from_ref` the worker wrote.

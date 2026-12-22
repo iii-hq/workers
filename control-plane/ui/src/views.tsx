@@ -28,7 +28,8 @@ import { buildTimeline, type LaneBy } from './charts'
 import { ArcGauge, GuaranteeMarks, type Mark, NestedGauge, PortGraph, QueueTokens, queueLanes, Treemap, Trend } from './drawings'
 import { useRead } from './live'
 import { useIsPhone } from './media'
-import { actionWord, attentionKindWord, glyphOf, kindWord, resolverText } from './model'
+import { actionWord, attentionKindWord, glyphOf, kindWord } from './model'
+import { resultText } from './model-messages'
 import { MarkerCard, TimelineChart } from './timeline'
 import type { ActivitySummary, AttentionItem, Capabilities, HistoryEntry, ProjectRow } from './types'
 
@@ -59,8 +60,8 @@ const nameOf = (id: string | null, known: Map<string, ActivitySummary>) => (id ?
 
 // --- Attention: recently resolved -------------------------------------------------
 
-/** What was resolved, the result and who answered. */
-export function RecentlyResolved({ host }: { host: Host }) {
+/** What was resolved, the result and who answered. `activities` name the channel a message came from. */
+export function RecentlyResolved({ host, activities }: { host: Host; activities: readonly ActivitySummary[] }) {
   const read = useCallback(() => fetchResolved(host.iii), [host])
   const live = useRead<AttentionItem[]>(host, 'resolved', read, LIVE_EVENTS)
   const items = live.data ?? []
@@ -74,7 +75,7 @@ export function RecentlyResolved({ host }: { host: Host }) {
             <Check size={16} />
             <b>{item.title ?? attentionKindWord(item.kind)}</b>
             <span className="cp-ui-faint">
-              {resolverText(item.resolved_by)}
+              {resultText(item, activities)}
               {item.resolved_at ? ` · ${formatRelative(item.resolved_at)}` : ''}
             </span>
           </span>

@@ -165,6 +165,17 @@ async fn row_of_pid(
     None
 }
 
+/// D-44: the row of `pid` stays running for `seconds` (a sample a second):
+/// none of its samples ends it.
+async fn stays_running(caller: &iii_sdk::IIIClient, provider: &str, pid: &str, seconds: u64) {
+    let ended = until(seconds, || async {
+        let row = row_of_pid(caller, provider, pid).await?;
+        (row["observed_state"] != "running").then_some(row)
+    })
+    .await;
+    assert!(ended.is_none(), "the row flickered: {ended:?}");
+}
+
 async fn stop(caller: &iii_sdk::IIIClient, id: &serde_json::Value, key: &str) -> serde_json::Value {
     let preview = call(
         caller,
@@ -202,9 +213,17 @@ async fn an_unowned_port_shows_by_default_and_stops_without_adopting() {
     let caller = connect(&engine.url, "test-caller").await;
     wait_ready(&caller).await;
     let port = outside.port;
-    let shown = until(60, || row_of_pid(&caller, "ports", &outside.pid))
+    until(60, || row_of_pid(&caller, "ports", &outside.pid))
         .await
         .expect("the port shows without turning anything on");
+    // A sample a second: its row stays (it never owns its own port).
+    let mut policy = iii_control_plane::config::PolicyConfig::default().to_json();
+    policy["resources"]["sample_interval_s"] = json!(1);
+    policy["resources"]["sample_interval_observed_s"] = json!(1);
+    call_with_namespace(&caller, policy).await;
+    stays_running(&caller, "ports", &outside.pid, 6).await;
+    let shown = row_of_pid(&caller, "ports", &outside.pid).await.unwrap();
+    assert_eq!(shown["ports"], json!([port]), "it lists its port");
     assert_eq!(shown["kind"], "process.listener");
     assert_eq!(shown["management"], "observed");
     assert_eq!(shown["name"], format!("python3 \u{b7} :{port}").as_str());
@@ -315,6 +334,8 @@ async fn a_busy_program_outside_iii_shows_and_one_inside_never_does() {
             .is_none(),
         "a program in an activity's tree is never heavy"
     );
+    // It stays while it is busy: it is not a target, so `top` keeps seeing it.
+    stays_running(&caller, "processes", &outside.pid, 8).await;
 
     // It stops by the one rule, and its row leaves once it is gone.
     let pid: u32 = outside.pid.parse().unwrap();
@@ -662,4 +683,80 @@ async fn resources_identity_and_a_stop_through_the_system_worker() {
     assert!(waited, "the process was signalled");
     let _ = impostor.kill();
     let _ = impostor.wait();
+}
+
+/// D-45: a machine whose entry was stored before the ports nobody owns
+/// showed by default (seeded whole, with the old `false`) shows them once
+/// the control plane starts again: nobody chose that `false`.
+#[tokio::test]
+async fn a_machine_stored_with_the_old_default_shows_the_ports() {
+    let Some(engine) = Engine::start_configured() else {
+        return;
+    };
+    let Some(_system) = System::start(&engine.url) else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let outside = Outside::listen(data.path());
+    let harness = connect(&engine.url, "harness-fake").await;
+    harness_with_project(&harness);
+    let caller = connect(&engine.url, "test-caller").await;
+    {
+        // The entry exists once a control plane has started (its own store).
+        let first = tempfile::tempdir().unwrap();
+        let _plane = ControlPlane::start(&engine.url, first.path());
+        wait_ready(&caller).await;
+    }
+    // The entry as the old defaults seeded it: whole, without a number.
+    let mut old = iii_control_plane::config::PolicyConfig::default().to_json();
+    old["resources"]["show_unmanaged_listeners"] = json!(false);
+    if let Some(entry) = old.as_object_mut() {
+        entry.remove("defaults");
+    }
+    call_with_namespace(&caller, old).await;
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    wait_ready(&caller).await;
+    let shown = until(90, || row_of_pid(&caller, "ports", &outside.pid)).await;
+    assert!(
+        shown.is_some(),
+        "the port shows: the old default was not a choice"
+    );
+    drop(outside);
+}
+
+/// D-47: a row an earlier run of the control plane showed ends once this run
+/// does not see it (a run knows only what it showed itself).
+#[tokio::test]
+async fn a_heavy_row_an_earlier_run_left_open_ends() {
+    let Some(engine) = Engine::start_configured() else {
+        return;
+    };
+    let Some(_system) = System::start(&engine.url) else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let outside = Outside::busy(data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    let pid = outside.pid.clone();
+    {
+        let _plane = ControlPlane::start(&engine.url, data.path());
+        wait_ready(&caller).await;
+        let mut policy = iii_control_plane::config::PolicyConfig::default().to_json();
+        policy["resources"]["sample_interval_s"] = json!(1);
+        policy["resources"]["sample_interval_observed_s"] = json!(1);
+        call_with_namespace(&caller, policy).await;
+        until(90, || row_of_pid(&caller, "processes", &pid))
+            .await
+            .expect("the busy program shows");
+    }
+    // Gone while no control plane ran.
+    drop(outside);
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    wait_ready(&caller).await;
+    let ended = until(60, || async {
+        let row = row_of_pid(&caller, "processes", &pid).await?;
+        (row["observed_state"] == "stopped").then_some(())
+    })
+    .await;
+    assert!(ended.is_some(), "the row of the earlier run ends");
 }

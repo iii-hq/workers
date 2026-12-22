@@ -128,13 +128,41 @@ fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "work::start",
-        "Starts new work in a project, or delegates a ticket. The person and their conversations.",
+        "Starts new work in a project, now or on a schedule (`when`), or delegates a ticket. The person and their conversations.",
         |ctx, req: crate::work::WorkStartRequest| async move {
             let by = authority::current_in(&ctx);
+            let scheduled = req.when.is_some();
             let out = crate::work::start(&ctx, req).await;
             let started = out.as_ref().ok().and_then(|o| o.activity_id.as_deref());
-            crate::acted::started(&ctx, &by, started, out.as_ref().map(|_| ()));
+            crate::acted::started(&ctx, &by, scheduled, started, out.as_ref().map(|_| ()));
             out
+        },
+    );
+    register_async(
+        iii,
+        ctx,
+        "work::started",
+        "What the person started and has not opened yet, newest first.",
+        |ctx, _: Empty| async move {
+            let scope = read_scope(&ctx);
+            crate::started::started(&ctx, scope).await
+        },
+    );
+    register(
+        iii,
+        ctx,
+        "work::opened",
+        "Takes a work off the list of what the person just started. The person and their conversations.",
+        |ctx, req: ActivityIdRequest| crate::started::opened(ctx, &req.activity_id),
+    );
+    register_async(
+        iii,
+        ctx,
+        "activities::result",
+        "The final answer of an activity, with how long it took and what it spent.",
+        |ctx, req: ActivityIdRequest| async move {
+            let scope = read_scope(&ctx);
+            crate::started::result(&ctx, &req.activity_id, scope).await
         },
     );
     register_async(
@@ -655,7 +683,9 @@ fn federation(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "federation::view",
         "What would leave this machine, as iii cloud sees it.",
-        |ctx, _: Empty| crate::federation::view::view(ctx).map_err(db),
+        |ctx, req: crate::federation::names::ViewRequest| {
+            crate::federation::view::view(ctx, req).map_err(db)
+        },
     );
     register(
         iii,

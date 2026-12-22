@@ -4,7 +4,8 @@
 //! once, sends the view when it changes and now and then, keeps the commands
 //! stream open and hands each command to `control-plane::remote::execute`, passes
 //! the budgets iii cloud sends back, and sends or deletes the synced history.
-//! Nothing here reads a command's sealed input or logs a view: only ids.
+//! The names of the work go beside the view, sealed by the control plane for the
+//! person's browsers. Nothing here reads a seal or logs a view: only ids.
 //!
 //! The credential is the worker's own iii cloud sign-in (the device flow); there is
 //! no other secret. One task (`start`) reconciles after every
@@ -93,6 +94,11 @@ struct Inner {
     linked: bool,
     sent_revision: Option<i64>,
     sent_at: Option<Instant>,
+    /// The sets of names iii cloud answered it has: `[{key_id, rev}]`.
+    names_have: Vec<Value>,
+    /// iii cloud did not take the names it was sent: an older one. It is not asked again until
+    /// it opens the stream anew, which it does after it is updated.
+    names_unknown: bool,
     /// The highest history `seq` iii cloud has (it keeps the cursor).
     history_seq: Option<u64>,
     stream: Option<JoinHandle<()>>,
@@ -164,7 +170,8 @@ impl Fleet {
     fn reset_others(&self) {
         let mut inner = self.inner();
         if inner.others_shown {
-            inner.others = Some(json!({ "machines": 0, "needing_you": 0 }));
+            inner.others =
+                Some(json!({ "machines": 0, "needing_you": 0, "offline": 0, "waiting": 0 }));
         } else {
             inner.others = None;
         }
@@ -468,7 +475,14 @@ async fn share(ctx: &Arc<Ctx>, get: &Value, history_sync: bool) -> Result<(), Fa
         );
         return Ok(());
     }
-    let view = match ctx.plat.call(VIEW_FN, json!({})).await {
+    let ask = {
+        let inner = ctx.fleet.inner();
+        match inner.names_unknown {
+            true => json!({}),
+            false => json!({ "names_have": inner.names_have }),
+        }
+    };
+    let mut view = match ctx.plat.call(VIEW_FN, ask).await {
         Ok(view) => view,
         Err(e) => {
             return Err(Fail::Other(format!(
@@ -477,6 +491,10 @@ async fn share(ctx: &Arc<Ctx>, get: &Value, history_sync: bool) -> Result<(), Fa
             )));
         }
     };
+    let names = view
+        .as_object_mut()
+        .and_then(|v| v.remove("names"))
+        .filter(|names| names.as_array().is_some_and(|n| !n.is_empty()));
     let linked = ctx.fleet.inner().linked;
     let id = match ctx.store.read(|s| s.fleet.machine_id.clone()) {
         Some(id) if linked => id,
@@ -486,26 +504,38 @@ async fn share(ctx: &Arc<Ctx>, get: &Value, history_sync: bool) -> Result<(), Fa
         }
     };
 
-    // The view: when its revision changed, and every keepalive.
+    // The view: when its revision changed, when there are names iii cloud lacks, and every
+    // keepalive.
     let revision = view.get("revision").and_then(Value::as_i64).unwrap_or(0);
     let due = {
         let inner = ctx.fleet.inner();
-        inner.sent_revision != Some(revision)
+        names.is_some()
+            || inner.sent_revision != Some(revision)
             || inner
                 .sent_at
                 .is_none_or(|at| at.elapsed() >= ctx.fleet.keepalive())
     };
     if due {
+        let mut body = json!({ "revision": revision, "view": view });
+        let named = names.is_some();
+        if let Some(names) = names {
+            body["names"] = names;
+        }
         let answer = http(
             ctx,
             Method::PUT,
             format!("{}/view", machine_path(&id)),
-            Some(json!({ "revision": revision, "view": view })),
+            Some(body),
             None,
         )
         .await?;
         {
             let mut inner = ctx.fleet.inner();
+            match answer.get("names").and_then(Value::as_array) {
+                Some(kept) => inner.names_have = kept.clone(),
+                None if named => inner.names_unknown = true,
+                None => {}
+            }
             inner.sent_revision = Some(revision);
             inner.sent_at = Some(Instant::now());
             inner.last_push_at = Some(crate::ctx::now());
@@ -600,6 +630,8 @@ async fn enroll(ctx: &Arc<Ctx>, get: &Value, view: &Value) -> Result<String, Fai
         let mut inner = ctx.fleet.inner();
         inner.linked = true;
         inner.sent_revision = None;
+        inner.names_have.clear();
+        inner.names_unknown = false;
         inner.history_seq = Some(
             answer
                 .get("history_seq")
@@ -755,11 +787,15 @@ async fn on_event(ctx: &Arc<Ctx>, machine_id: &str, event: SseEvent) {
         }
         "others" => {
             let count = |k: &str| event.data.get(k).and_then(Value::as_u64);
+            // An older iii cloud counts neither the ones that are off nor what waits.
+            let (offline, waiting) = (count("offline").unwrap_or(0), count("waiting").unwrap_or(0));
             if let (Some(machines), Some(needing_you)) = (count("machines"), count("needing_you")) {
                 {
                     let mut inner = ctx.fleet.inner();
-                    inner.others =
-                        Some(json!({ "machines": machines, "needing_you": needing_you }));
+                    inner.others = Some(json!({
+                        "machines": machines, "needing_you": needing_you,
+                        "offline": offline, "waiting": waiting,
+                    }));
                     inner.others_shown = true;
                 }
                 give_others(ctx).await;
@@ -769,7 +805,12 @@ async fn on_event(ctx: &Arc<Ctx>, machine_id: &str, event: SseEvent) {
             let keys = event.data.get("keys").filter(|k| k.is_array()).cloned();
             if let Some(keys) = keys {
                 // The newest list always wins: a list the control plane has not taken is replaced.
-                ctx.fleet.inner().chat_keys = Some(keys);
+                {
+                    let mut inner = ctx.fleet.inner();
+                    inner.chat_keys = Some(keys);
+                    // The first event of every stream: the iii cloud behind it may be a new one.
+                    inner.names_unknown = false;
+                }
                 give_chat_keys(ctx).await;
             }
         }

@@ -31,7 +31,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
 | Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
-| Company view | `summary::get`, `summary::seen`, `work::start`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::unpair`, `::pair`, `::reply`, `federation::others` |
+| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::unpair`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 
@@ -283,8 +283,20 @@ each project spent today, for the shared projects.
 
 **New work** (`work::start`, the person and their conversations): starts an agent session in a project with the origin `console`, or,
 with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command). The gateway also
-takes `start` (target `{project_id}`, args `{kind, input, ticket_id?}`, the path of `work::start`) and `message`
-(target `{activity_id}`, args `{text}`, the provider's `message` function).
+takes `start` (target `{project_id}`, args `{kind, input, ticket_id?, when?}`, the path of `work::start`) and `message`
+(target `{activity_id}`, args `{text}`, the provider's `message` function). With `when: {expression, timezone}`
+nothing starts now: the work becomes a saved schedule of the `cron` worker (`cron::schedules::create`) with the
+instruction as the agent's prompt, its first line as the name, the profile's model or the machine's default, and
+the project's first folder. The answer is the schedule's `activity_id`; a ticket cannot be scheduled.
+
+**Just started** (`work::started`): what the person or their conversation started with `work::start` and has not
+opened yet, newest first, at most 20, with the agent's last sentence while it runs, the first line of its answer
+when it ended, and what its tree spent. The list is a table (`started_work`), so a reload keeps it;
+`work::opened {activity_id}` takes a row off. `activities::result {activity_id}` gives the whole answer (Markdown,
+up to 60 KiB; `null` while it runs), how long it took, and the cost and tokens of the tree (`null` when nothing was
+measured). What the agent said comes from the provider's `transcript` with `last: true` on each read; only the first
+line of an answer that ended stays in memory. `activities::list` takes `filter.started_from_ref`: the runs of a
+schedule are the activities whose origin is its activity id.
 
 **Conversations with a scope** (`chat::open`): `company`, a `project` or an `activity`. The scope is written
 before the session starts and says what the conversation is about; it limits nothing. The conversation acts as
@@ -305,7 +317,16 @@ off and chooses the kinds it receives; `channels::test` sends a test notice.
 request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind that can start here,
 the chat from iii cloud, and every project. Each one is switched off in Sharing; the chat has its own switch,
 apart from Accept work. A browser's chat key is valid
-as soon as iii cloud hands it over; the machine raises an item to review or block it.
+as soon as iii cloud hands it over; Sharing lists it, with Block.
+
+**The names of the work.** iii cloud reads the kind and the state of the shared work, never its name. The
+names go beside the view, sealed for each of the person's browsers (`federation::view {names_have}`, HPKE in
+auth mode under `iii-fleet-names-v1`): what each activity in the view is called, with its parents and roots and
+what changed in the last 48 hours, who wrote a message, the step that failed and the kind of risk. The title of
+an item, a command, a path and what anybody wrote are never in it. A set is made in memory when a name changes, in
+parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty
+set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract, and iii cloud's
+web opens the same file.
 
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words

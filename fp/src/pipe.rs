@@ -448,6 +448,7 @@ fn forbidden_unprefixed_step(
             | "control-plane::resources::request"
             | "control-plane::resources::release"
             | "control-plane::work::start"
+            | "control-plane::work::opened"
             | "control-plane::chat::open"
             | "control-plane::federation::chat_keys"
             | "control-plane::federation::others"

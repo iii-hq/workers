@@ -4,7 +4,9 @@
 
 use std::sync::Mutex;
 
-use iii_activity::{ActivityRecord, EventOp, ProviderEvent, ProviderManifest, now_ms};
+use iii_activity::{
+    ActivityRecord, EventOp, Management, ObservedState, ProviderEvent, ProviderManifest, now_ms,
+};
 use rusqlite::params;
 use serde_json::Value;
 
@@ -25,6 +27,7 @@ pub struct Feed {
 struct Inner {
     seq: u64,
     registered: bool,
+    swept: bool,
 }
 
 impl Feed {
@@ -59,6 +62,56 @@ impl Feed {
             rows::provider_put(conn, &rec)
         });
         inner.registered = true;
+    }
+
+    /// The rows of this provider an earlier run left open, once per run, as
+    /// records that end them: a run knows only what it showed itself, so the
+    /// provider writes the ones it does not show now, or they stay open for
+    /// good (D-47). Each keeps its name, process and attributes.
+    pub fn left_open(
+        &self,
+        ctx: &Ctx,
+        kind: &str,
+        label: &str,
+        reason: &str,
+    ) -> Vec<ActivityRecord> {
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.swept {
+                return Vec::new();
+            }
+            inner.swept = true;
+        }
+        let rows: Vec<(String, String, Option<String>, Option<String>)> = ctx
+            .store
+            .with_conn(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT external_id, COALESCE(name, ''), process, attributes FROM activities
+                     WHERE provider = ?1 AND kind = ?2 AND external_id IS NOT NULL
+                       AND observed_state NOT IN ('stopped','completed','failed')",
+                )?;
+                statement
+                    .query_map(params![self.provider, kind], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })?
+                    .collect()
+            })
+            .unwrap_or_default();
+        rows.into_iter()
+            .map(|(id, name, process, attributes)| {
+                let mut gone = ActivityRecord::new("default", self.provider, kind, &id, name);
+                gone.label = label.into();
+                gone.management = Management::Observed;
+                gone.process = process.and_then(|p| serde_json::from_str(&p).ok());
+                if let Some(attributes) = attributes.and_then(|a| serde_json::from_str(&a).ok()) {
+                    gone.attributes = attributes;
+                }
+                gone.observed_state = ObservedState::Stopped;
+                gone.reason = Some(reason.into());
+                gone.finished_at = Some(now_ms());
+                gone
+            })
+            .collect()
     }
 
     /// Writes `records` as upserts. Returns how many changed a row.

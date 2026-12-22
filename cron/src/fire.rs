@@ -214,6 +214,16 @@ impl Firing<'_> {
                 "kind": "automation",
                 "metadata": { "cron_schedule": self.definition.id },
             });
+            // The project of whoever made the schedule, as if they had
+            // started the chat themselves.
+            if let Some(project) = self
+                .definition
+                .activity_context
+                .as_ref()
+                .and_then(|made_in| made_in.project_id.as_deref())
+            {
+                request["session"]["metadata"]["project_id"] = json!(project);
+            }
             // As a person's own chat: what it may do is the approval gate's
             // to say, and what it must ask for waits for a person.
             request["options"] = json!({ "functions": { "allow": ["*"] } });
@@ -225,6 +235,9 @@ impl Firing<'_> {
             {
                 request["options"]["agent"] = json!(profile);
             }
+        }
+        if let Some(folder) = &agent.folder {
+            request["options"]["metadata"] = json!({ "fs_scope": { "root": folder } });
         }
         let patience = within(SEND_TIMEOUT);
         // The engine counts in milliseconds.
@@ -444,6 +457,7 @@ mod tests {
                     session_id: session_id.map(str::to_string),
                     profile: profile.map(str::to_string),
                     model: Some("acme/small".to_string()),
+                    folder: None,
                 },
             }),
             ..Wanted::default()
@@ -494,6 +508,33 @@ mod tests {
             harness.sent()["options"],
             json!({ "functions": { "allow": ["*"] } })
         );
+    }
+
+    /// The call that made it had a project, and the schedule a folder.
+    #[tokio::test(start_paused = true)]
+    async fn every_run_is_in_the_schedules_folder_and_project() {
+        let mut definition = schedule(None, None);
+        definition.activity_context = Some(iii_activity::ExecutionContext {
+            project_id: Some("p1".into()),
+            ..Default::default()
+        });
+        let Work::Agent { agent } = &mut definition.target else {
+            unreachable!()
+        };
+        agent.folder = Some("/work/shop".into());
+        for before in [Value::Null, json!({ "status": "completed" })] {
+            let harness = Harness::with(&[before, json!({ "status": "completed" })]);
+            run(&harness, &definition).await;
+            let sent = harness.sent();
+            assert_eq!(
+                sent["options"]["metadata"],
+                json!({ "fs_scope": { "root": "/work/shop" } })
+            );
+            assert_eq!(
+                sent["session"]["metadata"],
+                json!({ "cron_schedule": "s1", "project_id": "p1" })
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"strconv"
 	"strings"
@@ -240,7 +241,14 @@ func (s *inboundService) reported(threadRef string) bool {
 func (s *inboundService) send(ctx context.Context, message inboundMessage) {
 	response, err := s.desk.Received(ctx, message)
 	if err != nil {
-		log.Print("WhatsApp inbound report failed")
+		// The code says why (function_not_found, FORBIDDEN, ...) without the
+		// message's text, which never goes to the log.
+		reason := "no answer"
+		var remote *iii.InvocationError
+		if errors.As(err, &remote) {
+			reason = remote.Code
+		}
+		log.Printf("WhatsApp inbound report failed: %s", reason)
 		return
 	}
 	if response.Accepted {

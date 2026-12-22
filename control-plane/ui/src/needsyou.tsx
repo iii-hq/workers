@@ -1,60 +1,30 @@
-import { Badge, Button, Eyebrow, IconButton, Input, StatusDot, StatusPanel } from '@iii-dev/console-ui'
+import { Badge, Button, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import {
-  Check,
-  ChevronUp,
-  CircleHelp,
-  CircleX,
-  Cloud,
-  Gauge,
-  GitCompareArrows,
-  Hand,
-  Hash,
-  KeyRound,
-  LoaderCircle,
-  Mail,
-  MessageCircle,
-  MessageSquare,
-  Send,
-  Shield,
-  Terminal,
-  Unplug,
-} from '@iii-workers/icons'
+import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { respond } from './api'
-import { channelTrail, doneChip, isBrowserKey, isTerminalWait, questionText, terminalAgentWord, terminalWaitText, terminalWentOn } from './company'
-import { fetchResolved } from './api'
+import { fetchResolved, respond } from './api'
+import { channelTrail, doneChip, isTerminalWait, questionText, terminalWaitText, terminalWentOn } from './company'
+import { failedStep, failureWords, nameOfWork, needRows, phoneButtons, type RowButton, rowButtons } from './first'
+import { KIND_ICON } from './kinds'
 import { useReducedMotion } from './media'
-import { activityWord, previewOf, type QueueEntry, queueEntries } from './model'
-import { placeClosed } from './model-work'
+import { previewOf, type QueueEntry, queueEntries } from './model'
+import { placeClosed, rowKindOf } from './model-work'
+import { type MessageHandlers, MessageRow } from './messages'
+import { isMessageItem, type MessageRowModel } from './model-messages'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
-import { type MessageHandlers, MessageRow, MoreMessages, PartLabel } from './messages'
-import { isMessageItem, type MessageRowModel, messagePart } from './model-messages'
 import type { ActivitySummary, AttentionAction, AttentionItem, PreviewRequest } from './types'
 
 /** What the Needs you panel asks of the page, on top of what the Attention cards ask. */
 export interface NeedsHandlers extends QueueHandlers {
   /** Open the terminal beside Activity on the pane of this item or activity. */
   onOpenPane: (target: { activity?: ActivitySummary | null; item?: AttentionItem }) => void
-  /** "in Project A ↓": select the row in the tree and scroll to it. */
+  /** The project of the row: select the work in the tree and scroll to it. */
   onShow: (activityId: string) => void
-  /** Review the key of a browser that asks to chat (opens the Allow dialog). */
-  onReviewKey: (item: AttentionItem) => void
   projectName: (projectId: string | null) => string | null
   /** The item also went to iii cloud: a shared project, sharing on, an approval or a question. */
   viaCloud?: (item: AttentionItem) => boolean
 }
-
-const KIND_ICON = {
-  approval: Shield,
-  question: CircleHelp,
-  failure: CircleX,
-  resource_warning: Gauge,
-  conflict: GitCompareArrows,
-  orphan: Unplug,
-  action_required: Hand,
-} as const
 
 const CHANNEL_ICON = { slack: Hash, telegram: Send, whatsapp: MessageCircle, email: Mail, cloud: Cloud } as const
 
@@ -81,27 +51,23 @@ export function ChannelTrail({ item, viaCloud }: { item: AttentionItem; viaCloud
   )
 }
 
-/** The words of a row after its bold subject: "wants to call `fn`", "asks “…”", "failed: …". */
-export function rowWords(item: AttentionItem, activity: ActivitySummary | null): { who: string; what: ReactNode; mono: boolean } {
-  const who = activityWord(item, activity) ?? 'Something'
-  if (isBrowserKey(item)) return { who: 'A browser', what: 'asks to chat with this machine from iii cloud', mono: false }
-  if (isTerminalWait(item)) {
-    const agent = activity ? terminalAgentWord(activity) : who
-    return { who: agent, what: terminalWaitText(agent).slice(agent.length + 1), mono: false }
-  }
+/** The words of a row after its bold name: "wants to call `fn`", "asks “…”", "failed at Step name". */
+export function rowWords(item: AttentionItem, activity: ActivitySummary | null, step: string | null = null): { who: string; what: ReactNode } {
+  const who = nameOfWork(item, activity)
+  if (isTerminalWait(item)) return { who, what: terminalWaitText('').trimStart() }
   switch (item.kind) {
     case 'approval':
-      return { who, what: item.subject?.value ? <>wants to call <code className="cp-ui-mono">{item.subject.value}</code></> : (item.title ?? 'wants your approval'), mono: false }
+      return { who, what: item.subject?.value ? <>wants to call <code>{item.subject.value}</code></> : (item.title ?? 'wants your OK') }
     case 'question':
-      return { who, what: `asks “${questionText(item)}”`, mono: false }
+      return { who, what: <>asks <q>{questionText(item)}</q></> }
     case 'orphan':
-      return { who, what: 'orphan: its agent session ended and nothing uses it', mono: false }
+      return { who, what: 'kept running after its session ended, and nothing uses it' }
     case 'failure':
-      return { who, what: item.title ? `failed: ${item.title}` : 'failed', mono: false }
+      return { who, what: failureWords(item.title, who, step) }
     case 'conflict':
-      return { who, what: item.title ?? 'wants a port another project already uses', mono: false }
+      return { who, what: item.title ?? 'wants a port another project already uses' }
     default:
-      return { who, what: item.title ?? item.description ?? 'needs you', mono: false }
+      return { who, what: item.title ?? item.description ?? 'needs you' }
   }
 }
 
@@ -115,11 +81,12 @@ function doneWords(item: AttentionItem, action: AttentionAction | null): { verb:
   return { verb, text }
 }
 
-function Tile({ item, done }: { item: AttentionItem; done: boolean }) {
-  const Icon = isBrowserKey(item) ? KeyRound : isTerminalWait(item) ? Terminal : (KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand)
-  const tone = done ? 'is-done' : item.severity === 'critical' ? 'is-fail' : item.severity === 'warning' ? 'is-warn' : ''
+/** The work's kind as a square: amber when it waits for the person, red when it is stuck. */
+function Tile({ item, activity, done }: { item: AttentionItem; activity: ActivitySummary | null; done: boolean }) {
+  const Icon = KIND_ICON[activity ? rowKindOf(activity, null) : item.activity_kind?.startsWith('workflow') ? 'workflow' : 'agent']
+  const stuck = item.kind === 'failure' || item.kind === 'orphan'
   return (
-    <span className={`cp-wk-tile ${tone}`} aria-hidden="true">
+    <span className={`cp-wk-tile ${done ? 'is-done' : stuck ? 'is-fail' : 'is-warn'}`} aria-hidden="true">
       {done ? <Check size={16} /> : <Icon size={16} />}
     </span>
   )
@@ -159,7 +126,7 @@ function Expanded({
       <div className="cp-wk-ask-q">{questionText(item)}</div>
       <div className="cp-wk-ask-ctx cp-ui-faint">
         <MessageSquare size={16} />
-        Asked while working on {activity?.name ?? 'a session'}
+        Asked while working on {nameOfWork(item, activity)}
       </div>
       {choices && (
         <div className="cp-ui-hrow" role="group" aria-label="Choices">
@@ -211,11 +178,11 @@ function Expanded({
 }
 
 /**
- * One row of Needs you (work-B §4, empresa §1.5): kind tile, words, project
- * jump, channel trail, age and the actions. Acting runs rest → busy → done
- * (held) → leaving, then the list refreshes and the row is gone.
+ * One row of Needs you: the work's kind, its name, what it asks, its project,
+ * its age and what to do. Acting runs rest → busy → done (held) → leaving,
+ * then the list refreshes and the row is gone.
  */
-export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntry; handlers: NeedsHandlers; narrow: boolean; now: number }) {
+export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: QueueEntry; handlers: NeedsHandlers; narrow: boolean; now: number; step: string | null }) {
   const { item, activity } = entry
   const reduced = useReducedMotion()
   const [phase, setPhase] = useState<Phase>('rest')
@@ -225,7 +192,7 @@ export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntr
   const [refused, setRefused] = useState<string | null>(null)
   const timers = useRef<number[]>([])
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
-  const words = rowWords(item, activity)
+  const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
@@ -246,17 +213,13 @@ export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntr
       else if (item.activity_id) handlers.onInspect(item.activity_id)
       return
     }
-    if (isBrowserKey(item) && action.id === 'review') {
-      handlers.onReviewKey(item)
-      return
-    }
     if (action.open) {
       handlers.onOpenPane({ activity, item })
       return
     }
     const asked = input == null ? previewOf(item, action) : null
     if (asked) {
-      handlers.onPreview({ ...asked, title: activity?.name ?? item.title ?? 'this' } as PreviewRequest)
+      handlers.onPreview({ ...asked, title: words.who } as PreviewRequest)
       return
     }
     if (action.input && input == null) {
@@ -284,33 +247,63 @@ export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntr
 
   const done = phase === 'done' || phase === 'leaving'
   const doneText = doneWords(item, picked)
-  // A terminal wait offers Open pane, then whatever the item carries (answer, approve: tmux sends the keys).
-  const terminalOpen: AttentionAction | undefined = isTerminalWait(item) ? (item.actions.find((a) => a.open) ?? { id: 'open_pane', label: 'Open pane', open: { page_id: 'tmux' } }) : undefined
-  const actions: AttentionAction[] = terminalOpen ? [terminalOpen, ...item.actions.filter((a) => !a.open && a.id !== 'inspect')].slice(0, 3) : item.actions.slice(0, 3)
-  const lead = Math.max(0, actions.findIndex((a) => !isNavigation(a) && a.style !== 'danger' && a.id !== 'dismiss' && a.id !== 'deny' && a.id !== 'keep'))
-  const variant = (a: AttentionAction, i: number) => (i === lead && a.style !== 'danger' ? 'secondary' : 'ghost')
   const busy = phase === 'busy'
-  const buttons = done ? (
-    <Badge variant="ok">{doneChip(doneText.verb, { origin: 'local', actor: { type: 'user' } })}</Badge>
-  ) : (
-    actions.map((a, i) => (
-      <Button key={a.id} size="sm" variant={variant(a, i)} disabled={busy} onClick={() => void act(a)}>
-        {busy && i === lead ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
-        {a.label}
-      </Button>
-    ))
+  const doneBadge = <Badge variant="ok">{doneChip(doneText.verb, { origin: 'local', actor: { type: 'user' } })}</Badge>
+  const press = (b: RowButton) => void act(b.action, b.input)
+  const open = () => item.activity_id && handlers.onInspect(item.activity_id)
+  const what = done ? doneText.text : words.what
+  const age = ageWord(item.created_at, now)
+  const wide = (
+    <div className="cp-wk-need-l1">
+      <Tile item={item} activity={activity} done={done} />
+      <span className="cp-wk-need-t">
+        <b>{words.who}</b> <span className="cp-wk-what">{what}</span>
+      </span>
+      <ChannelTrail item={item} viaCloud={handlers.viaCloud?.(item) ?? false} />
+      {project && (
+        <button type="button" className="cp-ms-chip" aria-label={`Show it in ${project}`} disabled={!item.activity_id} onClick={() => item.activity_id && handlers.onShow(item.activity_id)}>
+          <Folder size={16} aria-hidden="true" />
+          <span className="cp-ui-trunc">{project}</span>
+        </button>
+      )}
+      <span className="cp-wk-age">{age}</span>
+      <span className="cp-wk-need-a">
+        {done
+          ? doneBadge
+          : rowButtons(item).map((b, i) => (
+              <Button key={b.key} size="sm" className="cp-wk-need-b" variant={i === 0 || b.input != null ? 'secondary' : 'ghost'} disabled={busy} title={b.input} onClick={() => press(b)}>
+                {busy && i === 0 ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
+                <span className="cp-ui-trunc">{b.label}</span>
+              </Button>
+            ))}
+      </span>
+    </div>
   )
-  const age = <span className="cp-wk-age">{ageWord(item.created_at, now)}</span>
-  const jump =
-    project && item.activity_id ? (
-      <button type="button" className="cp-wk-jump" onClick={() => item.activity_id && handlers.onShow(item.activity_id)}>
-        in {project} ↓
+  const phone = (
+    <div className="cp-wk-need-ph">
+      <Tile item={item} activity={activity} done={done} />
+      <button type="button" className="cp-wk-need-x" onClick={open} disabled={!item.activity_id}>
+        <span className="cp-wk-need-x1">
+          <b>{words.who}</b> <span>{age}</span>
+        </span>
+        <span className="cp-wk-need-x2 cp-wk-what">{what}</span>
       </button>
-    ) : null
-  const subject = (
-    <>
-      <b className="cp-ui-weight">{done ? words.who : words.who}</b> <span className="cp-ui-faint cp-wk-what">{done ? doneText.text : words.what}</span>
-    </>
+      <span className="cp-wk-need-a">
+        {done
+          ? doneBadge
+          : phoneButtons(item).map((b) =>
+              b.action.id === 'deny' || b.action.id === 'approve' ? (
+                <Button key={b.key} aria-label={b.label} size="lg" className="cp-wk-sq" variant={b.action.id === 'approve' ? 'primary' : 'secondary'} disabled={busy} onClick={() => press(b)}>
+                  {b.action.id === 'approve' ? <Check size={16} /> : <X size={16} />}
+                </Button>
+              ) : (
+                <Button key={b.key} size="lg" className="cp-wk-t44" variant="secondary" disabled={busy} onClick={() => press(b)}>
+                  {b.label}
+                </Button>
+              ),
+            )}
+      </span>
+    </div>
   )
   return (
     <div
@@ -321,29 +314,7 @@ export function NeedsYouRow({ entry, handlers, narrow, now }: { entry: QueueEntr
       className={`cp-wk-need ${narrow ? 'is-narrow' : ''} ${expanded ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
     >
       <div className="cp-wk-need-in">
-        <div className="cp-wk-need-l1">
-          <Tile item={item} done={done} />
-          <span className="cp-wk-need-t">{subject}</span>
-          {!narrow && jump}
-          {!narrow && <ChannelTrail item={item} viaCloud={handlers.viaCloud?.(item) ?? false} />}
-          {isBrowserKey(item) && item.created_at && !narrow ? null : null}
-          {!narrow && age}
-          {!narrow && <span className="cp-wk-need-a">{buttons}</span>}
-          {narrow && (
-            <span className="cp-wk-need-r">
-              {jump}
-              {age}
-            </span>
-          )}
-        </div>
-        {narrow && (
-          <>
-            <div className="cp-wk-need-l2">
-              <ChannelTrail item={item} viaCloud={handlers.viaCloud?.(item) ?? false} />
-            </div>
-            <div className="cp-wk-need-l3">{buttons}</div>
-          </>
-        )}
+        {narrow ? phone : wide}
         {problem && <p className="cp-wk-note is-alert">{problem}</p>}
         {expanded && !done && (
           <Expanded
@@ -371,15 +342,14 @@ function ClosedRow({ item, resolved, narrow, leaving, reduced }: { item: Attenti
   const wentOn = isTerminalWait(item) && terminalWentOn(resolved ?? { resolved_by: null })
   const verb = wentOn ? 'Answered' : item.kind === 'question' ? 'Answered' : item.kind === 'approval' ? 'Approved' : 'Done'
   const chip = wentOn ? 'Answered · Terminal' : doneChip(verb, by)
-  const who = activityWord(item, null) ?? 'It'
+  const who = nameOfWork(item, null)
   return (
     <div role="listitem" className={`cp-wk-need ${narrow ? 'is-narrow' : ''} ${leaving ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}>
       <div className="cp-wk-need-in">
         <div className="cp-wk-need-l1">
-          <Tile item={item} done />
+          <Tile item={item} activity={null} done />
           <span className="cp-wk-need-t">
-            <b className="cp-ui-weight">{wentOn ? terminalAgentWord({ label: who, name: who }) : who}</b>{' '}
-            <span className="cp-ui-faint cp-wk-what">{wentOn ? 'went on' : verb === 'Approved' ? 'can call it now' : 'got your answer'}</span>
+            <b>{who}</b> <span className="cp-wk-what">{wentOn ? 'went on' : verb === 'Approved' ? 'can call it now' : 'got your answer'}</span>
           </span>
           <span className="cp-wk-need-a">
             <Badge variant="ok">{chip}</Badge>
@@ -391,37 +361,38 @@ function ClosedRow({ item, resolved, narrow, leaving, reduced }: { item: Attenti
 }
 
 /**
- * The Needs you panel: the first three by severity, a link to the rest. A row
- * the person did not act on here that closes (answered in Slack, a terminal
- * that went on) stays 1.5 s with where it was resolved, then leaves.
+ * The Needs you panel: at most five rows, people first, and "+n more" to the
+ * rest. A row the person did not act on here that closes (answered in Slack, a
+ * terminal that went on) stays 1.5 s with where it was resolved, then leaves.
  */
 export function NeedsYouPanel({
   items,
-  activities,
+  messages,
+  known,
   total,
   handlers,
+  messageHandlers,
   narrow,
   now,
   onOpenAttention,
   dim,
-  messages,
 }: {
   items: AttentionItem[]
-  activities: ActivitySummary[]
+  /** The messages that wait (Q13: the ones with a project). */
+  messages: MessageRowModel[]
+  /** Every activity of the page, finished ones too: a failed run and its step are there. */
+  known: ActivitySummary[]
   total: number
   handlers: NeedsHandlers
+  messageHandlers: MessageHandlers
   narrow: boolean
   now: number
   onOpenAttention: () => void
   dim?: boolean
-  /** The messages that wait, the ones Needs you may show (Q13), and what a row asks of the page. */
-  messages?: { rows: MessageRowModel[]; handlers: MessageHandlers; onShowAll: () => void; notice?: React.ReactNode }
 }) {
   const reduced = useReducedMotion()
   const visible = items.filter((i) => i.kind !== 'resource_warning' && !isMessageItem(i))
-  const { shown, more } = queueEntries(visible, activities, 3)
-  const part = messages ? messagePart(messages.rows) : null
-  const hasMessages = part != null && part.shown.length > 0
+  const { people, entries: shown, more } = needRows(messages, queueEntries(visible, known, visible.length).shown, total)
   const [closed, setClosed] = useState<{ item: AttentionItem; resolved: AttentionItem | null; leaving: boolean; at: number }[]>([])
   const seen = useRef<Map<string, { item: AttentionItem; at: number }>>(new Map())
   const timers = useRef<number[]>([])
@@ -448,41 +419,28 @@ export function NeedsYouPanel({
     // The shown list is what changes; `visible` follows it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items])
-  if (shown.length === 0 && closed.length === 0 && !hasMessages) return null
-  const both = hasMessages && (shown.length > 0 || closed.length > 0)
+  if (shown.length === 0 && closed.length === 0 && people.length === 0) return null
   return (
-    <section className={`cp-wk-needs ${dim ? 'is-dim' : ''}`} aria-label="Needs you">
+    <section className={`cp-wk-needs is-waiting ${dim ? 'is-dim' : ''}`} aria-label="Needs you">
       <div className="cp-wk-needs-h">
-        <StatusDot tone="warn" pulse />
-        <Eyebrow>Needs you</Eyebrow>
-        <Badge variant="warn">{total}</Badge>
-        <Button className="cp-ui-sp" variant="ghost" size="sm" onClick={onOpenAttention}>
-          Open Attention
-        </Button>
+        <span>Needs you</span>
+        <span className="cp-wk-needs-n">{total}</span>
+        {more > 0 && (
+          <Button className="cp-ui-sp" variant="ghost" size="sm" aria-label={`Show ${more} more in Attention`} onClick={onOpenAttention}>
+            +{more} more
+          </Button>
+        )}
       </div>
       <div className="cp-wk-needs-b" role="list" aria-label="Needs you, most urgent first">
-        {hasMessages && part && messages && (
-          <>
-            {both && <PartLabel count={messages.rows.length}>Messages</PartLabel>}
-            {messages.notice}
-            {part.shown.map((p) => (
-              <MessageRow key={p.itemId} row={p} handlers={messages.handlers} narrow={narrow} now={now} nameCount />
-            ))}
-            {part.more && <MoreMessages more={part.more} onShowAll={messages.onShowAll} />}
-          </>
-        )}
-        {both && <PartLabel count={shown.length + more}>Agents and runs</PartLabel>}
+        {people.map((p) => (
+          <MessageRow key={p.itemId} row={p} handlers={messageHandlers} narrow={narrow} now={now} nameCount />
+        ))}
         {placeClosed(shown, closed).map((e) =>
           e.type === 'open' ? (
-            <NeedsYouRow key={e.value.item.id} entry={e.value} handlers={handlers} narrow={narrow} now={now} />
+            <NeedsYouRow key={e.value.item.id} entry={e.value} handlers={handlers} narrow={narrow} now={now} step={e.value.item.kind === 'failure' ? failedStep(e.value.activity, known) : null} />
           ) : (
             <ClosedRow key={`closed:${e.value.item.id}`} item={e.value.item} resolved={e.value.resolved} narrow={narrow} leaving={e.value.leaving} reduced={reduced} />
           ),
-        )}
-        {more > 0 && (
-          <button type="button" className="cp-wk-more" data-row="" data-key="need:more" tabIndex={-1} onClick={onOpenAttention}>
-            +{more} more in Attention
-          </button>
         )}
       </div>
     </section>

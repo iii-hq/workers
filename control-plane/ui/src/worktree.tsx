@@ -11,54 +11,27 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import {
-  Bot,
-  Box,
-  Calendar,
-  CheckCircle2,
-  ChevronDown,
-  CircleDashed,
-  Container,
-  Cpu,
-  Plug,
-  ChevronRight,
-  Clock,
-  Cloud,
-  Ellipsis,
-  ExternalLink,
-  Eye,
-  GitCommitHorizontal,
-  Globe,
-  Hash,
-  Link,
-  Mail,
-  MessageCircle,
-  MessageSquare,
-  Pause,
-  Play,
-  RotateCcw,
-  Send,
-  Server,
-  Square,
-  SquareTerminal,
-  Terminal,
-  Ticket,
-  User,
-  X,
-} from '@iii-workers/icons'
-import { useMemo, useRef, useState } from 'react'
+import { Bot, Calendar, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleStop, Clock, Cloud, Container, Cpu, Ellipsis, ExternalLink, Eye, Hash, Link, Mail, MessageCircle, MessageSquare, Pause, Play, RotateCcw, Send, Server, Square, SquareTerminal, Terminal, Ticket, Unplug, User, X } from '@iii-workers/icons'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
 import { respond } from './api'
 import { outsideParts, outsideTitle, type OutsideParts, OUTSIDE_SUB, OUTSIDE_WORD } from './model-outside'
-import { isTicket, ticketHasNoAgent, ticketKey, ticketTitle } from './company'
+import { projectLetter, ticketHasNoAgent } from './company'
+import { CoreRuler } from './coreruler'
+import { coresOf, coresWord } from './cores'
+import type { Mark } from './confirm'
+import { failedStep } from './first'
+import { KIND_ICON } from './kinds'
 import {
-  cpuShare,
+  COLUMN,
+  type ColumnId,
+  columnsFor,
+  columnsTemplate,
   type DotTone,
   type FlatItem,
   flattenRows,
   FIRST_CHILDREN,
   type Flags,
   type MenuId,
-  memShare,
   menuItems,
   minutesWord,
   offersAssign,
@@ -69,13 +42,14 @@ import {
   type RowKind,
   rowKindOf,
   rowKindWord,
+  rowTitle,
   startedByCell,
   statusOf,
   type StartedBy,
   startsOpen,
 } from './model-work'
 import { fromCloud } from './model'
-import { isOutside, outsideKind } from './model-outside'
+import { isOutside } from './model-outside'
 import type { NeedsHandlers } from './needsyou'
 import type { TreeNode } from './model'
 import type { ActivitySummary, AttentionItem, PreviewRequest } from './types'
@@ -99,42 +73,29 @@ export interface WorkHandlers extends NeedsHandlers {
 }
 
 /** The class of a row in the preview: tinted, tagged, or left alone. */
-export type BlastEffect = 'stop' | 'keep' | 'aff' | 'uses' | 'skip'
 
 export interface TreeCtx {
   byId: ReadonlyMap<string, ActivitySummary>
   all: readonly ActivitySummary[]
+  /** What finished too. */
+  known: readonly ActivitySummary[]
   flags: Flags
   orphanItems: ReadonlyMap<string, AttentionItem>
   now: number
   cpuCount: number | null
-  memTotal: number | null
   selectedId: string | null
-  /** `detail`: the side panel is open, the tree keeps Name, Status, CPU, Memory and ⋯. */
-  columns: 'full' | 'detail'
+  /** The tree beside a panel, or in a middling width: Name, Status, CPU and ⋯. */
+  tight: boolean
   narrow: boolean
-  blast?: ReadonlyMap<string, { effect: BlastEffect; text: string }> | null
+  /** What an open question would touch; the rest fades. */
+  marks?: ReadonlyMap<string, Mark> | null
+  /** The question in the place of one row. */
+  line?: { id: string; node: ReactNode } | null
   handlers: WorkHandlers
   onSelect: (id: string | null) => void
   projectName: (id: string | null) => string | null
-}
-
-const KIND_ICON: Record<RowKind, typeof Bot> = {
-  agent: Bot,
-  subagent: Bot,
-  workflow: Box,
-  step: GitCommitHorizontal,
-  shell: SquareTerminal,
-  devserver: SquareTerminal,
-  browser: Globe,
-  schedule: Clock,
-  worker: Server,
-  ticket: Ticket,
-  terminal: Bot,
-  outsideport: Plug,
-  outsideproc: Cpu,
-  container: Container,
-  other: Box,
+  /** The machine's own count of a project's running work (`null` is what has no project): one number everywhere. */
+  running: (projectId: string | null) => number | null
 }
 
 const START_ICON = { you: User, chat: MessageSquare, slack: Hash, telegram: Send, whatsapp: MessageCircle, email: Mail, ticket: Ticket, schedule: Calendar, cloud: Cloud, terminal: Terminal, parent: Bot, seen: Eye, iii: Server, outside: CircleDashed, docker: Container } as const
@@ -154,15 +115,16 @@ const QUICK_ICON: Record<QuickId, typeof Bot> = {
   open_terminal: SquareTerminal,
 }
 
-/** A 40×4 bar on the active track plus a mono value; warn fill on a heavy row; "—" when unknown. */
-export function ResourceBar({ value, label, warn }: { value: number | null; label: string; warn?: boolean }) {
-  if (value == null) return <span className="cp-wk-res cp-ui-mono cp-ui-ghost">—</span>
+/** CPU of a row, a fold or a project: a column per core and the number of cores. */
+export function CpuValue({ percent, cpuCount, warn }: { percent: number | null; cpuCount: number | null; warn?: boolean }) {
+  const cores = coresOf(percent)
+  if (cores == null) return null
   return (
     <span className="cp-wk-res">
-      <span className={`cp-wk-bar ${warn ? 'is-warn' : ''}`} aria-hidden="true">
-        <i style={{ width: `${Math.max(2, Math.round(value * 100))}%` }} />
+      <CoreRuler cores={cores} cpuCount={cpuCount} warn={warn} />
+      <span className="cp-ui-mono" aria-label={`CPU ${coresWord(cores)}${Math.round(cores) === cores ? '' : ' cores'}`}>
+        {coresWord(cores)}
       </span>
-      <span className="cp-ui-mono">{label}</span>
     </span>
   )
 }
@@ -193,19 +155,39 @@ function descendants(node: TreeNode): { count: number; waits: boolean } {
   return { count, waits }
 }
 
-const BLAST_WORD: Record<BlastEffect, string> = { stop: 'Will stop', keep: 'Kept · shared', aff: 'Loses port', uses: 'Uses port', skip: 'Skipped' }
+const MARK_ICON = { stop: CircleStop, keep: Link, aff: Unplug } as const
 
-function StatusCell({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx }) {
-  const blast = ctx.blast?.get(a.id)
-  if (blast) return <span className={`cp-wk-tag is-${blast.effect}`}>{blast.text || BLAST_WORD[blast.effect]}</span>
-  const status = statusOf(a, rk, {
+function rowStatus(a: ActivitySummary, rk: RowKind, ctx: TreeCtx) {
+  return statusOf(a, rk, {
     orphan: ctx.flags.orphans.has(a.id),
     heavy: ctx.flags.heavy.has(a.id),
     waitsOn: ctx.flags.waits.get(a.id) ?? null,
     terminalWaits: ctx.flags.terminalWaits.has(a.id),
     noAgent: rk === 'ticket' && ticketHasNoAgent(a, ctx.all),
+    step: a.observed_state === 'failed' ? failedStep(a, ctx.known) : null,
     now: ctx.now,
   })
+}
+
+function StatusCell({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx }) {
+  const mark = ctx.marks?.get(a.id)
+  if (mark && mark.effect !== 'look' && mark.effect !== 'check') {
+    const Icon = MARK_ICON[mark.effect]
+    return (
+      <span className={`cp-wk-tag is-${mark.effect}`}>
+        <Icon size={16} />
+        {mark.text}
+      </span>
+    )
+  }
+  const status = rowStatus(a, rk, ctx)
+  if (mark?.text)
+    return (
+      <span className="cp-wk-status">
+        <StatusDot tone={status.dot as DotTone} />
+        <span className="cp-ui-faint">{mark.text}</span>
+      </span>
+    )
   return (
     <span className="cp-wk-status">
       <span className={status.hollow ? 'cp-wk-ring' : undefined}>
@@ -236,18 +218,18 @@ export function StatusDetail({ status, rk, a, onAssign }: { status: { detail: st
 }
 
 function StartedCell({ by }: { by: StartedBy | null }) {
-  if (!by) return <span className="cp-ui-ghost">—</span>
+  if (!by) return null
   const Icon = by.glyph === 'ticket-key' ? null : START_ICON[by.glyph]
   return (
     <span className={`cp-wk-by ${by.ended ? 'is-ended' : ''}`}>
       {Icon && <Icon size={16} />}
-      <span className={by.glyph === 'ticket-key' ? 'cp-ui-mono' : undefined}>{by.word}</span>
+      <span className={`cp-ui-trunc ${by.glyph === 'ticket-key' ? 'cp-ui-mono' : ''}`}>{by.word}</span>
     </span>
   )
 }
 
 function previewFor(a: ActivitySummary, action: string): PreviewRequest {
-  return { action, target: { activity_id: a.id }, title: a.name }
+  return { action, target: { activity_id: a.id }, title: a.name, from: 'row' }
 }
 
 function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLElement | null = null) {
@@ -333,7 +315,7 @@ function RowMenu({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <IconButton ref={trigger} label="More actions" size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
+        <IconButton ref={trigger} label={`More actions for ${rowTitle(a, rk).name}`} size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
           <Ellipsis size={16} />
         </IconButton>
       </DropdownMenuTrigger>
@@ -357,7 +339,8 @@ function RowMenu({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx
   )
 }
 
-function PortCell({ a }: { a: ActivitySummary }) {
+/** The port a row holds, or the one it calls: a word after its name. */
+function PortWord({ a }: { a: ActivitySummary }) {
   const own = a.ports?.[0]
   if (own != null)
     return (
@@ -372,13 +355,14 @@ function PortCell({ a }: { a: ActivitySummary }) {
         <Link size={16} />:{uses}
       </span>
     )
-  return <span className="cp-ui-ghost">—</span>
+  return null
 }
 
 export interface RowProps {
   a: ActivitySummary
   parent: ActivitySummary | null
   ctx: TreeCtx
+  columns: readonly ColumnId[]
   depth?: number
   guides?: ('line' | 'blank')[]
   last?: boolean
@@ -394,7 +378,7 @@ export interface RowProps {
   times?: { nodes: ActivitySummary[]; running: number; waiting: number }
 }
 
-export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, leaf = true, open, onToggle, collapsed, path, dim, times }: RowProps) {
+export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last = true, leaf = true, open, onToggle, collapsed, path, dim, times }: RowProps) {
   const rk = rowKindOf(a, parent)
   const Icon = KIND_ICON[rk]
   const orphan = ctx.flags.orphans.has(a.id)
@@ -402,34 +386,17 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
   const by = startedByCell(a, parent, rk)
   const quick = quickActions(a, rk, { noAgent: rk === 'ticket' && ticketHasNoAgent(a, ctx.all), orphan }).slice(0, 2)
   const selected = ctx.selectedId === a.id
-  const blast = ctx.blast?.get(a.id)
-  const faded = ctx.blast != null && !blast
-  const isTk = isTicket(a.kind)
+  const mark = ctx.marks?.get(a.id)
+  const faded = ctx.marks != null && !mark
+  const title = rowTitle(a, rk)
   const nameEl = times ? (
     <span className="cp-wk-nm">
-      {a.label || rowKindWord(rk)} <span className="cp-ui-faint">× {times.nodes.length}</span>
+      {title.name} <span className="cp-ui-faint">× {times.nodes.length}</span>
     </span>
-  ) : isTk ? (
-    <>
-      <span className="cp-ui-mono cp-wk-key">{ticketKey(a)}</span>
-      <span className="cp-wk-nm">{ticketTitle(a)}</span>
-    </>
-  ) : outsideKind(a) && rk !== 'terminal' ? (
-    (() => {
-      const o = outsideTitle(a)
-      return (
-        <>
-          <span className="cp-wk-nm">{o.title}</span>
-          {o.sub && <span className={`cp-wk-cmd ${o.mono ? 'cp-ui-mono' : ''}`}>{o.sub}</span>}
-        </>
-      )
-    })()
-  ) : rk === 'terminal' ? (
-    <span className="cp-wk-nm">{a.name}</span>
   ) : (
     <>
-      <span className="cp-wk-nm">{a.label || rowKindWord(rk)}</span>
-      {a.name && a.name !== a.label && <span className={`cp-wk-cmd ${rk === 'shell' || rk === 'devserver' ? 'cp-ui-mono' : ''}`}>{a.name}</span>}
+      <span className={`cp-wk-nm ${title.mono ? 'cp-ui-mono' : ''}`}>{title.name}</span>
+      {title.sub && <span className="cp-wk-cmd cp-ui-mono">{title.sub}</span>}
     </>
   )
   const caret = leaf ? (
@@ -443,7 +410,7 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
     'cp-wk-row',
     ctx.narrow ? 'is-narrow' : '',
     selected ? 'is-selected' : '',
-    blast ? `is-blast-${blast.effect}` : '',
+    mark ? `is-mark-${mark.effect}` : '',
     faded ? 'is-faded' : '',
     dim ? 'is-dim' : '',
     a.observed_state === 'unknown' ? 'is-unknown' : '',
@@ -460,19 +427,20 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
     <span className="cp-wk-name">
       <Guides guides={guides} depth={depth} last={last} leaf={leaf} />
       {caret}
-      <span className="cp-wk-glyph" aria-hidden="true">
+      <span className="cp-wk-glyph" role="img" aria-label={rowKindWord(rk)} title={rowKindWord(rk)}>
         <Icon size={16} />
       </span>
       <button type="button" className="cp-wk-open" data-open="" onClick={() => (times && onToggle ? onToggle() : ctx.onSelect(selected ? null : a.id))} onDoubleClick={() => ctx.handlers.onOpen(a.id)}>
         {nameEl}
       </button>
+      {!times && !ctx.narrow && <PortWord a={a} />}
       {chip}
-      {path && !ctx.narrow && ctx.columns === 'full' && <span className="cp-wk-path cp-ui-faint">{path}</span>}
+      {path && !ctx.narrow && !ctx.tight && <span className="cp-wk-path cp-ui-faint">{path}</span>}
     </span>
   )
   const actions = (
     <span className="cp-wk-acts">
-      {!ctx.narrow && ctx.columns === 'full' &&
+      {!ctx.narrow && !ctx.tight &&
         quick.map((q) => {
           const QI = QUICK_ICON[q.id]
           return (
@@ -488,12 +456,17 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
     const vals = (times?.nodes ?? [a]).map(pick).filter((v): v is number => v != null)
     return vals.length ? vals.reduce((n, v) => n + v, 0) : null
   }
-  const cpuSum = sum((x) => x.cpu_percent)
+  const cpuEl = <CpuValue percent={sum((x) => x.cpu_percent)} cpuCount={ctx.cpuCount} warn={heavy} />
   const memSum = sum((x) => x.rss_bytes)
-  const cpuEl = <ResourceBar value={cpuShare(cpuSum, ctx.cpuCount)} label={cpuSum != null ? `${Math.round(cpuSum)}%` : ''} warn={heavy} />
-  const memEl = <ResourceBar value={memShare(memSum, ctx.memTotal)} label={memSum != null ? formatBytes(memSum) : ''} />
+  if (ctx.line?.id === a.id && !times)
+    return (
+      <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} className="cp-wk-line">
+        <div role="gridcell">{ctx.line.node}</div>
+      </div>
+    )
   if (ctx.narrow) {
-    const status = statusOf(a, rk, { orphan, heavy, waitsOn: ctx.flags.waits.get(a.id) ?? null, terminalWaits: ctx.flags.terminalWaits.has(a.id), noAgent: rk === 'ticket' && ticketHasNoAgent(a, ctx.all), now: ctx.now })
+    const status = rowStatus(a, rk, ctx)
+    const marked = mark?.text ?? null
     return (
       <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} aria-level={depth + 1} aria-expanded={leaf ? undefined : open} className={cls}>
         <div className="cp-wk-l1" role="gridcell">
@@ -502,13 +475,13 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
           {actions}
         </div>
         <div className="cp-wk-l2" role="gridcell">
-          <StatusDot tone={status.dot as DotTone} pulse={status.pulse} />
-          <span className="cp-wk-word">{status.word}</span>
-          <StatusDetail status={status} rk={rk} a={a} onAssign={ctx.handlers.onAssign} />
-          {by && <span className={`cp-ui-faint ${by.ended ? 'cp-wk-struck' : ''}`}>· {by.narrow}</span>}
+          <StatusDot tone={mark?.effect === 'stop' ? 'alert' : mark?.effect === 'aff' ? 'warn' : (status.dot as DotTone)} pulse={!mark && status.pulse} />
+          <span className="cp-wk-word">{marked ?? status.word}</span>
+          {!marked && <StatusDetail status={status} rk={rk} a={a} onAssign={ctx.handlers.onAssign} />}
+          {!marked && by && <span className={`cp-ui-faint ${by.ended ? 'cp-wk-struck' : ''}`}>· {by.narrow}</span>}
           {(a.ports?.[0] != null || a.uses_ports?.[0] != null) && (
             <span className="cp-ui-faint">
-              · <PortCell a={a} />
+              · <PortWord a={a} />
             </span>
           )}
         </div>
@@ -516,66 +489,56 @@ export function WorkRow({ a, parent, ctx, depth = 0, guides = [], last = true, l
     )
   }
   return (
-    <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} aria-level={depth + 1} aria-expanded={leaf ? undefined : open} className={cls} data-cols={ctx.columns}>
-      <div role="gridcell" className="cp-wk-c-name">
-        {main}
-      </div>
-      <div role="gridcell" className="cp-wk-c-status">
-        {times ? (
-          <span className="cp-wk-status">
-            <StatusDot tone={times.waiting > 0 ? 'warn' : 'accent'} />
-            <span className="cp-wk-word">{times.running} running</span>
-            {times.waiting > 0 && <span className="cp-ui-faint">· {times.waiting} waiting</span>}
-          </span>
-        ) : (
-          <StatusCell a={a} rk={rk} ctx={ctx} />
-        )}
-      </div>
-      {ctx.columns === 'full' && (
-        <div role="gridcell" className="cp-wk-c-by">
-          <StartedCell by={by} />
+    <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} aria-level={depth + 1} aria-expanded={leaf ? undefined : open} className={cls}>
+      {columns.map((c) => (
+        <div key={c} role="gridcell" className={`cp-wk-c-${c} ${c === 'mem' || c === 'age' ? 'cp-ui-mono' : ''}`}>
+          {c === 'name' ? (
+            main
+          ) : c === 'status' ? (
+            times ? (
+              <span className="cp-wk-status">
+                <StatusDot tone={times.waiting > 0 ? 'warn' : 'accent'} />
+                <span className="cp-wk-word">{times.running} running</span>
+                {times.waiting > 0 && <span className="cp-ui-faint">· {times.waiting} waiting</span>}
+              </span>
+            ) : (
+              <StatusCell a={a} rk={rk} ctx={ctx} />
+            )
+          ) : c === 'by' ? (
+            <StartedCell by={by} />
+          ) : c === 'cpu' ? (
+            cpuEl
+          ) : c === 'mem' ? (
+            memSum != null && formatBytes(memSum)
+          ) : c === 'age' ? (
+            minutesWord(a.started_at, ctx.now)
+          ) : (
+            actions
+          )}
         </div>
-      )}
-      <div role="gridcell" className="cp-wk-c-cpu">
-        {cpuEl}
-      </div>
-      <div role="gridcell" className="cp-wk-c-mem">
-        {memEl}
-      </div>
-      {ctx.columns === 'full' && (
-        <>
-          <div role="gridcell" className="cp-wk-c-port">
-            <PortCell a={a} />
-          </div>
-          <div role="gridcell" className="cp-wk-c-age cp-ui-mono">
-            {minutesWord(a.started_at, ctx.now) ?? '—'}
-          </div>
-        </>
-      )}
-      <div role="gridcell" className="cp-wk-c-act">
-        {actions}
-      </div>
+      ))}
     </div>
   )
 }
 
-function ColumnHeader({ columns }: { columns: 'full' | 'detail' }) {
+function ColumnHeader({ columns }: { columns: readonly ColumnId[] }) {
   return (
-    <div className="cp-wk-colh" role="row" data-cols={columns}>
-      <span role="columnheader">Name</span>
-      <span role="columnheader">Status</span>
-      {columns === 'full' && <span role="columnheader">Started by</span>}
-      <span role="columnheader">CPU</span>
-      <span role="columnheader">Memory</span>
-      {columns === 'full' && (
-        <>
-          <span role="columnheader">Port</span>
-          <span role="columnheader" className="cp-wk-r">
-            Age
-          </span>
-        </>
-      )}
-      <span role="columnheader" />
+    <div className="cp-wk-colh" role="row">
+      {columns.map((c) => (
+        <span key={c} role="columnheader">
+          {COLUMN[c].label}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+/** The rows of a panel and the grid they share. */
+function Grid({ columns, tight, narrow, label, role = 'grid', carets, children }: { columns: readonly ColumnId[]; tight: boolean; narrow: boolean; label: string; role?: 'grid' | 'treegrid'; /** Some row opens: every row keeps room for the arrow. */ carets?: boolean; children: React.ReactNode }) {
+  return (
+    <div role={role} aria-label={label} className={`cp-wk-grid ${carets ? '' : 'is-flat'}`} style={{ ['--wk-cols' as string]: columnsTemplate(columns, tight) }}>
+      {!narrow && <ColumnHeader columns={columns} />}
+      {children}
     </div>
   )
 }
@@ -594,17 +557,6 @@ export function FoldLine({ icon, label, count, summary, open, onToggle, tick }: 
       </Badge>
       {summary && <span className="cp-ui-faint cp-wk-sum">{summary}</span>}
     </button>
-  )
-}
-
-function groupTotals(totals: ProjectGroup['totals'], ctx: TreeCtx) {
-  return (
-    <span className="cp-wk-tot">
-      <ResourceBar value={totals.hasCpu ? cpuShare(totals.cpu, ctx.cpuCount) : null} label="" />
-      <span className="cp-ui-mono cp-ui-faint">
-        {[totals.hasCpu ? `${Math.round(totals.cpu)}%` : null, totals.hasRss ? formatBytes(totals.rss) : null].filter(Boolean).join(' · ') || '—'}
-      </span>
-    </span>
   )
 }
 
@@ -642,22 +594,33 @@ export function ProjectPanel({
   const items = useMemo(() => flattenRows(roots, closed, shownAll, openGroups, FIRST_CHILDREN), [roots, closed, shownAll, openGroups])
   const isOpen = open || forceOpen
   const h = ctx.handlers
+  const running = ctx.running(group.projectId) ?? group.running
   // With a filter on, the Finished fold keeps only the rows that match.
   const finished = useMemo(() => (visibleIds ? group.finished.filter((a) => visibleIds.has(a.id)) : group.finished), [group.finished, visibleIds])
   const lastEnded = finished[0]?.finished_at
   const finishedSummary = lastEnded ? `the last one ended ${minutesWord(lastEnded, ctx.now)} ago` : null
   const nextScheduled = group.scheduled.map((s) => s.next_run_at).filter((n): n is number => n != null).sort((x, y) => x - y)[0]
+  const columns = columnsFor(
+    [...items.flatMap((it) => (it.type === 'row' ? [it.node.activity] : it.type === 'group' ? it.entry.nodes.map((n) => n.activity) : [])), ...(scheduledOpen ? group.scheduled : []), ...(finishedOpen ? finished : [])],
+    ctx.tight,
+  )
   return (
-    <section className={`cp-wk-panel ${ctx.narrow ? 'is-narrow' : ''}`} aria-label={group.title} data-cols={ctx.columns}>
+    <section className={`cp-wk-panel ${ctx.narrow ? 'is-narrow' : ''}`} aria-label={group.title}>
       <div className="cp-wk-ph">
         <button type="button" className="cp-wk-ph-t" data-row="" data-key={`project:${group.id}`} tabIndex={-1} aria-expanded={isOpen} onClick={() => setOpen(!open)}>
           {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          {group.projectId && (
+            <span className="cp-wk-mark" aria-hidden="true">
+              {projectLetter(group.title)}
+            </span>
+          )}
           <span className="cp-wk-pname">{group.title}</span>
         </button>
-        {group.running > 0 && <span className="cp-wk-chip">{group.running} running</span>}
-        {group.needYou > 0 && <Badge variant="warn">{group.needYou === 1 ? '1 needs you' : `${group.needYou} need you`}</Badge>}
+        {running > 0 && <span className="cp-ui-faint cp-wk-prun">{running} running</span>}
         <span className="cp-ui-sp" />
-        {!ctx.narrow && groupTotals(group.totals, ctx)}
+        <span className="cp-wk-tot">
+          <CpuValue percent={group.totals.hasCpu ? group.totals.cpu : null} cpuCount={ctx.cpuCount} />
+        </span>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton label={`More actions for ${group.title}`} size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
@@ -677,8 +640,7 @@ export function ProjectPanel({
         </DropdownMenu>
       </div>
       {isOpen && (
-        <div role="treegrid" aria-label={group.title} className="cp-wk-grid">
-          {!ctx.narrow && <ColumnHeader columns={ctx.columns} />}
+        <Grid role="treegrid" label={group.title} columns={columns} tight={ctx.tight} narrow={ctx.narrow} carets={items.some((it) => it.type === 'row' && !it.leaf)}>
           {items.map((it) => {
             if (it.type === 'more')
               return (
@@ -696,13 +658,13 @@ export function ProjectPanel({
                   a={first}
                   parent={it.parent}
                   ctx={ctx}
+                  columns={columns}
                   depth={it.depth}
                   guides={it.guides}
                   last={it.last}
                   leaf
                   times={{ nodes: e.nodes.map((n) => n.activity), running: e.running, waiting: e.waiting }}
-                  collapsed={{ count: e.nodes.length, waits: e.waiting > 0 }}
-                  onToggle={() => setOpenGroups(toggled(openGroups, e.key))}
+                                  onToggle={() => setOpenGroups(toggled(openGroups, e.key))}
                 />
               ) : null
             }
@@ -715,6 +677,7 @@ export function ProjectPanel({
                 a={a}
                 parent={it.parent}
                 ctx={ctx}
+                columns={columns}
                 depth={it.depth}
                 guides={it.guides}
                 last={it.last}
@@ -728,16 +691,16 @@ export function ProjectPanel({
           {!visibleIds && group.scheduled.length > 0 && (
             <>
               <FoldLine icon={<Clock size={16} />} label="Scheduled" count={group.scheduled.length} summary={nextScheduled ? `Scheduled task · next run in ${Math.max(0, Math.round((nextScheduled - ctx.now) / 60000))} min` : 'Scheduled task'} open={scheduledOpen} onToggle={() => setScheduledOpen(!scheduledOpen)} />
-              {scheduledOpen && group.scheduled.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} />)}
+              {scheduledOpen && group.scheduled.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} columns={columns} />)}
             </>
           )}
           {finished.length > 0 && (
             <>
               <FoldLine icon={<CheckCircle2 size={16} />} label="Finished" count={finished.length} summary={finishedSummary} open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)} tick />
-              {finishedOpen && finished.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} dim />)}
+              {finishedOpen && finished.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} columns={columns} dim />)}
             </>
           )}
-        </div>
+        </Grid>
       )}
     </section>
   )
@@ -754,8 +717,9 @@ function pruneTree(roots: TreeNode[], keep: ReadonlySet<string>): TreeNode[] {
 
 /** The flat sorted view: one Panel, no lines or carets, each row with its path. */
 export function FlatPanel({ rows, ctx, chip, onClear, projectNames }: { rows: ActivitySummary[]; ctx: TreeCtx; chip: string; onClear: () => void; projectNames: (id: string | null) => string | null }) {
+  const columns = columnsFor(rows, ctx.tight)
   return (
-    <section className="cp-wk-panel" aria-label="All work" data-cols={ctx.columns}>
+    <section className={`cp-wk-panel ${ctx.narrow ? 'is-narrow' : ''}`} aria-label="All work">
       <div className="cp-wk-ph">
         <span className="cp-wk-pname">All work</span>
         <span className="cp-wk-sortchip">
@@ -766,12 +730,11 @@ export function FlatPanel({ rows, ctx, chip, onClear, projectNames }: { rows: Ac
         </span>
         <span className="cp-ui-sp cp-ui-faint cp-wk-sum">{rows.length} items · finished, scheduled and workers stay folded</span>
       </div>
-      <div role="grid" aria-label="All work" className="cp-wk-grid is-flat">
-        {!ctx.narrow && <ColumnHeader columns={ctx.columns} />}
+      <Grid label="All work" columns={columns} tight={ctx.tight} narrow={ctx.narrow}>
         {rows.map((a) => (
-          <WorkRow key={a.id} a={a} parent={a.parent_id ? (ctx.byId.get(a.parent_id) ?? null) : null} ctx={ctx} path={pathText(a, ctx.byId, projectNames(a.project_id))} />
+          <WorkRow key={a.id} a={a} parent={a.parent_id ? (ctx.byId.get(a.parent_id) ?? null) : null} ctx={ctx} columns={columns} path={pathText(a, ctx.byId, projectNames(a.project_id))} />
         ))}
-      </div>
+      </Grid>
     </section>
   )
 }
@@ -781,30 +744,29 @@ export function WorkersPanel({ rows, ctx }: { rows: ActivitySummary[]; ctx: Tree
   const [open, setOpen] = useState(false)
   if (rows.length === 0) return null
   const up = rows.filter((a) => a.observed_state !== 'unknown' && a.observed_state !== 'failed' && a.observed_state !== 'stopped').length
+  const columns = columnsFor(rows, ctx.tight)
+  const cpu = rows.some((a) => a.cpu_percent != null) ? rows.reduce((n, a) => n + (a.cpu_percent ?? 0), 0) : null
   return (
-    <section className="cp-wk-panel" aria-label="Workers" data-cols={ctx.columns}>
+    <section className={`cp-wk-panel ${ctx.narrow ? 'is-narrow' : ''}`} aria-label="Workers">
       <div className="cp-wk-ph">
         <button type="button" className="cp-wk-ph-t" data-row="" data-key="workers" tabIndex={-1} aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           <span className="cp-wk-pname">Workers</span>
         </button>
-        <span className="cp-wk-chip">
-          {up}/{rows.length} connected
+        <span className="cp-ui-faint cp-wk-prun">
+          {up === rows.length ? `${up} connected` : `${up} of ${rows.length} connected`}
         </span>
         <span className="cp-ui-sp" />
-        {!ctx.narrow && (
-          <span className="cp-ui-mono cp-ui-faint cp-wk-tot">
-            {Math.round(rows.reduce((n, a) => n + (a.cpu_percent ?? 0), 0))}%
-          </span>
-        )}
+        <span className="cp-wk-tot">
+          <CpuValue percent={cpu} cpuCount={ctx.cpuCount} />
+        </span>
       </div>
       {open && (
-        <div role="grid" aria-label="Workers" className="cp-wk-grid is-flat">
-          {!ctx.narrow && <ColumnHeader columns={ctx.columns} />}
+        <Grid label="Workers" columns={columns} tight={ctx.tight} narrow={ctx.narrow}>
           {rows.map((a) => (
-            <WorkRow key={a.id} a={a} parent={null} ctx={ctx} />
+            <WorkRow key={a.id} a={a} parent={null} ctx={ctx} columns={columns} />
           ))}
-        </div>
+        </Grid>
       )}
     </section>
   )
@@ -823,12 +785,12 @@ export function OutsidePanel({ parts, ctx, problem, dockerDown }: { parts: Outsi
   const [dockerOpen, setDockerOpen] = useState(false)
   const empty = parts.ports.length + parts.heavy.length + parts.containers.length === 0
   if (empty && !problem && !dockerDown) return null
-  const total = [parts.cpu != null ? `${Math.round(parts.cpu)}%` : null, parts.rss != null ? formatBytes(parts.rss) : null].filter(Boolean).join(' · ')
   const heaviest = parts.heavy[0]
   const containers = parts.containers.flatMap((g) => g.rows)
   const grouped = parts.containers.some((g) => g.project != null)
+  const columns = columnsFor([...parts.ports, ...(heavyOpen ? parts.heavy : []), ...(dockerOpen ? containers : [])], ctx.tight)
   return (
-    <section className={`cp-wk-panel cp-os-panel ${ctx.narrow ? 'is-narrow' : ''}`} aria-label={OUTSIDE_WORD} data-cols={ctx.columns}>
+    <section className={`cp-wk-panel cp-os-panel ${ctx.narrow ? 'is-narrow' : ''}`} aria-label={OUTSIDE_WORD}>
       <div className="cp-wk-ph">
         <button type="button" className="cp-wk-ph-t" data-row="" data-key="outside" tabIndex={-1} aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
@@ -839,17 +801,19 @@ export function OutsidePanel({ parts, ctx, problem, dockerDown }: { parts: Outsi
         </button>
         {!ctx.narrow && <span className="cp-ui-faint cp-wk-sum">{OUTSIDE_SUB}</span>}
         <span className="cp-ui-sp" />
-        {!ctx.narrow && total && <span className="cp-ui-mono cp-ui-faint cp-wk-tot">{total}</span>}
+        <span className="cp-wk-tot">
+          <CpuValue percent={parts.cpu} cpuCount={ctx.cpuCount} />
+        </span>
       </div>
       {open && (
-        <div role="grid" aria-label={OUTSIDE_WORD} className="cp-wk-grid is-flat">
+        <Grid label={OUTSIDE_WORD} columns={columns} tight={ctx.tight} narrow={ctx.narrow || parts.ports.length === 0}>
           {problem === 'cant_list' && (
             <div className="cp-os-note">
               <StatusPanel variant="warn" headline="iii can't list this machine's processes" detail="So programs it didn't start don't show here. Everything iii started still does." />
             </div>
           )}
           {parts.ports.map((a) => (
-            <WorkRow key={a.id} a={a} parent={null} ctx={ctx} />
+            <WorkRow key={a.id} a={a} parent={null} ctx={ctx} columns={columns} />
           ))}
           {parts.heavy.length > 0 && (
             <>
@@ -857,11 +821,11 @@ export function OutsidePanel({ parts, ctx, problem, dockerDown }: { parts: Outsi
                 icon={<Cpu size={16} />}
                 label="Heavy processes outside iii"
                 count={parts.heavy.length}
-                summary={heaviest ? `${outsideTitle(heaviest).title}${heaviest.cpu_percent != null ? ` ${Math.round(heaviest.cpu_percent)}% CPU` : ''}${heaviest.rss_bytes != null ? ` · ${formatBytes(heaviest.rss_bytes)}` : ''}` : null}
+                summary={heaviest ? `${outsideTitle(heaviest).title}${heaviest.cpu_percent != null ? ` ${coresWord(coresOf(heaviest.cpu_percent) ?? 0)}` : ''}${heaviest.rss_bytes != null ? ` · ${formatBytes(heaviest.rss_bytes)}` : ''}` : null}
                 open={heavyOpen}
                 onToggle={() => setHeavyOpen(!heavyOpen)}
               />
-              {heavyOpen && parts.heavy.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} depth={1} guides={['blank']} last={false} />)}
+              {heavyOpen && parts.heavy.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} columns={columns} depth={1} guides={['blank']} last={false} />)}
             </>
           )}
           {(containers.length > 0 || dockerDown) && (
@@ -880,13 +844,13 @@ export function OutsidePanel({ parts, ctx, problem, dockerDown }: { parts: Outsi
                   <div key={g.project ?? 'none'}>
                     {grouped && <p className="cp-os-proj cp-ui-meta">{g.project ?? 'Not from Docker compose'}</p>}
                     {g.rows.map((a) => (
-                      <WorkRow key={a.id} a={a} parent={null} ctx={ctx} />
+                      <WorkRow key={a.id} a={a} parent={null} ctx={ctx} columns={columns} />
                     ))}
                   </div>
                 ))}
             </div>
           )}
-        </div>
+        </Grid>
       )}
     </section>
   )

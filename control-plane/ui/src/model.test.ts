@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   activityWord,
   kindWord,
-  blastGroups,
   nothingToDoText,
   resolverText,
   previewOf,
@@ -328,14 +327,6 @@ describe('attention actions that need a preview', () => {
 })
 
 describe('the stop preview', () => {
-  it('titles a group by the project name, not its id', () => {
-    const p = preview({ will_apply: [{ activity_id: 'a', name: 'A' }] })
-    const groups = blastGroups(p, new Map([['a', activity('a', { project_id: 'prj_1' })]]), [
-      { id: 'prj_1', name: 'Billing', active_count: 1, attention_count: 0 },
-    ])
-    expect(groups.map((g) => g.title)).toEqual(['Billing'])
-  })
-
   it('says shared work is what is left, not that there is nothing to stop', () => {
     const shared = previewView(preview({ kept_shared: [{ activity_id: 'k', name: 'K', used_by: ['z'] }] }))
     expect(nothingToDoText('stop', shared)).toEqual({
@@ -353,10 +344,15 @@ describe('who closed an attention item', () => {
     const by = { origin: 'local', actor: { type: 'system', id: 'control-plane' } }
     expect(resolverText(by)).toBe('closed on its own')
     expect(resolverText({ origin: 'local', actor: { type: 'user' } })).toBe('by you · here')
-    expect(resolverText({ origin: 'cloud', actor: { type: 'cloud' } })).toBe('by iii cloud · cloud')
+    expect(resolverText({ origin: 'cloud', actor: { type: 'cloud' } })).toBe('by iii cloud')
     expect(resolverText({ type: 'system', reason: 'activity_ended' })).toBe('closed on its own')
     expect(resolverText({ type: 'system', reason: 'provider_no_longer_lists_it' })).toBe('closed on its own')
     expect(resolverText(null)).toBe('resolved')
+  })
+  it('never shows a raw actor or origin', () => {
+    expect(resolverText({ origin: 'cloud', actor: { type: 'cloud_user' } })).toBe('by you · iii cloud')
+    expect(resolverText({ origin: 'channel', actor: { type: 'user', id: 'slack' } })).toBe('by you · Slack')
+    expect(resolverText({ origin: 'local', actor: { type: 'agent' } })).toBe('by an agent · here')
   })
 })
 

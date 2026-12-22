@@ -126,14 +126,23 @@ pub(crate) fn page_link(root: &Root) -> Option<OriginLink> {
     }
 }
 
-pub(crate) fn cloud_link(root: &Root, url: &str, machine_id: Option<&str>) -> Option<OriginLink> {
+/// The pages of My work (§5.2.1), once iii cloud is known to have them. The older addresses
+/// go there by themselves, so not knowing yet costs a redirect.
+pub(crate) fn cloud_link(
+    root: &Root,
+    url: &str,
+    machine_id: Option<&str>,
+    my_work: bool,
+) -> Option<OriginLink> {
     if root.started_from.as_deref() != Some("cloud") {
         return None;
     }
     let base = url.trim_end_matches('/');
-    let url = match machine_id {
-        Some(machine) if root.cloud_chat => format!("{base}/account/devices?chat={machine}"),
-        _ => format!("{base}/account/machines/work"),
+    let url = match machine_id.filter(|_| root.cloud_chat) {
+        Some(machine) if my_work => format!("{base}/my-work?chat={machine}"),
+        Some(machine) => format!("{base}/account/devices?chat={machine}"),
+        None if my_work => format!("{base}/my-work/sent"),
+        None => format!("{base}/account/machines/work"),
     };
     Some(OriginLink::Url { url })
 }
@@ -180,10 +189,11 @@ pub async fn origin(
     let link = match root.started_from.as_deref() {
         Some("cloud") => {
             let cloud = crate::federation::link(ctx).await;
+            let my_work = ctx.federation.names.taken(iii_activity::now_ms());
             cloud
                 .url
                 .as_deref()
-                .and_then(|url| cloud_link(&root, url, cloud.machine_id.as_deref()))
+                .and_then(|url| cloud_link(&root, url, cloud.machine_id.as_deref(), my_work))
         }
         Some(channel @ ("slack" | "telegram" | "whatsapp" | "email")) => {
             match &root.started_from_ref {
@@ -266,25 +276,30 @@ mod tests {
     #[test]
     fn work_from_iii_cloud_links_to_send_work_or_to_the_chat_on_this_machine() {
         let sent = root("agent.session", "cloud");
-        assert_eq!(
-            cloud_link(&sent, "https://cloud.example/", Some("m_1")),
-            Some(OriginLink::Url {
-                url: "https://cloud.example/account/machines/work".into()
-            })
-        );
         let mut chat = sent.clone();
         chat.cloud_chat = true;
-        assert_eq!(
-            cloud_link(&chat, "https://cloud.example", Some("m_1")),
-            Some(OriginLink::Url {
-                url: "https://cloud.example/account/devices?chat=m_1".into()
-            })
-        );
+        for (root, my_work, url) in [
+            (&sent, true, "https://cloud.example/my-work/sent"),
+            (&chat, true, "https://cloud.example/my-work?chat=m_1"),
+            // An iii cloud from before My work.
+            (&sent, false, "https://cloud.example/account/machines/work"),
+            (
+                &chat,
+                false,
+                "https://cloud.example/account/devices?chat=m_1",
+            ),
+        ] {
+            assert_eq!(
+                cloud_link(root, "https://cloud.example/", Some("m_1"), my_work),
+                Some(OriginLink::Url { url: url.into() })
+            );
+        }
         assert_eq!(
             cloud_link(
                 &root("agent.session", "chat"),
                 "https://cloud.example",
-                None
+                None,
+                true
             ),
             None
         );

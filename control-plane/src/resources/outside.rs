@@ -41,6 +41,9 @@ pub struct TopProc {
     pub cwd: Option<String>,
     /// It runs in a container: its weight belongs to the container's row.
     pub in_container: bool,
+    /// The app the system says it belongs to, `(pid, start_time)`: its highest
+    /// ancestor of the same name, listed or not. Absent from an older system.
+    pub app: Option<(u32, u64)>,
 }
 
 /// An app: the top process of a name and the processes of the same name below
@@ -64,7 +67,8 @@ impl App {
     }
 }
 
-/// The processes outside containers, grouped by app: each one joins the
+/// The processes outside containers, grouped by app: each one joins the app
+/// the system names (its highest ancestor of the same name, D-49), else the
 /// highest ancestor of the same name that the list holds.
 pub fn apps(procs: &[TopProc]) -> Vec<App> {
     let by_pid: HashMap<u32, &TopProc> = procs
@@ -74,21 +78,29 @@ pub fn apps(procs: &[TopProc]) -> Vec<App> {
         .collect();
     let mut grouped: HashMap<u32, App> = HashMap::new();
     for process in by_pid.values() {
-        let mut top = *process;
-        // The bound stops a loop in a list the system got wrong.
-        for _ in 0..procs.len() {
-            match by_pid.get(&top.ppid) {
-                Some(parent) if parent.name == process.name && parent.pid != top.pid => {
-                    top = parent;
+        let (pid, start_time) = match process.app {
+            Some(app) => app,
+            None => {
+                let mut top = *process;
+                // The bound stops a loop in a list the system got wrong.
+                for _ in 0..procs.len() {
+                    match by_pid.get(&top.ppid) {
+                        Some(parent) if parent.name == process.name && parent.pid != top.pid => {
+                            top = parent;
+                        }
+                        _ => break,
+                    }
                 }
-                _ => break,
+                (top.pid, top.start_time)
             }
-        }
-        let app = grouped.entry(top.pid).or_insert_with(|| App {
-            pid: top.pid,
-            start_time: top.start_time,
-            name: top.name.clone(),
-            cwd: top.cwd.clone(),
+        };
+        let app = grouped.entry(pid).or_insert_with(|| App {
+            pid,
+            start_time,
+            name: process.name.clone(),
+            cwd: by_pid
+                .get(&pid)
+                .map_or(process.cwd.clone(), |root| root.cwd.clone()),
             cpu_percent: 0.0,
             rss_bytes: 0,
             process_count: 0,
@@ -197,6 +209,8 @@ struct Inner {
     tracker: Tracker,
     /// External id to the record last written as running.
     live: HashMap<String, ActivityRecord>,
+    /// Samples taken in this run.
+    samples: u32,
 }
 
 impl Default for ProcessesProvider {
@@ -258,12 +272,20 @@ impl ProcessesProvider {
         memory_total: Option<u64>,
         settings: &OutsideSettings,
     ) -> usize {
-        let (heavy, before) = {
+        let (heavy, before, settled) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.samples = inner.samples.saturating_add(1);
             (
                 inner.tracker.update(procs, memory_total, settings),
                 inner.live.clone(),
+                inner.samples >= ENTER_AFTER,
             )
+        };
+        // Once a program still heavy since the last run could be back.
+        let left = if settled {
+            self.feed.left_open(ctx, KIND, "Process", "no_longer_heavy")
+        } else {
+            Vec::new()
         };
         let mut live = HashMap::new();
         let mut records = Vec::new();
@@ -291,6 +313,9 @@ impl ProcessesProvider {
                 records.push(gone);
             }
         }
+        records.extend(left.into_iter().filter(|gone| {
+            !live.contains_key(&gone.external_id) && !before.contains_key(&gone.external_id)
+        }));
         let written = self.feed.publish(ctx, records).await;
         for app in &heavy {
             let id = live[&external_id(app)].id.clone();
@@ -315,6 +340,7 @@ mod tests {
             rss_bytes: rss_mib << 20,
             cwd: None,
             in_container: false,
+            app: None,
         }
     }
 

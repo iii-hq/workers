@@ -4,6 +4,7 @@
  * response, and how a command preview classifies what it touches.
  */
 
+import { channelWord } from './company'
 import type {
   ActivitySummary,
   AttentionAction,
@@ -296,7 +297,8 @@ export function sharedWorkWarning(kept: number | undefined): string {
   return `${kept ?? 'Some'} activities are in use by other work. Stopping them can break what depends on them.`
 }
 
-const RESOLVER_WORD: Record<string, string> = { user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
+// `cloud_user` is the person through iii cloud.
+const RESOLVER_WORD: Record<string, string> = { user: 'you', cloud_user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
 
 /** Who closed an attention item; the control plane's own closures carry no origin suffix. */
 export function resolverText(by: AttentionItem['resolved_by']): string {
@@ -305,7 +307,16 @@ export function resolverText(by: AttentionItem['resolved_by']): string {
   const type = by.actor?.type ?? by.type ?? ''
   if (type === 'system') return 'closed on its own'
   const who = RESOLVER_WORD[type] ?? (type || 'someone')
-  return by.origin && by.origin !== 'local' ? `by ${who} · ${by.origin}` : `by ${who} · here`
+  const where = originWords(by)
+  return where && where !== who ? `by ${who} · ${where}` : `by ${who}`
+}
+
+/** Where it was closed, never the raw origin: this machine, iii cloud or the channel itself (the actor names it). */
+function originWords(by: NonNullable<AttentionItem['resolved_by']>): string | null {
+  if (!by.origin || by.origin === 'local') return 'here'
+  if (by.origin === 'cloud') return 'iii cloud'
+  if (by.origin === 'channel') return by.actor?.id ? channelWord(by.actor.id) : null
+  return by.origin
 }
 
 const KIND_WORDS: Record<string, string> = {
@@ -483,51 +494,6 @@ export function previewView(preview: Preview): PreviewView {
   }
 }
 
-function stubActivity(item: PreviewItem, project: string | null): ActivitySummary {
-  return {
-    id: item.activity_id,
-    kind: 'other',
-    label: item.label ?? 'Activity',
-    name: item.name,
-    provider: '',
-    project_id: project,
-    parent_id: null,
-    root_id: null,
-    owner: null,
-    management: 'managed',
-    desired_state: 'running',
-    observed_state: 'running',
-    health: 'healthy',
-    reason: null,
-    capabilities: [],
-    started_at: null,
-    finished_at: null,
-    cpu_percent: null,
-    rss_bytes: null,
-    ports: null,
-    attention_count: 0,
-    cp_rev: 0,
-  }
-}
-
-/** The touched activities on a small map of their own, what the preview colours. */
-function blastActivities(preview: Preview, known: Map<string, ActivitySummary>): ActivitySummary[] {
-  const items = [...preview.will_apply, ...preview.kept_shared, ...preview.impacted, ...preview.skipped]
-  const seen = new Set<string>()
-  const out: ActivitySummary[] = []
-  for (const item of items) {
-    if (seen.has(item.activity_id)) continue
-    seen.add(item.activity_id)
-    out.push(known.get(item.activity_id) ?? stubActivity(item, null))
-  }
-  return out
-}
-
-/** The touched work grouped like the Work view, titled by project name. */
-export function blastGroups(preview: Preview, known: Map<string, ActivitySummary>, projects: ProjectRow[]): WorkGroup[] {
-  return groupWork(blastActivities(preview, known), [], projects)
-}
-
 /** What the stop preview says when nothing will apply: shared work kept back is not "nothing". */
 export function nothingToDoText(action: string, view: PreviewView): { headline: string; detail: string } {
   const kept = view.counts.keep
@@ -537,16 +503,6 @@ export function nothingToDoText(action: string, view: PreviewView): { headline: 
     headline: 'Only shared work is left',
     detail: `${n} kept because other work uses ${them}. Tick Include shared work to stop ${them} too.`,
   }
-}
-
-const SKIP_WHY: Record<string, string> = {
-  no_capability: 'It cannot do this.',
-  terminal: 'Already finished.',
-  observed: 'iii does not manage it.',
-}
-
-export function skipReason(why: string | undefined): string {
-  return (why && SKIP_WHY[why]) || 'Left out.'
 }
 
 /** How the counts moved when a stale preview was replaced. */

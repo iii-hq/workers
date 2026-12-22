@@ -11,7 +11,6 @@ import {
   channelTrail,
   contextBlock,
   contextOf,
-  countSentence,
   countWords,
   doneChip,
   fingerprintText,
@@ -176,18 +175,6 @@ describe('the briefing', () => {
   })
 })
 
-describe('the count sentence', () => {
-  const base = { needYou: 0, running: 0, projects: 0, heavy: 0, filteredProject: null, kindFilter: null, search: '' }
-  it('reads the three cases of the tab', () => {
-    expect(countSentence({ ...base, needYou: 3, running: 5, projects: 2 }).map((p) => p.text)).toEqual(['3 need you', '5 running in 2 projects'])
-    expect(countSentence({ ...base, running: 1, projects: 1, heavy: 1 }).map((p) => p.text)).toEqual(['Nothing needs you', '1 running in 1 project', '1 using a lot of CPU'])
-    expect(countSentence(base).map((p) => p.text)).toEqual(['Nothing is running'])
-    expect(countSentence({ ...base, running: 2, filteredProject: 'Project B' })[1]?.text).toBe('2 running in Project B')
-    expect(countSentence({ ...base, kindFilter: 'Shell jobs', filteredProject: 'Project B' })[0]?.text).toBe('Showing Shell jobs in Project B')
-    expect(countSentence({ ...base, search: 'x' })[0]?.text).toBe('Filtered by name')
-  })
-})
-
 describe('the chat', () => {
   it('writes ids only into the context block', () => {
     expect(contextBlock(contextOf({}))).toBeNull()
@@ -291,14 +278,5 @@ describe('a question in Needs you (D-2)', () => {
     expect(questionText({ title: 'KAN-5 · Corrigir o frete', description: 'Qual prioridade dar a este ticket?' })).toBe('Qual prioridade dar a este ticket?')
     expect(questionText({ title: 'KAN-5 · Corrigir o frete', description: '' })).toBe('KAN-5 · Corrigir o frete')
     expect(questionText({ title: null, description: null })).toBe('A question')
-  })
-})
-
-describe('the count sentence counts Other work apart (D-25)', () => {
-  const base = { needYou: 0, running: 0, projects: 0, heavy: 0, filteredProject: null, kindFilter: null, search: '' }
-  it('names Other work next to the projects, or alone', () => {
-    expect(countSentence({ ...base, running: 25, projects: 2, other: 3 })[1]?.text).toBe('25 running in 2 projects and Other work')
-    expect(countSentence({ ...base, running: 3, projects: 0, other: 3 })[1]?.text).toBe('3 running in Other work')
-    expect(countSentence({ ...base, running: 4, projects: 1, other: 0 })[1]?.text).toBe('4 running in 1 project')
   })
 })

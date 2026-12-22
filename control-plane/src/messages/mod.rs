@@ -76,9 +76,14 @@ impl State {
     }
 }
 
-/// The text of the line an agent's reply ends with (Q12).
-pub fn agent_signature() -> String {
-    "— sent by your agent".to_owned()
+/// The text of the line an agent's reply ends with (Q12). The recipient reads
+/// it, so it names the person as their channel shows them: "your agent" would
+/// read as the recipient's own.
+pub fn agent_signature(person: Option<&str>) -> String {
+    match person {
+        Some(person) => format!("— sent by {person}'s agent"),
+        None => "— sent by an agent".to_owned(),
+    }
 }
 
 /// Cuts `text` to at most `max` bytes at a character boundary.

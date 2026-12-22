@@ -1,5 +1,3 @@
-// @ts-expect-error node types are not part of this UI's tsconfig; vitest runs in node
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { buildTree, rowActions } from './model'
 import {
@@ -7,7 +5,8 @@ import {
   countsAsRunning,
   offersAssign,
   placeClosed,
-  cpuShare,
+  columnsFor,
+  columnsTemplate,
   filterActive,
   filterWork,
   nextRun,
@@ -21,6 +20,7 @@ import {
   quickActions,
   rowKindOf,
   rowKindWord,
+  rowTitle,
   sortRows,
   startedByCell,
   startsOpen,
@@ -64,15 +64,27 @@ describe('kinds', () => {
 describe('status', () => {
   it('reads the states of §5.5', () => {
     expect(statusOf(act({ observed_state: 'pending', queue_position: 2 }), 'agent', ctx)).toMatchObject({ word: 'Queued', hollow: true, detail: 'waits for a slot · 2' })
-    expect(statusOf(act({ observed_state: 'waiting' }), 'agent', { ...ctx, waitsOn: 'approval' })).toMatchObject({ word: 'Waits for your approval', dot: 'warn', pulse: true })
+    expect(statusOf(act({ observed_state: 'waiting' }), 'agent', { ...ctx, waitsOn: 'approval' })).toMatchObject({ word: 'Waits for your OK', dot: 'warn', pulse: true })
     expect(statusOf(act({ observed_state: 'waiting' }), 'agent', { ...ctx, waitsOn: 'question' }).word).toBe('Waits for your answer')
     expect(statusOf(act({ observed_state: 'failed' }), 'shell', ctx).dot).toBe('alert')
     expect(statusOf(act({ observed_state: 'unknown' }), 'agent', ctx)).toMatchObject({ word: "Can't see it", hollow: true })
-    expect(statusOf(act({ management: 'observed' }), 'agent', ctx)).toMatchObject({ word: 'Running', detail: 'observed', dot: 'ghost' })
+    expect(statusOf(act({ management: 'observed' }), 'agent', ctx)).toMatchObject({ word: 'Running', detail: 'observed', dot: 'accent' })
     expect(statusOf(act({ kind: 'shell.job', ports: [3000], used_by_count: 2 }), 'devserver', ctx)).toMatchObject({ word: 'Listening', detail: 'used by 2' })
     expect(statusOf(act({ kind: 'shell.job' }), 'shell', { ...ctx, heavy: true }).word).toBe('Using a lot of CPU')
     expect(statusOf(act({}), 'agent', { ...ctx, orphan: true })).toMatchObject({ word: 'Orphan', detail: 'session ended' })
     expect(statusOf(act({ kind: 'schedule.task', next_run_at: 40 * 60000 }), 'schedule', ctx).detail).toBe('next run in 30 min')
+  })
+
+  it('keeps amber for what waits for the person (A4)', () => {
+    const amber = (over: Partial<ActivitySummary>, kind: Parameters<typeof statusOf>[1] = 'agent') => statusOf(act(over), kind, ctx).dot === 'warn'
+    expect(statusOf(act({ observed_state: 'waiting' }), 'agent', ctx)).toMatchObject({ word: 'Idle', dot: 'ghost', hollow: true })
+    expect(statusOf(act({ observed_state: 'waiting' }), 'workflow', ctx)).toMatchObject({ word: 'Waiting', dot: 'ghost' })
+    expect(statusOf(act({ reason: 'idle' }), 'agent', ctx)).toMatchObject({ word: 'Idle', hollow: true })
+    expect(amber({ observed_state: 'paused' })).toBe(false)
+    expect(amber({ observed_state: 'stopping' })).toBe(false)
+    expect(amber({ kind: 'ticket', observed_state: 'running', attributes: { column: 'In review' } }, 'ticket')).toBe(false)
+    expect(amber({ observed_state: 'waiting', attention_count: 1 })).toBe(true)
+    expect(statusOf(act({ kind: 'message.thread' }), 'message', ctx).word).toBe('Answered')
   })
 
   it('shows tickets by column and terminal agents by what they do', () => {
@@ -83,13 +95,32 @@ describe('status', () => {
   })
 })
 
+describe('the name of a row (A3)', () => {
+  it('is what the person called it, with the kind only as the icon', () => {
+    expect(rowTitle(act({ name: 'Fix the release step' }), 'agent')).toEqual({ name: 'Fix the release step', sub: null, mono: false })
+    expect(rowTitle(act({ kind: 'ticket', name: 'KAN-9 · New checkout' }), 'ticket')).toMatchObject({ name: 'New checkout', sub: 'KAN-9' })
+    expect(rowTitle(act({ kind: 'shell.job', name: 'pnpm dev' }), 'devserver').mono).toBe(true)
+    expect(rowTitle(act({ name: '' }), 'agent').name).toBe('Agent session')
+  })
+})
+
+describe('the columns of a list (A3)', () => {
+  it('draws CPU and Memory only when some row has a value', () => {
+    expect(columnsFor([act({})], false)).toEqual(['name', 'status', 'by', 'age', 'act'])
+    expect(columnsFor([act({}), act({ cpu_percent: 0 })], false)).toEqual(['name', 'status', 'by', 'cpu', 'age', 'act'])
+    expect(columnsFor([act({ cpu_percent: 3, rss_bytes: 1 })], false)).toContain('mem')
+    expect(columnsFor([act({ cpu_percent: 3, rss_bytes: 1 })], true)).toEqual(['name', 'status', 'cpu', 'act'])
+    expect(columnsTemplate(['name', 'status', 'act'], true)).toBe('minmax(0, 1fr) 172px 32px')
+  })
+})
+
 describe('started by and actions', () => {
   it('shows the origin of a root and the parent of a child', () => {
     expect(startedByCell(act({ started_from: 'slack' }), null, 'agent')?.word).toBe('Slack')
     const ticket = act({ id: 't', kind: 'ticket', name: 'KAN-9 · x' })
     expect(startedByCell(act({ parent_id: 't' }), ticket, 'agent')?.word).toBe('KAN-9')
-    const wf = act({ id: 'w', kind: 'workflow.run', label: 'Workflow run' })
-    expect(startedByCell(act({ kind: 'shell.job', parent_id: 'w' }), wf, 'shell')?.word).toBe('Workflow run')
+    const wf = act({ id: 'w', kind: 'workflow.run', label: 'Workflow run', name: 'Release' })
+    expect(startedByCell(act({ kind: 'shell.job', parent_id: 'w' }), wf, 'shell')?.word).toBe('Release')
     expect(startedByCell(act({ parent_id: 'gone' }), null, 'shell')?.ended).toBe(true)
     expect(startedByCell(act({ management: 'observed' }), null, 'agent')?.word).toBe('Seen by iii')
     expect(startedByCell(act({ kind: 'terminal.agent', management: 'observed' }), null, 'terminal')?.word).toBe('Terminal')
@@ -162,6 +193,11 @@ describe('grouping', () => {
     expect(g.workers).toHaveLength(1)
   })
 
+  it('follows the order of the strip above it', () => {
+    const rows = ['A', 'B', 'C'].map((id, i) => act({ id, project_id: id, cpu_percent: 10 - i }))
+    expect(workGroups(rows, [], [], [], ['C', 'A']).projects.map((p) => p.title)).toEqual(['C', 'A', 'B'])
+  })
+
   it('opens projects with needs first in a large tree', () => {
     const g = (needYou: number) => ({ needYou }) as never
     expect(startsOpen(g(0), 5, 3, false)).toBe(true)
@@ -172,7 +208,7 @@ describe('grouping', () => {
 
   it('groups three same-kind siblings as "Step name × n" and caps first children', () => {
     const run = act({ id: 'r', kind: 'workflow.run', label: 'Workflow run' })
-    const steps = Array.from({ length: 4 }, (_, i) => act({ id: `s${i}`, parent_id: 'r', kind: 'workflow.node', label: 'Build', started_at: i }))
+    const steps = Array.from({ length: 4 }, (_, i) => act({ id: `s${i}`, parent_id: 'r', kind: 'workflow.node', label: 'Step', name: 'Build', started_at: i }))
     const roots = buildTree([run, ...steps])
     const items = flattenRows(roots, new Set(), new Set())
     expect(items.map((i) => i.type)).toEqual(['row', 'group'])
@@ -180,7 +216,7 @@ describe('grouping', () => {
     expect(group?.type === 'group' && group.entry.nodes).toHaveLength(4)
     const opened = flattenRows(roots, new Set(), new Set(), new Set(['r|step:Build']))
     expect(opened.filter((i) => i.type === 'row')).toHaveLength(5)
-    const many = Array.from({ length: 12 }, (_, i) => act({ id: `m${i}`, parent_id: 'r', kind: 'shell.job', label: `Job ${i}`, started_at: i }))
+    const many = Array.from({ length: 12 }, (_, i) => act({ id: `m${i}`, parent_id: 'r', kind: 'shell.job', name: `Job ${i}`, started_at: i }))
     const capped = flattenRows(buildTree([run, ...many]), new Set(), new Set())
     expect(capped.filter((i) => i.type === 'row')).toHaveLength(9)
     expect(capped[capped.length - 1]).toMatchObject({ type: 'more', count: 4 })
@@ -203,16 +239,14 @@ describe('sort, paths and filters', () => {
     expect(sortRows(rows, 'cpu').map((r) => r.id)).toEqual(['c', 'a'])
     expect(sortRows(rows, 'newest').map((r) => r.id)).toEqual(['c', 'a'])
     expect(sortRows(rows, 'name').map((r) => r.id)).toEqual(['c', 'a'])
-    const wf = act({ id: 'w', kind: 'workflow.run', label: 'Workflow run' })
-    const step = act({ id: 's', kind: 'workflow.node', label: 'Build', parent_id: 'w' })
+    const wf = act({ id: 'w', kind: 'workflow.run', name: 'Release' })
+    const step = act({ id: 's', kind: 'workflow.node', name: 'Build', parent_id: 'w' })
     const job = act({ id: 'j', kind: 'shell.job', parent_id: 's' })
     const byId = new Map([wf, step, job].map((a) => [a.id, a]))
-    expect(pathText(job, byId, 'Project A')).toBe('Project A › Workflow run › Build')
-    expect(cpuShare(50, 4)).toBeCloseTo(0.125)
-    expect(cpuShare(null, 4)).toBeNull()
+    expect(pathText(job, byId, 'Project A')).toBe('Project A › Release › Build')
   })
 
-  it('filters by project, kind, started by and needs, and says why nothing shows', () => {
+  it('filters by project, kind and started by, and says why nothing shows', () => {
     const slack = act({ id: 's', started_from: 'slack', project_id: 'A' })
     const mine = act({ id: 'm', started_from: 'console', project_id: 'B', kind: 'shell.job', attention_count: 1 })
     const byId = new Map([slack, mine].map((a) => [a.id, a]))
@@ -221,11 +255,9 @@ describe('sort, paths and filters', () => {
     expect(filterActive([slack, mine], { ...NO_FILTERS, startedBy: 'slack' }, c)).toEqual([slack])
     expect(filterActive([slack, mine], { ...NO_FILTERS, kind: 'shell' }, c)).toEqual([mine])
     expect(filterActive([slack, mine], { ...NO_FILTERS, project: 'A' }, c)).toEqual([slack])
-    expect(filterActive([slack, mine], { ...NO_FILTERS, show: 'needs' }, c)).toEqual([mine])
     expect(filterActive([slack, mine], { ...NO_FILTERS, search: 'b' }, c)).toEqual([mine])
     expect(noMatch({ ...NO_FILTERS, kind: 'shell', project: 'B' }, 'Project B').title).toBe('No shell jobs in Project B')
     expect(noMatch({ ...NO_FILTERS, search: 'zz' }, null).action).toBe('Clear search')
-    expect(noMatch({ ...NO_FILTERS, show: 'needs' }, null).title).toBe('Nothing needs you')
   })
 
   it('reads flags from attention and counts the bulk buttons', () => {
@@ -291,14 +323,6 @@ describe('a closed row keeps its place (D-4)', () => {
   })
 })
 
-describe('the narrow bulk row (D-3)', () => {
-  it('stretches the Pause button by its class, never the second child', () => {
-    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
-    expect(css).toContain('.cp-wk-bulk.is-narrow > .cp-wk-bulk-main')
-    expect(css).not.toContain('.cp-wk-bulk.is-narrow > :nth-child(2)')
-  })
-})
-
 describe('Assign in the status line (D-9)', () => {
   it('shows for a ticket with no agent only', () => {
     expect(offersAssign('ticket', 'No agent yet')).toBe(true)
@@ -312,8 +336,8 @@ describe('a saved schedule in the list (D-31, D-32)', () => {
 
   it('shows who saved it, and Schedule only when nothing says', () => {
     expect(startedByCell(schedule({ started_from: 'console' }), null, 'schedule')).toMatchObject({ glyph: 'you', narrow: 'by you' })
-    const parent = act({ id: 'g' })
-    expect(startedByCell(schedule({ parent_id: 'g' }), parent, 'schedule')).toMatchObject({ glyph: 'parent', word: 'Agent session' })
+    const parent = act({ id: 'g', name: 'Fix the release step' })
+    expect(startedByCell(schedule({ parent_id: 'g' }), parent, 'schedule')).toMatchObject({ glyph: 'parent', word: 'Fix the release step' })
     expect(startedByCell(schedule({}), null, 'schedule')).toMatchObject({ glyph: 'schedule', narrow: 'by Schedule' })
   })
 

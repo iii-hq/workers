@@ -71,7 +71,8 @@ pub async fn send_text(
         .ok_or_else(|| "channel_failed".to_owned())?;
     let mut said = cut(text, iii_activity::channel::MAX_INBOUND_TEXT).to_owned();
     if role == "agent" && SIGN_AGENT_REPLIES {
-        said = format!("{said}\n\n{}", agent_signature());
+        let person = crate::channels::person_name(ctx, &found).await;
+        said = format!("{said}\n\n{}", agent_signature(person.as_deref()));
     }
     let in_reply_to: Option<String> = ctx
         .store
@@ -106,7 +107,13 @@ pub async fn send_text(
                 at,
                 &where_of(by),
             );
-            thread::close_item(ctx, &thread.id, by, "resolved").await;
+            // What the agent wrote was answered by the agent, at the request
+            // of whoever `by` is: the origin and the channel stay theirs.
+            let mut closed_by = by.clone();
+            if role == "agent" {
+                closed_by.actor.kind = "agent".into();
+            }
+            thread::close_item(ctx, &thread.id, &closed_by, "resolved").await;
             thread::publish(ctx, &thread.id).await;
             Ok(())
         }

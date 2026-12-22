@@ -99,6 +99,8 @@ type attentionStatusResponse struct {
 	Ready   bool             `json:"ready"`
 	Account string           `json:"account,omitempty"`
 	Window  *attentionWindow `json:"window,omitempty"`
+	// Person is the person's name as this channel shows them to others.
+	Person string `json:"person,omitempty"`
 }
 type attentionSender struct {
 	ID    string  `json:"id"`
@@ -327,6 +329,8 @@ type attentionService struct {
 	nativeSend func(ctx context.Context, session string, to types.JID, text string) (string, error)
 	// nativeAccount is the number a native session is linked to.
 	nativeAccount func(session string) string
+	// nativeName is the push name of a native session's account.
+	nativeName func(session string) string
 	// now is the clock; tests move it.
 	now func() time.Time
 
@@ -376,6 +380,13 @@ func newAttentionService(client *iii.Client, manager *Manager) *attentionService
 				return ""
 			}
 			return native.Store.ID.User
+		},
+		nativeName: func(session string) string {
+			native, err := manager.Client(session)
+			if err != nil || native.Store == nil {
+				return ""
+			}
+			return native.Store.PushName
 		},
 		now: time.Now,
 	}
@@ -626,7 +637,7 @@ func (s *attentionService) status(ctx context.Context) attentionStatusResponse {
 		return response
 	}
 	if session := s.nativeSession(""); session != "" {
-		return attentionStatusResponse{Ready: true, Account: s.nativeAccount(session)}
+		return attentionStatusResponse{Ready: true, Account: s.nativeAccount(session), Person: s.nativeName(session)}
 	}
 	return attentionStatusResponse{}
 }
