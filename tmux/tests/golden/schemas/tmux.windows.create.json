@@ -1,5 +1,5 @@
 {
-  "description": "Create a window in a tmux session. Optional name, working directory (default: the directory the session was created in), a shell command to run instead of the default shell, and whether to make it the current window (default true). With remain_on_exit, its pane stays once its program ends, dead, for tmux::panes::respawn to restart it.",
+  "description": "Create a window in a tmux session. Optional name, working directory (default: the directory the session was created in), a shell command to run instead of the default shell, and whether to make it the current window (default true). With remain_on_exit, its pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it: on the account asked for, else on the one the project of its folder is pinned to (as the harness says when the window opens; a pin changed later moves no window), else on the global one. When the harness does not say, no window is made and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`.",
   "function_id": "tmux::windows::create",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -9,8 +9,13 @@
         "properties": {
           "account": {
             "default": "global",
-            "description": "`global` (the default: it runs on the global account and moves when that changes) or an account id (pinned to it).",
+            "description": "`global` (the default) or an account id (pinned to it). With `global`, in the folder of a project pinned to an account, the pane is pinned to that account; anywhere else it runs on the global account and moves when that changes.",
             "type": "string"
+          },
+          "over_project": {
+            "default": false,
+            "description": "With `account: global`: the global account even in the folder of a project pinned to another one (default false).",
+            "type": "boolean"
           },
           "skip_permissions": {
             "default": false,

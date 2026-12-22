@@ -275,6 +275,7 @@ mod tests {
             tier: None,
             signed_in: true,
             token_expired: false,
+            sign_in_refused: false,
             shared: vec![],
             panes: 0,
             usage: (week.is_some() || five.is_some()).then(|| ClaudeUsage {

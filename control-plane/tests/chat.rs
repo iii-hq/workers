@@ -2212,7 +2212,52 @@ struct Linked {
     account: Arc<Mutex<&'static str>>,
     commits: Arc<Mutex<Value>>,
     asked: Arc<Mutex<Vec<Value>>>,
+    /// Its fixes in hand; what it was asked to fix and to deploy, with its next answers.
+    fixes: Arc<Mutex<Value>>,
+    handoff: Arc<Mutex<Scripted>>,
+    deploy: Arc<Mutex<Scripted>>,
     function: iii_sdk::runtime::FunctionRef,
+}
+
+/// A function of the stand-in worker: what it was called with and what it answers.
+struct Scripted {
+    asked: Vec<Value>,
+    answer: Result<Value, &'static str>,
+    takes: std::time::Duration,
+}
+
+impl Scripted {
+    /// Its refusals carry words that must stay on this machine.
+    fn register(iii: &IIIClient, id: &'static str, words: String) -> Arc<Mutex<Scripted>> {
+        let script = Arc::new(Mutex::new(Scripted {
+            asked: vec![],
+            answer: Ok(json!({})),
+            takes: std::time::Duration::ZERO,
+        }));
+        let held = script.clone();
+        iii.register_function(
+            id,
+            RegisterFunction::new_async(move |mut request: Value| {
+                let (held, words) = (held.clone(), words.clone());
+                // The engine's own, on every call.
+                request.as_object_mut().unwrap().remove("_caller_worker_id");
+                async move {
+                    let (answer, takes) = {
+                        let mut s = held.lock().unwrap();
+                        s.asked.push(request);
+                        (s.answer.clone(), s.takes)
+                    };
+                    tokio::time::sleep(takes).await;
+                    answer.map_err(|code| Error::Remote {
+                        code: code.into(),
+                        message: words,
+                        stacktrace: None,
+                    })
+                }
+            }),
+        );
+        script
+    }
 }
 
 impl Rig {
@@ -2220,6 +2265,10 @@ impl Rig {
         let account = Arc::new(Mutex::new("connected"));
         let commits = Arc::new(Mutex::new(json!([])));
         let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let fixes = Arc::new(Mutex::new(json!([])));
+        let in_hand = fixes.clone();
+        let handoff = Scripted::register(&self.cloud, "iii-cloud::handoff", subject.to_owned());
+        let deploy = Scripted::register(&self.cloud, "iii-cloud::deploy", subject.to_owned());
         let (who, made, sink) = (account.clone(), commits.clone(), asked.clone());
         let (repository, branch, subject, served) = (
             repository.to_owned(),
@@ -2232,6 +2281,9 @@ impl Rig {
             RegisterFunction::new(move |request: Value| {
                 sink.lock().unwrap().push(request.clone());
                 let account = *who.lock().unwrap();
+                if account == "silent" {
+                    return Err(Error::Handler("no answer this time".into()));
+                }
                 let folders: Vec<Value> = request["folders"]
                     .as_array()
                     .unwrap()
@@ -2264,7 +2316,7 @@ impl Rig {
                     })
                     .collect();
                 Ok::<_, Error>(json!({ "account": account, "read_at": "2026-12-22T10:00:00Z",
-                    "iii_version": "0.28.0", "folders": folders, "fixes": [] }))
+                    "iii_version": "0.28.0", "folders": folders, "fixes": *in_hand.lock().unwrap() }))
             }),
         );
         // The worker's event function returns the event it is called with.
@@ -2276,6 +2328,9 @@ impl Rig {
             account,
             commits,
             asked,
+            fixes,
+            handoff,
+            deploy,
             function,
         }
     }
@@ -2340,7 +2395,7 @@ async fn a_project_says_its_iii_cloud_projects_by_id_and_the_rest_only_sealed() 
         json!({ "p1": [{
             "repository": repository, "why": null, "cloud": [SHOP], "branch": branch, "head": served,
             "changed": 2, "unpushed": 1,
-            "not_live": { PRODUCTION: { "served": served, "count": 1, "on_github": 0, "first": [subject] } },
+            "not_live": { PRODUCTION: { "served": served, "count": 1, "on_github": 0, "first": [subject], "first_shas": [served] } },
         }] }),
         "only the shared project, and no folder"
     );
@@ -2452,6 +2507,379 @@ async fn a_project_says_its_iii_cloud_projects_by_id_and_the_rest_only_sealed() 
     let log = std::fs::read_to_string(&w.log).unwrap_or_default();
     assert!(log.contains("control-plane"), "the log was captured");
     for secret in [&repository, &branch, &subject, &served, &sha, "/work/app"] {
+        for answer in &answers {
+            assert!(!answer.to_string().contains(secret), "{secret}: {answer}");
+        }
+        assert!(!log.contains(secret), "the log has {secret}");
+    }
+}
+
+// --- a fix asked for from iii cloud --------------------------------------------------------------------
+
+const FAILED: &str = "d0000000-0000-4000-8000-000000000041";
+
+impl Rig {
+    /// Send work from iii cloud: the order, sealed for this machine.
+    async fn offer(&self, work: &str, input: &Value) -> Value {
+        let pk = <X25519HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(
+            &B64.decode(&self.machine_public).unwrap(),
+        )
+        .unwrap();
+        let (enc, ct) = single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+            &OpModeS::Base,
+            &pk,
+            b"iii-fleet-work-v1",
+            input.to_string().as_bytes(),
+            format!("{work}:{CLOUD_MACHINE}:agent.session").as_bytes(),
+        )
+        .unwrap();
+        let now = iii_activity::now_ms();
+        let command = json!({
+            "id": format!("cmd-{}", uuid::Uuid::new_v4()), "machine_id": CLOUD_MACHINE, "kind": "work.offer",
+            "payload": {
+                "work_id": work, "kind": "agent.session", "label": "x", "project_id": "p1", "mode": "machine",
+                "sealed": { "enc": B64.encode(enc.to_bytes()), "ct": B64.encode(ct) },
+            },
+            "issued_by": { "platform": "web" }, "issued_at": now, "expires_at": now + 60_000,
+        });
+        call(
+            &self.cloud,
+            "control-plane::remote::execute",
+            json!({ "command": command }),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// The worker says that something changed, as when an agent it follows moves.
+    async fn moved(&self) {
+        call(
+            &self.cloud,
+            "iii-cloud::on-change",
+            json!({ "kind": "agent", "terminal": false }),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+/// The published answer of a function has the fields this machine reads in it.
+fn answers_with(function: &str, answer: &Result<Value, &'static str>) {
+    let schema = published(function, "/response_schema");
+    for name in answer.as_ref().unwrap().as_object().unwrap().keys() {
+        assert!(
+            schema["properties"].get(name).is_some(),
+            "{function} has no {name}"
+        );
+    }
+}
+
+fn published(function: &str, at: &str) -> Value {
+    let path = format!(
+        "{}/../iii-cloud/tests/golden/schemas/{function}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    golden
+        .pointer(at)
+        .unwrap_or_else(|| panic!("{function}{at}"))
+        .clone()
+}
+
+/// The fields of `value` are the ones the `iii-cloud` worker publishes for a function: none it does
+/// not know, and every one it needs.
+fn fits(function: &str, at: &str, value: &Value) {
+    let schema = published(function, at);
+    let object = value.as_object().unwrap();
+    for name in object.keys() {
+        assert!(
+            schema["properties"].get(name).is_some(),
+            "{function} has no {name}"
+        );
+    }
+    for name in schema["required"].as_array().into_iter().flatten() {
+        assert!(
+            object.contains_key(name.as_str().unwrap()),
+            "{function} needs {name}"
+        );
+    }
+}
+
+/// 5.8.4: the view marks each idle agent by the rule that counts them, and an agent at work is not one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_view_marks_the_agents_that_are_open_and_do_nothing() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    w.put(session("busy", Some("p1"))).await;
+    let mut record = session("idle", Some("p1"));
+    record.observed_state = ObservedState::Completed;
+    record.reason = Some("idle".into());
+    w.put(record).await;
+    let view = w
+        .view_where("both agents", |v| {
+            v["activities"].as_array().is_some_and(|a| a.len() == 2)
+        })
+        .await;
+    for row in view["activities"].as_array().unwrap() {
+        let idle = (row["id"] == session_id("idle")).then_some(&Value::Bool(true));
+        assert_eq!(row.get("idle"), idle, "{row}");
+    }
+    let summary = &view["projects"][0]["summary"];
+    assert_eq!(
+        (&summary["idle"], &summary["running"]),
+        (&json!(1), &json!(1))
+    );
+}
+
+fn fix_of(about: Value) -> Value {
+    json!({ "cloud_project_id": SHOP, "environment_id": PRODUCTION, "about": about })
+}
+
+/// §6.2: the order goes to the worker in the folder of the project, how it goes comes back sealed,
+/// and only the person puts it live, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_the_person_says() {
+    let Some(mut w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let (words, pull) = (sentinel("words"), sentinel("pull"));
+    let message = sentinel("message");
+    let order = |fix: Value| json!({ "message": message, "fix": fix });
+    let about = || json!({ "deployment_id": FAILED });
+
+    // Without a worker that can, the view does not say so, and an order is refused.
+    let before = w.names(json!([])).await;
+    assert!(
+        before["machine"].get("fixes").is_none(),
+        "{}",
+        before["machine"]
+    );
+    let answer = w.offer("w0", &order(fix_of(about()))).await;
+    assert_eq!(reason(&answer), "not_linked", "{answer}");
+    let linked = w.linked("ada/shop", "main", &words, "3f9d2c71");
+    let mut answers = vec![
+        w.view_where("the machine can fix", |v| {
+            v["machine"]["fixes"] == true && v["projects"][0]["cloud"] == json!([SHOP])
+        })
+        .await,
+    ];
+
+    // What does not read as a fix, or is of a project that is not linked, reaches nobody.
+    let mut elsewhere = fix_of(about());
+    elsewhere["cloud_project_id"] = json!(BLOG);
+    for (at, (fix, refused)) in [
+        (elsewhere, "not_linked"),
+        (json!("fix it"), "invalid_input"),
+        (fix_of(json!({})), "invalid_input"),
+        (
+            fix_of(json!({ "deployment_id": "../keys" })),
+            "invalid_input",
+        ),
+        (
+            fix_of(json!({ "deployment_id": FAILED, "unpublished": true })),
+            "invalid_input",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let answer = w.offer(&format!("w1-{at}"), &order(fix.clone())).await;
+        assert_eq!(reason(&answer), refused, "{fix}");
+    }
+    assert!(linked.handoff.lock().unwrap().asked.is_empty());
+    // The worker's refusal arrives as a code, never its words.
+    for (code, refused) in [
+        ("ALREADY_FIXED", "already_fixed"),
+        ("NO_DEFAULT_MODEL", "no_default_model"),
+        ("NEEDS_VALUE", "needs_value"),
+    ] {
+        linked.handoff.lock().unwrap().answer = Err(code);
+        let answer = w.offer(code, &order(fix_of(about()))).await;
+        assert_eq!(
+            (&answer["status"], reason(&answer)),
+            (&json!("refused"), refused)
+        );
+        answers.push(answer);
+    }
+
+    // One it takes: a field this machine does not know changes nothing.
+    linked.handoff.lock().unwrap().answer =
+        Ok(json!({ "id": "h1", "session_id": "s1", "asks": false }));
+    linked.handoff.lock().unwrap().asked.clear();
+    let mut fix = fix_of(about());
+    (fix["worker"], fix["later"]) = (json!("api"), json!({ "new": 1 }));
+    let answer = w.offer("w3", &order(fix)).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let id = session_id("s1");
+    assert_eq!(answer["result"]["activity_id"], json!(id));
+    answers.push(answer);
+    {
+        let handoff = linked.handoff.lock().unwrap();
+        assert_eq!(handoff.asked.len(), 1);
+        let asked = &handoff.asked[0];
+        fits("iii-cloud.handoff", "/request_schema", asked);
+        answers_with("iii-cloud.handoff", &handoff.answer);
+        let target = "/request_schema/definitions/HandoffTarget";
+        fits("iii-cloud.handoff", target, &asked["target"]);
+        assert_eq!(
+            (
+                &asked["kind"],
+                &asked["text"],
+                &asked["deployment_id"],
+                &asked["worker"]
+            ),
+            (
+                &json!("deploy_fix"),
+                &json!(message),
+                &json!(FAILED),
+                &json!("api")
+            )
+        );
+        assert_eq!(
+            asked["target"],
+            json!({ "path": "/work/app", "project_id": "p1", "cloud_project_id": SHOP, "environment_id": PRODUCTION })
+        );
+    }
+    assert!(
+        w.seen.lock().unwrap().starts.is_empty(),
+        "the worker opens the chat"
+    );
+    w.put(session("s1", Some("p1"))).await;
+    let told = |view: &Value| w.open_set(&a, view).map(|set| set["fixes"][&id].clone());
+    let starting = w
+        .view_where("the fix began", |v| {
+            told(v).is_some_and(|f| f[0]["state"] == "starting")
+        })
+        .await;
+    assert_eq!(
+        told(&starting).unwrap(),
+        json!([{ "environment_id": PRODUCTION, "deployment_id": FAILED, "incident_id": null,
+            "state": "starting", "why": null, "files": 0, "checked_at": null, "pull_url": null, "risk": null }])
+    );
+    answers.push(starting);
+    let deploy = || {
+        w.chat(
+            "deploy_fix",
+            json!({ "activity_id": id, "environment_id": PRODUCTION }),
+        )
+    };
+    let (_, answer) = deploy().await;
+    assert_eq!(reason(&answer), "not_ready");
+
+    let ready = json!({
+        "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+        "incident_id": null, "about": FAILED, "state": "ready", "why": null, "files": 2,
+        "checked_at": "2026-12-22T09:41:07Z", "pull_url": pull, "risk": null,
+        "check_id": "c1", "pull_request": 42, "commit": "0c7a95e3",
+    });
+    let fix = "/response_schema/definitions/FixStatus";
+    fits("iii-cloud.project.status", fix, &ready);
+    *linked.fixes.lock().unwrap() = json!([ready]);
+    w.moved().await;
+    let shown = w
+        .view_where("ready", |v| {
+            told(v).is_some_and(|f| f[0]["state"] == "ready")
+        })
+        .await;
+    let entry = told(&shown).unwrap()[0].clone();
+    assert_eq!(
+        (&entry["files"], &entry["pull_url"]),
+        (&json!(2), &json!(pull))
+    );
+    assert!(entry.get("deploy").is_none(), "nobody asked yet: {entry}");
+    answers.push(shown);
+
+    // A read the worker does not answer takes nothing away.
+    *linked.account.lock().unwrap() = "silent";
+    let reads = linked.asked.lock().unwrap().len();
+    w.moved().await;
+    until(10, || async {
+        (linked.asked.lock().unwrap().len() > reads).then_some(())
+    })
+    .await
+    .expect("it was asked");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let quiet = w.names(json!([])).await;
+    assert_eq!(quiet["machine"]["fixes"], true);
+    assert_eq!(told(&quiet).unwrap()[0]["state"], "ready");
+    let (_, answer) = deploy().await;
+    assert_eq!(reason(&answer), "unreachable");
+    *linked.account.lock().unwrap() = "connected";
+
+    // The check grew old since the last read.
+    let mut old = ready.clone();
+    (old["state"], old["check_id"]) = (json!("working"), Value::Null);
+    *linked.fixes.lock().unwrap() = json!([old]);
+    let (_, answer) = deploy().await;
+    assert_eq!(reason(&answer), "not_ready");
+    *linked.fixes.lock().unwrap() = json!([ready]);
+    // The chat is off, or this machine takes no answers from iii cloud.
+    for off in [
+        json!({ "chat": false }),
+        json!({ "remote_commands": "off" }),
+    ] {
+        w.share(off).await;
+        let (_, answer) = deploy().await;
+        assert_eq!(reason(&answer), "grant_off");
+        w.chat_on().await;
+    }
+    assert!(linked.deploy.lock().unwrap().asked.is_empty());
+
+    // The worker says no: its code arrives, and the fix stays ready to be asked for again.
+    linked.deploy.lock().unwrap().answer = Err("VALUES_CHANGED");
+    w.view_where("ready again", |v| {
+        told(v).is_some_and(|f| f[0]["state"] == "ready")
+    })
+    .await;
+    let (_, answer) = deploy().await;
+    assert_eq!(reason(&answer), "values_changed", "{answer}");
+    answers.push(answer);
+    let said = |state: &'static str| {
+        let told = &told;
+        move |v: &Value| told(v).is_some_and(|f| f[0]["deploy"]["state"] == state)
+    };
+    let refused = w.view_where("the refusal", said("refused")).await;
+    assert_eq!(
+        told(&refused).unwrap()[0]["deploy"]["why"],
+        "values_changed"
+    );
+
+    // Twice at once is one deploy, however long it takes.
+    {
+        let mut script = linked.deploy.lock().unwrap();
+        script.asked.clear();
+        script.answer = Ok(json!({ "id": "d43", "number": 43 }));
+        script.takes = std::time::Duration::from_secs(7);
+    }
+    let ((_, one), (_, two)) = tokio::join!(deploy(), deploy());
+    assert_eq!(
+        (&one["status"], &two["status"]),
+        (&json!("completed"), &json!("completed"))
+    );
+    answers.push(w.view_where("on its way", said("sending")).await);
+    let sent = w.view_where("sent", said("sent")).await;
+    let gone = told(&sent).unwrap()[0]["deploy"].clone();
+    assert_eq!(
+        gone,
+        json!({ "state": "sent", "deployment_id": "d43", "number": 43, "why": null })
+    );
+    answers.push(sent);
+    // Still in the worker's hands and asked for again: it is live already.
+    w.moved().await;
+    let (_, again) = deploy().await;
+    assert_eq!(again["status"], "completed");
+    let deploys = linked.deploy.lock().unwrap().asked.clone();
+    assert_eq!(
+        deploys,
+        [json!({ "handoff_id": "h1", "check_id": "c1", "pr": 42 })]
+    );
+    fits("iii-cloud.deploy", "/request_schema", &deploys[0]);
+    answers_with("iii-cloud.deploy", &linked.deploy.lock().unwrap().answer);
+
+    w.plane.kill();
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    assert!(log.contains("control-plane"), "the log was captured");
+    for secret in [&words, &pull, &message, "/work/app", "0c7a95e3", FAILED] {
         for answer in &answers {
             assert!(!answer.to_string().contains(secret), "{secret}: {answer}");
         }

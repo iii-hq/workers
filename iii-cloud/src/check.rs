@@ -800,8 +800,8 @@ pub fn read(ctx: &Ctx, request: CheckReadRequest) -> Res<CheckRead> {
 /// `HEAD`: a commit made meanwhile is not what this check plans. Only an
 /// `iii-cloud/` fix branch no environment tracks: an environment's branch is
 /// pushed by the person's deploy.
-async fn push_fix_branch(ctx: &Ctx, sel: &Selected, commit: &str) -> Res<()> {
-    let branch = fix_branch(ctx, sel).await?;
+async fn push_fix_branch(sel: &Selected, commit: &str) -> Res<()> {
+    let branch = fix_branch(sel).await?;
     git(
         &sel.workspace,
         &[
@@ -817,21 +817,16 @@ async fn push_fix_branch(ctx: &Ctx, sel: &Selected, commit: &str) -> Res<()> {
 
 /// The workspace's branch when the check may push it: an `iii-cloud/` branch no environment
 /// tracks. An environment's branch is pushed by the person's deploy only.
-async fn fix_branch(ctx: &Ctx, sel: &Selected) -> Res<String> {
+async fn fix_branch(sel: &Selected) -> Res<String> {
     let branch = git(&sel.workspace, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await?
         .trim()
         .to_string();
     let tracked = branch == sel.env.branch
-        || ctx.store.read(|s| {
-            s.project.as_ref().is_some_and(|p| {
-                p.environments.iter().any(|e| e.branch == branch)
-                    || p.cloud_projects
-                        .iter()
-                        .flat_map(|c| &c.environments)
-                        .any(|e| e.branch == branch)
-            })
-        });
+        || sel
+            .project
+            .as_ref()
+            .is_some_and(|p| p.deployed_branches().any(|b| b == branch));
     if tracked {
         return Err(CloudError::new(
             "PUSH_REFUSED",
@@ -948,6 +943,28 @@ pub struct Selected {
     pub workspace: PathBuf,
     pub env: EnvironmentInfo,
     pub team_id: String,
+    /// The project it is of: the hand-off's own, else the selected one.
+    pub project: Option<Box<Project>>,
+}
+
+impl Selected {
+    /// The person's own folder of the project, else where this works.
+    pub fn checkout(&self) -> PathBuf {
+        match &self.project {
+            Some(p) => PathBuf::from(&p.path),
+            None => self.workspace.clone(),
+        }
+    }
+
+    /// The console's names of the team and the project.
+    pub fn slugs(&self) -> (Option<String>, Option<String>) {
+        let p = self.project.as_ref();
+        (
+            p.and_then(|p| p.team.as_ref()).map(|t| t.slug.clone()),
+            p.and_then(|p| p.cloud_project.as_ref())
+                .map(|c| c.slug.clone()),
+        )
+    }
 }
 
 /// The selected environment, its workspace and team.
@@ -974,6 +991,7 @@ pub fn selected(ctx: &Ctx) -> Res<Selected> {
         workspace: PathBuf::from(ws.path),
         env,
         team_id,
+        project: Some(Box::new(project)),
     })
 }
 
@@ -1007,10 +1025,15 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
             ),
         ));
     }
+    let project = match h.fix {
+        Some(fix) => Some(Box::new(fix.project)),
+        None => ctx.store.read(|s| s.project.clone().map(Box::new)),
+    };
     Ok(Selected {
         workspace,
         env,
         team_id: h.team_id,
+        project,
     })
 }
 
@@ -1060,12 +1083,11 @@ async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<S
 /// not on the base: an earlier try's. Only for a worktree this worker made. The
 /// commits it took from the person's checkout (`from_head`) are the base too.
 async fn old_attempt_commits(ctx: &Ctx, sel: &Selected, commit: &str) -> Option<usize> {
-    let (path, branch, from_head) = ctx.store.read(|s| {
-        s.project
-            .as_ref()
-            .and_then(|p| p.workspace.as_ref())
-            .map(|w| (w.path.clone(), w.branch.clone(), w.from_head.clone()))
-    })?;
+    let (path, branch, from_head) = sel
+        .project
+        .as_ref()
+        .and_then(|p| p.workspace.as_ref())
+        .map(|w| (w.path.clone(), w.branch.clone(), w.from_head.clone()))?;
     if std::path::Path::new(&path) != sel.workspace {
         return None;
     }
@@ -1274,9 +1296,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         && sel.env.branch == crate::project::own_branch(&sel.env.name)
         && matches!(remote_ref(&sel.workspace, &sel.env.branch).await, Ok(None))
     {
-        let stored = ctx
-            .store
-            .read(|s| s.project.as_ref().and_then(|p| p.default_branch.clone()));
+        let stored = sel.project.as_ref().and_then(|p| p.default_branch.clone());
         let default = match crate::project::live_default_branch(&sel.workspace).await {
             Ok(d) => Some(d),
             Err(_) => stored,
@@ -1328,11 +1348,11 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                         .and_then(|p| p.workspace.as_ref())
                         .is_some_and(|w| w.mode == WorkspaceMode::Worktree)
                 })
-                && fix_branch(ctx, &sel).await.is_ok()
+                && fix_branch(&sel).await.is_ok()
         }
     };
     if push {
-        push_fix_branch(ctx, &sel, &commit).await?;
+        push_fix_branch(&sel, &commit).await?;
     }
     // Everything that waits on a network or a process starts together: the one
     // GitHub round trip (then the three answers from local refs), the
@@ -1479,10 +1499,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let manifest = Manifest::load(&sel.workspace, manifest_path.as_deref());
     // The names the run here fills from the person's env files count as set
     // (`LOCAL_VARIABLE_UNSET` is what is left after the fill); their values are dropped here.
-    let checkout = ctx
-        .store
-        .read(|s| s.project.as_ref().map(|p| PathBuf::from(&p.path)))
-        .unwrap_or_else(|| sel.workspace.clone());
+    let checkout = sel.checkout();
     // What iii cloud will resolve at deploy: the plan just fetched, so no round trip of its own.
     let cloud_set = crate::values::cloud_has(ctx, &sel.env.id, plan_value.as_ref());
     let from_files = crate::values::here_values(
@@ -1672,11 +1689,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let dirty = own_changes.as_ref().is_none_or(|p| !p.is_empty());
     // After the split (which clears the mark once the worktree is clean).
     let interrupted = crate::run::unrecorded(ctx, &sel.workspace);
-    let folder = ctx.store.read(|s| {
-        s.project
-            .as_ref()
-            .map(|p| std::path::PathBuf::from(&p.path))
-    });
+    let folder = sel.project.as_ref().map(|p| PathBuf::from(&p.path));
     let copies = match &folder {
         Some(f) if request.commit.is_none() && dirty && !run_going && *f != sel.workspace => {
             copies_of_the_folders_changes(&sel.workspace, f).await

@@ -453,6 +453,7 @@ fn selected_of(h: &support::Harness, ws: &std::path::Path) -> iii_cloud::check::
             .store
             .read(|s| s.project.as_ref().unwrap().environment.clone().unwrap()),
         team_id: TEAM.into(),
+        project: h.ctx.store.read(|s| s.project.clone().map(Box::new)),
     }
 }
 

@@ -65,7 +65,6 @@ pub fn pass(conn: &Connection, now: i64, policy: &Retention) -> rusqlite::Result
         "relations WHERE target_id",
         "attention WHERE activity_id",
         "metrics WHERE activity_id",
-        "usage_events WHERE activity_id",
         "leases WHERE activity_id",
         "chat_results WHERE conversation",
         "chat_listed WHERE conversation",
@@ -78,6 +77,14 @@ pub fn pass(conn: &Connection, now: i64, policy: &Retention) -> rusqlite::Result
     removed.activities = conn.execute(
         &format!("DELETE FROM activities WHERE id IN ({old})"),
         [cutoff],
+    )?;
+    // What the work cost stays until its month ends: the month is a sum of it, and needs only
+    // its project.
+    let (_, month) = crate::resources::usage::month(conn, now)?;
+    conn.execute(
+        "DELETE FROM usage_events WHERE at < ?1
+           AND NOT EXISTS (SELECT 1 FROM activities a WHERE a.id = usage_events.activity_id)",
+        [month],
     )?;
     // The text of a message thread, 30 days after it ended (D87).
     removed.audit += crate::messages::thread::purge(conn, now, crate::messages::KEEP_DAYS)?;
@@ -114,6 +121,54 @@ pub fn pass(conn: &Connection, now: i64, policy: &Retention) -> rusqlite::Result
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn what_the_month_cost_outlives_its_work_until_the_month_ends() {
+        // 2026-12-31T00:00:00Z, with work kept for three days.
+        const NOW: i64 = 1_798_675_200_000;
+        let policy = Retention {
+            finished_days: 3,
+            ..Retention::default()
+        };
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with_conn(|c| {
+                // Both ended long ago; `long` spent in November and in December.
+                c.execute_batch(&format!(
+                    "INSERT INTO activities (id, observed_state, finished_at) VALUES ('long', 'completed', {ended});
+                     INSERT INTO activities (id, observed_state) VALUES ('live', 'running');
+                     INSERT INTO usage_events VALUES ('long','p',{before},1,1,1000000);
+                     INSERT INTO usage_events VALUES ('long','p',{ended},1,1,2000000);
+                     INSERT INTO usage_events VALUES ('live','p',{before},1,1,4000000);",
+                    ended = NOW - 10 * DAY_MS,
+                    before = NOW - 40 * DAY_MS,
+                ))
+            })
+            .unwrap();
+        let after = |now: i64| {
+            store
+                .with_conn(|c| {
+                    pass(c, now, &policy)?;
+                    let month = crate::resources::usage::Months::read(c, now)?.of("p");
+                    let kept = c.query_row(
+                        "SELECT SUM(cost_microusd) / 1000000 FROM usage_events",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?;
+                    let work = c.query_row("SELECT COUNT(*) FROM activities", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?;
+                    Ok((work, month.month_usd, kept))
+                })
+                .unwrap()
+        };
+        assert_eq!(after(NOW), (1, Some(2.0), 6), "only November's row went");
+        assert_eq!(
+            after(NOW + DAY_MS),
+            (1, Some(0.0), 4),
+            "and then December's"
+        );
+    }
 
     #[test]
     fn old_finished_activities_go_with_their_rows_and_live_ones_stay() {

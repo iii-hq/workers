@@ -14,7 +14,7 @@ use iii_sdk::{CallRequest, Error};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::{Control, grants, seal, shared};
+use super::{Control, fixes, grants, seal, shared};
 use crate::admission::{self, Asking, Verdict};
 use crate::config;
 use crate::ctx::Ctx;
@@ -49,7 +49,7 @@ pub(super) fn refused(reason: &str) -> Outcome {
 /// A refusal with the provider's own words. They may repeat the person's input, so they stay
 /// on this machine (the audit row's `detail`, shown in Activity › Sharing); iii cloud gets the
 /// code only.
-fn refused_with(code: &str, message: &str) -> Outcome {
+pub(super) fn refused_with(code: &str, message: &str) -> Outcome {
     let text: String = message.trim().chars().take(200).collect();
     Outcome {
         status: "refused",
@@ -164,7 +164,7 @@ fn project_of(ctx: &Ctx, activity: &str) -> Option<String> {
         .flatten()
 }
 
-fn in_shared_project(ctx: &Ctx, activity: &str) -> bool {
+pub(super) fn in_shared_project(ctx: &Ctx, activity: &str) -> bool {
     project_of(ctx, activity).is_some_and(|p| shared(&ctx.store).contains_key(&p))
 }
 
@@ -494,8 +494,16 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
         return refused("cannot_open");
     };
     // The opened input lives in this call only: it is never stored or logged.
-    let Ok(input) = serde_json::from_slice::<Value>(&opened) else {
+    let Ok(mut input) = serde_json::from_slice::<Value>(&opened) else {
         return refused("invalid_input");
+    };
+    // What to fix in iii cloud is ours to read: the provider only takes the words.
+    let fix = match input.as_object_mut().and_then(|i| i.remove("fix")) {
+        None | Some(Value::Null) => None,
+        Some(fix) => match fixes::Ask::read(fix).filter(|_| kind == "agent.session") {
+            Some(ask) => Some(ask),
+            None => return refused("invalid_input"),
+        },
     };
     if validate_start_input(&provider.schema, &input).is_err() {
         return refused("invalid_input");
@@ -527,6 +535,17 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
     {
         return refused("busy");
     }
+    // It came from iii cloud's Send work, as this order (D-42).
+    let context = ExecutionContext {
+        project_id: Some(project.to_owned()),
+        ..ExecutionContext::default()
+    }
+    .started_from("cloud", Some(work_id));
+    if let Some(ask) = fix {
+        let message = input["message"].as_str().unwrap_or_default();
+        let starting = fixes::start(ctx, work_id, project, &provider, message, ask);
+        return with_context(&context, starting).await;
+    }
     let folders = crate::federation::folders_of(ctx, project).await;
     let request = StartRequest {
         kind: kind.to_owned(),
@@ -543,12 +562,6 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
             via: None,
         },
     };
-    // It came from iii cloud's Send work, as this order (D-42).
-    let context = ExecutionContext {
-        project_id: Some(project.to_owned()),
-        ..ExecutionContext::default()
-    }
-    .started_from("cloud", Some(work_id));
     let started = with_context(
         &context,
         ctx.iii.call(CallRequest {

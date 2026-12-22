@@ -975,6 +975,36 @@ describe('module assets (ade::ui::asset kind module)', () => {
     harness.stop()
   })
 
+  it('gives the link to the page on screen first, then to all the others (A16)', async () => {
+    const setUp: string[] = []
+    const asked: string[] = []
+    const mine = deferred<UiModule>()
+    const importModule = vi.fn((url: string) => {
+      const name = new URL(url).pathname.split('/')[3]
+      asked.push(name)
+      const module = { default: () => void setUp.push(name) }
+      return name === 'c'
+        ? mine.promise.then(() => module)
+        : Promise.resolve(module)
+    })
+    vi.stubGlobal('window', { location: { hash: '#/worker/c/work' } })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: ['a', 'b', 'c'].map((name) => ({
+        path: `${name}/page.js`,
+        kind: 'script' as const,
+        hash: '1',
+      })),
+    })
+    await settle()
+    expect(asked).toEqual(['c'])
+    mine.resolve({})
+    await vi.waitFor(() => expect(setUp).toEqual(['c', 'a', 'b']))
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+
   it('disposes a script whose path becomes a module', async () => {
     const teardown = vi.fn()
     const harness = createHarness({

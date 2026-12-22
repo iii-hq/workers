@@ -100,6 +100,7 @@ fn world(projects: Vec<ProjectFolders>) -> World {
             collector,
             monitor,
             transcripts: Default::default(),
+            projects: Default::default(),
         },
         provider,
     }

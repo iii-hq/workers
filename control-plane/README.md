@@ -291,7 +291,10 @@ With the `iii-cloud` worker on the machine, each project of the briefing also ha
 cloud last answered (`read_at`), and each linked iii cloud project with its production (what is live and since when,
 its health, what waits for a person, the newest deployment, and how many commits of this machine it does not serve).
 A project linked to nothing has `cloud: null` and `cloud_why`. It comes from memory (`federation/cloud.rs`), works
-with sharing off, and without that worker both fields are absent.
+with sharing off, and without that worker both fields are absent. `spend` then also has `month` (`YYYY-MM`, in UTC as
+iii cloud counts it) and `month_usd`, what the agents of this machine spent in it: `null` when something ran and
+nothing said its cost, never zero. The rows of that sum (`usage_events`) outlive the work they came from until their
+month ends.
 
 **New work** (`work::start`, the person and their conversations): starts an agent session in a project with the origin `console`, or,
 with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command). The gateway also
@@ -351,6 +354,17 @@ that second, and nobody when there were two (`commit_made`). `federation::set {c
 remove}}}` corrects a link, against what the repository says, and the chat's `link` takes the same body. Without that
 worker, or with one that lacks the function, the fields are absent.
 
+**A fix asked for from iii cloud.** A machine whose `iii-cloud` worker can fix says `machine.fixes: true`. The sealed
+input of a work offer of `agent.session` then takes a `fix` beside the message: the iii cloud project, its
+environment and what it is about (a deployment, an incident, the errors since a time, or commits that never left).
+The control plane takes it out before the provider sees the input, refuses it with `not_linked` when the project is
+not linked to that iii cloud project, and hands it to `iii-cloud::handoff` in the folder of the link, which refuses
+with its own code (`already_fixed`, `needs_value`, `no_default_model`, `other_repository`). How each fix goes is in
+the sealed set (`fixes`, by activity, for 14 days), never in the clear. The agent stops when the fix is ready; the
+chat's `deploy_fix {activity_id, environment_id?}` puts it live, needs the chat and `remote_commands`, and is one
+deploy however many times it is asked for. A merge may outlast the answer, so `ack` means accepted and `fixes[].deploy`
+says how it went (`sending`, `sent`, `refused` with a code).
+
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words
 with where it shows: an activity, or the machine. The chat from iii cloud reads it with the transcript, as the
@@ -388,6 +402,15 @@ received message is dropped. The kind is also on the item in `attention::list` (
 is dropped; a draft that does is asked for again once, and if it repeats again it waits for the person to
 send it, also when they asked the agent to answer. A risk only warns: it
 blocks nothing, and what protects is that the session can only read.
+
+**"Is it live?"** With the `iii-cloud` worker on the machine, the context also has `cloud` (what each environment
+of the project runs, what is on its way, that the last deployment failed, and which commits are not live), and each
+recent change says `live`: the deployment that has its commits, `false` when the last of them is not up, or nothing
+when it is not known. A draft reads the same, afresh. No line of a log, no variable and no reason of a failure is in
+a request, because the answer goes to someone else. When iii cloud could not be read in the last ten minutes, or the
+project is linked to nothing there, `cloud` is in `unread` and the agent is told to say that it does not know. The
+facts of kind `deploy` (`state`: `live`, `moving` or `not_live`; `ref` is the page in iii cloud) are written by the
+code from that context, and one the model writes is dropped. Without that worker the requests are the ones of before.
 
 **Answering** goes through `attention::respond` on the item: `reply {text}`, `draft`, `agent_reply` (the
 agent writes and the control plane sends it, with a last line "— sent by your agent", `SIGN_AGENT_REPLIES`),

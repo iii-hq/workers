@@ -308,7 +308,10 @@ fn a_tmux_too_old_is_told_from_none() {
 #[test]
 fn a_window_pin_is_tmuxs_pane_account() {
     let payloads = [
-        (None, json!({ "pane": "%5", "account": "global" })),
+        (
+            None,
+            json!({ "pane": "%5", "account": "global", "over_project": false }),
+        ),
         (
             Some("global"),
             json!({ "pane": "%5", "account": "global", "over_project": true }),
@@ -332,6 +335,12 @@ fn pinned_panes_are_read_from_the_sessions() {
         pane("%1", json!({ "account": "personal", "follow": "pinned" })),
         pane("%2", json!({ "account": "personal", "follow": "global" })),
         pane("%3", json!({ "account": null, "follow": "pinned" })),
+        // Its project is the pin.
+        pane(
+            "%5",
+            json!({ "account": "client", "follow": "pinned", "pinned_by": "project",
+                "project_id": "prj_acme" }),
+        ),
         { "id": "%4" },
     ] }] }] });
     assert_eq!(

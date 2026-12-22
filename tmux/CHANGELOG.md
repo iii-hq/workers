@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+### Added
+
+- **A window opens on its project's account.** `tmux::windows::create` and
+  `tmux::sessions::create` with `claude` and no account chosen (`account` absent or `global`)
+  ask the harness (`harness::accounts::resolve`) which account the project of the window's
+  folder is pinned to, and pin the window there. A harness without that function, or none,
+  leaves it as before: the global account. One that is there and doesn't answer in 2 seconds,
+  then in 5 more, fails the create with `{code: "accounts_unavailable", message, retry: true}`,
+  and no window is made. An account the worker doesn't have is the global one. A folder no
+  project has is asked for once more by its real path (a link into a project). A pin that
+  changes later moves no open window. `over_project: true` beside `account: global` takes the
+  global account, whatever the project says. Without a `cwd`, the window starts in the
+  session's folder as it was read for the question (tmux 3.2 on), not as it may be by then.
+- `over_project: false` beside `account: global` on `tmux::panes::account` gives an open pane
+  back to its folder's project. Without it, `global` follows the global account as before. A
+  pane started again in another folder while the harness was asked changes nothing:
+  `{code: "folder_changed", message, retry: true}`.
+- The feed's `claude` object of a pinned pane says who pinned it: `pinned_by` (`window` or
+  `project`) and `project_id`, and so does `tmux::panes::account`'s answer. `follow` stays
+  `pinned`. tmux keeps both, and the folder the
+  pane was opened for (or was started again in, by `tmux::panes::respawn` with a `cwd`), as
+  `@iii_account_from` and `@iii_folder`. tmux before 3.0 keeps those per window: there a
+  respawn changes the folder only of a pane alone in its window.
+- `sign_in_refused` on an account whose sign-in Anthropic refused to renew. A new sign-in
+  clears it; it is kept in memory, so a restarted worker says it again once the renewal is
+  refused again.
+- `tmux::accounts::login_code` takes the code as `secret_code`, which iii masks in its traces,
+  or as `code`, as before: one of them, else `invalid_code`.
+- `tmux::accounts::remove` with `only_if_signed_out: true` never removes an account that holds
+  a sign-in, or may: `signed_in`, `signing_in` or `unreadable`, as one JSON object. A sign-in
+  under way on `~/.claude` may be for any account, and one stored in a way this version doesn't
+  know counts as one.
+- An entry of `logins` that is `done` has `landed_on`, the account that has the sign-in. One
+  that `failed` though someone signed in, as the worker can't tell on which account (a switch
+  left half-way holds `~/.claude`, the account changed meanwhile, or the sign-in can't be read
+  again after it was seen), has `unreadable: true`.
+
+### Changed
+
+- A pinned pane whose Claude Code ended still has its `account` in the feed; it was null.
+- The worker's sentences for people say "default account" where they said "global account", as
+  the apps do, and "built-in account" for `default`. Fields, ids and logs stay, and so does the
+  `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
+
+## 0.5.0
+
 ### Fixed
 
 - **A command left in the background no longer holds a switch.** A session outside tmux on

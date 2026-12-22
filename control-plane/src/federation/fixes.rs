@@ -1,0 +1,945 @@
+//! What an agent of this machine fixes in iii cloud (§6.2): a deployment that failed, a live
+//! environment that is not well, or commits that never left the folder.
+//!
+//! The `iii-cloud` worker does the work and knows how it goes; this module takes the order that
+//! came sealed from the person's browser, keeps which conversation is about what, and puts a
+//! fix that is ready live when the person says so. An agent cannot: it stops at "ready".
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use iii_activity::{activity_id, now_ms};
+use iii_sdk::{CallRequest, Error};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::remote::{Outcome, failed, refused, refused_with};
+use super::{SharedProject, Startable, cloud};
+use crate::ctx::Ctx;
+
+const HANDOFF_FN: &str = "iii-cloud::handoff";
+const DEPLOY_FN: &str = "iii-cloud::deploy";
+/// The worker makes a worktree, which fetches the repository, before it answers.
+const HANDOFF_TIMEOUT_MS: u64 = 120_000;
+/// A deploy merges a pull request and waits for iii cloud to take the push.
+const DEPLOY_TIMEOUT_MS: u64 = 10 * 60_000;
+/// How long the person's request waits for a refusal before it is only "accepted".
+const REFUSAL: Duration = Duration::from_secs(5);
+/// How long a fix is told of, and how many of one conversation.
+const TOLD_MS: i64 = 14 * 24 * 3_600_000;
+const TOLD_MAX: usize = 10;
+
+// --- the order ----------------------------------------------------------------------------------
+
+/// `fix`, beside the message of an order. What this control plane does not know in it is ignored.
+#[derive(Debug, PartialEq, Deserialize)]
+pub(super) struct Ask {
+    cloud_project_id: String,
+    environment_id: String,
+    about: About,
+    #[serde(default)]
+    worker: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct About {
+    deployment_id: Option<String>,
+    incident_id: Option<String>,
+    errors_since: Option<String>,
+    unpublished: bool,
+}
+
+impl Ask {
+    pub(super) fn read(fix: Value) -> Option<Ask> {
+        let ask: Ask = serde_json::from_value(fix).ok()?;
+        let about = &ask.about;
+        let one = [
+            about.deployment_id.is_some(),
+            about.incident_id.is_some(),
+            about.errors_since.is_some(),
+            about.unpublished,
+        ];
+        let ids = [&ask.cloud_project_id, &ask.environment_id];
+        let known = ids
+            .into_iter()
+            .chain(&about.deployment_id)
+            .all(|id| uuid::Uuid::parse_str(id).is_ok());
+        let short = [&about.incident_id, &about.errors_since, &ask.worker]
+            .into_iter()
+            .flatten()
+            .all(|text| !text.is_empty() && text.len() <= 128);
+        (known && short && one.into_iter().filter(|a| *a).count() == 1).then_some(ask)
+    }
+
+    fn kind(&self) -> &'static str {
+        match &self.about {
+            About {
+                deployment_id: Some(_),
+                ..
+            } => "deploy_fix",
+            About {
+                unpublished: true, ..
+            } => "ready",
+            _ => "live_fix",
+        }
+    }
+
+    /// The `about` of its row.
+    fn key(&self) -> &str {
+        let about = &self.about;
+        match (&about.deployment_id, &about.incident_id) {
+            (Some(id), _) | (None, Some(id)) => id,
+            _ if about.unpublished => "unpublished",
+            _ => "errors",
+        }
+    }
+}
+
+/// The worker's code as iii cloud and the page read codes.
+fn code_of(code: &str) -> String {
+    match code {
+        "function_not_found" => "worker_missing".into(),
+        "INVALID_REQUEST" => "invalid_input".into(),
+        "NOT_CONNECTED" => "signed_out".into(),
+        code => code
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(64)
+            .collect::<String>()
+            .to_lowercase(),
+    }
+}
+
+/// Hands the order to the worker, in the folder of the project it is linked to. The order was
+/// judged already: its grant, its project and the limits of this machine.
+pub(super) async fn start(
+    ctx: &Arc<Ctx>,
+    work_id: &str,
+    project: &str,
+    provider: &Startable,
+    message: &str,
+    ask: Ask,
+) -> Outcome {
+    let Some(path) = cloud::folder_of(ctx, project, &ask.cloud_project_id) else {
+        return refused("not_linked");
+    };
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: HANDOFF_FN.into(),
+            payload: json!({
+                "kind": ask.kind(), "text": message,
+                "deployment_id": ask.about.deployment_id, "incident_id": ask.about.incident_id,
+                "errors_since": ask.about.errors_since, "worker": ask.worker,
+                "target": {
+                    "path": path, "project_id": project,
+                    "cloud_project_id": ask.cloud_project_id, "environment_id": ask.environment_id,
+                },
+            }),
+            action: None,
+            timeout_ms: Some(HANDOFF_TIMEOUT_MS),
+        })
+        .await;
+    let answer = match answer {
+        Ok(answer) => answer,
+        // Its words stay in the local audit.
+        Err(Error::Remote { code, message, .. }) => return refused_with(&code_of(&code), &message),
+        Err(_) => return failed("start_failed"),
+    };
+    let (Some(handoff), Some(session)) = (answer["id"].as_str(), answer["session_id"].as_str())
+    else {
+        return failed("start_failed");
+    };
+    let activity = activity_id(
+        &provider.namespace,
+        &provider.provider,
+        "agent.session",
+        session,
+    );
+    let now = now_ms();
+    let _ = ctx.store.with_tx(|conn| {
+        // A conversation that was there keeps the order it began with.
+        conn.execute(
+            "UPDATE activities SET work_id = ?2 WHERE id = ?1 AND work_id IS NULL",
+            params![activity, work_id],
+        )?;
+        // One that waits for the person's answer was not given this.
+        if answer["asks"] == true {
+            return Ok(());
+        }
+        let last = match open_rows(conn)?
+            .into_iter()
+            .find(|r| r.last.handoff_id == handoff)
+        {
+            Some(row) => row.last,
+            None => Last {
+                handoff_id: handoff.to_owned(),
+                state: "starting".into(),
+                ..Last::default()
+            },
+        };
+        put(
+            conn,
+            &Row {
+                activity: activity.clone(),
+                environment: ask.environment_id.clone(),
+                about: ask.key().to_owned(),
+                at: now,
+                last,
+            },
+            ask.about.deployment_id.as_deref(),
+            ask.about.incident_id.as_deref(),
+        )
+    });
+    ctx.federation.cloud.kick();
+    ctx.federation.announce_again();
+    Outcome {
+        activity_id: Some(activity.clone()),
+        ..super::remote::completed(json!({ "state": "started", "activity_id": activity }))
+    }
+}
+
+// --- how it goes ---------------------------------------------------------------------------------
+
+/// One fix, as `iii-cloud::project::status` says it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Told {
+    pub handoff_id: String,
+    pub session_id: String,
+    pub environment_id: String,
+    pub deployment_id: Option<String>,
+    pub incident_id: Option<String>,
+    pub about: String,
+    pub state: String,
+    pub why: Option<String>,
+    pub files: u32,
+    pub checked_at: Option<String>,
+    pub pull_url: Option<String>,
+    pub risk: Option<String>,
+    pub check_id: Option<String>,
+    pub pull_request: Option<u64>,
+    pub commit: Option<String>,
+}
+
+/// What is kept of a fix in `fixes.last`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Last {
+    handoff_id: String,
+    state: String,
+    why: Option<String>,
+    files: u32,
+    checked_at: Option<String>,
+    pull_url: Option<String>,
+    risk: Option<String>,
+    /// The commit that is ready: live, it closes the fix whoever deployed it.
+    commit: Option<String>,
+    deploy: Option<Deploy>,
+}
+
+/// The person's "Deploy the fix".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Deploy {
+    /// `sending`, `sent` or `refused`.
+    state: String,
+    deployment_id: Option<String>,
+    number: Option<u64>,
+    /// Why it was refused, as the worker's code in lowercase.
+    why: Option<String>,
+    /// When the person asked for it. It stays here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<i64>,
+}
+
+struct Row {
+    activity: String,
+    environment: String,
+    about: String,
+    at: i64,
+    last: Last,
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    let last: Option<String> = r.get("last")?;
+    Ok(Row {
+        activity: r.get("activity_id")?,
+        environment: r.get("environment_id")?,
+        about: r.get("about")?,
+        at: r.get("at")?,
+        last: last
+            .and_then(|l| serde_json::from_str(&l).ok())
+            .unwrap_or_default(),
+    })
+}
+
+/// The fixes that are not live yet, nor put aside.
+fn open_rows(conn: &Connection) -> rusqlite::Result<Vec<Row>> {
+    conn.prepare_cached(
+        "SELECT activity_id, environment_id, about, at, last FROM fixes WHERE closed_at IS NULL",
+    )?
+    .query_map([], row)?
+    .collect()
+}
+
+/// Writes a fix that is in hand: one that was closed and is asked for again is open again.
+fn put(
+    conn: &Connection,
+    row: &Row,
+    deployment: Option<&str>,
+    incident: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO fixes (activity_id, environment_id, about, deployment_id, incident_id, at, last)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (activity_id, environment_id, about)
+         DO UPDATE SET at = excluded.at, last = excluded.last, closed_at = NULL",
+        params![
+            row.activity,
+            row.environment,
+            row.about,
+            deployment,
+            incident,
+            row.at,
+            json!(row.last).to_string()
+        ],
+    )
+    .map(|_| ())
+}
+
+fn set_last(
+    conn: &Connection,
+    row: &Row,
+    last: &Last,
+    closed: Option<i64>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE fixes SET last = ?4, closed_at = ?5
+          WHERE activity_id = ?1 AND environment_id = ?2 AND about = ?3",
+        params![
+            row.activity,
+            row.environment,
+            row.about,
+            json!(last).to_string(),
+            closed
+        ],
+    )
+    .map(|_| ())
+}
+
+const STATES: [&str; 6] = [
+    "starting", "working", "asking", "ready", "failed", "stopped",
+];
+
+/// Puts what the worker says beside what was known, and gives whether something moved. `began` is
+/// when it was asked: a fix that came after is not missing from the answer.
+pub(super) fn keep(
+    conn: &Connection,
+    told: &[Told],
+    seen: &BTreeMap<String, cloud::Status>,
+    began: i64,
+) -> rusqlite::Result<bool> {
+    let mut moved = false;
+    let known = open_rows(conn)?;
+    let mut in_hand: HashSet<&str> = HashSet::new();
+    for fix in told.iter().filter(|f| STATES.contains(&f.state.as_str())) {
+        in_hand.insert(&fix.handoff_id);
+        let before = known.iter().find(|r| r.last.handoff_id == fix.handoff_id);
+        let session: Option<String> = conn
+            .prepare_cached(
+                "SELECT id FROM activities WHERE kind = 'agent.session' AND external_id = ?1",
+            )?
+            .query_row([&fix.session_id], |r| r.get(0))
+            .optional()?;
+        let Some(activity) = session.or_else(|| before.map(|b| b.activity.clone())) else {
+            continue;
+        };
+        let last = Last {
+            handoff_id: fix.handoff_id.clone(),
+            state: fix.state.clone(),
+            why: fix.why.as_deref().map(code_of),
+            files: fix.files,
+            checked_at: fix.checked_at.clone(),
+            pull_url: fix.pull_url.clone(),
+            risk: fix
+                .risk
+                .clone()
+                .filter(|risk| super::names::RISKS.contains(&risk.as_str())),
+            commit: fix.commit.clone(),
+            deploy: before.and_then(|b| b.last.deploy.clone()),
+        };
+        match before {
+            Some(b) if b.activity == activity && b.last == last => continue,
+            Some(b) if b.activity == activity => set_last(conn, b, &last, None)?,
+            _ => {
+                // The worker still has one in hand that is live or put aside here.
+                let over = conn
+                    .prepare_cached(
+                        "SELECT 1 FROM fixes WHERE closed_at IS NOT NULL
+                          AND json_extract(last, '$.handoff_id') = ?1",
+                    )?
+                    .exists([&fix.handoff_id])?;
+                if over {
+                    continue;
+                }
+                if let Some(b) = before {
+                    // It waited for one conversation and began in another.
+                    conn.execute(
+                        "DELETE FROM fixes WHERE activity_id = ?1 AND environment_id = ?2 AND about = ?3",
+                        params![b.activity, b.environment, b.about],
+                    )?;
+                }
+                let row = Row {
+                    activity,
+                    environment: fix.environment_id.clone(),
+                    about: match fix.about.as_str() {
+                        "" => "errors".into(),
+                        about => about.to_owned(),
+                    },
+                    at: before.map_or(began, |b| b.at),
+                    last,
+                };
+                put(
+                    conn,
+                    &row,
+                    fix.deployment_id.as_deref(),
+                    fix.incident_id.as_deref(),
+                )?;
+            }
+        }
+        moved = true;
+    }
+    for row in open_rows(conn)? {
+        let mut last = row.last.clone();
+        let mut closed = None;
+        let gone = row.at < began && !in_hand.contains(last.handoff_id.as_str());
+        if let Some(live) = live(seen, &row) {
+            closed = Some(now_ms());
+            last.deploy = Some(Deploy {
+                state: "sent".into(),
+                deployment_id: Some(live.id.clone()),
+                number: Some(live.number.into()),
+                ..Deploy::default()
+            });
+        } else if let Some(deploy) = last.deploy.as_mut().filter(|d| {
+            // This control plane stopped before the worker answered.
+            d.state == "sending"
+                && d.at
+                    .is_none_or(|at| at + DEPLOY_TIMEOUT_MS as i64 + 60_000 < began)
+        }) {
+            (deploy.state, deploy.why) = ("refused".into(), Some("no_answer".into()));
+        } else if gone && !matches!(last.state.as_str(), "failed" | "stopped") {
+            // Another one took its place in that environment.
+            (last.state, last.why) = ("stopped".into(), Some("replaced".into()));
+        }
+        if last != row.last {
+            set_last(conn, &row, &last, closed)?;
+            moved = true;
+        }
+    }
+    Ok(moved)
+}
+
+/// The deployment that has the commit of a fix live, whoever put it there.
+fn live<'a>(seen: &'a BTreeMap<String, cloud::Status>, row: &Row) -> Option<&'a cloud::Live> {
+    let commit = row.last.commit.as_deref()?;
+    seen.values()
+        .flat_map(|s| &s.folders)
+        .flat_map(|f| &f.projects)
+        .flat_map(|p| &p.environments)
+        .filter(|e| e.id == row.environment)
+        .filter_map(|e| e.current.as_ref())
+        .find(|live| {
+            live.sha.as_deref() == Some(commit)
+                || live.pull_head.as_deref() == Some(commit)
+                || live.commits.iter().any(|c| c.sha == commit)
+        })
+}
+
+/// What a browser is told of a fix, sealed (§6.2.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct Entry {
+    environment_id: String,
+    deployment_id: Option<String>,
+    incident_id: Option<String>,
+    /// `errors` or `unpublished`, when it is about neither of the two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    about: Option<String>,
+    state: String,
+    why: Option<String>,
+    files: u32,
+    checked_at: Option<String>,
+    pull_url: Option<String>,
+    /// Why it asks: the log gives orders. Null for an ordinary question.
+    risk: Option<String>,
+    /// Absent until the person asks for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deploy: Option<Deploy>,
+}
+
+/// The fixes of the last 14 days by the work of the shared projects, the newest first.
+pub(super) fn shown(
+    conn: &Connection,
+    projects: &BTreeMap<String, SharedProject>,
+    now: i64,
+) -> rusqlite::Result<Vec<(String, Vec<Entry>)>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT f.activity_id, f.environment_id, f.about, f.at, f.last, f.deployment_id, f.incident_id, a.project_id
+         FROM fixes f JOIN activities a ON a.id = f.activity_id
+         WHERE f.at >= ?1 ORDER BY f.at DESC, f.about",
+    )?;
+    let rows = statement
+        .query_map([now - TOLD_MS], |r| {
+            Ok((
+                row(r)?,
+                r.get::<_, Option<String>>("deployment_id")?,
+                r.get::<_, Option<String>>("incident_id")?,
+                r.get::<_, Option<String>>("project_id")?
+                    .unwrap_or_default(),
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out: Vec<(String, Vec<Entry>)> = vec![];
+    for (row, deployment_id, incident_id, project) in rows {
+        if !projects.contains_key(&project) {
+            continue;
+        }
+        let at = match out
+            .iter()
+            .position(|(activity, _)| *activity == row.activity)
+        {
+            Some(at) => at,
+            None => {
+                out.push((row.activity.clone(), vec![]));
+                out.len() - 1
+            }
+        };
+        if out[at].1.len() == TOLD_MAX {
+            continue;
+        }
+        let last = row.last;
+        out[at].1.push(Entry {
+            environment_id: row.environment,
+            about: (deployment_id.is_none() && incident_id.is_none()).then_some(row.about),
+            deployment_id,
+            incident_id,
+            state: last.state,
+            why: last.why,
+            files: last.files,
+            checked_at: last.checked_at,
+            pull_url: last.pull_url,
+            risk: last.risk,
+            deploy: last.deploy.map(|d| Deploy { at: None, ..d }),
+        });
+    }
+    Ok(out)
+}
+
+// --- "Deploy the fix" -------------------------------------------------------------------------------
+
+/// Puts the fix of a conversation live (§6.2.6): only what the worker says is ready now, and one
+/// deploy however many times it is asked for. `Ok`: it is on its way, or was before.
+pub(super) async fn deploy(
+    ctx: &Arc<Ctx>,
+    activity: &str,
+    environment: Option<&str>,
+) -> Result<(), String> {
+    let rows: Vec<(Row, bool)> = ctx
+        .store
+        .with_conn(|conn| {
+            conn.prepare_cached(
+                "SELECT activity_id, environment_id, about, at, last, closed_at FROM fixes
+                  WHERE activity_id = ?1 AND (?2 IS NULL OR environment_id = ?2) ORDER BY at DESC",
+            )?
+            .query_map(params![activity, environment], |r| {
+                Ok((row(r)?, r.get::<_, Option<i64>>("closed_at")?.is_some()))
+            })?
+            .collect()
+        })
+        .map_err(|_| "failed")?;
+    let state = |r: &Row| r.last.deploy.as_ref().map(|d| d.state.clone());
+    let ready: Vec<&Row> = rows
+        .iter()
+        .filter(|(r, closed)| {
+            !closed && r.last.state == "ready" && state(r).as_deref() != Some("sending")
+        })
+        .map(|(r, _)| r)
+        .collect();
+    let row = match ready[..] {
+        [one] => one,
+        [] if rows
+            .iter()
+            .any(|(r, _)| matches!(state(r).as_deref(), Some("sending" | "sent"))) =>
+        {
+            return Ok(());
+        }
+        [] => return Err("not_ready".into()),
+        _ => return Err("invalid_input".into()),
+    };
+    // The check may have grown old since the last read: the worker says which one passed.
+    let now = cloud::fixes_now(ctx).await?;
+    let fix = now
+        .into_iter()
+        .find(|f| f.handoff_id == row.last.handoff_id && f.state == "ready")
+        .ok_or("not_ready")?;
+    let check = fix.check_id.ok_or("not_ready")?;
+    let going = Last {
+        deploy: Some(Deploy {
+            state: "sending".into(),
+            at: Some(now_ms()),
+            ..Deploy::default()
+        }),
+        ..row.last.clone()
+    };
+    let mine = ctx
+        .store
+        .with_tx(|conn| {
+            conn.execute(
+                "UPDATE fixes SET last = ?4
+                  WHERE activity_id = ?1 AND environment_id = ?2 AND about = ?3 AND closed_at IS NULL
+                    AND COALESCE(json_extract(last, '$.deploy.state'), '') <> 'sending'",
+                params![row.activity, row.environment, row.about, json!(going).to_string()],
+            )
+        })
+        .map_err(|_| "failed")?;
+    if mine == 0 {
+        return Ok(());
+    }
+    ctx.federation.announce_again();
+    let payload =
+        json!({ "handoff_id": fix.handoff_id, "check_id": check, "pr": fix.pull_request });
+    let mut sending = tokio::spawn(send(ctx.clone(), going.handoff_id, payload));
+    match tokio::time::timeout(REFUSAL, &mut sending).await {
+        Ok(Ok(Err(code))) => Err(code),
+        _ => Ok(()),
+    }
+}
+
+/// The deploy itself, which goes on when nobody waits for it.
+async fn send(ctx: Arc<Ctx>, handoff: String, payload: Value) -> Result<(), String> {
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: DEPLOY_FN.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(DEPLOY_TIMEOUT_MS),
+        })
+        .await;
+    let (said, result) = match answer {
+        Ok(deploy) => (
+            Deploy {
+                state: "sent".into(),
+                deployment_id: deploy["id"].as_str().map(str::to_owned),
+                number: deploy["number"].as_u64(),
+                ..Deploy::default()
+            },
+            Ok(()),
+        ),
+        Err(error) => {
+            let code = match error {
+                Error::Remote { code, .. } => code_of(&code),
+                _ => "no_answer".into(),
+            };
+            (
+                Deploy {
+                    state: "refused".into(),
+                    why: Some(code.clone()),
+                    ..Deploy::default()
+                },
+                Err(code),
+            )
+        }
+    };
+    let _ = ctx.store.with_tx(|conn| {
+        let rows = open_rows(conn)?;
+        let Some(row) = rows.iter().find(|r| r.last.handoff_id == handoff) else {
+            return Ok(());
+        };
+        let closed = result.is_ok().then(now_ms);
+        let last = Last {
+            deploy: Some(said),
+            ..row.last.clone()
+        };
+        set_last(conn, row, &last, closed)
+    });
+    ctx.federation.cloud.kick();
+    ctx.federation.announce_again();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENV: &str = "e0000000-0000-4000-8000-000000000001";
+    const SHOP: &str = "a0000000-0000-4000-8000-000000000001";
+    const D41: &str = "d0000000-0000-4000-8000-000000000041";
+
+    #[test]
+    fn an_order_says_one_thing_to_fix_and_what_is_new_in_it_is_ignored() {
+        let read = |about: Value, worker: Value| {
+            Ask::read(
+                json!({ "cloud_project_id": SHOP, "environment_id": ENV, "about": about,
+                "worker": worker, "later": [1] }),
+            )
+        };
+        for (about, kind, key) in [
+            (json!({ "deployment_id": D41 }), "deploy_fix", D41),
+            (
+                json!({ "incident_id": "i1", "kind": "worker_crashloop" }),
+                "live_fix",
+                "i1",
+            ),
+            (
+                json!({ "errors_since": "2026-12-22T10:00:00Z" }),
+                "live_fix",
+                "errors",
+            ),
+            (json!({ "unpublished": true }), "ready", "unpublished"),
+        ] {
+            let ask = read(about.clone(), Value::Null).unwrap_or_else(|| panic!("{about}"));
+            assert_eq!((ask.kind(), ask.key()), (kind, key));
+        }
+        for about in [
+            json!({}),
+            json!({ "unpublished": false }),
+            json!({ "incident_id": "" }),
+            json!({ "deployment_id": "41" }),
+            json!({ "deployment_id": D41, "incident_id": "i1" }),
+        ] {
+            assert_eq!(read(about.clone(), Value::Null), None, "{about}");
+        }
+        assert_eq!(
+            read(json!({ "unpublished": true }), json!("w".repeat(200))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_code_of_the_worker_is_only_a_code() {
+        assert_eq!(code_of("VALUES_CHANGED"), "values_changed");
+        assert_eq!(code_of("NOT_CONNECTED"), "signed_out");
+        assert_eq!(code_of("function_not_found"), "worker_missing");
+        assert_eq!(code_of("no file /home/ada/shop"), "nofilehomeadashop");
+    }
+
+    fn store() -> crate::store::Store {
+        crate::store::Store::open_in_memory().unwrap()
+    }
+
+    fn agent(conn: &Connection, external: &str, project: &str) {
+        conn.execute(
+            "INSERT INTO activities (id, namespace, provider, kind, external_id, name, project_id, desired_state,
+                                     observed_state, health, updated_at)
+             VALUES (?1, 'default', 'harness', 'agent.session', ?1, 'n', ?2, 'running', 'running', 'unknown', 1)",
+            [external, project],
+        )
+        .unwrap();
+    }
+
+    fn told(handoff: &str, session: &str, state: &str) -> Told {
+        Told {
+            handoff_id: handoff.into(),
+            session_id: session.into(),
+            environment_id: ENV.into(),
+            deployment_id: Some(D41.into()),
+            about: D41.into(),
+            state: state.into(),
+            ..Told::default()
+        }
+    }
+
+    fn all(conn: &Connection) -> Value {
+        let project = SharedProject {
+            name: "x".into(),
+            since_seq: 0,
+        };
+        let projects = BTreeMap::from([("p1".to_owned(), project)]);
+        json!(
+            shown(conn, &projects, now_ms())
+                .unwrap()
+                .into_iter()
+                .collect::<BTreeMap<_, _>>()
+        )
+    }
+
+    /// A deployment that is live in `ENV` with this commit.
+    fn live_with(sha: &str) -> BTreeMap<String, cloud::Status> {
+        let status = serde_json::from_value(json!({ "folders": [{ "projects": [{ "id": SHOP,
+            "environments": [{ "id": ENV, "current": { "id": "d43", "number": 43, "sha": sha } }] }] }] }))
+        .unwrap();
+        [("p1".to_owned(), status)].into()
+    }
+
+    #[test]
+    fn a_fix_follows_the_worker_and_ends_when_its_commit_is_live_or_another_takes_its_place() {
+        let store = store();
+        let none = BTreeMap::new();
+        store
+            .with_tx(|c| {
+                for (id, project) in [("s1", "p1"), ("s2", "p1"), ("s3", "hidden")] {
+                    agent(c, id, project);
+                }
+                let now = now_ms();
+                // One the page of the worker began is known from its answer, and one nobody shares is not told.
+                let first = [told("h1", "s1", "working"), told("h3", "s3", "working")];
+                assert!(keep(c, &first, &none, now)?);
+                assert!(
+                    !keep(c, &first, &none, now)?,
+                    "the same answer moves nothing"
+                );
+                let said = all(c);
+                assert_eq!(said.as_object().unwrap().len(), 1, "{said}");
+                assert_eq!(said["s1"][0]["state"], "working");
+                assert_eq!(said["s1"][0]["deployment_id"], D41);
+
+                // It waited for the chat of another and got one of its own: one row, and it moved.
+                assert!(keep(c, &[told("h1", "s2", "working")], &none, now)?);
+                assert_eq!(
+                    all(c).as_object().unwrap().keys().collect::<Vec<_>>(),
+                    ["s2"]
+                );
+
+                // An answer asked for before the order says nothing of it.
+                assert!(!keep(c, &[], &none, now - 60_000)?);
+                assert_eq!(all(c)["s2"][0]["state"], "working");
+                Ok(())
+            })
+            .unwrap();
+        store
+            .with_tx(|c| {
+                let now = now_ms() + 1;
+                let mut ready = told("h1", "s2", "ready");
+                (ready.commit, ready.risk) = (Some("abc".into()), Some("a new kind".into()));
+                assert!(keep(
+                    c,
+                    std::slice::from_ref(&ready),
+                    &live_with("other"),
+                    now
+                )?);
+                let said = all(c);
+                assert_eq!(
+                    (&said["s2"][0]["state"], &said["s2"][0]["risk"]),
+                    (&json!("ready"), &Value::Null)
+                );
+                // The person merged its pull request on GitHub: it is live, and stays so.
+                assert!(keep(
+                    c,
+                    std::slice::from_ref(&ready),
+                    &live_with("abc"),
+                    now
+                )?);
+                let deploy = all(c)["s2"][0]["deploy"].clone();
+                assert_eq!(
+                    (&deploy["state"], &deploy["number"]),
+                    (&json!("sent"), &json!(43))
+                );
+                assert!(!keep(
+                    c,
+                    std::slice::from_ref(&ready),
+                    &live_with("abc"),
+                    now
+                )?);
+                assert!(!keep(c, &[], &none, now)?, "what is live is not replaced");
+                assert_eq!(all(c)["s2"][0]["state"], "ready");
+
+                // Another one took the place of one that was still at it.
+                assert!(keep(c, &[told("h4", "s1", "working")], &none, now)?);
+                assert!(keep(c, &[], &none, now + 1)?);
+                let gone = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (&gone["state"], &gone["why"]),
+                    (&json!("stopped"), &json!("replaced"))
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_deploy_nobody_answered_for_can_be_asked_for_again() {
+        store()
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let now = now_ms();
+                let ready = told("h1", "s1", "ready");
+                keep(c, std::slice::from_ref(&ready), &BTreeMap::new(), now)?;
+                let row = open_rows(c)?.remove(0);
+                let last = Last {
+                    deploy: Some(Deploy {
+                        state: "sending".into(),
+                        at: Some(now),
+                        ..Deploy::default()
+                    }),
+                    ..row.last.clone()
+                };
+                set_last(c, &row, &last, None)?;
+                assert!(!keep(c, std::slice::from_ref(&ready), &BTreeMap::new(), now + 1)?);
+                let shown = all(c)["s1"][0]["deploy"].clone();
+                assert_eq!(shown["state"], "sending");
+                assert!(shown.get("at").is_none(), "{shown}");
+                let later = now + DEPLOY_TIMEOUT_MS as i64 + 120_000;
+                assert!(keep(c, std::slice::from_ref(&ready), &BTreeMap::new(), later)?);
+                assert_eq!(
+                    all(c)["s1"][0]["deploy"],
+                    json!({ "state": "refused", "deployment_id": null, "number": null, "why": "no_answer" })
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_fix_has_the_fields_of_the_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/names-v1-places.json"))
+                .unwrap();
+        let fields = |entry: &Value| {
+            let mut keys: Vec<String> = entry
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.sort();
+            keys
+        };
+        let deploy = Deploy {
+            at: Some(1),
+            ..Deploy::default()
+        };
+        for entry in fixture["joined"]["fixes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|f| f.as_array().unwrap())
+        {
+            let said = json!(Entry {
+                environment_id: ENV.into(),
+                deployment_id: None,
+                incident_id: None,
+                about: entry["about"].as_str().map(str::to_owned),
+                state: "ready".into(),
+                why: None,
+                files: 0,
+                checked_at: None,
+                pull_url: None,
+                risk: None,
+                deploy: entry.get("deploy").map(|_| Deploy {
+                    at: None,
+                    ..deploy.clone()
+                }),
+            });
+            assert_eq!(fields(&said), fields(entry));
+            if entry.get("deploy").is_some() {
+                assert_eq!(fields(&said["deploy"]), fields(&entry["deploy"]));
+            }
+            assert!(STATES.contains(&entry["state"].as_str().unwrap()));
+        }
+    }
+}

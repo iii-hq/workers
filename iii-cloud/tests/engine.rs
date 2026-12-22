@@ -511,6 +511,8 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             person_check_told: None,
             person_check_sent: None,
             bound_session: None,
+            fix: None,
+            next: None,
         });
     });
     let state = iii_cloud::handoff::poll_now(&ctx, "probe")
@@ -612,6 +614,8 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
             person_check_told: None,
             person_check_sent: None,
             bound_session: None,
+            fix: None,
+            next: None,
         });
     });
     register_all(&iii, &ctx);

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::check::selected;
+use crate::check::{Selected, selected};
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now, short};
 use crate::error::{CloudError, Res, diagnostic_lines};
@@ -194,13 +194,25 @@ async fn has_release(ctx: &Ctx, team: &str, env: &str) -> bool {
         .is_some_and(|b| !b.pointer("/settings/release").is_none_or(Value::is_null))
 }
 
-/// The selected project's facts for one of its environments.
+/// The facts of the project an environment is of.
 fn origin_of(
     st: &crate::store::State,
     env_id: &str,
     team_id: Option<String>,
 ) -> Option<DeployOrigin> {
-    let p = st.project.as_ref()?;
+    // The page's project, else the one of a hand-off that works on another.
+    let has = |p: &&Project| {
+        p.environment
+            .iter()
+            .map(|e| &e.id)
+            .chain(p.environments.iter().map(|e| &e.id))
+            .any(|id| id == env_id)
+    };
+    let p = st
+        .project
+        .as_ref()
+        .filter(has)
+        .or_else(|| crate::status::own_project(st, env_id))?;
     let environment_name = p
         .environment
         .iter()
@@ -959,10 +971,43 @@ pub async fn refresh_recent(ctx: &Arc<Ctx>, team_id: &str, env_id: &str, env_nam
     }
 }
 
+/// A deployment of the environment as iii cloud has it now, with why it failed when it did, and as
+/// the store had it. Nothing is stored.
+pub async fn read(ctx: &Ctx, sel: &Selected, id: &str) -> Res<(Deploy, Option<Deploy>)> {
+    let body = ctx
+        .call(&Req::get(format!(
+            "/teams/{}/environments/{}/deployments/{id}",
+            sel.team_id, sel.env.id
+        )))
+        .await?;
+    let prev = ctx
+        .store
+        .read(|st| st.deploys.iter().find(|d| d.id == id).cloned());
+    let release = has_release(ctx, &sel.team_id, &sel.env.id).await;
+    let (team, project) = sel.slugs();
+    let mut deploy = to_deploy(
+        &ctx.config().await.cloud_url,
+        (team.as_deref(), project.as_deref(), &sel.env.name),
+        &body,
+        prev.as_ref(),
+        release,
+    )
+    .ok_or_else(|| {
+        CloudError::new(
+            "CLOUD_ERROR",
+            "iii cloud sent a deployment this worker can't read.",
+        )
+    })?;
+    deploy.checked_ready |= checked_ready(ctx, &deploy.environment_id, &deploy.commit.sha);
+    if is_terminal(&deploy.status) && prev.as_ref().is_none_or(|p| p.outcome == Outcome::Running) {
+        deploy = finish(ctx, &sel.team_id, &sel.env.id, deploy).await;
+    }
+    Ok((deploy, prev))
+}
+
 /// `iii-cloud::watch`.
 pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
     let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
-    let cfg = ctx.config().await;
     let base = format!(
         "/teams/{}/environments/{}/deployments",
         sel.team_id, sel.env.id
@@ -983,29 +1028,7 @@ pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
                 })?
         }
     };
-    let body = ctx.call(&Req::get(format!("{base}/{id}"))).await?;
-    let prev = ctx
-        .store
-        .read(|st| st.deploys.iter().find(|d| d.id == id).cloned());
-    let release = has_release(ctx, &sel.team_id, &sel.env.id).await;
-    let n = names(ctx);
-    let mut deploy = to_deploy(
-        &cfg.cloud_url,
-        (n.0.as_deref(), n.1.as_deref(), &n.2),
-        &body,
-        prev.as_ref(),
-        release,
-    )
-    .ok_or_else(|| {
-        CloudError::new(
-            "CLOUD_ERROR",
-            "iii cloud sent a deployment this worker can't read.",
-        )
-    })?;
-    deploy.checked_ready |= checked_ready(ctx, &deploy.environment_id, &deploy.commit.sha);
-    if is_terminal(&deploy.status) && prev.as_ref().is_none_or(|p| p.outcome == Outcome::Running) {
-        deploy = finish(ctx, &sel.team_id, &sel.env.id, deploy).await;
-    }
+    let (deploy, prev) = read(ctx, &sel, &id).await?;
     if prev.as_ref() != Some(&deploy) {
         record(ctx, &deploy);
     }

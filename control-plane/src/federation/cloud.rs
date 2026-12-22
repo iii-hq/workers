@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{SharedProject, remote};
+use super::{SharedProject, fixes, remote};
 use crate::ctx::Ctx;
 use crate::store::Store;
 
@@ -63,6 +63,9 @@ pub struct Status {
     /// When iii cloud last answered.
     pub read_at: Option<String>,
     pub folders: Vec<Folder>,
+    /// Every fix the worker has in hand, whatever folders were asked for. `None`: a worker that
+    /// does not fix.
+    pub fixes: Option<Vec<fixes::Told>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -131,6 +134,16 @@ pub struct Live {
     /// The head of the pull request that brought `sha`, when GitHub made that commit.
     pub pull_head: Option<String>,
     pub commits: Vec<Commit>,
+    /// Which of the commits made here it runs. `None`: not known.
+    pub made: Option<MadeHere>,
+}
+
+/// The commits made on this machine against production; one in neither list says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MadeHere {
+    pub live: Vec<String>,
+    pub not_live: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -179,6 +192,8 @@ pub struct State {
     read: Mutex<Option<Instant>>,
     /// Commits looked at that have no author known.
     settled: Mutex<HashSet<String>>,
+    /// The worker that answered can fix what iii cloud runs (§6.2).
+    can_fix: Mutex<bool>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -189,6 +204,10 @@ impl State {
     /// Something in iii cloud, in a folder or in the links may have changed.
     pub fn kick(&self) {
         self.kick.notify_one();
+    }
+
+    pub fn can_fix(&self) -> bool {
+        *lock(&self.can_fix)
     }
 }
 
@@ -220,6 +239,27 @@ fn ids(status: &Status) -> Vec<String> {
     ids
 }
 
+/// The folder to work in for one iii cloud project of a project of this machine: the one whose
+/// repository it is, before one the person only chose it for. `None`: it is not linked.
+pub(super) fn folder_of(ctx: &Ctx, project: &str, cloud: &str) -> Option<String> {
+    let status = of(ctx, project)?;
+    status
+        .folders
+        .iter()
+        .filter_map(|f| Some((f, f.projects.iter().find(|p| p.id == cloud)?)))
+        .min_by_key(|(_, p)| p.how == "chosen")
+        .map(|(f, _)| f.folder.clone())
+}
+
+/// The fixes the worker has in hand now, or the code of why it did not say.
+pub(super) async fn fixes_now(ctx: &Ctx) -> Result<Vec<fixes::Told>, &'static str> {
+    match ask(ctx, &[], &[], LINK_TIMEOUT_MS).await {
+        Ok(status) => status.fixes.ok_or("worker_missing"),
+        Err(Fail::Missing) => Err("worker_missing"),
+        Err(Fail::Quiet) => Err("unreachable"),
+    }
+}
+
 /// What a set says of one repository of a project (§6.1.5). Never the path of a folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Place {
@@ -239,6 +279,8 @@ struct Behind {
     count: u32,
     on_github: u32,
     first: Vec<String>,
+    /// The commit of each of `first`, for who made it (`made`).
+    first_shas: Vec<String>,
 }
 
 fn places_of(status: &Status) -> Vec<Place> {
@@ -253,18 +295,20 @@ fn places_of(status: &Status) -> Vec<Place> {
             .flat_map(|p| &p.environments)
             .filter_map(|e| {
                 let behind = e.not_live.as_ref()?;
+                let (first_shas, first) = behind
+                    .commits
+                    .iter()
+                    .filter_map(|c| Some((c.sha.clone(), super::names::clip(&c.message)?)))
+                    .take(FIRST)
+                    .unzip();
                 Some((
                     e.id.clone(),
                     Behind {
                         served: behind.served.clone(),
                         count: behind.count,
                         on_github: behind.on_github,
-                        first: behind
-                            .commits
-                            .iter()
-                            .filter_map(|c| super::names::clip(&c.message))
-                            .take(FIRST)
-                            .collect(),
+                        first,
+                        first_shas,
                     },
                 ))
             })
@@ -421,6 +465,9 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
         })
         .collect();
     let known = lock(&ctx.federation.cloud.seen).clone();
+    let began = now_ms();
+    let mut told: Option<Vec<fixes::Told>> = None;
+    let mut answered = false;
     let mut fresh: BTreeMap<String, Status> = BTreeMap::new();
     for few in asked.chunks(AT_ONCE) {
         let asking: Vec<_> = few
@@ -437,10 +484,14 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
             let before = known.as_ref().and_then(|k| k.get(&id));
             match answer {
                 Ok(mut status) => {
+                    answered = true;
+                    // Every answer has them all: they are not of this project.
+                    told = status.fixes.take().or(told);
                     keep_known(&mut status, before);
                     fresh.insert(id, status);
                 }
                 Err(Fail::Missing) => {
+                    *lock(&ctx.federation.cloud.can_fix) = false;
                     return lock(&ctx.federation.cloud.seen).take().is_some();
                 }
                 Err(Fail::Quiet) => {
@@ -451,16 +502,28 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
             }
         }
     }
-    let _ = ctx
+    // One that did not answer this time can still fix.
+    let turned = {
+        let mut can_fix = lock(&ctx.federation.cloud.can_fix);
+        answered && std::mem::replace(&mut *can_fix, told.is_some()) != told.is_some()
+    };
+    let moved = ctx
         .store
-        .with_tx(|conn| authors(ctx, conn, &fresh, now_ms()));
+        .with_tx(|conn| {
+            authors(ctx, conn, &fresh, now_ms())?;
+            match &told {
+                Some(told) => fixes::keep(conn, told, &fresh, began),
+                None => Ok(false),
+            }
+        })
+        .unwrap_or(false);
     // When it was read is not something that changed.
     let says = |seen: &BTreeMap<String, Status>| -> BTreeMap<String, Status> {
         let mut seen = seen.clone();
         seen.values_mut().for_each(|status| status.read_at = None);
         seen
     };
-    let changed = known.as_ref().map(says) != Some(says(&fresh));
+    let changed = moved || turned || known.as_ref().map(says) != Some(says(&fresh));
     *lock(&ctx.federation.cloud.seen) = Some(fresh);
     changed
 }

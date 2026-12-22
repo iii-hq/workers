@@ -265,7 +265,7 @@ pub fn env_info(v: &Value) -> Option<EnvironmentInfo> {
     })
 }
 
-fn brief(e: &EnvironmentInfo) -> EnvironmentBrief {
+pub fn brief(e: &EnvironmentInfo) -> EnvironmentBrief {
     EnvironmentBrief {
         id: e.id.clone(),
         name: e.name.clone(),
@@ -1295,13 +1295,37 @@ pub async fn handoff_worktree(
     env: &EnvironmentInfo,
     source: Option<String>,
 ) -> Res<HandoffWorktree> {
-    let (env_branches, default_branch) = ctx.store.read(|s| match &s.project {
+    let (branches, default) = ctx.store.read(|s| match &s.project {
         Some(p) if same_path(Path::new(&p.path), top) => (
             p.environments.iter().map(|e| e.branch.clone()).collect(),
             p.default_branch.clone(),
         ),
         _ => (vec![env.branch.clone()], None),
     });
+    worktree_for(
+        ctx,
+        top,
+        env,
+        branches,
+        default,
+        Some(UseFrom::Checkout),
+        source,
+    )
+    .await
+}
+
+/// `handoff_worktree` for a project the page may not show: `env_branches` and `default_branch` are
+/// its own. Without `from`, it starts from what the environment deploys, and the person's commits
+/// that were never pushed stay in their folder.
+pub async fn worktree_for(
+    ctx: &Ctx,
+    top: &Path,
+    env: &EnvironmentInfo,
+    env_branches: Vec<String>,
+    default_branch: Option<String>,
+    from: Option<UseFrom>,
+    source: Option<String>,
+) -> Res<HandoffWorktree> {
     let ours = ctx.store.read(worktrees_made);
     let gh_bin = ctx.config().await.gh_bin.clone();
     let before = parse_worktrees(&git(top, &["worktree", "list", "--porcelain"]).await?);
@@ -1315,7 +1339,7 @@ pub async fn handoff_worktree(
         environment_id: Some(env.id.clone()),
         mode: WorkspaceMode::Worktree,
         cloud_project_id: None,
-        from: Some(UseFrom::Checkout),
+        from,
         source,
     };
     let (env_branches, default_branch, ours, gh_bin) =

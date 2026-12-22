@@ -119,6 +119,13 @@
             "type": "string"
           },
           {
+            "description": "What is live is not well: the evidence is the health and the error lines of now. Needs a `target`.",
+            "enum": [
+              "live_fix"
+            ],
+            "type": "string"
+          },
+          {
             "description": "The project is not in iii cloud yet.",
             "enum": [
               "import"
@@ -140,6 +147,36 @@
             "type": "string"
           }
         ]
+      },
+      "HandoffTarget": {
+        "additionalProperties": false,
+        "description": "Where a hand-off works when the page may show another project.",
+        "properties": {
+          "cloud_project_id": {
+            "type": "string"
+          },
+          "environment_id": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The project's folder on this machine.",
+            "type": "string"
+          },
+          "project_id": {
+            "default": null,
+            "description": "The machine's id of the project: the chat is filed under it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cloud_project_id",
+          "environment_id",
+          "path"
+        ],
+        "type": "object"
       },
       "Intent": {
         "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
@@ -214,6 +251,22 @@
           "null"
         ]
       },
+      "errors_since": {
+        "default": null,
+        "description": "For `live_fix`: the errors since then (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "incident_id": {
+        "default": null,
+        "description": "For `live_fix`: the incident it is about. Kept as it is: the worker does not read incidents.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "intent": {
         "anyOf": [
           {
@@ -252,9 +305,29 @@
           "null"
         ]
       },
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/HandoffTarget"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "With `ready`, `deploy_fix` or `live_fix`: the project and environment to work on, whatever the page shows. The chat starts at once, on the machine's default model (`NO_DEFAULT_MODEL`)."
+      },
       "text": {
         "default": null,
         "description": "The plain chat text the page would post. With it, a follow-up goes into the agent's existing chat: the worker sends it itself.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "worker": {
+        "default": null,
+        "description": "The worker of the project whose lines come first.",
         "type": [
           "string",
           "null"

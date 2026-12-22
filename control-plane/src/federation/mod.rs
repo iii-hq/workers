@@ -9,6 +9,7 @@
 
 pub mod chat;
 pub mod cloud;
+pub mod fixes;
 pub mod names;
 pub mod others;
 pub mod remote;

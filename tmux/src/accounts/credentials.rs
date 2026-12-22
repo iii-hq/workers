@@ -96,9 +96,36 @@ pub fn parse_credentials(text: &str) -> Result<Credentials, String> {
 
 /// [`parse_credentials`] of a store already read.
 pub fn credentials_of(raw: &Raw) -> Credentials {
+    parsed(raw).unwrap_or_default()
+}
+
+/// [`credentials_of`], `None` when the store may hold a sign-in this worker
+/// can't read: the Claude sign-in has another shape or names neither token,
+/// or it isn't there and something else is.
+pub fn known_credentials_of(raw: &Raw) -> Option<Credentials> {
+    let known = match raw.get(OAUTH_KEY) {
+        Some(serde_json::Value::Object(entry)) if !entry.is_empty() => {
+            entry.contains_key("accessToken") || entry.contains_key("refreshToken")
+        }
+        _ => raw.values().all(says_nothing),
+    };
+    parsed(raw).filter(|_| known)
+}
+
+/// Nothing in `value` could be a sign-in: no text anywhere in it.
+fn says_nothing(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.trim().is_empty(),
+        serde_json::Value::Array(items) => items.iter().all(says_nothing),
+        serde_json::Value::Object(fields) => fields.values().all(says_nothing),
+        _ => true,
+    }
+}
+
+fn parsed(raw: &Raw) -> Option<Credentials> {
     serde_json::from_value::<CredentialsFile>(serde_json::Value::Object(raw.clone()))
         .map(from_file)
-        .unwrap_or_default()
+        .ok()
 }
 
 fn from_file(file: CredentialsFile) -> Credentials {

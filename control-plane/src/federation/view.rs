@@ -62,7 +62,7 @@ fn machine(ctx: &Ctx, grants: &Grants) -> Value {
             "cpu_count": m.cpu_count, "sampled_at": m.sampled_at,
         })
     });
-    json!({
+    let mut machine = json!({
         "local_id": ctx.store.machine_id().unwrap_or_default(),
         "name": super::machine_name(&ctx.store),
         "os": std::env::consts::OS,
@@ -82,7 +82,12 @@ fn machine(ctx: &Ctx, grants: &Grants) -> Value {
         "history_sync": grants.history_sync,
         "public_key": super::seal::public_key(&ctx.store),
         "resources": resources,
-    })
+    });
+    // Only a machine that says so takes work with a `fix` (§6.2.2).
+    if ctx.federation.cloud.can_fix() {
+        machine["fixes"] = json!(true);
+    }
+    machine
 }
 
 fn in_list(count: usize) -> String {
@@ -94,6 +99,8 @@ struct Row {
     project: String,
     value: Value,
     finished: Option<i64>,
+    /// Open and doing nothing, by the rule that counts them (5.8.4).
+    idle: bool,
 }
 
 fn activities(
@@ -109,13 +116,17 @@ fn activities(
         "SELECT id, kind, project_id, parent_id, root_id, owner_type, desired_state, observed_state, health,
                 capabilities, started_at, finished_at, cpu_permille, rss_bytes, work_id,
                 COALESCE((SELECT r.started_from FROM activities r
-                          WHERE r.id = activities.root_id AND r.id <> activities.id), started_from)
-         FROM activities WHERE project_id IN ({})
-           AND (observed_state NOT IN {FINAL} OR COALESCE(finished_at, 0) >= ?)
+                          WHERE r.id = a.root_id AND r.id <> a.id), started_from),
+                ({idle}) AS idle
+         FROM activities a WHERE project_id IN ({})
+           AND (observed_state NOT IN {FINAL} OR COALESCE(finished_at, 0) >= ? OR idle)
          ORDER BY id",
-        in_list(projects.len())
+        in_list(projects.len()),
+        idle = crate::summary::idle(),
     );
-    let mut args: Vec<Sql> = projects.keys().map(|p| Sql::Text(p.clone())).collect();
+    // `:since`, of the rule, is the first.
+    let mut args = vec![Sql::Integer(now - crate::summary::IDLE_WINDOW_MS)];
+    args.extend(projects.keys().map(|p| Sql::Text(p.clone())));
     args.push(Sql::Integer(now - FINISHED_MS));
     let mut statement = conn.prepare(&sql)?;
     statement
@@ -125,8 +136,8 @@ fn activities(
             let finished: Option<i64> = r.get(11)?;
             let id: String = r.get(0)?;
             let project: String = r.get(2)?;
-            Ok(Row {
-                value: json!({
+            let idle: bool = r.get::<_, Option<bool>>("idle")?.unwrap_or(false);
+            let mut value = json!({
                     "id": id, "kind": kind,
                     "label": labels.get(&kind).cloned().unwrap_or_else(|| kind.clone()),
                     "project_id": project, "parent_id": r.get::<_, Option<String>>(3)?,
@@ -139,10 +150,16 @@ fn activities(
                     "cpu_percent": r.get::<_, Option<i64>>(12)?.map(|p| p as f64 / 10.0),
                     "rss_bytes": r.get::<_, Option<i64>>(13)?, "work_id": r.get::<_, Option<String>>(14)?,
                     "started_from": r.get::<_, Option<String>>(15)?.filter(|o| STARTED_FROM.contains(&o.as_str())),
-                }),
+            });
+            if idle {
+                value["idle"] = json!(true);
+            }
+            Ok(Row {
+                value,
                 id,
                 project,
                 finished,
+                idle,
             })
         })?
         .collect()
@@ -151,7 +168,7 @@ fn activities(
 /// At most 50 finished ones per project, the newest.
 fn trim_finished(rows: Vec<Row>) -> Vec<Row> {
     let mut finished: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
-    for row in rows.iter().filter(|r| r.finished.is_some()) {
+    for row in rows.iter().filter(|r| r.finished.is_some() && !r.idle) {
         finished
             .entry(row.project.clone())
             .or_default()
@@ -344,6 +361,7 @@ fn summary(counts: crate::summary::Counts) -> Value {
         "stuck": counts.stuck,
         "waiting_on_you": counts.waiting_on_you,
         "running": counts.running,
+        "idle": counts.idle,
         "spend": {
             "cost_usd": counts.spend.cost_usd,
             "input_tokens": counts.spend.input_tokens,

@@ -737,14 +737,27 @@ export function startUiLoader(
     for (const path of [...loaded.keys(), ...modules.keys()]) {
       if (!advertised.has(path)) dispose(path)
     }
-    // Modules first, so a script's setup can import them; styles before
-    // scripts, so a script's first paint has its sheet.
-    const order: Record<UiAssetKind, number> = {
-      module: 0,
-      style: 1,
-      script: 2,
-    }
-    const ordered = [...assets].sort((a, b) => order[a.kind] - order[b.kind])
+    // Modules first, so a script's setup can import them. Then the worker
+    // whose page is on screen, alone: it is what the person waits for, and on
+    // a slow link every other download beside it would hold it back.
+    const onScreen =
+      typeof window === 'undefined'
+        ? undefined
+        : workerRouteFromHash(window.location.hash)?.scope
+    const isOnScreen = (asset: UiAssetRef) =>
+      asset.path.split('/')[0] === onScreen
+    const pages = assets.filter((asset) => asset.kind !== 'module')
+    await applyAll(assets.filter((asset) => asset.kind === 'module'))
+    await applyAll(pages.filter(isOnScreen))
+    await applyAll(pages.filter((asset) => !isOnScreen(asset)))
+  }
+
+  async function applyAll(assets: UiAssetRef[]) {
+    // Styles before scripts, so a script's first paint has its sheet.
+    const ordered = [
+      ...assets.filter((asset) => asset.kind !== 'script'),
+      ...assets.filter((asset) => asset.kind === 'script'),
+    ]
     // Every script downloads at once and is set up in order: one after the
     // other, each would wait for the round trips of all before it.
     const downloads = new Map<string, Promise<{ default?: SetupFn }>>()
