@@ -946,3 +946,4 @@ For browser checks, install the Console SPA's dependencies too, then run
 isolated local Console with controlled bus fixtures and writes screenshots to
 `/tmp/mesh-task22-render` (override `MESH_UI_ARTIFACTS`). It does not verify a
 real hub or tunnel.
+

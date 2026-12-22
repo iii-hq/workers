@@ -200,3 +200,4 @@ fp::batch { calls: [
   `state::claim-namespace`, `provider-openai-codex::state::*` and
   `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
   pipe itself is approved.
+
