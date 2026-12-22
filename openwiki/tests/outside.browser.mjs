@@ -17,6 +17,9 @@ const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
 );
+const DATA = `data:image/png;base64,${PNG.toString('base64')}`;
+/** Style: over the whole window. */
+const WHOLE = 'position:fixed;left:0;top:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0';
 const mermaidFile = (name) => fileURLToPath(new URL(name, import.meta.resolve('mermaid')));
 
 let browser;
@@ -25,10 +28,12 @@ before(async () => {
 });
 after(() => browser?.close());
 
-/** Opens a wiki page with this text. `asked` grows with each request for something the UI itself doesn't need. */
+/** Opens a wiki page with this text. `asked` grows with each request to another
+    site for something the UI itself doesn't need, `own` with each to the wiki. */
 async function open(markdown) {
   const context = await browser.newContext();
   const asked = [];
+  const own = [];
   const refused = [];
   const api = {
     '': [{ id: 'demo', repo_name: 'acme/shop', page_count: 1 }],
@@ -58,8 +63,7 @@ async function open(markdown) {
       return route.fulfill({ contentType: 'image/png', body: PNG });
     }
     if (url.pathname === '/openwiki') return route.fulfill({ contentType: 'text/html', body: INDEX_HTML });
-    if (url.pathname === '/openwiki/own.png') return route.fulfill({ contentType: 'image/png', body: PNG });
-    if (url.pathname === '/openwiki/never.png') return; // No answer.
+    own.push(url.pathname);
     const json = api[url.pathname.replace('/openwiki/api/wikis', '')];
     return json ? route.fulfill({ json }) : route.fulfill({ status: 404, json: {} });
   });
@@ -69,7 +73,7 @@ async function open(markdown) {
   });
   await page.goto(`${WIKI}/openwiki#/wiki/demo/page/overview`);
   await page.locator('#main .md').waitFor();
-  return { page, asked, refused, close: () => context.close() };
+  return { page, asked, own, refused, close: () => context.close() };
 }
 
 /** Longer than a page takes to ask for its pictures. */
@@ -128,27 +132,59 @@ test('the host in view is the one the browser reads', async () => {
 
 test('a link around a picture still goes where it went', async () => {
   const { page, asked, close } = await open(
-    `[![build](${STRANGER}/a.png) status](https://acme.example/docs) and [![own](/openwiki/own.png)](https://acme.example/)`,
+    `[![build](${STRANGER}/a.png) status](https://acme.example/docs) and [![own](/own.png)](https://acme.example/)`,
   );
   const link = page.locator('#main a[href="https://acme.example/docs"]');
   assert.equal(await link.textContent(), 'build status');
   assert.equal(await page.locator('#main a a').count(), 0);
-  assert.equal(await page.locator('#main a[href="https://acme.example/"] img').count(), 1);
+  assert.equal(await page.locator('#main a[href="https://acme.example/"]').textContent(), 'own');
   await settle(page);
   assert.deepEqual(asked, []);
   await close();
 });
 
-test("the wiki's own pictures and data: show as before", async () => {
-  const { page, asked, close } = await open(
-    `![own](/openwiki/own.png) ![data](data:image/png;base64,${PNG.toString('base64')})`,
+test('a data: picture shows as before', async () => {
+  const { page, close } = await open(`![data](${DATA})`);
+  await page.waitForFunction(() => document.querySelector('#main .md img')?.naturalWidth === 1);
+  await close();
+});
+
+test("a picture on the wiki's own server is its name, and isn't asked for", async () => {
+  const diagram = '/openwiki/api/wikis/demo/diagram';
+  const { page, own, close } = await open(
+    [
+      `One ![flow](${diagram}), two ![a & b](${WIKI}${diagram}), three ![](docs/a.png).`,
+      fence(`flowchart TD\n A["<img src='${diagram}'>Cart"] --> B[Order]`),
+      fence(`flowchart TD\n A@{ img: "${diagram}", label: "x", w: 60, h: 60 }`),
+    ].join('\n\n'),
   );
-  await page.waitForFunction(() => {
-    const all = [...document.querySelectorAll('#main img')];
-    return all.length === 2 && all.every((img) => img.naturalWidth === 1);
-  });
-  assert.equal(await page.locator('#main .picture').count(), 0);
-  assert.deepEqual(asked, []);
+  assert.equal(await page.locator('#main .md > p').textContent(), 'One flow, two a & b, three picture.');
+  await page.locator('.mmout pre').waitFor();
+  await settle(page);
+  assert.equal(await page.locator('#main .md > p img, #main .picture').count(), 0);
+  assert.deepEqual(own, [
+    '/openwiki/api/wikis',
+    '/openwiki/api/models',
+    '/openwiki/api/wikis/demo',
+    '/openwiki/api/wikis/demo/pages',
+    '/openwiki/api/wikis/demo/pages/overview',
+  ]);
+  await close();
+});
+
+test('an address with & in it, and a name, are what was written', async () => {
+  const { page, close } = await open(
+    '[A & B](https://acme.example/find?a=1&b=2) [C & D](./notes.txt) [next](overview.md) [up](#a&b)',
+  );
+  assert.deepEqual(
+    await page.locator('#main .md a').evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute('href')])),
+    [
+      ['A & B', 'https://acme.example/find?a=1&b=2'],
+      ['next', '#/wiki/demo/page/overview'],
+      ['up', '#a&b'],
+    ],
+  );
+  assert.equal(await page.locator('#main .md').textContent(), 'A & B C & D next up');
   await close();
 });
 
@@ -208,9 +244,11 @@ test("a diagram's link doesn't tell the wiki's address", async () => {
 // Chromium and Firefox hold a label in by themselves, WebKit doesn't: here the
 // rule is what fails, there the point under the pointer too.
 const WIDE = `<a href='${STRANGER}/' style='position:absolute;left:-3000px;top:-3000px;width:9000px;height:9000px'>x</a>`;
+/** A picture the browser puts off for good: it is never in view. */
+const PUT_OFF = `<img src='${DATA}' loading='lazy' style='display:none'>`;
 const COVERS = {
   drawn: [`A["${WIDE}"]`, '.mmout:has(svg a)'],
-  'being drawn': [`A["${WIDE}<img src='/openwiki/never.png'>"]`, 'body > div:has(> svg a)'],
+  'being drawn': [`A["${WIDE}${PUT_OFF}"]`, '.mermaid-draft:has(svg a)'],
 };
 for (const [when, [node, frame]] of Object.entries(COVERS)) {
   test(`a diagram's link stays in its frame: ${when}`, async () => {
@@ -232,11 +270,46 @@ test('a diagram that fails leaves nothing on the page', async () => {
     ].join('\n\n'),
   );
   await page.locator('.mmout').last().locator('svg').waitFor();
-  assert.equal(await page.locator('.mmout pre').count(), 2);
+  assert.deepEqual(await page.locator('.mmout > p').allTextContents(), [
+    "This diagram couldn't be drawn.",
+    "This diagram couldn't be drawn.",
+  ]);
+  assert.match(await page.locator('.mmout > p + pre').last().textContent(), /A\[\[\[ -->$/);
   assert.deepEqual(await page.locator('body > :not(#app, script)').evaluateAll((all) => all.map((e) => e.id)), []);
   assert.equal(await page.locator('#search').evaluate(isOnTop), true);
   await close();
 });
+
+test('a diagram whose picture never loads is drawn without it, and so is the next', async () => {
+  const { page, close } = await open(
+    `${fence(`flowchart TD\n A["${PUT_OFF}Cart"] --> B["${PUT_OFF}Order"]`)}\n\n${fence('flowchart LR\n A --> B')}`,
+  );
+  await page.waitForFunction(() => document.querySelectorAll('.mmout > svg').length === 2, null, { timeout: 10_000 });
+  assert.equal(await page.locator('.mermaid-draft').count(), 0);
+  await close();
+});
+
+const OPENERS = {
+  'a popover': [`<button popovertarget='over'>Next</button>`, `<div popover id='over' style='${WHOLE}'>x</div>`],
+  'a dialog': [
+    `<button commandfor='over' command='show-modal'>Next</button>`,
+    `<dialog id='over' style='${WHOLE}'>x</dialog>`,
+  ],
+};
+for (const [what, [button, over]] of Object.entries(OPENERS)) {
+  test(`${what} in a diagram doesn't open over the page`, async () => {
+    // The second diagram is a draft for a while: what it holds opens nothing either.
+    const { page, close } = await open(
+      [button + over, over + PUT_OFF].map((label) => fence(`flowchart TD\n A["${label}"]`)).join('\n\n'),
+    );
+    await page.locator('.mermaid-draft #over').waitFor({ state: 'attached' });
+    await page.locator('.mmout button').click();
+    assert.equal(await page.locator('.mmout #over').count(), 0);
+    assert.equal(await page.locator('#search').evaluate(isOnTop), true);
+    assert.equal(await page.locator('#over').evaluate((node) => node.matches(':popover-open, :modal')), false);
+    await close();
+  });
+}
 
 test('an address with code in it is no picture', async () => {
   const { page, close } = await open('before ![x](https://`@stranger.example/a`) after');

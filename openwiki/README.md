@@ -53,10 +53,10 @@ Open the browser UI on the engine's HTTP port:
 http://localhost:3111/openwiki
 ```
 
-Nothing in a page's text loads from another site by itself. A picture from
-elsewhere is a link that names its host and opens in a new tab; a diagram draws
-without it, or shows its source. The UI's own font comes from Google Fonts and
-Mermaid from jsDelivr.
+Nothing in a page's text loads by itself, except `data:` pictures. A picture on
+another site is a link that names its host and opens in a new tab; one on the
+wiki's own server shows its name. A diagram draws without them, or shows its
+source. The UI's own font comes from Google Fonts and Mermaid from jsDelivr.
 
 Or drive it from the CLI:
 

@@ -2,16 +2,17 @@
 // No npm deps; vanilla HTML/CSS/JS. Mermaid loads on demand from a CDN for the
 // diagram view and falls back to rendering the source when blocked.
 //
-// A page's text comes from a repository, so nothing in it may load from another
-// site by itself: the policy in <head> lets through this page's own origin,
-// `data:` pictures, the UI's font and Mermaid. It covers what Mermaid fetches
-// while it draws, too. A picture from elsewhere is a link that names its host.
+// A page's text comes from a repository, so nothing in it may load by itself:
+// the policy in <head> lets through this wiki's API, `data:` pictures, the UI's
+// font and Mermaid. It covers what Mermaid fetches while it draws, too. A
+// picture on another site is a link that names its host. One on this server is
+// its name: the wiki serves no pictures, and its API would answer the request.
 
 export const INDEX_HTML = String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data:; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/mermaid@11/dist/; style-src 'unsafe-inline' https://fonts.googleapis.com/css2; font-src https://fonts.gstatic.com; form-action 'none'; base-uri 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src data:; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/mermaid@11/dist/; style-src 'unsafe-inline' https://fonts.googleapis.com/css2; font-src https://fonts.gstatic.com; form-action 'none'; base-uri 'none'" />
 <meta name="referrer" content="same-origin" />
 <meta http-equiv="x-dns-prefetch-control" content="off" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -113,11 +114,12 @@ export const INDEX_HTML = String.raw`<!doctype html>
   .mermaid-render{margin:1.2em 0}
   .mermaid-render .mmout{background:var(--panel-2);border:1px solid var(--border);
     padding:16px;overflow-x:auto;text-align:center}
-  /* A diagram stays in its frame, and in the div Mermaid drafts it in: WebKit
-     lets a label's link out over the page. */
-  .mermaid-render .mmout,body>[id^="dmm"]{contain:layout paint}
+  /* A diagram stays in its frame, drawn or being drawn: WebKit lets a label's
+     link out over the page. */
+  .mermaid-render .mmout,.mermaid-draft{contain:layout paint}
   .mermaid-render .mmout svg{max-width:100%;height:auto}
   .mermaid-render .mmout pre{text-align:left;white-space:pre-wrap;margin:0;font-size:12px}
+  .mermaid-render .mmout>p{text-align:left;margin:0 0 10px;color:var(--text-dim)}
 
   .sidebar{grid-area:side;background:var(--panel);border-right:1px solid var(--border);
     overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:20px}
@@ -406,9 +408,26 @@ export const INDEX_HTML = String.raw`<!doctype html>
     const out = box.querySelector('.mmout');
     if (!src || !out) return;
     out.textContent = '';
-    const pre = document.createElement('pre');
-    pre.textContent = src.textContent;
-    out.appendChild(pre);
+    out.append(el('p', { text:"This diagram couldn't be drawn." }), el('pre', { text: src.textContent }));
+  }
+  // Mermaid drafts a diagram on the page, here where no click reaches it. It
+  // waits for each picture in a label, and one that is put off may never load:
+  // after a while the diagram goes on without it, or the next would wait too.
+  async function drawMermaid(mermaid, text) {
+    const draft = el('div', { class:'mermaid-draft', inert: true });
+    document.body.append(draft);
+    let since;
+    const late = setInterval(() => {
+      const pictures = draft.querySelectorAll('img');
+      if (pictures.length) since ??= Date.now();
+      if (Date.now() - since > 3000) pictures.forEach((img) => img.dispatchEvent(new Event('error')));
+    }, 20);
+    try {
+      return (await mermaid.render('mm' + (++_mmSeq) + '-' + Date.now(), text, draft)).svg;
+    } finally {
+      clearInterval(late);
+      draft.remove();
+    }
   }
   async function renderMermaidBlocks(root) {
     const blocks = root.querySelectorAll('.mermaid-render');
@@ -420,8 +439,13 @@ export const INDEX_HTML = String.raw`<!doctype html>
       const out = box.querySelector('.mmout');
       if (!src || !out) continue;
       try {
-        const { svg } = await mermaid.render('mm' + (++_mmSeq) + '-' + Date.now(), src.textContent);
-        out.innerHTML = svg;
+        out.innerHTML = await drawMermaid(mermaid, src.textContent);
+        // A popover or a modal dialog opens over the page, outside the frame.
+        out.querySelectorAll('[popover],dialog').forEach((node) => node.remove());
+        out.querySelectorAll('[popovertarget],[commandfor]').forEach((node) => {
+          node.removeAttribute('popovertarget');
+          node.removeAttribute('commandfor');
+        });
       } catch { mermaidSourceFallback(box); }
     }
   }
@@ -470,9 +494,11 @@ export const INDEX_HTML = String.raw`<!doctype html>
 
   // Where a picture's address leads when that is another site, as the browser reads it.
   function elsewhere(src) {
+    // \u0001 is a code span: with it back in place, the address would be another.
+    if (/\u0001/.test(src) || !/^(https?:|\/)/i.test(src)) return null;
     try {
       const url = new URL(src, location.href);
-      return url.protocol !== 'data:' && url.origin !== location.origin ? url : null;
+      return url.origin !== location.origin ? url : null;
     } catch { return null; }
   }
 
@@ -494,21 +520,20 @@ export const INDEX_HTML = String.raw`<!doctype html>
       // Images: ![alt](src). Taken out before the escaping, so the address is read as written.
       const pictures = [];
       t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, src) => {
-        // \u0001 is a code span: with it back in place, the address would be another.
-        if (/\u0001/.test(src) || !/^(https?:|data:|\/)/i.test(src)) return '';
-        const url = elsewhere(src);
-        if (url) {
+        if (/^data:/i.test(src)) {
+          pictures.push({ html: '<img alt="' + escapeHtml(alt) + '" src="' + escapeHtml(src) + '" />' });
+        } else {
+          const url = elsewhere(src);
+          if (!url) return alt || 'picture';
           const name = escapeHtml(alt) || 'picture', href = escapeHtml(url.href);
           pictures.push({ name, html: '<a class="picture" href="' + href + '" title="' + href + '" target="_blank" rel="noopener noreferrer"><span>'
             + name + '</span><b>' + escapeHtml(url.host) + '</b>open picture</a>' });
-        } else {
-          pictures.push({ html: '<img alt="' + escapeHtml(alt) + '" src="' + escapeHtml(src) + '" />' });
         }
         return '\u0002' + (pictures.length - 1) + '\u0002';
       });
       // Escape remaining html.
       t = escapeHtml(t);
-      // Links: [text](url)
+      // Links: [text](url), both escaped above.
       t = t.replace(/\[([^\]]+)\]\(([^)\s\u0002]+)(?:\s+"[^"]*")?\)/g, (_, label, url) => {
         let href = url;
         let target = '';
@@ -516,12 +541,12 @@ export const INDEX_HTML = String.raw`<!doctype html>
           target = ' target="_blank" rel="noopener noreferrer"';
         } else if (/^(\.\/)?([\w\-]+)\.md$/i.test(url) && wikiId) {
           const m = url.match(/([\w\-]+)\.md$/i);
-          href = '#/wiki/' + wikiId + '/page/' + m[1];
+          href = '#/wiki/' + escapeHtml(wikiId) + '/page/' + m[1];
         } else if (url.startsWith('#')) {
           href = url;
         } else {
           // relative/unknown -> keep as text
-          return escapeHtml(label);
+          return label;
         }
         // A link can't hold another: the one to a picture goes after it.
         let after = '';
@@ -530,7 +555,7 @@ export const INDEX_HTML = String.raw`<!doctype html>
           after += ' ' + picture;
           return pictures[n].name;
         });
-        return '<a href="' + escapeHtml(href) + '"' + target + '>' + inside + '</a>' + after;
+        return '<a href="' + href + '"' + target + '>' + inside + '</a>' + after;
       });
       // Bold **x** then italic *x*.
       t = t.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
