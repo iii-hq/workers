@@ -486,14 +486,23 @@ speech:
   changes something raises `version`, takes effect on the next call with no
   restart, and emits `voice::on-settings-changed { version }`. Pass
   `if_version` to refuse a write when the record changed since you read it.
-  Use one active Voice writer per deployment. Direct edits of the speech
-  entry bypass the worker lock. The engine reports the previous value only
-  after replacement, so a conflict can be reported after a direct edit has
-  been overwritten. Avoid concurrent direct writes. A reload raises the
-  version of a same-version edit and repairs a lower version from the live
-  record. Failed repairs leave that record live until the next reload or
-  edit retries. Events are best effort. Clients should also refresh after
-  reconnecting. Agent reads and writes require approval by default.
+  Use one active Voice writer per deployment. Events are best effort.
+  Clients should also refresh after reconnecting. Agent reads and writes require approval by default.
+- **Direct edits.** Use the Voice functions for concurrent edits. A reload
+  raises the version of a same-version edit. A lower version is repaired
+  only when the rest of the record matches. If it differs, Voice keeps its
+  live copy and refuses saves without overwriting the stored edit. Compare
+  `voice::settings::get` with the raw speech entry before restarting. Save
+  the intended content in that entry with a version above the live version.
+  Restarting loads the stored version.
+- **Concurrent writers.** Voice checks the stored value again before
+  replacing it. The engine has no conditional `configuration::set`. If a
+  direct writer changes the entry in the remaining window, Voice reports a
+  conflict and tries to put back the previous value returned by the engine,
+  stopping if another write is already visible. This is best effort. Others
+  may see the replacement, and a crash, repeated races or a lost reply can
+  prevent recovery. Inspect storage before retrying. Edits to files the
+  engine has not yet loaded are outside this check.
 - **Startup and rollback.** A YAML seed can supply `speech`. A stored inline
   record from an earlier preview takes precedence as a one-time seed.
   The separate entry wins thereafter. New deployment values omit `speech`,

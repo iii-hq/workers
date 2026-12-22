@@ -209,7 +209,17 @@ pub async fn presets_remove(
 /// Never promote an older snapshot over the live policy.
 fn reconcile(live: &SpeechSettings, mut stored: SpeechSettings) -> Result<SpeechSettings, String> {
     if stored.version < live.version {
-        return Ok(live.clone());
+        // A lower version may be a new edit made from an old draft. Only
+        // repair the version if doing so leaves every other field intact.
+        stored.version = live.version;
+        if &stored != live {
+            return Err(format!(
+                "stored speech settings differ from live version {} and have an older version; \
+                 reconcile the stored entry with the live settings before saving",
+                live.version
+            ));
+        }
+        return Ok(stored);
     }
     if stored.version == live.version && &stored != live {
         stored.version = next_version(live.version)?;
@@ -321,7 +331,8 @@ mod tests {
     #[test]
     fn a_stale_record_cannot_supply_a_version_or_an_edit_base() {
         let live = at(5, 1.2);
-        let current = reconcile(&live, at(4, 1.0)).unwrap();
+        assert!(reconcile(&live, at(4, 1.0)).is_err());
+        let current = reconcile(&live, at(4, 1.2)).unwrap();
         assert_eq!(current, live);
         let error = edit(current.clone(), Some(4), |_| panic!("stale edit ran")).unwrap_err();
         assert!(error.contains("version 5"));
@@ -344,7 +355,12 @@ mod tests {
         assert_eq!(reconcile(&live, at(5, 1.3)).unwrap(), at(6, 1.3));
         assert_eq!(reconcile(&live, at(8, 1.4)).unwrap(), at(8, 1.4));
         for _ in 0..2 {
-            assert_eq!(reconcile(&live, at(4, 1.0)).unwrap(), live);
+            assert_eq!(reconcile(&live, at(4, 1.2)).unwrap(), live);
+            assert!(
+                reconcile(&live, at(4, 1.3))
+                    .unwrap_err()
+                    .contains("reconcile")
+            );
         }
         assert_eq!(reconcile(&live, live.clone()).unwrap(), live);
     }
