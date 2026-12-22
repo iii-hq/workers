@@ -450,6 +450,18 @@ namespace; register them `internal`, as nobody else should be offered them.
     private things: then nothing is kept.
   - The limits are the app's: 8 MiB for a picture, 100 MiB for a file,
     2,000,000 characters for a page.
+- **A page** (`HtmlView`, by `src` or `html`) is somebody else's script, so
+  the app shows it in a sealed box: it opens no connection, keeps nothing and
+  sees neither the app nor the engine. What it needs has to be in it.
+  - Sealed is the app's work (`media.sealed` in `catalog.json`), and not only
+    a Content-Security-Policy, which stops no bare connection. A worker adds
+    nothing to it, and serves the page as it is.
+  - It isn't the same everywhere. On Android a page can still have a name
+    looked up, and with it say that it was opened, what was tapped or what it
+    already held; so there it takes no text from the person.
+  - Never ask for typing in it, on any device. Buttons, sliders and filters
+    by taps work; a field goes in the worker's own page, a `TextField`.
+  - Don't put in it what whoever wrote the page shouldn't have.
 - **Sound** (`iii.mic`) arrives at the function in `to`, with `args` filled
   in: 16-bit little endian mono PCM at 16,000 samples a second, in base64.
   - One call at a time, in order, `$seq` from 0 numbering the calls; what
