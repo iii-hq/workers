@@ -1295,3 +1295,46 @@ fn rename_spans(node: &mut Value) {
         }
     }
 }
+
+/// Two spans that name each other as parent, and what failed under them: read,
+/// kept, read again, and over.
+#[test]
+fn a_trace_whose_spans_form_a_loop_is_recorded_once_and_done_with() {
+    let (done, over) = std::sync::mpsc::channel();
+    // On a thread of its own: a walk without an end fails the test before it
+    // fills the memory.
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let kept = runtime.block_on(async {
+            let part = |id: &str, name: &str, parent: &str| {
+                with_parent(span(id, name, "state", "error", json!([])), parent)
+            };
+            let mut telemetry = FakeEngineTelemetry::default();
+            let summary = summary("t1", "harness", "harness::send", &[]);
+            telemetry.summaries.insert("t1".into(), summary);
+            let spans = vec![
+                part("a", "call a", "b"),
+                part("b", "call b", "a"),
+                part("leaf", "execute state::compare-and-set", "a"),
+            ];
+            telemetry.trees.insert("t1".into(), spans);
+            let harness = harness(telemetry).await;
+            let job = IngestJob::Trace {
+                trace_id: "t1".into(),
+            };
+            harness.ingest.handle(job, &harness.config).await.unwrap();
+            let again = IngestJob::Settle {
+                trace_id: "t1".into(),
+            };
+            harness.ingest.handle(again, &harness.config).await.unwrap();
+            let kept = "SELECT COUNT(*) FROM sentinel_occurrences WHERE settled = 1";
+            count(&harness.store, kept).await
+        });
+        done.send(kept)
+    });
+    let kept = over.recv_timeout(Duration::from_secs(10));
+    assert_eq!(kept.expect("the trace is done with"), 1);
+}
