@@ -1,0 +1,642 @@
+//! `iii-cloud::project::status` with real git repositories and a mock iii cloud: which projects a
+//! folder belongs to, how its work compares with what is live, and that it only reads.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use iii_cloud::ctx::Ctx;
+use iii_cloud::linked::status;
+use iii_cloud::types::*;
+use serde_json::{Value, json};
+use support::repo::{Repo, git, repo};
+use support::{Fake, Harness, harness};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const ACME: &str = "11111111-1111-4111-8111-111111111111";
+const SHOP: &str = "a0000000-0000-4000-8000-000000000001";
+const BLOG: &str = "a0000000-0000-4000-8000-000000000002";
+const ELSE: &str = "a0000000-0000-4000-8000-000000000003";
+const BY_CI: &str = "a0000000-0000-4000-8000-000000000004";
+
+fn deployment(n: u32, sha: Option<&str>, status: &str) -> Value {
+    json!({
+        "id": format!("d{n}"), "number": n, "status": status, "current": status == "ready",
+        "commit": sha.map(|sha| json!({"sha": sha, "branch": "main", "message": "m"})),
+        "stages": [{"name": "validation", "status": "succeeded"}, {"name": "build", "status": "in_progress"}],
+        "error": if status == "failed" { json!({"stage": "release", "code": "RELEASE_FAILED"}) } else { Value::Null },
+        "finished_at": "2026-12-22T10:00:00Z",
+    })
+}
+
+fn environment(id: &str, production: bool, branch: Option<&str>, current: Value) -> Value {
+    json!({
+        "id": id, "name": id, "production": production, "branch": branch, "status": "active",
+        "url": format!("https://{id}.example"), "current": current, "latest": null,
+        "health": {"status": "healthy", "checked_at": "2026-12-22T10:00:00Z", "crashlooping": []},
+        "needs": [],
+    })
+}
+
+fn project(id: &str, name: &str, repository: Option<&str>, environments: Vec<Value>) -> Value {
+    json!({
+        "id": id, "name": name, "endpoint_slug": name.to_lowercase(), "environments": environments,
+        "repository": repository.map(|r| json!({"id": 1, "full_name": r, "default_branch": "main"})),
+    })
+}
+
+/// An iii cloud with one team and this board.
+async fn cloud(projects: Vec<Value>) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"id": "u1", "teams": [{"id": ACME, "name": "Acme", "slug": "acme"}]}),
+        ))
+        .mount(&server)
+        .await;
+    board(&server, projects).await;
+    server
+}
+
+async fn board(server: &MockServer, projects: Vec<Value>) {
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{ACME}/projects/summary")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "projects": projects })))
+        .mount(server)
+        .await;
+}
+
+/// The worker, signed in as a person.
+fn signed_in(server: &MockServer) -> Harness {
+    let h = harness(
+        &server.uri(),
+        Arc::new(Fake::default()).with_secret("IIICLOUD_SESSION", "iiia_test"),
+    );
+    h.ctx.store.update(|s| {
+        s.connection = Some(Connection {
+            status: ConnStatus::Connected,
+            method: Some(Method::Browser),
+            user: Some(User {
+                id: "u1".into(),
+                name: Some("Ada".into()),
+                email: "ada@example.test".into(),
+            }),
+            ..Connection::signed_out(&server.uri())
+        });
+    });
+    *h.ctx.cred.lock().unwrap() = Some(iii_cloud::ctx::Credential {
+        method: Method::Browser,
+        token: "iiia_test".into(),
+    });
+    h
+}
+
+async fn ask(ctx: &Arc<Ctx>, folders: &[&Path], chosen: &[&str]) -> ProjectStatus {
+    status(
+        ctx,
+        ProjectStatusRequest {
+            folders: folders
+                .iter()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect(),
+            chosen: chosen.iter().map(|c| c.to_string()).collect(),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn ids(folder: &FolderStatus) -> Vec<(&str, LinkedHow)> {
+    folder
+        .projects
+        .iter()
+        .map(|p| (p.id.as_str(), p.how))
+        .collect()
+}
+
+fn head(dir: &Path) -> String {
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn commit(dir: &Path, file: &str, message: &str) -> String {
+    std::fs::write(dir.join(file), message).unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-m", message]);
+    head(dir)
+}
+
+fn used(ctx: &Ctx, folder: &Path, project: &str) {
+    ctx.store.update(|s| {
+        s.recent_projects.push(RecentProject {
+            path: folder.to_string_lossy().into_owned(),
+            repository: "ada/hello-iii".into(),
+            cloud_project_id: project.into(),
+            cloud_project_name: "x".into(),
+            team_id: Some(ACME.into()),
+            team_name: None,
+            environment_id: None,
+            environment_name: None,
+            mode: WorkspaceMode::Checkout,
+            used_at: "2026-12-22T10:00:00Z".into(),
+            missing: false,
+        });
+    });
+}
+
+/// A `gh` that answers what pull request brought a commit, and counts how often it is asked.
+fn gh(h: &Harness, script: &str) -> PathBuf {
+    let asked = h.dir.path().join("gh.asked");
+    std::fs::write(
+        h.dir.path().join("gh"),
+        format!("#!/bin/sh\necho \"$@\" >> {}\n{script}\n", asked.display()),
+    )
+    .unwrap();
+    asked
+}
+
+fn two_on_one_repository(sha: &str) -> Vec<Value> {
+    let live = |n| deployment(n, Some(sha), "ready");
+    vec![
+        project(
+            SHOP,
+            "Shop",
+            Some("Ada/Hello-iii"),
+            vec![environment("shop-prod", true, Some("main"), live(41))],
+        ),
+        project(
+            BLOG,
+            "Blog",
+            Some("ada/hello-iii"),
+            vec![environment("blog-prod", true, Some("main"), live(7))],
+        ),
+        project(ELSE, "Else", Some("ada/else"), vec![]),
+        project(BY_CI, "Byci", None, vec![]),
+    ]
+}
+
+#[tokio::test]
+async fn every_project_of_the_repository_is_linked_and_the_work_is_compared_with_what_is_live() {
+    let Repo {
+        checkout,
+        root: _root,
+        ..
+    } = &repo();
+    let served = head(checkout);
+    let server = cloud(two_on_one_repository(&served)).await;
+    let h = signed_in(&server);
+    commit(checkout, "a", "One");
+    let pushed = commit(checkout, "b", "Two");
+    git(checkout, &["push", "origin", "main"]);
+    let tip = commit(checkout, "c", "Three");
+    std::fs::write(checkout.join("d"), "not in a commit").unwrap();
+
+    let got = ask(&h.ctx, &[checkout], &[]).await;
+    assert_eq!(got.account, AccountState::Connected);
+    assert!(got.read_at.is_some());
+    assert_eq!(got.iii_version.as_deref(), Some("0.27.0"));
+    let folder = &got.folders[0];
+    assert_eq!(
+        ids(folder),
+        [(SHOP, LinkedHow::Repository), (BLOG, LinkedHow::Repository)]
+    );
+    assert_eq!(folder.why, None);
+    assert_eq!(folder.repository.as_deref(), Some("ada/hello-iii"));
+    assert_eq!(
+        folder.checkout,
+        Some(CheckoutBrief {
+            branch: Some("main".into()),
+            head: tip.clone(),
+            changed: 1,
+            unpushed: 1,
+        })
+    );
+    let (shop, env) = (&folder.projects[0], &folder.projects[0].environments[0]);
+    assert_eq!(
+        (
+            shop.team_id.as_str(),
+            shop.team_slug.as_str(),
+            shop.slug.as_str()
+        ),
+        (ACME, "acme", "shop")
+    );
+    assert_eq!(env.health.as_deref(), Some("healthy"));
+    let not_live = env.not_live.as_ref().unwrap();
+    assert_eq!((not_live.count, not_live.on_github), (3, 2));
+    assert_eq!(not_live.served, served);
+    let subjects: Vec<&str> = not_live
+        .commits
+        .iter()
+        .map(|c| c.message.as_str())
+        .collect();
+    assert_eq!(subjects, ["Three", "Two", "One"]);
+    let live = env.current.as_ref().unwrap();
+    assert_eq!((live.number, live.sha.as_deref()), (41, Some(&*served)));
+    assert_eq!(live.commits.len(), 1);
+    // What was made here, newest first. The clone's own first commit arrived: it is not in it.
+    let made: Vec<&str> = folder.commits.iter().map(|c| c.sha.as_str()).collect();
+    assert_eq!(made.len(), 3, "{made:?}");
+    assert!(made.contains(&&*tip) && made.contains(&&*pushed) && !made.contains(&&*served));
+
+    // Once the last one is live there is nothing left, and what is on its way is told.
+    server.reset().await;
+    let mut shop = environment(
+        "shop-prod",
+        true,
+        Some("main"),
+        deployment(43, Some(&tip), "ready"),
+    );
+    shop["latest"] = deployment(44, Some(&tip), "failed");
+    shop["needs"] = json!([{"kind": "deployment_failed", "count": 1}]);
+    let server = cloud(vec![project(
+        SHOP,
+        "Shop",
+        Some("ada/hello-iii"),
+        vec![shop],
+    )])
+    .await;
+    let h = signed_in(&server);
+    let got = ask(&h.ctx, &[checkout], &[]).await;
+    let env = &got.folders[0].projects[0].environments[0];
+    assert_eq!(env.not_live.as_ref().unwrap().count, 0);
+    let latest = env.latest.as_ref().unwrap();
+    assert_eq!(
+        (latest.number, &*latest.status, latest.stage.as_deref()),
+        (44, "failed", Some("release"))
+    );
+    assert_eq!(env.needs[0].kind, "deployment_failed");
+}
+
+#[tokio::test]
+async fn what_the_person_chose_comes_first_and_then_what_they_used_here() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    let h = signed_in(&server);
+    used(&h.ctx, &r.checkout, BLOG);
+    // A project that is gone, and one of a team the person is not in: neither is told.
+    used(&h.ctx, &r.checkout, "gone");
+    let got = ask(&h.ctx, &[&r.checkout], &[ELSE, BY_CI, "someone-elses"]).await;
+    assert_eq!(
+        ids(&got.folders[0]),
+        [
+            (ELSE, LinkedHow::Chosen),
+            (BY_CI, LinkedHow::Chosen),
+            (BLOG, LinkedHow::Used),
+            (SHOP, LinkedHow::Repository),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_folder_inside_a_repository_has_the_projects_whose_manifest_is_there() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    for (project, manifest) in [
+        (SHOP, "apps/shop/worker-compose.yaml"),
+        (BLOG, "apps/blog/worker-compose.yaml"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/api/v1/teams/{ACME}/projects/{project}/environments"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"environments": [{
+                    "id": "e", "name": "production", "production": true, "branch": "main",
+                    "manifest": manifest, "url": null, "status": "active",
+                }]})),
+            )
+            .mount(&server)
+            .await;
+    }
+    for dir in ["apps/shop/src", "apps/blog", "docs"] {
+        std::fs::create_dir_all(r.checkout.join(dir)).unwrap();
+    }
+    let h = signed_in(&server);
+    let at = |dir: &str| r.checkout.join(dir);
+    let (inside, below, above, none) =
+        (at("apps/shop"), at("apps/shop/src"), at("apps"), at("docs"));
+    let got = ask(&h.ctx, &[&inside, &below, &above, &none, &r.checkout], &[]).await;
+    let of = |i: usize| -> Vec<&str> { ids(&got.folders[i]).iter().map(|(id, _)| *id).collect() };
+    assert_eq!(of(0), [SHOP], "the manifest is in the folder");
+    assert_eq!(of(1), [SHOP], "the manifest is above the folder");
+    assert_eq!(of(2), [SHOP, BLOG], "both are below");
+    assert_eq!(of(3), [SHOP, BLOG], "none is near: all of them");
+    assert_eq!(of(4), [SHOP, BLOG], "the top has all of them");
+    assert!(got.folders.iter().all(|f| f.root == got.folders[0].root));
+}
+
+#[tokio::test]
+async fn a_folder_without_a_project_says_why() {
+    let r = repo();
+    let server = cloud(vec![project(ELSE, "Else", Some("ada/else"), vec![])]).await;
+    let h = signed_in(&server);
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let (plain, empty, elsewhere, fork) = (at("plain"), at("empty"), at("elsewhere"), at("fork"));
+    git(&empty, &["init", "-b", "main"]);
+    git(
+        &empty,
+        &["remote", "add", "origin", "https://github.com/ada/else.git"],
+    );
+    for (path, origin) in [
+        (&elsewhere, "https://gitlab.com/ada/else.git"),
+        (&fork, "git@github.com:bob/else.git"),
+    ] {
+        git(path, &["init", "-b", "main"]);
+        git(path, &["remote", "add", "origin", origin]);
+        commit(path, "a", "One");
+    }
+    let missing = dir.path().join("missing");
+    let folders = [&missing, &plain, &empty, &elsewhere, &fork, &r.checkout].map(PathBuf::as_path);
+    let got = ask(&h.ctx, &folders, &[]).await;
+    let why: Vec<Option<NoProject>> = got.folders.iter().map(|f| f.why).collect();
+    use NoProject::*;
+    assert_eq!(
+        why,
+        [
+            Some(NoFolder),
+            Some(NoGit),
+            Some(NoCommits),
+            Some(NoGithub),
+            Some(NotInIiiCloud),
+            Some(NotInIiiCloud)
+        ]
+    );
+    assert!(got.folders.iter().all(|f| f.projects.is_empty()));
+    // The person's choice holds where nothing else says a project.
+    let got = ask(&h.ctx, &folders, &[ELSE]).await;
+    for folder in &got.folders {
+        assert_eq!(
+            ids(folder),
+            [(ELSE, LinkedHow::Chosen)],
+            "{}",
+            folder.folder
+        );
+        assert_eq!(folder.why, None, "{}", folder.folder);
+    }
+}
+
+#[tokio::test]
+async fn code_a_ci_sent_is_compared_only_when_its_commit_is_in_the_folder() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let env =
+        |id: &str, sha: Option<&str>| environment(id, true, None, deployment(3, sha, "ready"));
+    let server = cloud(vec![project(
+        BY_CI,
+        "Byci",
+        None,
+        vec![
+            env("known", Some(&sha)),
+            env("unknown", Some(&"f".repeat(40))),
+            env("unsaid", None),
+        ],
+    )])
+    .await;
+    let h = signed_in(&server);
+    commit(&r.checkout, "a", "One");
+    let asked = gh(&h, "exit 1");
+    let got = ask(&h.ctx, &[&r.checkout], &[BY_CI]).await;
+    let envs = &got.folders[0].projects[0].environments;
+    let known = envs[0].not_live.as_ref().unwrap();
+    assert_eq!((known.count, known.on_github), (1, 0));
+    assert_eq!(envs[1].not_live, None);
+    assert_eq!(envs[2].not_live, None);
+    assert_eq!(envs[2].current.as_ref().unwrap().sha, None);
+    assert!(
+        !asked.exists(),
+        "GitHub is not asked about a project without a repository"
+    );
+}
+
+#[tokio::test]
+async fn only_production_and_the_environment_of_the_branch_are_compared() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let live = || deployment(1, Some(&sha), "ready");
+    let server = cloud(vec![project(
+        SHOP,
+        "Shop",
+        Some("ada/hello-iii"),
+        vec![
+            environment("prod", true, Some("main"), live()),
+            environment("mine", false, Some("feature/x"), live()),
+            environment("other", false, Some("staging"), live()),
+            environment("empty", false, Some("feature/x"), Value::Null),
+        ],
+    )])
+    .await;
+    let h = signed_in(&server);
+    git(&r.checkout, &["switch", "-c", "feature/x"]);
+    commit(&r.checkout, "a", "One");
+    let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+    let counts: Vec<Option<u32>> = got.folders[0].projects[0]
+        .environments
+        .iter()
+        .map(|e| e.not_live.as_ref().map(|n| n.count))
+        .collect();
+    assert_eq!(counts, [Some(1), Some(1), None, None]);
+}
+
+/// The commit that is live was made elsewhere: it is fetched. A squash is asked of GitHub once.
+#[tokio::test]
+async fn a_squash_made_by_github_is_told_with_the_head_of_its_pull_request() {
+    let r = repo();
+    let mine = commit(&r.checkout, "a", "One");
+    let seed = r.root.path().join("seed");
+    let squash = commit(&seed, "a", "One (#42)");
+    git(&seed, &["push", r.origin.to_str().unwrap(), "main"]);
+    let server = cloud(vec![project(
+        SHOP,
+        "Shop",
+        Some("ada/hello-iii"),
+        vec![environment(
+            "prod",
+            true,
+            Some("main"),
+            deployment(5, Some(&squash), "ready"),
+        )],
+    )])
+    .await;
+    let h = signed_in(&server);
+    let asked = gh(
+        &h,
+        &format!(
+            "echo '[{{\"merge_commit_sha\":\"other\",\"head\":{{\"sha\":\"no\"}}}},{{\"merge_commit_sha\":\"{squash}\",\"head\":{{\"sha\":\"{mine}\"}}}}]'"
+        ),
+    );
+    for _ in 0..2 {
+        let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+        let env = &got.folders[0].projects[0].environments[0];
+        let live = env.current.as_ref().unwrap();
+        assert_eq!(live.pull_head.as_deref(), Some(&*mine));
+        assert_eq!(live.commits[0].message, "One (#42)");
+        assert_eq!(env.not_live.as_ref().unwrap().count, 1);
+        h.ctx.linked.forget();
+    }
+    let asked = std::fs::read_to_string(asked).unwrap();
+    assert_eq!(
+        asked.trim(),
+        format!("api repos/ada/hello-iii/commits/{squash}/pulls")
+    );
+}
+
+/// The page's selection, its candidate and its recent projects, byte by byte; and no event.
+#[tokio::test]
+async fn it_only_reads() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    let h = signed_in(&server);
+    used(&h.ctx, &r.checkout, BLOG);
+    let file = h.dir.path().join("data/state.json");
+    let (before, events) = (
+        std::fs::read(&file).unwrap(),
+        h.fake.events.lock().unwrap().len(),
+    );
+    let tree = git(&r.checkout, &["status", "--porcelain", "--branch"]);
+    ask(&h.ctx, &[&r.checkout], &[ELSE]).await;
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(h.fake.events.lock().unwrap().len(), events);
+    assert_eq!(
+        git(&r.checkout, &["status", "--porcelain", "--branch"]),
+        tree
+    );
+}
+
+/// `git status` asks a file watcher that never answers: the folder comes without a checkout, and
+/// the others do not wait for it.
+#[tokio::test]
+async fn a_folder_that_hangs_does_not_hold_the_others() {
+    let (slow, fine) = (repo(), repo());
+    let sha = head(&fine.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    let h = signed_in(&server);
+    let hook = slow.root.path().join("hang");
+    std::fs::write(&hook, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &slow.checkout,
+        &["config", "core.fsmonitor", hook.to_str().unwrap()],
+    );
+    used(&h.ctx, &slow.checkout, BLOG);
+    let began = Instant::now();
+    let got = ask(&h.ctx, &[&slow.checkout, &fine.checkout], &[]).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(9),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        (&got.folders[0].checkout, got.folders[0].why),
+        (&None, None)
+    );
+    assert_eq!(ids(&got.folders[0]), [(BLOG, LinkedHow::Used)]);
+    assert!(got.folders[1].checkout.is_some());
+    assert_eq!(got.folders[1].projects.len(), 2);
+}
+
+#[tokio::test]
+async fn iii_cloud_is_read_once_a_minute_and_again_after_an_event() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    let h = signed_in(&server);
+    let boards = || async {
+        let asked = server.received_requests().await.unwrap();
+        asked
+            .iter()
+            .filter(|r| r.url.path().ends_with("/projects/summary"))
+            .count()
+    };
+    let here = [r.checkout.as_path()];
+    let together = tokio::join!(ask(&h.ctx, &here, &[]), ask(&h.ctx, &here, &[]));
+    assert_eq!(together.0.read_at, together.1.read_at);
+    ask(&h.ctx, &[&r.checkout], &[]).await;
+    assert_eq!(boards().await, 1);
+    h.ctx
+        .emit(EventKind::Deploy, "d1", true, "ready".into(), &json!({}));
+    ask(&h.ctx, &[&r.checkout], &[]).await;
+    assert_eq!(boards().await, 2);
+    // iii cloud stops answering: what it said stays, with its hour.
+    let before = ask(&h.ctx, &[&r.checkout], &[]).await;
+    server.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    h.ctx.linked.forget();
+    let after = ask(&h.ctx, &[&r.checkout], &[]).await;
+    assert_eq!(after.account, AccountState::Unreachable);
+    assert_eq!(after.read_at, before.read_at);
+    assert_eq!(ids(&after.folders[0]), ids(&before.folders[0]));
+}
+
+#[tokio::test]
+async fn signed_out_or_with_an_api_key_there_is_no_project_and_no_reason_is_made_up() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    let h = signed_in(&server);
+    ask(&h.ctx, &[&r.checkout], &[]).await;
+    for (status, method, account) in [
+        (ConnStatus::SignedOut, None, AccountState::SignedOut),
+        (
+            ConnStatus::Expired,
+            Some(Method::Browser),
+            AccountState::SignedOut,
+        ),
+        (
+            ConnStatus::Connected,
+            Some(Method::ApiKey),
+            AccountState::ApiKey,
+        ),
+    ] {
+        h.ctx.set_connection(Connection {
+            status,
+            method,
+            ..Connection::signed_out(&server.uri())
+        });
+        let got = ask(&h.ctx, &[&r.checkout], &[SHOP]).await;
+        assert_eq!((got.account, &got.read_at), (account, &None));
+        let folder = &got.folders[0];
+        assert_eq!((folder.projects.len(), folder.why), (0, None));
+        assert!(folder.checkout.is_some(), "the folder is still read");
+    }
+}
+
+/// A commit in a linked worktree is made in that worktree's folder.
+#[tokio::test]
+async fn a_commit_says_the_worktree_it_was_made_in() {
+    let r = repo();
+    let server = cloud(vec![]).await;
+    let h = signed_in(&server);
+    let other = r.root.path().join("other");
+    git(
+        &r.checkout,
+        &["worktree", "add", "-b", "x", other.to_str().unwrap()],
+    );
+    let (here, there) = (commit(&r.checkout, "a", "One"), commit(&other, "b", "Two"));
+    let got = ask(&h.ctx, &[&r.checkout, &other], &[]).await;
+    let key = |sha: &str, i: usize| {
+        let made = &got.folders[i].commits;
+        made.iter()
+            .find(|c| c.sha == sha)
+            .unwrap()
+            .folder_key
+            .clone()
+    };
+    assert_ne!(key(&here, 0), key(&there, 0));
+    assert_eq!(key(&there, 0), key(&there, 1), "from any worktree of it");
+    assert_eq!(got.folders[0].commits.len(), 2);
+}

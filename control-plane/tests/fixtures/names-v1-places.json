@@ -1,0 +1,148 @@
+{
+  "browser": {
+    "fingerprint": "3062 fb9a 8bb3 59cb",
+    "private_key": "Epg-0hTLpeaI-Qb4odFJSUaB8CtHZyr61QaeUXOfiGw",
+    "public_key": "lhR9LlZJ-ZF86BaaeTgsI1wab547VIKFsAO56Rtd0jA"
+  },
+  "contract": "iii-fleet-names-v1",
+  "direction": "machine to browser: sealed by the machine key, for the browser key",
+  "encoding": "base64url without padding; info, aad and plaintext are UTF-8",
+  "info": "iii-fleet-names-v1",
+  "joined": {
+    "fixes": {
+      "default:harness:agent.session:s_1": [
+        {
+          "checked_at": null,
+          "deployment_id": "93e50264-df71-4082-8395-a1b2c3d4e5f6",
+          "environment_id": "71c3e042-bd5f-4e60-a173-8f901a2b3c4d",
+          "files": 0,
+          "incident_id": null,
+          "pull_url": null,
+          "state": "working",
+          "why": null
+        }
+      ],
+      "default:harness:agent.session:s_2": [
+        {
+          "checked_at": "2026-12-22T09:41:07Z",
+          "deployment_id": null,
+          "environment_id": "71c3e042-bd5f-4e60-a173-8f901a2b3c4d",
+          "files": 2,
+          "incident_id": "a4f61375-e082-4193-94a6-b2c3d4e5f607",
+          "pull_url": "https://github.com/ada/loja-api/pull/42",
+          "state": "ready",
+          "why": null
+        },
+        {
+          "checked_at": null,
+          "deployment_id": null,
+          "environment_id": "82d4f153-ce60-4f71-b284-901a2b3c4d5e",
+          "files": 0,
+          "incident_id": null,
+          "pull_url": null,
+          "state": "failed",
+          "why": "no_default_model"
+        }
+      ]
+    },
+    "items": {},
+    "made": {
+      "0c7a95e3b14f28d6a5307f9ec61b8d4273e05fa8": "default:harness:agent.session:s_1",
+      "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e": "default:harness:agent.session:s_2",
+      "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54": "default:harness:agent.session:s_1"
+    },
+    "names": {
+      "default:harness:agent.session:s_1": "Fix #41 · production",
+      "default:harness:agent.session:s_2": "Loja fora do ar",
+      "default:harness:agent.session:s_3": "Write the docs"
+    },
+    "places": {
+      "prj_1": [
+        {
+          "branch": "main",
+          "changed": 3,
+          "cloud": [
+            "5a1c7e20-9b3d-4c4e-8f51-6d7e8f901a2b",
+            "6b2d8f31-ac4e-4d5f-9062-7e8f901a2b3c"
+          ],
+          "head": "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54",
+          "not_live": {
+            "71c3e042-bd5f-4e60-a173-8f901a2b3c4d": {
+              "count": 3,
+              "first": [
+                "Cupom: aceita “PROMO10” 🚀",
+                "Fix the total when the cart is empty",
+                "Bump the lock"
+              ],
+              "on_github": 2,
+              "served": "3f9d2c71a6b84e05d17c9a2be4f60835127dca9e"
+            },
+            "82d4f153-ce60-4f71-b284-901a2b3c4d5e": {
+              "count": 0,
+              "first": [],
+              "on_github": 0,
+              "served": "b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54"
+            }
+          },
+          "repository": "ada/loja-api",
+          "unpushed": 1,
+          "why": null
+        }
+      ],
+      "prj_2": [
+        {
+          "branch": null,
+          "changed": 0,
+          "cloud": [],
+          "head": "e2460d8b7f13c59a08e6b7d4120f5c39ab8e7164",
+          "not_live": {},
+          "repository": "ada/docs",
+          "unpushed": 0,
+          "why": "not_in_iii_cloud"
+        },
+        {
+          "branch": null,
+          "changed": 0,
+          "cloud": [],
+          "head": null,
+          "not_live": {},
+          "repository": null,
+          "unpushed": 0,
+          "why": "no_git"
+        }
+      ]
+    }
+  },
+  "key_id": "2d3e4f50-6172-4839-9a4b-5c6d7e8f9012",
+  "local_id": "6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6",
+  "machine": {
+    "fingerprint": "8d17 95c6 ebdd 88f2",
+    "private_key": "OQvW6RHu9bT5eJCCP86w8dKLhe2e9UkTrZ6pgRo8JB0",
+    "public_key": "0-xevW1ucVwXqKpyYwdhRSRZoV2GwTrsknOOLePX8X4"
+  },
+  "parts": [
+    {
+      "aad": "names:6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6:2d3e4f50-6172-4839-9a4b-5c6d7e8f9012:1766393600000:0:2",
+      "plaintext": "{\"v\":1,\"local_id\":\"6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"rev\":1766393600000,\"part\":0,\"of\":2,\"at\":1766393600000,\"names\":{\"default:harness:agent.session:s_1\":\"Fix #41 · production\",\"default:harness:agent.session:s_2\":\"Loja fora do ar\"},\"items\":{},\"places\":{\"prj_1\":[{\"repository\":\"ada/loja-api\",\"why\":null,\"cloud\":[\"5a1c7e20-9b3d-4c4e-8f51-6d7e8f901a2b\",\"6b2d8f31-ac4e-4d5f-9062-7e8f901a2b3c\"],\"branch\":\"main\",\"head\":\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\",\"changed\":3,\"unpushed\":1,\"not_live\":{\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\":{\"served\":\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\",\"count\":3,\"on_github\":2,\"first\":[\"Cupom: aceita “PROMO10” 🚀\",\"Fix the total when the cart is empty\",\"Bump the lock\"]},\"82d4f153-ce60-4f71-b284-901a2b3c4d5e\":{\"served\":\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\",\"count\":0,\"on_github\":0,\"first\":[]}}}],\"prj_2\":[{\"repository\":\"ada/docs\",\"why\":\"not_in_iii_cloud\",\"cloud\":[],\"branch\":null,\"head\":\"e2460d8b7f13c59a08e6b7d4120f5c39ab8e7164\",\"changed\":0,\"unpushed\":0,\"not_live\":{}},{\"repository\":null,\"why\":\"no_git\",\"cloud\":[],\"branch\":null,\"head\":null,\"changed\":0,\"unpushed\":0,\"not_live\":{}}]},\"fixes\":{\"default:harness:agent.session:s_1\":[{\"environment_id\":\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\",\"deployment_id\":\"93e50264-df71-4082-8395-a1b2c3d4e5f6\",\"incident_id\":null,\"state\":\"working\",\"why\":null,\"files\":0,\"checked_at\":null,\"pull_url\":null}],\"default:harness:agent.session:s_2\":[{\"environment_id\":\"71c3e042-bd5f-4e60-a173-8f901a2b3c4d\",\"deployment_id\":null,\"incident_id\":\"a4f61375-e082-4193-94a6-b2c3d4e5f607\",\"state\":\"ready\",\"why\":null,\"files\":2,\"checked_at\":\"2026-12-22T09:41:07Z\",\"pull_url\":\"https://github.com/ada/loja-api/pull/42\"},{\"environment_id\":\"82d4f153-ce60-4f71-b284-901a2b3c4d5e\",\"deployment_id\":null,\"incident_id\":null,\"state\":\"failed\",\"why\":\"no_default_model\",\"files\":0,\"checked_at\":null,\"pull_url\":null}]}}",
+      "sealed": {
+        "ct": "Jz_GQH5tW-O-VgMluE7OADJN1RJDXBsKYkRlriD2XeKSIF9xNOf1Rvsg5xYzXXvcPmc056knkCqE5R0B3Qtw8L-BYkLMMwuR43zb9HTTGMm3j-0Yy09NL7exsGv8-BF_NnVICZZHHxwssMG-zwWcaFQucsS7RIoTgEN03bkI1KYbsWPEfxebgCbBHy7fJvSDM2zxqZDPTDkgQdgS6IjAaf0krCppiH9s8Db5JMxnHjus6vyfBb0E3lKMCBw2n1xKRK-i3hg1bWAT8lkwQuCY5rlk_AgNy8HDzoKxrE1Cu6I8Fv4LL4HDBZ5RGEpf7Nr6fJk0FkpPMT9dG9fAMjp7eKQxn-oBC3lAHCGDwMNj-xSJTpbJEouPW-65pL1CZdZXb1DPzkZR8wmhFHgQ7t9jINu7geVz5QYsujhSJAmbhZJ-Wyxd0xIGXoV1nGP5QfGDtg7cMZZ7pUOId8DuGE8Sf6vJZHdfFWbVspldHdHpFtIAFEplOkGta-sHIoTzVpPAkxy35mlE0rV2smWymOaERn1sL-7T86hAeTfTgppw4lXJ0f8_1kHI6Gt1kBYi5YPAtUChVdVusq1XguLGUgtOi4pLw4Z8QY4fsjve40pPgCLEiI5SNxpK7Lc3-HqaiumbRYC67LdBx8YwJFn-EKT6ZqlqzUr_dyDOIpfN4EiQziYHqoPqOToCSnZWqdAk755YdtLRxG49nJep0cl6EIQTO0vHiANA2-cTXd9rLRZ13HrCMoEsk6C59aU6RFc4vYlxiveMq9HiC25RJGLclOYZjdyePg-xtHXH5jGSsMcfKug6tGI_62i4kuN4NlQcubrgjC5HP54gkSqd8KSPDBGDYDte2e0jhwXetF10ThHwTfPd9UiNW-HOtPMgCxXjY5eTedqDV9vLfrKQd1PNDcW08_qI951geEY6diSRxhwto-Mcm2DLM-SbMggTNhtzfOUbqoyrMQoM0HTyQ-uvkN8lcRgMXSCe8r6ViLZTaBBDdUOIgnSQkiPKwDBqAJlcphZIAcTp1tzMMcv9A_kp_fY6wXquVzdG8YSVfabBlmZ9eM15clwC8X7KtprJdM3pu3FqZYeo5x_PZFb4OWQ31RzA9iTEQrbfJKht2NVe2Dz1uSapZo3Y-fR8V5T06etvnmVbOba3c0zKX0FQPkcTwmCKh9x1rqpNc6GkbYwyYwwOHeiORtPzGE9FwWB8amsUOIGFZt37-8QxVkVvqKuqVDDxfcf6b-J5OMf-NV2wQOYALzmnvSlTEhegcT4_VnN1Krv2hEMW-XjbkdmMkrEU745qNPGGVEDUpavuDNA2QOPtlDRLktr_TEaqAi3UhM4uCRDhbfSSorDLwWZ78A0wrRYGD6KP-fxRzLLIUHRHUWHNoHB-yOj1DbODBJPoIrYt4IrN8KVzfHtbV6RLmPLuOtDpwQPB9WLAcKAoodM8lay8UaGbVeWkwPyewRGatIwHgM-hvVAY0DoXJNGwV7Osx_33ya-XuRhKzLtHKHHYTLghXqo9HoF6A1K9aAzMtgaFFd3ti4l1gp-3Up8oQcDB6AJC0JJyu8qSX7aWKcevrsCdZmO4HSDnSe1ZBhmy5Ifcxd-5fZVjixD06F9D36Tcx4foprTDaf4YzU9NwtC5NR6Gf5sPIb_nNCKZ5YQ0kN06bKGckKLXaHZqtJkgScQYNxa4EhQ6QaKQ5dfVBMp5_B02pnC88Nsqt-yF2cvSSgzuaPRHKmOswtzm4crxACg6FjgdChQueWkpwjI8tLc3OAmRsO9k8MXdqP9qwpig7Xo3KP2GmN0W5Ap-3Y_td5bfHoIcBRNV3I-X5eppyatsPFP89oVM-bY1Vo7PJ9oCGh2r8uCirT6YzhHcLfZKEbylrzMAvAS5oe8g_IFkLH7aQfPsM2qPgJK4lZBY9bslmZESQLtu7QjzC5BM4xE1WWpBOegp7jQKH5Yqi13dS6sG9VcE02VXPrS2OcBdB6WsZF5_krec557JjMaFz0PKCuFQmmBFc_zPqxvprpM2fhwyVkn1daPt8N85mpgxvCReDvjImM-gVZTzMzTrlQkb2PoHpTL9OL1jpuqLZQ4IPmEzSwsghMuPLJEl5sGzTfo6fNGpiO3uWSnhOAA5g3zWM75oreJZrkLXeTEr0uCx5caqaAObYlOPvLQgY-C62rDVScx-BEc4lt_8xtWcQ2sYQm8ySV5rjA8McCAkJ_nqnf4Jp6r-jXksME4r14xPuL0jN2uoI3VDWeA6ccsqcyOW5PLmB5sgYPQway0DxlufbKAiPU1yU8tXo-kldNtNlXbQc92IEoQemZhrdR_hT8vHB7IVhf397WMGM0bO_OO5awN5psXTOUegmKDqwCFHTzNNw3bmEQEZw22sWUzrAkQ_-ML44-faa-SDGNO6F9N-qK3_dT5e7dM7iSVDY_tqWu-877bQ6kxXlUzLzUIa-5s2oz_6UUBzGm6lgNrgzAaQephfG1SsNEfMIpq3Oc2Cz19FNF-1XvrK6MUVlXDwn3UPIwbwa9kf6HjGU8AiIe_AtajD50k21s76UoFcjOJ_4swAPyIupE_1p1S7Cc8MxTwV",
+        "enc": "ozngRZcDFU8YYrkErNLO8BQblLYxAz2edwJN3NXyhQI"
+      }
+    },
+    {
+      "aad": "names:6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6:2d3e4f50-6172-4839-9a4b-5c6d7e8f9012:1766393600000:1:2",
+      "plaintext": "{\"v\":1,\"local_id\":\"6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"rev\":1766393600000,\"part\":1,\"of\":2,\"at\":1766393600000,\"names\":{\"default:harness:agent.session:s_3\":\"Write the docs\"},\"items\":{},\"made\":{\"b81e4f07c25d3a96e0f7185c4db3a2690f1e7d54\":\"default:harness:agent.session:s_1\",\"0c7a95e3b14f28d6a5307f9ec61b8d4273e05fa8\":\"default:harness:agent.session:s_1\",\"3f9d2c71a6b84e05d17c9a2be4f60835127dca9e\":\"default:harness:agent.session:s_2\"}}",
+      "sealed": {
+        "ct": "7RLArelwRQp_mCCFdLrv8IgnHqAYu_w5DgNvc5sWHIqEOWJpFHpLKreSzEKhoduIswhb3mH-dLTVoC8b64bxMpbOlVVrUbw6NecoCH_kbvqEI-E6KGmwbv5wmnVmpO-m8pT96eXGo-WToIqd6M1bijc8LsmGdnFK-EZLqtg-wLIDcNO3Or6JmNWGxcDC2jUMFHqOreRu6tPFJWX62EYq9Gi-ptT0PjDiEXMrh9M0uxfaCOUEBhPQeG3n-Y_4JoHBspdMcX_V6KF3yO6YCE1rwW49BBO_e75vtJf9zXcDgBZygXr_GYqkiZ4j77bA5EX5ULzPZI_HDaO-9enafEKLFTRji6c-uCWmGV7MYKb83MSSW9lNOO3uQGFXdKn9-jXs6p-7ZB0N-YZd2V2R7UvB2v-KfO9H4AY4PM9oJokuAVbRaig6DpUI-b7TAPIq7MM2FP2MOGXOj1lusgi-yh8pv-htf_DAK515aDzkAkQ6KaV_OgsIMW72DTjffjUmR7kQr_eMOOZ6Je7aY4ngS18-oS-0786BeU_q2_j9l2wDXWFdHvGM-WK1LH7tnpjn1pX8pa32Ltu3vg4Rvh40IcQL4CUdxmF92TgH1EZZwf--kZ1EGDYpq_uUj4HS8iAKQKsaeJuXo5ns0EZwRMq2G3NIUg",
+        "enc": "BR_yQ8wO_p_toy4ggwO1CzFOjoCR1_qM0oPa38RNVnM"
+      }
+    }
+  ],
+  "rev": 1766393600000,
+  "suite": {
+    "aead": "AES-256-GCM",
+    "kdf": "HKDF-SHA256",
+    "kem": "DHKEM(X25519, HKDF-SHA256)",
+    "mode": "auth"
+  }
+}

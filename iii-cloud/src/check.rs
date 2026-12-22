@@ -653,18 +653,21 @@ pub async fn commits_between(ws: &std::path::Path, base: &str, commit: &str) -> 
     let range = format!("{base}..{commit}");
     git(ws, &["log", "--format=%H%x1f%s", "-n", "50", &range])
         .await
-        .map(|out| {
-            out.lines()
-                .filter_map(|l| {
-                    let (sha, message) = l.split_once('\x1f')?;
-                    Some(CommitLine {
-                        sha: sha.to_string(),
-                        message: message.to_string(),
-                    })
-                })
-                .collect()
-        })
+        .map(|out| commit_lines(&out))
         .unwrap_or_default()
+}
+
+/// The commits of a `git log --format=%H%x1f%s`.
+pub fn commit_lines(log: &str) -> Vec<CommitLine> {
+    log.lines()
+        .filter_map(|l| {
+            let (sha, message) = l.split_once('\x1f')?;
+            Some(CommitLine {
+                sha: sha.to_string(),
+                message: message.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// `iii-cloud::check::get`: a kept check as it was recorded; nothing runs again.

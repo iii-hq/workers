@@ -142,6 +142,218 @@ pub struct ResolveRequest {
     pub cloud_project_id: Option<String>,
 }
 
+/// `iii-cloud::project::status` input.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectStatusRequest {
+    /// Folders on this machine, at most 20; the answer has one entry for each, in this order.
+    pub folders: Vec<String>,
+    /// iii cloud projects the person linked to these folders: each one the account can read comes
+    /// in every folder's `projects`, with `how: chosen`.
+    #[serde(default)]
+    pub chosen: Vec<String>,
+}
+
+/// `iii-cloud::project::status` output: what iii cloud runs of each folder. It only reads: the
+/// selected project, the candidate and the recent projects stay as they are.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectStatus {
+    pub account: AccountState,
+    /// When iii cloud last answered, for what `projects` say; null when it never did.
+    pub read_at: Option<String>,
+    /// The iii installed on this machine; null when it could not be read.
+    pub iii_version: Option<String>,
+    pub folders: Vec<FolderStatus>,
+    /// The fixes this worker's agents have in hand, of any folder.
+    pub fixes: Vec<FixStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    Connected,
+    SignedOut,
+    /// iii cloud did not answer: `projects` are the ones of `read_at`.
+    Unreachable,
+    /// Signed in with an API key, which reads one environment: no folder is linked.
+    ApiKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderStatus {
+    /// As it was asked.
+    pub folder: String,
+    /// The top of its git repository.
+    pub root: Option<String>,
+    /// `owner/name` of its GitHub origin.
+    pub repository: Option<String>,
+    /// Why it has no iii cloud project; null when it has one, and when iii cloud could not be read.
+    pub why: Option<NoProject>,
+    /// Null without git, without a commit, and when git took more than 5 seconds.
+    pub checkout: Option<CheckoutBrief>,
+    pub projects: Vec<LinkedProject>,
+    /// The commits born on this machine in the last 14 days, in any worktree of the repository, newest first.
+    pub commits: Vec<BornCommit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoProject {
+    /// The folder is not there.
+    NoFolder,
+    NoGit,
+    NoCommits,
+    /// No `origin` remote on GitHub.
+    NoGithub,
+    /// No iii cloud project of the person's teams uses its repository.
+    NotInIiiCloud,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckoutBrief {
+    /// Null when no branch is checked out.
+    pub branch: Option<String>,
+    pub head: String,
+    /// Files with changes that are not in a commit.
+    pub changed: u32,
+    /// Commits that are not on the branch's upstream.
+    pub unpushed: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkedProject {
+    pub id: String,
+    pub name: String,
+    pub team_id: String,
+    pub team_slug: String,
+    pub slug: String,
+    pub how: LinkedHow,
+    pub environments: Vec<LinkedEnvironment>,
+}
+
+/// Why a project is a folder's; the first that holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkedHow {
+    /// The person linked it (`chosen` in the request).
+    Chosen,
+    /// The person used it from this folder, on this worker's page.
+    Used,
+    /// It is built from the folder's repository.
+    Repository,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LinkedEnvironment {
+    pub id: String,
+    pub name: String,
+    pub production: bool,
+    /// The branch it follows; null in a project without a repository.
+    pub branch: Option<String>,
+    pub url: Option<String>,
+    /// `active`, `stopped` or `deleting`.
+    pub status: String,
+    /// `healthy`, `degraded`, `down` or `stopped`; null when iii cloud does not know.
+    pub health: Option<String>,
+    /// What waits for a person in it.
+    pub needs: Vec<EnvironmentNeed>,
+    /// What serves it now.
+    pub current: Option<LiveDeployment>,
+    /// Its newest deployment, when that is not `current`.
+    pub latest: Option<NewestDeployment>,
+    /// What the folder has and it does not serve: for production, and for an environment that
+    /// follows the folder's branch. Null for the others, while nothing is live, and when the
+    /// commit it serves is not in the folder and can't be fetched.
+    pub not_live: Option<NotLive>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EnvironmentNeed {
+    /// `deployment_waits`, `deployment_failed`, `start_failed`, `crash_loop` or `included_use_spent`.
+    pub kind: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LiveDeployment {
+    pub id: String,
+    pub number: u32,
+    /// Null for code a CI sent without saying its commit.
+    pub sha: Option<String>,
+    pub finished_at: Option<String>,
+    /// The head of the pull request that brought `sha`, when `sha` was not born on this machine:
+    /// GitHub makes another commit in a squash.
+    pub pull_head: Option<String>,
+    /// The last 10 commits it serves, newest first, as the folder's git has them.
+    pub commits: Vec<CommitLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NewestDeployment {
+    pub id: String,
+    pub number: u32,
+    /// `queued`, `in_progress`, `needs_action`, `failed`, `canceled`, `ready` or `replaced`.
+    pub status: String,
+    /// The stage it is in, or where it failed.
+    pub stage: Option<String>,
+    pub sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotLive {
+    /// The commit the environment serves, which the count starts from.
+    pub served: String,
+    pub count: u32,
+    /// How many of them are already on the branch the environment follows, as of the last fetch.
+    pub on_github: u32,
+    /// Newest first, at most 50.
+    pub commits: Vec<CommitLine>,
+}
+
+/// A commit made on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BornCommit {
+    pub sha: String,
+    /// When, in Unix milliseconds.
+    pub at: i64,
+    /// The worktree it was made in, as the harness's activities name it (`workspace_key`).
+    pub folder_key: String,
+}
+
+/// A fix one of this worker's agents has in hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FixStatus {
+    pub handoff_id: String,
+    pub session_id: String,
+    pub environment_id: String,
+    /// The deployment that failed, when it is about one.
+    pub deployment_id: Option<String>,
+    /// The incident it is about, as it was given: the worker does not read it.
+    pub incident_id: Option<String>,
+    pub state: FixState,
+    /// Why it failed, a short code.
+    pub why: Option<String>,
+    /// Files the fix changes.
+    pub files: u32,
+    /// When the fix's commit last passed the check.
+    pub checked_at: Option<String>,
+    pub pull_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FixState {
+    Starting,
+    Working,
+    /// It waits for the person's answer.
+    Asking,
+    /// Done and checked: the person can deploy it.
+    Ready,
+    Failed,
+    /// The person stopped it.
+    Stopped,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceMode {

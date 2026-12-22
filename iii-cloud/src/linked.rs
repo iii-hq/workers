@@ -1,0 +1,771 @@
+//! `iii-cloud::project::status`: which iii cloud projects some folders of this machine belong
+//! to, and how the work in them compares with what is live. The control plane asks it for every
+//! project of the machine, often, and for folders nobody selected on the page. So it only reads:
+//! no record, no event, no selection. A folder that git is slow in does not hold the others.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::sync::OnceCell;
+
+use crate::cloud::Req;
+use crate::ctx::{Ctx, now};
+use crate::error::{CloudError, Res};
+use crate::tool::{self, git};
+use crate::types::*;
+
+/// Folders in one call, and projects of one folder.
+const FOLDERS_MAX: usize = 20;
+const PROJECTS_MAX: usize = 10;
+/// Folders read at the same time.
+const AT_ONCE: usize = 10;
+/// What git may take in a folder. A `fetch` that needs longer goes on, for the next call.
+const FOLDER_WAIT: Duration = Duration::from_secs(5);
+/// How long what iii cloud said is kept. An event of an environment drops it before.
+const CLOUD_TTL: Duration = Duration::from_secs(60);
+const VERSION_TTL: Duration = Duration::from_secs(300);
+/// How long until a fetch or a question to GitHub that failed is tried again.
+const RETRY: Duration = Duration::from_secs(600);
+/// How far back a commit made here still says who made it.
+const BORN_MS: i64 = 14 * 24 * 3_600_000;
+const BORN_MAX: usize = 500;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An iii cloud project, as the board of its team has it.
+#[derive(Clone)]
+struct Seen {
+    team: TeamRef,
+    id: String,
+    name: String,
+    slug: String,
+    /// `owner/name`, in lowercase.
+    repository: Option<String>,
+    environments: Vec<LinkedEnvironment>,
+}
+
+/// What iii cloud last said to this account.
+#[derive(Clone, Default)]
+struct Read {
+    projects: Vec<Seen>,
+    read_at: Option<String>,
+}
+
+/// An answer that is asked for once, however many wait for it.
+type Once = Arc<OnceCell<Option<String>>>;
+
+/// In memory only.
+#[derive(Default)]
+pub struct Cache {
+    /// The last answer, with the account it was given to.
+    cloud: Mutex<Option<(String, Read)>>,
+    /// Until when that answer is not asked for again; `None` when something changed.
+    fresh: Mutex<Option<Instant>>,
+    /// One reader of iii cloud at a time: the others take its answer.
+    reading: tokio::sync::Mutex<()>,
+    /// The manifests of a project's environments, by project, for a folder inside a repository.
+    manifests: Mutex<HashMap<String, (Instant, Vec<String>)>>,
+    version: Mutex<Option<(Instant, Option<String>)>>,
+    /// Commits asked of `origin` and pull requests asked of GitHub, by what was asked.
+    asked: Mutex<HashMap<String, (Instant, Once)>>,
+}
+
+impl Cache {
+    /// Something changed in iii cloud, or in who asks: the next call reads it again.
+    pub fn forget(&self) {
+        *lock(&self.fresh) = None;
+        lock(&self.manifests).clear();
+    }
+}
+
+/// `iii --version` here, asked at most every five minutes.
+pub async fn iii_version(ctx: &Ctx) -> Option<String> {
+    if let Some((at, version)) = lock(&ctx.linked.version).clone()
+        && at.elapsed() < VERSION_TTL
+    {
+        return version;
+    }
+    let version = crate::check::local_iii_version(&ctx.config().await.iii_bin).await;
+    *lock(&ctx.linked.version) = Some((Instant::now(), version.clone()));
+    version
+}
+
+/// `iii-cloud::project::status`.
+pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<ProjectStatus> {
+    if request.folders.len() > FOLDERS_MAX {
+        return Err(CloudError::invalid("at most 20 folders in one call"));
+    }
+    let ((account, cloud), iii_version) = tokio::join!(read_cloud(ctx), iii_version(ctx));
+    let known = account == AccountState::Connected || cloud.read_at.is_some();
+    let folders = futures_util::stream::iter(request.folders)
+        .map(|folder| read_folder(ctx, folder, &cloud.projects, &request.chosen, known))
+        .buffered(AT_ONCE)
+        .collect()
+        .await;
+    Ok(ProjectStatus {
+        account,
+        read_at: cloud.read_at,
+        iii_version,
+        folders,
+        fixes: vec![],
+    })
+}
+
+// --- iii cloud -----------------------------------------------------------------------------
+
+/// Every project of the account's teams. An iii cloud that does not answer leaves what it said
+/// before, to the same account.
+async fn read_cloud(ctx: &Arc<Ctx>) -> (AccountState, Read) {
+    let conn = ctx.conn().await;
+    if conn.status != ConnStatus::Connected {
+        return (AccountState::SignedOut, Read::default());
+    }
+    if conn.method == Some(Method::ApiKey) {
+        return (AccountState::ApiKey, Read::default());
+    }
+    let account = format!(
+        "{}\n{}",
+        conn.cloud_url,
+        conn.user.as_ref().map_or("", |u| u.id.as_str())
+    );
+    let _one = ctx.linked.reading.lock().await;
+    let kept = lock(&ctx.linked.cloud)
+        .clone()
+        .filter(|(whose, _)| *whose == account)
+        .map(|(_, read)| read);
+    if let Some(read) = &kept
+        && lock(&ctx.linked.fresh).is_some_and(|until| Instant::now() < until)
+    {
+        return (AccountState::Connected, read.clone());
+    }
+    // Before the read: what changes during it is read by the next call.
+    *lock(&ctx.linked.fresh) = Some(Instant::now() + CLOUD_TTL);
+    match read_teams(ctx).await {
+        Ok(projects) => {
+            let read = Read {
+                projects,
+                read_at: Some(now()),
+            };
+            *lock(&ctx.linked.cloud) = Some((account, read.clone()));
+            (AccountState::Connected, read)
+        }
+        Err(error) => {
+            *lock(&ctx.linked.fresh) = None;
+            tracing::debug!(code = %error.code, "the projects of iii cloud were not read");
+            let account = if ctx.conn().await.status == ConnStatus::Connected {
+                AccountState::Unreachable
+            } else {
+                AccountState::SignedOut
+            };
+            (account, kept.unwrap_or_default())
+        }
+    }
+}
+
+async fn read_teams(ctx: &Arc<Ctx>) -> Res<Vec<Seen>> {
+    let me = ctx.call(&Req::get("/me")).await?;
+    let mut projects = vec![];
+    for team in crate::project::teams_of(&me) {
+        // The bars of requests are not read here: the shortest period is the lightest.
+        let board = ctx
+            .call(&Req::get(format!(
+                "/teams/{}/projects/summary?period=1h",
+                team.id
+            )))
+            .await?;
+        projects.extend(
+            list(&board, "projects")
+                .filter(|p| !crate::project::is_removed(p))
+                .filter_map(|p| seen(&team, p)),
+        );
+    }
+    Ok(projects)
+}
+
+fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    v[key].as_array().into_iter().flatten()
+}
+
+fn text(v: &Value, key: &str) -> Option<String> {
+    v[key].as_str().map(str::to_owned)
+}
+
+fn seen(team: &TeamRef, p: &Value) -> Option<Seen> {
+    Some(Seen {
+        team: team.clone(),
+        id: text(p, "id")?,
+        name: text(p, "name")?,
+        slug: text(p, "endpoint_slug").unwrap_or_default(),
+        repository: text(&p["repository"], "full_name").map(|n| n.to_lowercase()),
+        environments: list(p, "environments")
+            .filter(|e| !crate::project::is_removed(e))
+            .filter_map(environment)
+            .collect(),
+    })
+}
+
+fn environment(e: &Value) -> Option<LinkedEnvironment> {
+    let number = |d: &Value| d["number"].as_u64().map(|n| n as u32);
+    Some(LinkedEnvironment {
+        id: text(e, "id")?,
+        name: text(e, "name")?,
+        production: e["production"].as_bool().unwrap_or(false),
+        branch: text(e, "branch"),
+        url: text(e, "url"),
+        status: text(e, "status").unwrap_or_default(),
+        health: text(&e["health"], "status"),
+        needs: list(e, "needs")
+            .filter_map(|n| {
+                Some(EnvironmentNeed {
+                    kind: text(n, "kind")?,
+                    count: n["count"].as_u64()? as u32,
+                })
+            })
+            .collect(),
+        current: number(&e["current"]).and_then(|number| {
+            let d = &e["current"];
+            Some(LiveDeployment {
+                id: text(d, "id")?,
+                number,
+                sha: text(&d["commit"], "sha"),
+                finished_at: text(d, "finished_at"),
+                pull_head: None,
+                commits: vec![],
+            })
+        }),
+        latest: number(&e["latest"]).and_then(|number| {
+            let d = &e["latest"];
+            Some(NewestDeployment {
+                id: text(d, "id")?,
+                number,
+                status: text(d, "status")?,
+                // Where it failed, else the stage it is in.
+                stage: text(&d["error"], "stage").or_else(|| {
+                    list(d, "stages")
+                        .find(|s| s["status"] == "in_progress")
+                        .and_then(|s| text(s, "name"))
+                }),
+                sha: text(&d["commit"], "sha"),
+            })
+        }),
+        not_live: None,
+    })
+}
+
+// --- a folder ------------------------------------------------------------------------------
+
+/// What git says of a folder, before iii cloud is looked at.
+struct Local {
+    root: PathBuf,
+    repository: Option<String>,
+    checkout: Option<CheckoutBrief>,
+}
+
+async fn local(folder: &str) -> Result<Local, NoProject> {
+    let root =
+        crate::project::toplevel(folder)
+            .await
+            .map_err(|_| match Path::new(folder).is_dir() {
+                true => NoProject::NoGit,
+                false => NoProject::NoFolder,
+            })?;
+    let origin = git(&root, &["config", "--get", "remote.origin.url"]).await;
+    let facts = crate::project::checkout_facts(&root).await;
+    Ok(Local {
+        repository: origin
+            .ok()
+            .and_then(|url| crate::project::parse_remote(&url)),
+        checkout: facts.ok().map(|c| CheckoutBrief {
+            branch: c.branch,
+            head: c.head,
+            changed: c.changed_files.len() as u32,
+            unpushed: c.ahead,
+        }),
+        root,
+    })
+}
+
+async fn read_folder(
+    ctx: &Arc<Ctx>,
+    folder: String,
+    cloud: &[Seen],
+    chosen: &[String],
+    known: bool,
+) -> FolderStatus {
+    let until = Instant::now() + FOLDER_WAIT;
+    let mut out = FolderStatus {
+        folder: folder.clone(),
+        root: None,
+        repository: None,
+        why: None,
+        checkout: None,
+        projects: vec![],
+        commits: vec![],
+    };
+    let found = within(until, local(&folder)).await;
+    let local = match found {
+        Some(Ok(local)) => {
+            out.root = Some(local.root.to_string_lossy().into_owned());
+            out.repository = local.repository.clone();
+            out.checkout = local.checkout.clone();
+            Some(local)
+        }
+        Some(Err(why)) => {
+            out.why = Some(why);
+            None
+        }
+        // Git did not answer: nothing is said of the folder, and no reason is made up.
+        None => None,
+    };
+    out.projects = linked(ctx, &folder, local.as_ref(), cloud, chosen, until).await;
+    if let Some(local) = &local {
+        if let Some(commits) = within(until, born(&local.root)).await {
+            out.commits = commits;
+        }
+        compare(ctx, local, cloud, &mut out, until).await;
+        if out.projects.is_empty() {
+            out.why = if local.checkout.is_none() {
+                Some(NoProject::NoCommits)
+            } else if local.repository.is_none() {
+                Some(NoProject::NoGithub)
+            } else {
+                known.then_some(NoProject::NotInIiiCloud)
+            };
+        }
+    } else if !out.projects.is_empty() {
+        out.why = None;
+    }
+    out
+}
+
+/// `None` when it is not over by `until`; what it started is stopped.
+async fn within<T>(until: Instant, what: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout_at(until.into(), what).await.ok()
+}
+
+/// The folder's projects: the ones the person chose, then the ones they used from it, then every
+/// one of its repository.
+async fn linked(
+    ctx: &Arc<Ctx>,
+    folder: &str,
+    local: Option<&Local>,
+    cloud: &[Seen],
+    chosen: &[String],
+    until: Instant,
+) -> Vec<LinkedProject> {
+    let root = local.map_or(Path::new(folder), |l| l.root.as_path());
+    let used: Vec<String> = ctx.store.read(|s| {
+        s.recent_projects
+            .iter()
+            .filter(|r| crate::project::same_path(Path::new(&r.path), root))
+            .map(|r| r.cloud_project_id.clone())
+            .collect()
+    });
+    // A repository without a commit is not the code of any project yet.
+    let with_code = local.filter(|l| l.checkout.is_some());
+    let of_repository =
+        match with_code.and_then(|l| Some((l, l.repository.as_ref()?.to_lowercase()))) {
+            Some((local, repository)) => {
+                let all: Vec<&Seen> = cloud
+                    .iter()
+                    .filter(|p| p.repository.as_ref() == Some(&repository))
+                    .collect();
+                in_folder(ctx, folder, &local.root, all, until).await
+            }
+            None => vec![],
+        };
+    let by_id = |ids: &[String]| -> Vec<&Seen> {
+        ids.iter()
+            .filter_map(|id| cloud.iter().find(|p| p.id == *id))
+            .collect()
+    };
+    let mut out: Vec<LinkedProject> = vec![];
+    for (how, projects) in [
+        (LinkedHow::Chosen, by_id(chosen)),
+        (LinkedHow::Used, by_id(&used)),
+        (LinkedHow::Repository, of_repository),
+    ] {
+        for p in projects {
+            if out.len() < PROJECTS_MAX && !out.iter().any(|o| o.id == p.id) {
+                out.push(LinkedProject {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    team_id: p.team.id.clone(),
+                    team_slug: p.team.slug.clone(),
+                    slug: p.slug.clone(),
+                    how,
+                    environments: p.environments.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Of the projects of one repository, the ones whose manifest is inside the folder or above it;
+/// all of them when none is, and at the top of the repository.
+async fn in_folder<'a>(
+    ctx: &Arc<Ctx>,
+    folder: &str,
+    root: &Path,
+    all: Vec<&'a Seen>,
+    until: Instant,
+) -> Vec<&'a Seen> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let Some(inside) = real(Path::new(folder))
+        .strip_prefix(real(root))
+        .ok()
+        .map(Path::to_owned)
+        .filter(|p| !p.as_os_str().is_empty())
+    else {
+        return all;
+    };
+    if all.len() < 2 {
+        return all;
+    }
+    let mut near = vec![];
+    for project in &all {
+        // The board does not say where the manifests are; one that could not be read is kept.
+        let there = match within(until, manifests(ctx, project)).await.flatten() {
+            Some(manifests) => manifests.iter().any(|m| {
+                let at = Path::new(m).parent().unwrap_or(Path::new(""));
+                at.starts_with(&inside) || inside.starts_with(at)
+            }),
+            None => return all,
+        };
+        if there {
+            near.push(*project);
+        }
+    }
+    if near.is_empty() { all } else { near }
+}
+
+async fn manifests(ctx: &Arc<Ctx>, project: &Seen) -> Option<Vec<String>> {
+    if let Some((at, manifests)) = lock(&ctx.linked.manifests).get(&project.id)
+        && at.elapsed() < CLOUD_TTL
+    {
+        return Some(manifests.clone());
+    }
+    let read: Vec<String> = crate::project::read_environments(ctx, &project.team.id, &project.id)
+        .await
+        .ok()?
+        .into_iter()
+        .filter_map(|e| e.manifest)
+        .collect();
+    lock(&ctx.linked.manifests).insert(project.id.clone(), (Instant::now(), read.clone()));
+    Some(read)
+}
+
+// --- against what is live --------------------------------------------------------------------
+
+/// Fills what only the folder's git knows of each environment.
+async fn compare(
+    ctx: &Arc<Ctx>,
+    local: &Local,
+    cloud: &[Seen],
+    out: &mut FolderStatus,
+    until: Instant,
+) {
+    let born: HashSet<&str> = out.commits.iter().map(|c| c.sha.as_str()).collect();
+    let branch = local.checkout.as_ref().and_then(|c| c.branch.clone());
+    for project in &mut out.projects {
+        // `origin` has the commits of its own repository only.
+        let repository = local
+            .repository
+            .as_ref()
+            .filter(|r| {
+                let theirs = cloud.iter().find(|p| p.id == project.id);
+                theirs.and_then(|p| p.repository.as_ref()) == Some(&r.to_lowercase())
+            })
+            .cloned();
+        for env in &mut project.environments {
+            let follows = env.branch.is_some() && env.branch == branch;
+            let compared = env.production || follows;
+            let Some((current, served)) = env
+                .current
+                .as_mut()
+                .and_then(|c| c.sha.clone().map(|sha| (c, sha)))
+            else {
+                continue;
+            };
+            let have = have(ctx, local, &served, repository.is_some() && compared, until).await;
+            if have {
+                let last = async {
+                    let args = ["log", "--format=%H%x1f%s", "-n", "10", &served];
+                    git(&local.root, &args).await.unwrap_or_default()
+                };
+                let last = within(until, last).await.unwrap_or_default();
+                current.commits = crate::check::commit_lines(&last);
+                if compared && local.checkout.is_some() {
+                    env.not_live =
+                        within(until, not_live(&local.root, &served, env.branch.as_deref()))
+                            .await
+                            .flatten();
+                }
+            }
+            if let Some(repository) = &repository
+                && !born.contains(served.as_str())
+            {
+                current.pull_head = pull_head(ctx, local, repository, &served, until).await;
+            }
+        }
+    }
+}
+
+/// Whether the folder has a commit, after a `fetch` of it when that is worth trying.
+async fn have(ctx: &Arc<Ctx>, local: &Local, sha: &str, fetch: bool, until: Instant) -> bool {
+    let commit = format!("{sha}^{{commit}}");
+    let here = || async {
+        let asked = async { git(&local.root, &["cat-file", "-e", &commit]).await.is_ok() };
+        within(until, asked).await.unwrap_or(false)
+    };
+    if here().await {
+        return true;
+    }
+    if !fetch || !is_sha(sha) {
+        return false;
+    }
+    let (root, want) = (local.root.clone(), sha.to_owned());
+    let key = format!("fetch\n{}\n{sha}", root.display());
+    once(ctx, key, until, async move {
+        git(&root, &["fetch", "origin", &want])
+            .await
+            .ok()
+            .map(|_| want)
+    })
+    .await;
+    here().await
+}
+
+/// A commit's name, and not an option or a ref that git would read as something else.
+fn is_sha(text: &str) -> bool {
+    text.len() >= 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn not_live(root: &Path, served: &str, branch: Option<&str>) -> Option<NotLive> {
+    let count = |args: Vec<String>| async move {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        git(root, &args).await.ok()?.trim().parse::<u32>().ok()
+    };
+    let range = format!("{served}..HEAD");
+    let base = ["rev-list".to_owned(), "--count".into(), range];
+    let total = count(base.to_vec()).await?;
+    let on_github = match branch {
+        Some(branch) if total > 0 => {
+            let not = format!("^refs/remotes/origin/{branch}");
+            // Without the branch on origin, none of them is there.
+            let away = count([&base[..], &[not]].concat()).await;
+            total - away.unwrap_or(total).min(total)
+        }
+        _ => 0,
+    };
+    Some(NotLive {
+        served: served.to_owned(),
+        count: total,
+        on_github,
+        commits: crate::check::commits_between(root, served, "HEAD").await,
+    })
+}
+
+/// The head of the pull request that brought a commit GitHub made, asked of GitHub once.
+async fn pull_head(
+    ctx: &Arc<Ctx>,
+    local: &Local,
+    repository: &str,
+    sha: &str,
+    until: Instant,
+) -> Option<String> {
+    if !is_sha(sha) {
+        return None;
+    }
+    let gh = ctx.config().await.gh_bin.clone();
+    let root = local.root.clone();
+    let path = format!("repos/{repository}/commits/{sha}/pulls");
+    let key = format!("pulls\n{repository}\n{sha}");
+    let made = sha.to_owned();
+    once(ctx, key, until, async move {
+        let answer = tool::gh(&gh, &root, &["api", &path]).await.ok()?;
+        let pulls: Value = serde_json::from_str(&answer).ok()?;
+        // An answer without a pull request is an answer: it is not asked again.
+        let head = pulls
+            .as_array()?
+            .iter()
+            .find(|p| p["merge_commit_sha"] == made)
+            .and_then(|p| text(&p["head"], "sha"));
+        Some(head.unwrap_or_default())
+    })
+    .await
+    .filter(|head| !head.is_empty())
+}
+
+/// Asks once for something slow and keeps the answer. Whoever does not get it by `until` leaves
+/// without it, and the asking goes on for the next one. One that failed is asked again later.
+async fn once(
+    ctx: &Arc<Ctx>,
+    key: String,
+    until: Instant,
+    ask: impl Future<Output = Option<String>> + Send + 'static,
+) -> Option<String> {
+    let cell: Once = {
+        let mut asked = lock(&ctx.linked.asked);
+        let failed = |(at, cell): &(Instant, Once)| {
+            cell.get().is_some_and(Option::is_none) && at.elapsed() > RETRY
+        };
+        asked.retain(|_, one| !failed(one));
+        match asked.get(&key) {
+            Some((_, cell)) => cell.clone(),
+            None => {
+                let cell: Once = Arc::default();
+                asked.insert(key, (Instant::now(), cell.clone()));
+                let kept = cell.clone();
+                tokio::spawn(async move { kept.get_or_init(|| ask).await.is_some() });
+                cell
+            }
+        }
+    };
+    // Joins the asking that goes on; with none begun yet, this one waits for it all the same.
+    within(until, async {
+        while cell.get().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        cell.get().cloned().flatten()
+    })
+    .await
+    .flatten()
+}
+
+// --- the commits made here -------------------------------------------------------------------
+
+/// The key the harness gives a session's folder (`workspace_key`).
+fn folder_key(path: &Path) -> String {
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    hex::encode(&digest[..8])
+}
+
+/// Whether a line of a reflog is of a commit that git made then, and not of a move to one that
+/// was there: a fetch, a checkout, a reset or a fast-forward.
+fn makes_a_commit(action: &str) -> bool {
+    let word = action.split([':', ' ']).next().unwrap_or_default();
+    ["commit", "cherry-pick", "revert", "am"].contains(&word)
+        || ["(pick)", "(squash)", "(fixup)", "(reword)", "(continue)"]
+            .iter()
+            .any(|how| action.contains(how))
+        || action.contains("Merge made by")
+}
+
+/// The commits of a reflog, newest first: `<old> <new> <who> <seconds> <zone>\t<action>` a line.
+fn commits_in(reflog: &str, since_ms: i64, folder_key: &str) -> Vec<BornCommit> {
+    reflog
+        .lines()
+        .rev()
+        .map_while(|line| {
+            let (head, action) = line.split_once('\t').unwrap_or((line, ""));
+            let at = head.rsplit(' ').nth(1)?.parse::<i64>().ok()? * 1_000;
+            (at >= since_ms).then_some((head, action, at))
+        })
+        .filter(|(_, action, _)| makes_a_commit(action))
+        .filter_map(|(head, _, at)| {
+            Some(BornCommit {
+                sha: head.split(' ').nth(1).filter(|s| is_sha(s))?.to_owned(),
+                at,
+                folder_key: folder_key.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The commits made in any worktree of the repository, from each one's reflog. The files are
+/// read: a repository may have dozens of worktrees, and this runs every minute.
+/// ponytail: a repository with `reftable` refs has no such files, and says no commit; `git log -g`
+/// in each worktree is the way for it.
+async fn born(root: &Path) -> Vec<BornCommit> {
+    let Ok(common) = git(root, &["rev-parse", "--git-common-dir"]).await else {
+        return vec![];
+    };
+    let common = root.join(common.trim());
+    let since = chrono::Utc::now().timestamp_millis() - BORN_MS;
+    tokio::task::spawn_blocking(move || {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        // The main worktree is the folder above `.git`; a bare repository has none.
+        let mut logs: Vec<(PathBuf, PathBuf)> = real(&common)
+            .parent()
+            .filter(|_| common.ends_with(".git"))
+            .map(|top| (common.join("logs/HEAD"), top.to_owned()))
+            .into_iter()
+            .collect();
+        for entry in std::fs::read_dir(common.join("worktrees"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let dir = entry.path();
+            if let Ok(dot_git) = std::fs::read_to_string(dir.join("gitdir"))
+                && let Some(top) = Path::new(dot_git.trim()).parent()
+            {
+                logs.push((dir.join("logs/HEAD"), real(top)));
+            }
+        }
+        let mut commits: Vec<BornCommit> = logs
+            .iter()
+            .filter_map(|(log, top)| Some((std::fs::read(log).ok()?, folder_key(top))))
+            .flat_map(|(log, key)| commits_in(&String::from_utf8_lossy(&log), since, &key))
+            .collect();
+        commits.sort_by(|a, b| b.at.cmp(&a.at).then(a.sha.cmp(&b.sha)));
+        let mut told = HashSet::new();
+        commits.retain(|c| told.insert(c.sha.clone()));
+        commits.truncate(BORN_MAX);
+        commits
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reflog_says_the_commits_made_here_and_not_the_ones_that_arrived() {
+        let sha = |c: &str| c.repeat(40);
+        let line = |new: &str, at: i64, action: &str| {
+            format!("{} {} Ada <a@x> {at} -0300\t{action}", sha("0"), sha(new))
+        };
+        let log = [
+            line("9", 10, "commit: too old"),
+            line("a", 100, "commit (initial): first"),
+            line("b", 101, "checkout: moving from main to x"),
+            line("c", 102, "commit: Fix the (pick) button"),
+            line("d", 103, "pull: Fast-forward"),
+            line("e", 104, "merge x: Merge made by the 'ort' strategy."),
+            line("f", 105, "rebase (pick): second"),
+            line("1", 106, "rebase (finish): returning to refs/heads/x"),
+            line("2", 107, "commit (amend): second"),
+            line("3", 108, "reset: moving to HEAD~1"),
+            line("4", 109, "cherry-pick: third"),
+            line("5", 110, "clone: from github.com"),
+        ]
+        .join("\n");
+        let found: Vec<String> = commits_in(&log, 100_000, "k")
+            .into_iter()
+            .map(|c| c.sha[..1].to_owned())
+            .collect();
+        assert_eq!(found, ["4", "2", "f", "e", "c", "a"]);
+    }
+
+    #[test]
+    fn a_folder_has_the_key_the_harness_gives_it() {
+        // The same as `harness::activity::record::folder_key`.
+        assert_eq!(folder_key(Path::new("/home/a/work/app")).len(), 16);
+        assert_eq!(
+            folder_key(Path::new("/")),
+            hex::encode(&Sha256::digest(b"/")[..8])
+        );
+    }
+}
