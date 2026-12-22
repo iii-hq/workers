@@ -54,6 +54,7 @@ lapin = { version = "3", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"], optional = true }
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 serial_test = "3"
 # Paused-clock tests (`start_paused`) prove consumers wake on events, not on
 # a timer: under a paused clock any periodic re-check would have to advance

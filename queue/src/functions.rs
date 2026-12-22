@@ -7,7 +7,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, SwappableAdapter};
@@ -453,7 +453,8 @@ pub fn register_all(
         .description(
             "Set the rules of a named queue: how often it tries, how long it waits, how many \
              run at a time. Writes; a field left out goes back to its default",
-        ),
+        )
+        .metadata(json!({ "title": "Set the rules of a queue" })),
     );
 
     for (id, description) in [
@@ -474,7 +475,8 @@ pub fn register_all(
                 let runtime = runtime.clone();
                 async move { runtime.enqueue(input).await }
             })
-            .description(description),
+            .description(description)
+            .metadata(json!({ "title": "Call a function through a queue" })),
         );
     }
 
@@ -492,7 +494,8 @@ pub fn register_all(
                 let adapter = adapter.clone();
                 async move { publish(adapter, input).await }
             })
-            .description(description),
+            .description(description)
+            .metadata(json!({ "title": "Send a message to a topic" })),
         );
     }
 
@@ -516,7 +519,8 @@ pub fn register_all(
                 let adapter = adapter.clone();
                 async move { redrive(adapter, scope, input).await }
             })
-            .description(description),
+            .description(description)
+            .metadata(json!({ "title": "Put back all that gave up in a queue" })),
         );
     }
 
@@ -539,7 +543,8 @@ pub fn register_all(
                 let adapter = adapter.clone();
                 async move { redrive_message(adapter, scope, input).await }
             })
-            .description(description),
+            .description(description)
+            .metadata(json!({ "title": "Put back one message that gave up" })),
         );
     }
 
@@ -562,7 +567,8 @@ pub fn register_all(
                 let adapter = adapter.clone();
                 async move { discard_message(adapter, scope, input).await }
             })
-            .description(description),
+            .description(description)
+            .metadata(json!({ "title": "Throw away one message that gave up" })),
         );
     }
 
@@ -576,7 +582,8 @@ pub fn register_all(
         .description(
             "Put back up to 300 messages that gave up, in the order given. Writes: each is \
              tried again from the first try. Answers which went and which were gone",
-        ),
+        )
+        .metadata(json!({ "title": "Put back the messages you pick" })),
     );
     let many_adapter = adapter.clone();
     project_iii.register_function(
@@ -588,7 +595,8 @@ pub fn register_all(
         .description(
             "Throw away up to 300 messages that gave up, for good. Writes: they cannot be \
              brought back. Answers which went and which were gone",
-        ),
+        )
+        .metadata(json!({ "title": "Throw away the messages you pick" })),
     );
 
     let replace_adapter = adapter.clone();
@@ -605,7 +613,8 @@ pub fn register_all(
         .description(
             "Put back one message that gave up with some of its data changed, in one step. \
              Writes: the values it had are gone, and it is tried again from the first try",
-        ),
+        )
+        .metadata(json!({ "title": "Fix a message and put it back" })),
     );
 
     for (id, description) in [
@@ -625,7 +634,8 @@ pub fn register_all(
                 let adapter = adapter.clone();
                 async move { list_topics(adapter).await }
             })
-            .description(description),
+            .description(description)
+            .metadata(json!({ "title": "List the queues and topics" })),
         );
     }
 
@@ -649,7 +659,8 @@ pub fn register_all(
                     topic_stats(adapter, config.queue_configs.get(&input.topic), input).await
                 }
             })
-            .description(description),
+            .description(description)
+            .metadata(json!({ "title": "See what waits and gave up in a queue" })),
         );
     }
 
@@ -660,7 +671,8 @@ pub fn register_all(
             let adapter = dlq_topics_adapter.clone();
             async move { dlq_topics(adapter).await }
         })
-        .description("List dead-letter (DLQ) topics with their message counts"),
+        .description("List dead-letter (DLQ) topics with their message counts")
+        .metadata(json!({ "title": "List the queues where messages gave up" })),
     );
 
     let dlq_messages_adapter = adapter.clone();
@@ -670,7 +682,8 @@ pub fn register_all(
             let adapter = dlq_messages_adapter.clone();
             async move { dlq_messages(adapter, input).await }
         })
-        .description("Browse the dead-lettered (DLQ) messages of a queue"),
+        .description("Browse the dead-lettered (DLQ) messages of a queue")
+        .metadata(json!({ "title": "See the messages that gave up, and why" })),
     );
 
     let dead_adapter = adapter.clone();
@@ -683,7 +696,8 @@ pub fn register_all(
         .description(
             "The messages of a queue that gave up, whole, with why each try failed. Read-only, \
              and it can hold customers' data",
-        ),
+        )
+        .metadata(json!({ "title": "See the messages that gave up, and why" })),
     );
 
     let find_adapter = adapter.clone();
@@ -696,7 +710,8 @@ pub fn register_all(
         .description(
             "The messages with these ids among the ones that gave up, wherever they are in the \
              list. Read-only, and it can hold customers' data",
-        ),
+        )
+        .metadata(json!({ "title": "Find messages that gave up by their ids" })),
     );
 
     project_iii.register_function(
@@ -708,7 +723,8 @@ pub fn register_all(
         .description(
             "Which messages wait in a queue, when each is tried next, and how many run now. \
              Read-only; with `payloads` it can hold customers' data",
-        ),
+        )
+        .metadata(json!({ "title": "See which messages wait in a queue" })),
     );
 }
 

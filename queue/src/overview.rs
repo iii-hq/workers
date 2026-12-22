@@ -495,7 +495,9 @@ pub fn register(
              minutes were. Read-only; no message is in it",
             )
             // A screen asks every few seconds: its spans would bury the others'.
-            .metadata(serde_json::json!({ "trace_hidden": true })),
+            .metadata(
+                serde_json::json!({ "title": "See every queue at once", "trace_hidden": true }),
+            ),
     );
 }
 

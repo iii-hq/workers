@@ -78,6 +78,7 @@ pub fn register(iii: &IIIClient, subscribers: Subscribers) -> FunctionRef {
         ON_MESSAGE_FN,
         RegisterFunction::new(on_message)
             .description(ON_MESSAGE_DESCRIPTION)
+            .metadata(json!({ "title": "A message arrived on a topic" }))
             .args_format_value(args_format())
             .private(),
     )
