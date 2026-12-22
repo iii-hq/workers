@@ -511,6 +511,18 @@
           "id": {
             "type": "string"
           },
+          "made": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MadeHere"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Of production: which of the folder's `commits` it runs. Null when the folder does not have what is live, or its git did not answer."
+          },
           "number": {
             "format": "uint32",
             "minimum": 0.0,
@@ -535,6 +547,30 @@
           "commits",
           "id",
           "number"
+        ],
+        "type": "object"
+      },
+      "MadeHere": {
+        "description": "The commits made on this machine, in any worktree, against what is live. One in neither list was amended, rebased or left behind with its branch, and says nothing.",
+        "properties": {
+          "live": {
+            "description": "What is live has them, itself or through the pull request that GitHub squashed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "not_live": {
+            "description": "It does not, and a branch still does.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "live",
+          "not_live"
         ],
         "type": "object"
       },
@@ -626,7 +662,7 @@
             "type": "integer"
           },
           "served": {
-            "description": "The commit the environment serves, which the count starts from.",
+            "description": "The commit the environment serves, which the count starts from. The commits of the pull request that GitHub squashed into it are live too.",
             "type": "string"
           }
         },

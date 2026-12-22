@@ -286,6 +286,20 @@ pub struct LiveDeployment {
     pub pull_head: Option<String>,
     /// The last 10 commits it serves, newest first, as the folder's git has them.
     pub commits: Vec<CommitLine>,
+    /// Of production: which of the folder's `commits` it runs. Null when the folder does not have
+    /// what is live, or its git did not answer.
+    #[serde(default)]
+    pub made: Option<MadeHere>,
+}
+
+/// The commits made on this machine, in any worktree, against what is live. One in neither list
+/// was amended, rebased or left behind with its branch, and says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MadeHere {
+    /// What is live has them, itself or through the pull request that GitHub squashed.
+    pub live: Vec<String>,
+    /// It does not, and a branch still does.
+    pub not_live: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -301,7 +315,8 @@ pub struct NewestDeployment {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NotLive {
-    /// The commit the environment serves, which the count starts from.
+    /// The commit the environment serves, which the count starts from. The commits of the pull
+    /// request that GitHub squashed into it are live too.
     pub served: String,
     pub count: u32,
     /// How many of them are already on the branch the environment follows, as of the last fetch.

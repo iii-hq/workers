@@ -134,6 +134,16 @@ pub struct Live {
     /// The head of the pull request that brought `sha`, when GitHub made that commit.
     pub pull_head: Option<String>,
     pub commits: Vec<Commit>,
+    /// Which of the commits made here it runs. `None`: not known.
+    pub made: Option<MadeHere>,
+}
+
+/// The commits made on this machine against production; one in neither list says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MadeHere {
+    pub live: Vec<String>,
+    pub not_live: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

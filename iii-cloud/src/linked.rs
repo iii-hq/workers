@@ -317,6 +317,7 @@ fn environment(e: &Value) -> Option<LinkedEnvironment> {
                 finished_at: text(d, "finished_at"),
                 pull_head: None,
                 commits: vec![],
+                made: None,
             })
         }),
         latest: number(&e["latest"]).and_then(|number| {
@@ -553,6 +554,7 @@ async fn compare(
     until: Instant,
 ) {
     let born: HashSet<&str> = out.commits.iter().map(|c| c.sha.as_str()).collect();
+    let oldest = out.commits.iter().map(|c| c.at).min().unwrap_or_default();
     let branch = local.checkout.as_ref().and_then(|c| c.branch.clone());
     for project in &mut out.projects {
         // `origin` has the commits of its own repository only.
@@ -575,7 +577,26 @@ async fn compare(
                 continue;
             };
             let have = have(ctx, local, &served, repository.is_some() && compared, until).await;
+            if let Some(repository) = &repository
+                && !born.contains(served.as_str())
+            {
+                // GitHub gets half of what is left, so the counts below keep the other half.
+                let left = until.saturating_duration_since(Instant::now());
+                let half = Instant::now() + left / 2;
+                current.pull_head = pull_head(ctx, local, repository, &served, half).await;
+            }
             if have {
+                // ponytail: only the squash that is live is known; the commits of one before it
+                // count as not live while the folder stays in that branch.
+                let squashed = match &current.pull_head {
+                    Some(head) if self::have(ctx, local, head, false, until).await => Some(head),
+                    _ => None,
+                };
+                let live: Vec<&str> = [Some(&served), squashed]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect();
                 let last = async {
                     let args = ["log", "--format=%H%x1f%s", "-n", "10", &served];
                     git(&local.root, &args).await.unwrap_or_default()
@@ -584,15 +605,15 @@ async fn compare(
                 current.commits = crate::check::commit_lines(&last);
                 if compared && local.checkout.is_some() {
                     env.not_live =
-                        within(until, not_live(&local.root, &served, env.branch.as_deref()))
+                        within(until, not_live(&local.root, &live, env.branch.as_deref()))
                             .await
                             .flatten();
                 }
-            }
-            if let Some(repository) = &repository
-                && !born.contains(served.as_str())
-            {
-                current.pull_head = pull_head(ctx, local, repository, &served, until).await;
+                if env.production {
+                    current.made = within(until, made_here(&local.root, &live, &born, oldest))
+                        .await
+                        .flatten();
+                }
             }
         }
     }
@@ -628,28 +649,61 @@ fn is_sha(text: &str) -> bool {
     text.len() >= 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-async fn not_live(root: &Path, served: &str, branch: Option<&str>) -> Option<NotLive> {
+/// `live` is the commit that is served and, after a squash, the head of its pull request.
+async fn not_live(root: &Path, live: &[&str], branch: Option<&str>) -> Option<NotLive> {
     let count = |args: Vec<String>| async move {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(root, &args).await.ok()?.trim().parse::<u32>().ok()
     };
-    let range = format!("{served}..HEAD");
-    let base = ["rev-list".to_owned(), "--count".into(), range];
-    let total = count(base.to_vec()).await?;
+    let mut behind = vec!["HEAD".to_owned()];
+    behind.extend(live.iter().map(|sha| format!("^{sha}")));
+    let base = [&["rev-list".to_owned(), "--count".into()], &behind[..]].concat();
+    let total = count(base.clone()).await?;
     let on_github = match branch {
         Some(branch) if total > 0 => {
             let not = format!("^refs/remotes/origin/{branch}");
             // Without the branch on origin, none of them is there.
-            let away = count([&base[..], &[not]].concat()).await;
+            let away = count([base, vec![not]].concat()).await;
             total - away.unwrap_or(total).min(total)
         }
         _ => 0,
     };
+    let mut log = vec!["log", "--format=%H%x1f%s", "-n", "50"];
+    log.extend(behind.iter().map(String::as_str));
     Some(NotLive {
-        served: served.to_owned(),
+        served: live[0].to_owned(),
         count: total,
         on_github,
-        commits: crate::check::commits_between(root, served, "HEAD").await,
+        commits: crate::check::commit_lines(&git(root, &log).await.unwrap_or_default()),
+    })
+}
+
+/// Which of the commits made here are live, and which a branch or a worktree still has and are not.
+async fn made_here(
+    root: &Path,
+    live: &[&str],
+    born: &HashSet<&str>,
+    oldest_ms: i64,
+) -> Option<MadeHere> {
+    let of_ours = |out: String| -> Vec<String> {
+        out.lines()
+            .filter(|sha| born.contains(sha))
+            .map(str::to_owned)
+            .collect()
+    };
+    if born.is_empty() {
+        return Some(MadeHere::default());
+    }
+    // A day of slack: a rebase keeps no date of its own, and clocks move.
+    let since = format!("--max-age={}", oldest_ms / 1_000 - 86_400);
+    let there = [&["rev-list", &since], live].concat();
+    let without: Vec<String> = live.iter().map(|sha| format!("^{sha}")).collect();
+    let mut away = vec!["rev-list", "--all"];
+    away.extend(without.iter().map(String::as_str));
+    let (there, away) = tokio::join!(git(root, &there), git(root, &away));
+    Some(MadeHere {
+        live: of_ours(there.ok()?),
+        not_live: of_ours(away.ok()?),
     })
 }
 

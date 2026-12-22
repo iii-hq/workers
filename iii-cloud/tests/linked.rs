@@ -480,7 +480,10 @@ async fn a_squash_made_by_github_is_told_with_the_head_of_its_pull_request() {
         let live = env.current.as_ref().unwrap();
         assert_eq!(live.pull_head.as_deref(), Some(&*mine));
         assert_eq!(live.commits[0].message, "One (#42)");
-        assert_eq!(env.not_live.as_ref().unwrap().count, 1);
+        // The commit that was squashed is live, though the folder is still in its branch.
+        assert_eq!(env.not_live.as_ref().unwrap().count, 0);
+        let made = live.made.as_ref().unwrap();
+        assert_eq!((&made.live, made.not_live.len()), (&vec![mine.clone()], 0));
         h.ctx.linked.forget();
     }
     let asked = std::fs::read_to_string(asked).unwrap();
@@ -488,6 +491,38 @@ async fn a_squash_made_by_github_is_told_with_the_head_of_its_pull_request() {
         asked.trim(),
         format!("api repos/ada/hello-iii/commits/{squash}/pulls")
     );
+
+    // What came after the pull request is not live, in the folder or in the worktree of an agent;
+    // one that was amended says nothing.
+    let after = commit(&r.checkout, "b", "Two");
+    let tree = r.root.path().join("agent");
+    git(
+        &r.checkout,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "agent",
+            tree.to_str().unwrap(),
+            &mine,
+        ],
+    );
+    let amended = commit(&tree, "c", "Draft");
+    git(&tree, &["commit", "--amend", "-m", "Three"]);
+    let theirs = head(&tree);
+    h.ctx.linked.forget();
+    let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+    let env = &got.folders[0].projects[0].environments[0];
+    let behind = env.not_live.as_ref().unwrap();
+    assert_eq!((behind.count, behind.commits.len()), (1, 1));
+    assert_eq!((&behind.commits[0].sha, &behind.served), (&after, &squash));
+    assert!(got.folders[0].commits.iter().any(|c| c.sha == amended));
+    let made = env.current.as_ref().unwrap().made.clone().unwrap();
+    let mut not_live = made.not_live;
+    not_live.sort();
+    let mut expected = vec![after, theirs];
+    expected.sort();
+    assert_eq!((made.live, not_live), (vec![mine], expected));
 }
 
 /// The page's selection, its candidate and its recent projects, byte by byte; and no event.
