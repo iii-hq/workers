@@ -164,7 +164,7 @@
           },
           "project_id": {
             "default": null,
-            "description": "The machine's id of the project: the chat is filed under it.",
+            "description": "The machine's id of the project: the chat is filed under it. Absent, the one this folder is of.",
             "type": [
               "string",
               "null"
@@ -237,7 +237,7 @@
       },
       "deployment_id": {
         "default": null,
-        "description": "For `deploy_fix`: the deployment that failed.",
+        "description": "For `deploy_fix`: the deployment that failed, or that iii cloud holds for what its plan found.",
         "type": [
           "string",
           "null"

@@ -224,6 +224,10 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "studying": {
+            "description": "A fix's first turn: the agent reads what failed, and may change nothing yet. It goes on to fix it by itself.",
+            "type": "boolean"
+          },
           "unreachable": {
             "description": "The worker could not read the agent's chat for a while: `state` is the last one it heard and `last_activity_at` is when it last heard from it. The page must not show it as current.",
             "type": "boolean"

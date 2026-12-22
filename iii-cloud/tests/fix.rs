@@ -745,6 +745,162 @@ async fn what_there_is_nothing_to_fix_for_is_refused_before_any_chat() {
     assert_eq!(w.refused(since).await, "ALREADY_FIXED");
 }
 
+/// The page knows the folder, not the machine's id of its project: the chat is still the project's.
+#[tokio::test]
+async fn a_fix_asked_with_only_the_folder_is_filed_under_its_project() {
+    let w = world(&["boom"]).await;
+    let folder = w.repo.checkout.to_string_lossy().into_owned();
+    let around = w
+        .repo
+        .checkout
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    w.h.fake.on("harness::projects::list", move |request| {
+        assert_eq!(request["version"], 2);
+        Ok(json!({ "version": 2, "revision": 1, "projects": [
+            {"id": "prj_around", "name": "All", "folders": [around]},
+            {"id": "prj_shop", "name": "Shop", "folders": ["/elsewhere", folder]},
+            {"id": "prj_like", "name": "Shop 2", "folders": [format!("{folder}-2")]},
+        ]}))
+    });
+    let mut request = w.deploy_fix(FAILED);
+    request.target.as_mut().unwrap().project_id = None;
+    w.ask(request).await;
+    assert_eq!(w.sent()[0]["session"]["metadata"]["project_id"], "prj_shop");
+
+    // A harness with no list of projects: the fix goes on, in no project.
+    let w = world(&["boom"]).await;
+    let mut request = w.deploy_fix(FAILED);
+    request.target.as_mut().unwrap().project_id = None;
+    w.ask(request).await;
+    assert!(w.sent()[0]["session"]["metadata"]["project_id"].is_null());
+}
+
+/// The page shows this environment: it says that the agent reads, and then that it fixes.
+#[tokio::test]
+async fn the_page_sees_a_fix_it_asked_for_from_its_first_turn() {
+    let w = world(&["boom"]).await;
+    let mut page = serde_json::to_value(page_project()).unwrap();
+    page["environment"] = json!({"id": PROD, "name": "production", "production": true,
+        "branch": "main", "manifest": "worker-compose.yaml", "url": null, "status": "active"});
+    let page: Project = serde_json::from_value(page).unwrap();
+    w.h.ctx.store.update(|s| s.project = Some(page));
+    let got = w.ask(w.deploy_fix(FAILED)).await;
+    let shown = || async {
+        iii_cloud::status::status(&w.h.ctx, StatusRequest::default())
+            .await
+            .unwrap()
+    };
+    let status = shown().await;
+    assert!(status.handoff_brief.is_some());
+    let agent = status.agent.unwrap();
+    assert_eq!((&agent.handoff_id, agent.studying), (&got.id, true));
+
+    w.ends(no_risk());
+    w.sends(2).await;
+    w.until("fixing", |f| f.state == FixState::Working).await;
+    assert!(!shown().await.agent.unwrap().studying);
+    let said: Vec<Value> = {
+        let events = w.h.fake.events.lock().unwrap();
+        let agents = events.iter().filter(|e| e.kind == EventKind::Agent);
+        agents.map(|e| e.record.clone()).collect()
+    };
+    assert_eq!(said[0]["studying"], true);
+    assert!(said.last().unwrap()["studying"].is_null(), "{said:#?}");
+}
+
+const HELD: &str = "44444444-4444-4444-8444-444444444441";
+
+/// A deployment iii cloud holds, and the plan of its commit.
+async fn held(w: &World, error: Value, issues: Value) -> HandoffRequest {
+    let mut one = deployment(HELD, 43, "abc1234", "needs_action");
+    one["error"] = error;
+    get(
+        &w.server,
+        &format!("/teams/{ACME}/environments/{PROD}/deployments/{HELD}"),
+        one,
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{ACME}/environments/{PROD}/plan"
+        )))
+        .and(wiremock::matchers::query_param("commit", "abc1234"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "can_deploy": false, "fingerprint": "fp",
+            "plan": {"settings": {}, "resources": [], "issues": issues, "deploy_issues": []},
+        })))
+        .with_priority(1)
+        .mount(&w.server)
+        .await;
+    w.deploy_fix(HELD)
+}
+
+#[tokio::test]
+async fn a_deployment_its_plan_blocks_is_fixed_from_what_the_plan_found() {
+    let error = json!({"stage": "validation", "worker": "api", "code": "MISSING_WORKER_DIRECTORY",
+        "hint": "The plan has 1 blocking issue: MISSING_WORKER_DIRECTORY.", "action": null});
+    let directory = json!({"code": "MISSING_WORKER_DIRECTORY", "severity": "block", "kind": "fix_in_repo",
+        "message": "The folder api does not exist.", "fix": "Create api/, or change the path.",
+        "location": {"file": "worker-compose.yaml", "line": 3, "path": "containers.api"}});
+    let secret = json!({"code": "SECRET_MISSING", "severity": "block", "kind": "resolve_here",
+        "message": "API_KEY has no value.", "context": {"variable": "API_KEY"}});
+
+    let w = world(&["a line of the log of what is live"]).await;
+    let request = held(&w, error.clone(), json!([secret, directory])).await;
+    w.ask(request).await;
+    assert_eq!(w.sent()[0]["session"]["title"], "Fix #43 · production");
+    assert!(!may_change(&w.sent()[0]), "it is read before it is fixed");
+    let evidence =
+        w.h.ctx
+            .store
+            .read(|s| s.handoffs[0].fix.as_ref().unwrap().evidence.join("\n"));
+    for said in [
+        "The plan has 1 blocking issue",
+        "MISSING_WORKER_DIRECTORY",
+        "worker-compose.yaml:3",
+        "Create api/, or change the path.",
+    ] {
+        assert!(evidence.contains(said), "{said} in {evidence}");
+    }
+    assert!(!evidence.contains("what is live"), "{evidence}");
+
+    // What only the person can solve is not work for an agent.
+    let w = world(&["boom"]).await;
+    let request = held(&w, error.clone(), json!([secret])).await;
+    assert_eq!(w.refused(request).await, "NEEDS_VALUE");
+    // Solved meanwhile.
+    let w = world(&["boom"]).await;
+    let request = held(&w, error, json!([])).await;
+    assert_eq!(w.refused(request).await, "ALREADY_FIXED");
+    // It waits for an approval: nothing is wrong with it.
+    let w = world(&["boom"]).await;
+    let request = held(&w, Value::Null, json!([directory])).await;
+    assert_eq!(w.refused(request).await, "NOT_FAILED");
+    assert!(w.sent().is_empty());
+}
+
+#[tokio::test]
+async fn the_errors_of_two_workers_are_two_fixes() {
+    let w = world(&["boom"]).await;
+    let of = |worker: Option<&str>| HandoffRequest {
+        kind: HandoffKind::LiveFix,
+        worker: worker.map(str::to_owned),
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    };
+    let api = w.ask(of(Some("api"))).await;
+    assert_eq!(w.ask(of(Some("api"))).await.id, api.id);
+    assert_eq!(w.ask(of(None)).await.id, api.id, "whatever fails");
+    // The agent is on the first: the other waits for it to end.
+    let web = w.ask(of(Some("web"))).await;
+    assert_ne!(web.id, api.id);
+    let fixes = w.fixes().await;
+    assert_eq!(fixes.len(), 2, "{fixes:?}");
+}
+
 #[tokio::test]
 async fn a_variable_that_is_not_set_is_the_persons() {
     let w = world(&["DATABASE_URL is not set"]).await;

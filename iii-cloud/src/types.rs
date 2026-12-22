@@ -723,7 +723,7 @@ pub struct HandoffTarget {
     pub path: String,
     pub cloud_project_id: String,
     pub environment_id: String,
-    /// The machine's id of the project: the chat is filed under it.
+    /// The machine's id of the project: the chat is filed under it. Absent, the one this folder is of.
     #[serde(default)]
     pub project_id: Option<String>,
 }
@@ -736,7 +736,7 @@ pub struct HandoffRequest {
     #[serde(default)]
     pub check_id: Option<String>,
     pub kind: HandoffKind,
-    /// For `deploy_fix`: the deployment that failed.
+    /// For `deploy_fix`: the deployment that failed, or that iii cloud holds for what its plan found.
     #[serde(default)]
     pub deployment_id: Option<String>,
     /// The plain chat text the page would post. With it, a follow-up goes into
@@ -1171,6 +1171,10 @@ pub struct AgentState {
     /// when there are more. Then `state` is `waiting_for_you` and `question_source` is `approval`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<AgentApproval>,
+    /// A fix's first turn: the agent reads what failed, and may change nothing yet. It goes on to
+    /// fix it by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub studying: bool,
     /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
     #[serde(default)]
     pub problem_ids: Vec<String>,

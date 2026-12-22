@@ -293,6 +293,7 @@ fn ended_within_a_day(a: &AgentState) -> bool {
 fn agent_of(s: &crate::store::State, h: &Handoff) -> AgentState {
     let mut a = h.agent.clone();
     a.environment_id = Some(h.environment_id.clone());
+    a.studying = crate::fix::studying(h);
     // The flag matters only for a live chat.
     a.chat_unsupported &= !matches!(a.state, AgentPhase::Done | AgentPhase::Stopped);
     // Nothing is being worked on once it ended.

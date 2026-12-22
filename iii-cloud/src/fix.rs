@@ -94,6 +94,14 @@ async fn start(ctx: &Arc<Ctx>, request: HandoffRequest, id: String) -> Res<Hando
         )
     })?;
     let mut sel = at(ctx, &target, request.kind).await?;
+    let project_id = match target.project_id.clone() {
+        Some(id) => Some(id),
+        None => project_of(ctx, &target.path, &sel.workspace).await,
+    };
+    let target = HandoffTarget {
+        project_id,
+        ..target
+    };
     let previous = match join(ctx, &sel, &request, &target, &id).await? {
         Joined::Answer(answer) => return Ok(answer),
         Joined::Chat(session) => Some(session),
@@ -263,6 +271,29 @@ async fn default_model(ctx: &Ctx) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The machine's project a folder is of: the one with the folder nearest to it. A copy of the
+/// repository that is in none is of the one its main folder is in.
+async fn project_of(ctx: &Ctx, path: &str, main: &Path) -> Option<String> {
+    let list = ctx
+        .plat
+        .call("harness::projects::list", json!({ "version": 2 }))
+        .await
+        .ok()?;
+    let projects = list["projects"].as_array()?;
+    let of = |path: &Path| {
+        projects
+            .iter()
+            .flat_map(|p| {
+                let folders = p["folders"].as_array().into_iter().flatten();
+                folders.filter_map(move |f| Some((f.as_str()?, p["id"].as_str()?)))
+            })
+            .filter(|(folder, _)| path.starts_with(folder))
+            .max_by_key(|(folder, _)| folder.len())
+            .map(|(_, id)| id.to_owned())
+    };
+    of(Path::new(path.trim())).or_else(|| of(main))
+}
+
 /// The project and environment a target names, read from iii cloud and from the folder. The
 /// selection of the page is neither read nor changed.
 async fn at(ctx: &Arc<Ctx>, target: &HandoffTarget, kind: HandoffKind) -> Res<Selected> {
@@ -375,7 +406,14 @@ async fn join(
                 request.kind,
                 request.deployment_id.as_deref(),
                 request.incident_id.as_deref(),
-            );
+            )
+        // With no incident to tell them apart, the errors of two workers are two fixes.
+        && (request.kind != HandoffKind::LiveFix
+            || request.incident_id.is_some()
+            || match (&h.fix, &request.worker) {
+                (Some(fix), Some(worker)) => fix.worker.as_ref().is_none_or(|w| w == worker),
+                _ => true,
+            });
     let ready = h.agent.state == AgentPhase::Done
         && check.is_some_and(|c| c.ready)
         && Path::new(&h.workspace_path).exists();
@@ -513,6 +551,17 @@ fn already_fixed(what: String) -> CloudError {
     CloudError::new("ALREADY_FIXED", what)
 }
 
+fn not_failed(what: String) -> CloudError {
+    CloudError::new("NOT_FAILED", what)
+}
+
+fn needs_value(name: &str, env: &str) -> CloudError {
+    CloudError::new(
+        "NEEDS_VALUE",
+        format!("{name} is not set in {env}. Only the person sets variables."),
+    )
+}
+
 /// What the environment says of the failure now, and the title of the chat.
 async fn evidence_of(
     ctx: &Arc<Ctx>,
@@ -566,15 +615,23 @@ async fn of_deployment(
         )))
         .await?;
     let list = list["deployments"].as_array().cloned().unwrap_or_default();
+    // iii cloud holds it for what its plan found: as good as failed, until a fixed commit replaces it.
+    let held = deploy.status == "needs_action" && deploy.error.is_some();
+    let outcome = if held {
+        Outcome::Failed
+    } else {
+        deploy.outcome
+    };
     // It served, and the person went back to an older one: its code still needs the fix.
-    let undone = match (deploy.outcome, after(&list, deploy.number)) {
+    let undone = match (outcome, after(&list, deploy.number)) {
         (Outcome::Failed | Outcome::NoRoute, After::Nothing | After::Undone) => false,
         (Outcome::Ready | Outcome::Replaced, After::Undone) => true,
         (Outcome::Running | Outcome::Canceled, _) | (Outcome::Replaced, After::Nothing) => {
-            return Err(CloudError::new(
-                "NOT_FAILED",
-                format!("#{} did not fail.", deploy.number),
-            ));
+            let said = match deploy.status.as_str() {
+                "needs_action" => "waits for the person's approval",
+                _ => "did not fail",
+            };
+            return Err(not_failed(format!("#{} {said}.", deploy.number)));
         }
         (_, After::Newer(n)) => {
             return Err(already_fixed(format!(
@@ -586,15 +643,17 @@ async fn of_deployment(
             return Err(already_fixed(format!("#{} is live.", deploy.number)));
         }
     };
+    if held {
+        let (lines, number) = (blocked_by(ctx, sel, &deploy).await?, deploy.number);
+        ctx.store.update(|s| s.put_deploy(deploy));
+        return Ok((lines, number));
+    }
     if let Some(d) =
         crate::handoff::read_diagnosis(ctx, &sel.team_id, &sel.env.id, id, secrets).await
     {
         if let Some(name) = crate::handoff::missing_value(ctx, &sel.team_id, &sel.env.id, &d).await
         {
-            return Err(CloudError::new(
-                "NEEDS_VALUE",
-                format!("{name} is not set in {env}. Only the person sets variables."),
-            ));
+            return Err(needs_value(&name, env));
         }
         if let Some(f) = deploy.failure.as_mut() {
             f.diagnosis = Some(d);
@@ -628,6 +687,54 @@ async fn of_deployment(
     ctx.store.update(|s| s.put_deploy(deploy));
     let skip = lines.len().saturating_sub(EVIDENCE_LINES);
     Ok((lines.into_iter().skip(skip).collect(), number))
+}
+
+/// What blocks the plan of a deployment iii cloud holds, as the agent reads it. Only what the code can
+/// solve is a fix.
+async fn blocked_by(ctx: &Ctx, sel: &Selected, deploy: &Deploy) -> Res<Vec<String>> {
+    let hint = deploy.error.as_ref().map(|e| e.hint.clone());
+    let sha = &deploy.commit.sha;
+    let plan = match sha.is_empty() {
+        true => None,
+        false => crate::check::fetch_plan(ctx, sel, sha, None).await.ok(),
+    };
+    let Some((200, answer)) = plan else {
+        return Ok(hint.into_iter().collect());
+    };
+    let (_, mut problems) = crate::check::plan_part(&answer);
+    problems.retain(|p| p.severity == Severity::Block);
+    if problems.iter().all(|p| p.owner == Owner::Person) {
+        return Err(match problems.first() {
+            None => already_fixed(format!(
+                "Nothing blocks the plan of #{} now: deploy it again.",
+                deploy.number
+            )),
+            Some(p) => match &p.variable {
+                Some(name) => needs_value(name, &sel.env.name),
+                None => not_failed(format!(
+                    "#{} waits for the person: {}",
+                    deploy.number, p.title
+                )),
+            },
+        });
+    }
+    let lines = problems.into_iter().flat_map(|p| {
+        let at = p.file.map(|file| match p.line {
+            Some(line) => format!(" ({file}:{line})"),
+            None => format!(" ({file})"),
+        });
+        let title = format!("{}: {}{}", p.code, p.title, at.unwrap_or_default());
+        [
+            Some(title),
+            p.detail,
+            p.fix.map(|fix| format!("Fix: {fix}")),
+        ]
+    });
+    Ok(hint
+        .into_iter()
+        .chain(lines.flatten())
+        .take(EVIDENCE_LINES)
+        .collect())
 }
 
 /// What went live after a deployment.
@@ -897,17 +1004,21 @@ async fn go(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
         .await
         .is_some()
     {
-        ctx.store.update(|s| {
-            if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
-                h.agent.intent = Intent::Fix;
-                // The turn has not begun yet: nothing is judged until it does.
-                h.continue_at_ms = Some(chrono::Utc::now().timestamp_millis());
-                h.continue_refused = false;
-                if let Some(fix) = h.fix.as_mut() {
-                    fix.study = None;
-                }
+        let agent = ctx.store.update(|s| {
+            let h = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
+            h.agent.intent = Intent::Fix;
+            // The turn has not begun yet: nothing is judged until it does.
+            h.continue_at_ms = Some(chrono::Utc::now().timestamp_millis());
+            h.continue_refused = false;
+            if let Some(fix) = h.fix.as_mut() {
+                fix.study = None;
             }
+            Some(h.agent.clone())
         });
+        // The page says that it fixes now.
+        if let Some(agent) = agent {
+            crate::handoff::emit(ctx, &agent);
+        }
     }
     Step::Working
 }

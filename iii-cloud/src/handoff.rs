@@ -935,6 +935,7 @@ pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind)
             waiting_for: None,
             question_source: None,
             approval: None,
+            studying: false,
             problem_ids: vec![],
             draft: false,
             unreachable: false,
@@ -1673,11 +1674,10 @@ pub(crate) fn emit(ctx: &Ctx, agent: &AgentState) {
     if matches!(tagged.state, AgentPhase::Done | AgentPhase::Stopped) {
         tagged.chat_unsupported = false;
     }
-    tagged.environment_id = ctx.store.read(|s| {
-        s.handoffs
-            .iter()
-            .find(|h| h.id == agent.handoff_id)
-            .map(|h| h.environment_id.clone())
+    ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.id == agent.handoff_id);
+        tagged.environment_id = h.map(|h| h.environment_id.clone());
+        tagged.studying = h.is_some_and(crate::fix::studying);
     });
     let agent = &tagged;
     let terminal = matches!(agent.state, AgentPhase::Done | AgentPhase::Stopped);

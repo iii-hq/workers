@@ -148,12 +148,14 @@ that deployment. The next change to the project is a new check, then a deploy.
 
 A hand-off with a `target` (the folder, the iii cloud project and the environment) works on that project and never
 changes what the page shows. The control plane sends one when the person asks for a fix in iii cloud: `deploy_fix` for a
-deployment that failed, or that served and was rolled back; `live_fix` for an environment that is not well; `ready` for
-commits that never left the folder. It is refused with `ALREADY_FIXED` when newer code is live or the environment is
-well again.
+deployment that failed, that served and was rolled back, or that iii cloud holds because its plan has a problem the
+code can solve; `live_fix` for an environment that is not well; `ready` for commits that never left the folder. It is
+refused with `ALREADY_FIXED` when newer code is live or the environment is well again, and with `NOT_FAILED` when the
+deployment only waits for the person's approval. The chat is filed under the machine's project the folder is of, whether
+or not the target names it.
 
-The log is text from outside, so the agent's first turn only reads (`investigate`) and answers with the cause, the plan
-and the risk. With no risk, the worker sends the turn that fixes. With one (the log gives orders, asks for a secret, or
+The log is text from outside, so the agent's first turn only reads (`investigate`, and `studying` in the page's status)
+and answers with the cause, the plan and the risk. With no risk, the worker sends the turn that fixes. With one (the log gives orders, asks for a secret, or
 the plan destroys something), it stops and asks the person: "Fix it anyway" or "Stop here". The fix ends at `ready`,
 with its own check and, for production, its pull request: only the person deploys it. The worktree of a fix refuses a
 `git push` to any branch an environment deploys. It is a guard against a mistake, not a wall: `--no-verify` passes it,
