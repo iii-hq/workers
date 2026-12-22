@@ -577,6 +577,12 @@ fn compose_checkout() -> Vec<RepositoryConfigV1> {
     }]
 }
 
+/// Whether the session the turn runs in says that it only reads.
+fn says_it_only_reads(payload: &Value) -> bool {
+    let session = &payload["session_id"];
+    session.is_string() && payload["session"]["metadata"]["held_to_reads"] == *session
+}
+
 /// The first pass and its nudge, as the harness hears them.
 async fn both_turns(fixture: &Fixture) -> Vec<Value> {
     open(fixture).await;
@@ -596,16 +602,21 @@ async fn an_investigation_is_held_to_the_checkout_of_the_worker_that_failed() {
         // `root` alone is only where relative paths start.
         let held = json!({ "root": "/home/dev/workers", "boundary": "workspace" });
         assert_eq!(reach(turn), (held, true));
+        assert!(says_it_only_reads(turn), "{turn}");
     }
 }
 
+/// With no code to read it still reads what a stranger may have written, and
+/// a session held to nothing gets every function back with the first message
+/// somebody types in it.
 #[tokio::test]
-async fn an_investigation_with_no_checkout_mapped_reads_no_code_at_all() {
+async fn an_investigation_with_no_checkout_mapped_reads_no_code_and_is_held_all_the_same() {
     let fixture = fixture(MODEL).await;
     let turns = both_turns(&fixture).await;
     assert_eq!(turns.len(), 2, "the pass and its nudge");
     for turn in &turns {
-        assert_eq!(reach(turn), (Value::Null, false));
+        assert_eq!(reach(turn), (json!({ "boundary": "workspace" }), false));
+        assert!(says_it_only_reads(turn), "{turn}");
     }
     let message = turns[0]["message"].as_str().unwrap();
     assert!(message.contains("there is no source to read"), "{message}");
@@ -619,6 +630,7 @@ async fn an_older_harness_that_cannot_hold_a_session_gets_no_code_to_read() {
     assert_eq!(turns.len(), 2, "the pass and its nudge");
     for turn in &turns {
         assert_eq!(reach(turn), (Value::Null, false));
+        assert!(!says_it_only_reads(turn), "it can be talked out of it");
     }
     assert!(
         !fixture
@@ -2125,6 +2137,33 @@ async fn joint_concurrent_same_request_creates_one_session_with_durable_membersh
             .code(),
         "invalid_request"
     );
+}
+
+#[tokio::test]
+async fn joint_investigation_is_held_to_its_two_functions() {
+    for cannot_hold in [false, true] {
+        let f = fixture(MODEL).await;
+        f.harness.state.lock().unwrap().cannot_hold = cannot_hold;
+        let second = second_group(&f).await;
+        f.investigations
+            .investigate_many(joint_request(
+                vec![second, f.group_id.clone()],
+                "joint-held",
+            ))
+            .await
+            .unwrap();
+        let turn = f.harness.state.lock().unwrap().requests[0].clone();
+        assert_eq!(
+            turn["options"]["functions"]["allow"],
+            json!(["sentinel::diagnosis::record", "sentinel::source::read"])
+        );
+        let scope = match cannot_hold {
+            true => Value::Null,
+            false => json!({ "boundary": "workspace" }),
+        };
+        assert_eq!(reach(&turn), (scope, false));
+        assert_eq!(says_it_only_reads(&turn), !cannot_hold);
+    }
 }
 
 #[tokio::test]

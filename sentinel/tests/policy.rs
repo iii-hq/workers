@@ -21,20 +21,6 @@ fn denied(id: &str) -> bool {
     matches(&INVESTIGATION_DENY, id)
 }
 
-/// GitHub's reads, by what the last part of their ids says they do.
-const GITHUB_READS: [&str; 10] = [
-    "view",
-    "list",
-    "diff",
-    "checks",
-    "files",
-    "failed-log",
-    "code",
-    "issues",
-    "prs",
-    "repos",
-];
-
 #[test]
 fn every_registered_function_is_decided_one_way_or_the_other() {
     let undecided: Vec<&str> = catalog()
@@ -75,17 +61,11 @@ fn the_allow_list_is_reads_and_its_own_record() {
             || id.starts_with("engine::functions::")
             || id == "sentinel::evidence::get"
             || id == "sentinel::trace::get"
-            || id == "sentinel::logs::list";
-        let github_read = id
-            .strip_prefix("github::")
-            .and_then(|rest| rest.rsplit("::").next())
-            .is_some_and(|last| GITHUB_READS.contains(&last));
+            || id == "sentinel::logs::list"
+            || id.starts_with("github::search::");
         assert!(!id.contains('*'), "{id} is a pattern");
         assert!(
-            is_read
-                || github_read
-                || id == "sentinel::diagnosis::record"
-                || id == "sentinel::diagnosis::note",
+            is_read || id == "sentinel::diagnosis::record" || id == "sentinel::diagnosis::note",
             "{id} is neither a read nor its own record"
         );
     }
@@ -121,7 +101,6 @@ fn an_investigation_reads_github_and_changes_nothing_there() {
             "{id} must not be reachable from an investigation"
         );
     }
-    assert!(matches(&INVESTIGATION_ALLOW, "github::pr::diff"));
 }
 
 #[test]
@@ -156,14 +135,35 @@ fn an_investigation_cannot_open_or_steer_another_one() {
     }
 }
 
-/// Whatever the evidence says, what the agent read has no way out: a GET
-/// carries a file in its address as well as a POST does in its body.
+/// Whatever the evidence says, the agent can't pick the server its words go
+/// to: a GET carries a file in its address as well as a POST does in its body,
+/// and `gh` takes the host from the name of the repository.
 #[test]
-fn nothing_it_can_call_carries_what_it_read_out_of_the_machine() {
+fn nothing_it_can_call_takes_the_address_of_a_server() {
+    let github: Vec<&str> = INVESTIGATION_ALLOW
+        .into_iter()
+        .filter(|id| id.starts_with("github::"))
+        .collect();
+    assert_eq!(
+        github,
+        [
+            "github::search::code",
+            "github::search::issues",
+            "github::search::prs",
+            "github::search::repos",
+        ],
+        "a search takes words, every other read a `repo` or an `owner`"
+    );
     for id in [
         "web::fetch",
         "web::search",
         "web::anything-new",
+        "github::repo::view",
+        "github::repo::list",
+        "github::pr::view",
+        "github::issue::view",
+        "github::run::view",
+        "github::workflow::list",
         "github::exec",
         "github::api",
         "github::issue::create",

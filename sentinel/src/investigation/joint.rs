@@ -155,6 +155,7 @@ impl<D: Db> Investigations<D> {
             &format!("{investigation_id}:analysis"),
             "Sentinel: joint investigation",
             json!({"sentinel":true,"sentinel_group_ids":request.group_ids,"sentinel_investigation_id":investigation_id,"sentinel_profile_id":request.profile_id}),
+            self.harness.holds_to_a_folder().await,
             None,
         );
         payload["options"]["system_prompt"] = json!(system);
