@@ -235,6 +235,13 @@
 - A client that sends a queued message again, because the harness died before it answered the first
   time, gets `deduplicated` and no second answer. The key was noted only when the send returned; now
   it is also noted before the message leaves the queue.
+- **A message sent again after the harness died is answered once.** The turn started first and the
+  send's `idempotency_key` was noted after it, so a harness that died in between answered the retry
+  with a second turn. The turn record now keeps the keyed sends it took in (`sends`), written with
+  the turn itself, and a retry that finds its key there gets `deduplicated` with the first turn's id.
+  The keys are noted as before when a next turn replaces the record. The same goes for a turn that
+  another harness runs. A stopped turn that nothing follows gives its keys up: the retry is what
+  gets that message an answer.
 - A whole-stack kill no longer breaks a session for good. The state worker saves the turn
   record on a timer, so a kill could roll it back a step while the transcript kept the step's
   reply and the results of its calls. The redelivered step then generated again over that reply
