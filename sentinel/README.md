@@ -479,3 +479,9 @@ III_URL=ws://127.0.0.1:49500 III_E2E_REQUIRE=1 cargo test --test event_functions
   worker's: it can stand beside the group it belongs to.
 - Up to version 0.2 an hour could count an error twice when many came at once.
   Hours written then stay as they are.
+
+## What's left
+
+- An investigation reads no pull request, issue or run. A function of this
+  worker's, `sentinel::repository::read`, would name the project's own
+  repository by itself, so that the agent can't name another.
