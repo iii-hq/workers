@@ -26,6 +26,7 @@ const LINUX_O_RDONLY: u32 = 0;
 const LINUX_O_WRONLY: u32 = 0o1;
 const LINUX_O_RDWR: u32 = 0o2;
 const LINUX_O_TRUNC: u32 = 0o1000;
+const LINUX_O_APPEND: u32 = 0o2000;
 
 #[test]
 fn exact_file_handle_quota() {
@@ -328,7 +329,7 @@ fn overwrite(fs: &dyn DynFileSystem, ino: u64, handle: u64) -> io::Result<usize>
 
 #[test]
 fn exact_file_serves_only_the_pinned_leaf_and_releases_it() {
-    use iii_filesystem::{ExactFileFs, GrantMode};
+    use iii_filesystem::{EXACT_FILE_OPEN_FLAGS, ExactFileFs, GrantMode};
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source");
     let moved = dir.path().join("moved");
@@ -352,11 +353,10 @@ fn exact_file_serves_only_the_pinned_leaf_and_releases_it() {
     assert!(fs.lookup(ctx, ROOT_ID, c"source").is_err());
     assert!(fs.lookup(ctx, ROOT_ID, c"moved").is_err());
     assert!(fs.unlink(ctx, ROOT_ID, ExactFileFs::NAME).is_err());
-    assert!(
-        fs.open(ctx, ino, false, LINUX_O_RDWR | LINUX_O_TRUNC)
-            .is_err()
-    );
-    let ro = open_for(&fs, ino, LINUX_O_RDONLY);
+    for flags in [LINUX_O_TRUNC, LINUX_O_APPEND] {
+        assert!(fs.open(ctx, ino, false, LINUX_O_RDWR | flags).is_err());
+    }
+    let ro = open_for(&fs, ino, LINUX_O_RDONLY | EXACT_FILE_OPEN_FLAGS);
     assert_eq!(read_from(&fs, ino, ro).unwrap(), b"abcd");
     assert!(overwrite(&fs, ino, ro).is_err());
     fs.release(ctx, ino, 0, ro, false, false, None).unwrap();

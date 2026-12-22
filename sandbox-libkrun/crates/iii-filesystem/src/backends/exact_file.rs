@@ -25,11 +25,22 @@ const ACCESS: u32 = 3;
 const WRONLY: u32 = 1;
 const RDWR: u32 = 2;
 // Linux guest ABI (not host open flags).
-#[cfg(target_arch = "aarch64")]
-const LARGEFILE: u32 = 0x20000;
-#[cfg(not(target_arch = "aarch64"))]
-const LARGEFILE: u32 = 0x8000;
 const TRUNC: u32 = 0x200;
+const NONBLOCK: u32 = 0x800;
+// Both bits, on x86_64 and on aarch64: the two flags only change places.
+const NOFOLLOW_AND_LARGEFILE: u32 = 0x8000 | 0x2_0000;
+
+/// The flags an exact file's FUSE_OPEN may carry beside the access mode.
+/// None has an effect there: the request names the one regular file by inode,
+/// after the path walk (`O_NOFOLLOW`), its I/O never waits for data
+/// (`O_NONBLOCK`), and offsets are always 64-bit (`O_LARGEFILE`).
+///
+/// Every other flag is refused: nothing here implements what it asks.
+/// `O_APPEND`, `O_TRUNC`, `O_SYNC`, `O_DSYNC` and `O_DIRECT` change what a
+/// write means, and a read moves the host's atime (`O_NOATIME`). Some never
+/// arrive: Linux keeps `O_CREAT`, `O_EXCL`, `O_NOCTTY` and `O_CLOEXEC` for
+/// itself, and refuses `O_DIRECTORY` and an exec (`noexec` mount) first.
+pub const EXACT_FILE_OPEN_FLAGS: u32 = NONBLOCK | NOFOLLOW_AND_LARGEFILE;
 
 /// A private share with only `file` under its synthetic root. Trusted init must
 /// mount the share privately and bind that child (not the root) at the file
@@ -149,7 +160,7 @@ impl DynFileSystem for ExactFileFs {
         if self.mode == GrantMode::ReadOnly && (access != 0 || flags & TRUNC != 0) {
             return Err(platform::erofs());
         }
-        if kill_priv || flags & !(ACCESS | LARGEFILE) != 0 || access > RDWR {
+        if kill_priv || flags & !(ACCESS | EXACT_FILE_OPEN_FLAGS) != 0 || access > RDWR {
             return Err(platform::eopnotsupp());
         }
         let mut handles = self.handles.lock().unwrap();
