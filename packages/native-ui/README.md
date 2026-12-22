@@ -785,13 +785,16 @@ by default); in `args`, `$seq` is the call's number, `$pcm` its base64,
 `$last` true in the last one. `start` works only within 5 s of a touch of the
 person: a press, a hold, a long press, a choice or a Page's shortcut that the
 script got as an event. A choice is what they leave chosen, told once at the
-end: a Slider let go, a time taken, something dropped. A yes to `confirm` and
-an item taken from `actionMenu` are touches too, from when they are given.
-Typing in a field, its submit, a `prompt`'s answer, a scroll, a focus and the
-end of a hold are none. One touch starts one recording: a script that starts
-again when one ends gets `forbidden`, and so it does after the app's own Stop,
-or on another page than the one that was touched, `iii.nav.push` included. The
-app asks them once per environment and worker, before the first recording,
+end: a Slider let go, a time taken, something dropped. A yes to `confirm`, an
+item taken from `actionMenu` and the button of a `toast` are touches too, from
+when they are given. Typing in a field, its submit, a `prompt`'s answer, a
+`ValueView`'s edit, a scroll and a focus are none, nor is the end of a hold:
+its release takes back the start's, so a quick tap starts no recording that
+nobody holds. One touch starts one recording: a script that starts again when
+one ends gets `forbidden`, and so it does after the app's own Stop, or on
+another page than the one that was touched, `iii.nav.push` included. The
+recording uses the touch up for a widget's `iii.nav.push` and `iii.chat` too.
+The app asks them once per environment and worker, before the first recording,
 with no default button (Return doesn't answer it): `start` rejects with
 `denied` when they or the system say no (the next `start` asks again), and
 with `busy` when a recording runs already. Without `to`, the app keeps up to
@@ -1309,12 +1312,13 @@ Test a widget with no page open.
 The harness counts touches as the app does (`iii.mic`, above): with
 `iii.mic.start` after a submit, in a page just pushed, twice from one press or
 more than 5 s after it, a test sees the `forbidden` a device gives, and in a
-widget the same goes for `iii.chat` and `iii.nav.push`, which the end of a
+widget the same goes for `iii.chat` and `iii.nav.push`, which the release of a
 hold lets through as well. `host.press`, `hold`, `toggle` and the like are the
-person's touch, and so are a `ui.confirm` that says yes and a `ui.actionMenu`
-that takes an item. `host.type`, `submit`, a `select` of `Lanes` or a `Scroll`
-and a timer aren't. `host.endRecording()` is the app's own Stop: no touch
-before it starts another recording.
+person's touch, and so are a `ui.confirm` that says yes, a `ui.actionMenu`
+that takes an item and a `ui.toast` that says true. `host.type`, `submit`,
+`edit`, a `select` of `Lanes` or a `Scroll` and a timer aren't.
+`host.endRecording()` is the app's own Stop: no touch before it starts another
+recording.
 
 `iii.mic.start` asks `ui.mic(args)` until it says yes, which the host
 remembers (false: `denied`; throw `new HostError('unsupported', …)` for no

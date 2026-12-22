@@ -31,13 +31,14 @@ describe("the person's touch", () => {
     expect(log(h).split(', ').at(-1)).toBe(`${what} interrupted`)
   })
 
-  it('is no word typed, nor its submit, nor a scroll, nor a value on the way to the one chosen', async () => {
+  it('is no word typed, nor its submit, nor a scroll, nor a value edited or on the way to the one chosen', async () => {
     const h = await open()
     await h.type('field', 'a')
     await h.submit('field')
     await h.select('lanes', 1)
     await h.select('scroll', 1)
-    expect(log(h)).toBe('typed forbidden, submit forbidden, lane forbidden, scroll forbidden')
+    await h.edit('value', ['on'], true)
+    expect(log(h)).toBe('typed forbidden, submit forbidden, lane forbidden, scroll forbidden, edit forbidden')
     expect(h.recordings).toEqual([])
     await h.slide('slider', [3, 5])
     await h.endRecording()
@@ -46,10 +47,10 @@ describe("the person's touch", () => {
     expect(h.recordings).toHaveLength(2)
   })
 
-  it('is a yes, or an item of a menu, from when it is given, and no other answer', async () => {
+  it('is a yes, an item of a menu or the button of a toast, from when it is given, and no other answer', async () => {
     let answer: (v: never) => void = () => {}
     const later = () => new Promise<never>((done) => (answer = done))
-    const h = await open({ ui: { confirm: later, actionMenu: later, prompt: later } })
+    const h = await open({ ui: { confirm: later, actionMenu: later, prompt: later, toast: later } })
     const answered = async (button: string, value: unknown) => {
       await h.press(button)
       await h.tick(8000)
@@ -63,6 +64,8 @@ describe("the person's touch", () => {
     expect(await answered('menu', 0)).toBe('item interrupted')
     expect(await answered('menu', -1)).toBe('none forbidden')
     expect(await answered('name', 'Ana')).toBe('name forbidden')
+    expect(await answered('toast', true)).toBe('button interrupted')
+    expect(await answered('toast', false)).toBe('gone forbidden')
   })
 
   it('starts one recording, whatever comes of it', async () => {
@@ -137,6 +140,33 @@ describe("the person's touch", () => {
     await h.press('w-open')
     expect(h.deck.map((c) => c.name)).toEqual(['root', 'talk'])
     expect(h.prop('talk-log', 'text')).toBe('mount forbidden')
+  })
+
+  it('is the button of a toast for a widget, with no page open', async () => {
+    let tap = (_yes: boolean) => {}
+    const ui = { toast: () => new Promise<boolean>((done) => (tap = done)) }
+    const h = await createTestHost({ bundle: await fixture('touch'), calls, ui })
+    await h.mountWidget('ask')
+    for (const [yes, says] of [
+      [false, 'toast forbidden'],
+      [true, 'toast went'],
+    ] as const) {
+      await h.press('w-toast')
+      await h.tick(6000)
+      tap(yes)
+      await h.settle()
+      expect(h.prop('w-log', 'text')).toMatch(new RegExp(`${says}$`))
+    }
+    expect(h.chats).toEqual([{ text: 'toast' }])
+  })
+
+  it('is used up by a recording, for what a widget asks too', async () => {
+    const h = await createTestHost({ bundle: await fixture('touch'), calls, micAllowed: true })
+    await h.mountWidget('ask')
+    await h.press('w-both')
+    expect(h.recordings).toHaveLength(1)
+    expect(h.prop('w-log', 'text')).toBe('both forbidden')
+    expect(h.chats).toEqual([])
   })
 
   it('is no pull to refresh of a widget', async () => {

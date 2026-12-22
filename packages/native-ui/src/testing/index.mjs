@@ -110,6 +110,12 @@ const NO_TOUCH = {
   change: new Set(['TextField', 'Slider', 'Dial']),
   select: new Set(['Scroll', 'Lanes']),
 }
+/** The answers that are one too, as given: presses on words the script chose, as a button of its page is. */
+const PRESSED = {
+  confirm: (answer) => answer?.ok === true,
+  actionMenu: (answer) => answer?.index >= 0,
+  toast: (answer) => answer?.action === true,
+}
 /** How long after one it may, and a widget may open the app or its Chat. */
 const TOUCH_MS = 5_000
 
@@ -541,7 +547,7 @@ class TestHost {
     const touch = { at: this.clock, inst: this._instanceOf(place) }
     if (name === 'hold' && args?.[0] !== 'start') {
       if (args?.[0] !== 'release') return
-      // Whoever talked for longer than a touch lasts still opens the Chat; no recording begins as they let go.
+      // Whoever talked for longer than a touch lasts still opens the Chat; no recording begins that nobody holds.
       this.touch = null
     } else this.touch = touch
     if (this.widgetMounts.has(touch.inst)) this.widgetTouch = touch
@@ -712,9 +718,10 @@ class TestHost {
     this.callDeadlines.delete(reqId)
     const asked = this.pending.get(reqId)
     if (!this.pending.delete(reqId)) return
-    // A yes, or an item: a press on words the script chose, as a button of its page is.
-    if (ok && (asked.method === 'confirm' ? value?.ok === true : asked.method === 'actionMenu' && value?.index >= 0)) {
+    if (ok && PRESSED[asked.method]?.(value)) {
       this.touch = { at: this.clock, inst: this.deck.at(-1)?.inst }
+      // With no page open the toast is a widget's.
+      if (this._fromWidget()) this.widgetTouch = this.touch
     }
     this._enqueue([8, reqId, ok ? 1 : 0, ok ? (value === undefined ? null : value) : value])
   }

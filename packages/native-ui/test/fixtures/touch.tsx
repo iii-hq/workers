@@ -23,6 +23,7 @@ import {
   TextField,
   TimePicker,
   usePage,
+  ValueView,
   Widget,
 } from '../../src/index'
 
@@ -64,6 +65,7 @@ function Root() {
           <Text>one</Text>
           <Text>two</Text>
         </Scroll>
+        <ValueView testTag="value" value={{ on: false }} editable onEdit={() => record('edit')} />
         <Markdown testTag="text" text="[a](https://acme.test)" onLink={() => record('link')} />
         <List
           testTag="rows"
@@ -115,6 +117,11 @@ function Root() {
             record('name')
           }}
         />
+        <Button
+          testTag="toast"
+          text="Toast"
+          onPress={async () => record((await iii.ui.toast('Saved', { action: 'Talk' })) ? 'button' : 'gone')}
+        />
         <Button testTag="push" text="Open" onPress={() => void iii.nav.push('talk')} />
         <Button testTag="replace" text="Open" onPress={() => void page.replace('talk')} />
         <Text testTag="log">{log().join(', ')}</Text>
@@ -148,6 +155,22 @@ defineApp({
             testTag="w-hold"
             text="Hold"
             onHold={(phase) => phase !== 'start' && went(phase, iii.chat.start(phase))}
+          />
+          <Button
+            testTag="w-toast"
+            text="Toast"
+            onPress={async () => {
+              await iii.ui.toast('Saved', { action: 'Ask' })
+              went('toast', iii.chat.start('toast'))
+            }}
+          />
+          <Button
+            testTag="w-both"
+            text="Both"
+            onPress={() => {
+              record('w')
+              went('both', iii.chat.start('both'))
+            }}
           />
           <Button testTag="w-open" text="Open" onPress={() => void iii.nav.push('talk')} />
           <Scroll testTag="w-scroll" onRefresh={() => went('refresh', iii.nav.push('talk'))}>

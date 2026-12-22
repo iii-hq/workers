@@ -92,7 +92,8 @@ export interface TestHostOptions {
   /**
    * Answers of the dialogs, of the app's Chat and of the microphone; without one: actionMenu -1, confirm false, prompt
    * null, openUrl true, toast (with an action) false, chat true, mic true.
-   * A yes of `confirm` and an item of `actionMenu` are the person's touch, as a press: a recording can start from them.
+   * A yes of `confirm`, an item of `actionMenu` and a tap on a `toast`'s button are the person's touch, as a press: a
+   * recording can start from them.
    */
   ui?: {
     /** A toast with an action: true when the person taps it. */
