@@ -104,11 +104,11 @@ describe('a tree in named form loads back (a still)', () => {
   it('reports what the catalogue refuses, as from the wire', () => {
     const tree = new HostTree()
     expect(tree.load({ type: 'Nope', id: 1 })).toBeNull()
-    expect(tree.load({ type: 'Text', id: 2, props: { text: 'hi', size: 3 } })).toBe(2)
+    expect(tree.load({ type: 'Text', id: 2, props: { text: 'hi', shade: 3 } })).toBe(2)
     expect(tree.load({ type: 'Column', id: 3, slots: { lanes: [{ type: 'Text', id: 4 }] } })).toBe(3)
     expect(tree.violations).toEqual([
       'load: unknown type Nope',
-      'load: Text has no prop size',
+      'load: Text has no prop shade',
       'load: Column has no slot lanes',
     ])
   })

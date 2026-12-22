@@ -111,10 +111,12 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `DataGrid`, `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`,
 `Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
 `Divider` and `Meter`), `catalog: 6` for catalogue 6 (`Video`, `HtmlView`,
-`Image.file`, `region`, `point` and `zoom`, `Scroll.snap`,
-`Markdown.images`, `ListRow.subtitleTone`, `CodeView.numbers`,
-`Timestamp.size`, `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`,
-`Waveform.source`, `onHold`, `Page.shortcuts`, `iii.chat` and `iii.mic`),
+`Image.file`, `region`, `point`, `zoom` and `anchor`, `Scroll.snap`,
+`Markdown.images`, `Text.size`, `TextField.role`, `ListRow.subtitleTone` and
+`titleLines`, `CodeView.numbers`, `Timestamp.size`, `DataGrid.checked`,
+`Diff kind="words"`, `Chart.ahead` and `zeros`, `Meter.tones`,
+`Timeline.nowLabel`, `Waveform.source`, `onHold`, `Button.keys`,
+`Page.shortcuts`, `iii.chat` and `iii.mic`),
 and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
@@ -658,11 +660,27 @@ What catalogue 6 adds to older pieces:
 - **`Scroll`**: `snap="start"` or `"center"`, so that a drag comes to rest at
   a child, and `onSelect(index)` says which. `at` moves it there from the
   script; the index `onSelect` gave can go straight back into it.
+- **`Text`**: `size`, in dp (16 to 120), for a figure larger than `display`.
+  It grows with the person's text size as the roles do, wraps and is cut by
+  `maxLines`, and never shrinks to fit: leave it room.
+- **`Image`**: `anchor="top"` with `fit="cover"` keeps the top of a phone's
+  screen in a small frame.
 - **`ListRow`**: `subtitleTone`, for the reason under a name ("1 check
   failed" in `danger`). The words say it too, never the colour alone.
+  `titleLines` lets a title that is a sentence take two lines, or three.
+- **`TextField`**: `role`, for a name written in place (a title, the text of a
+  note): the text in that role over a line, with no box.
+- **A tone, for the one that is wrong**: `tone` in a hint of `ValueView`; a
+  `DataGrid` column's `tone(row)`, from the row alone as `value` is (one that
+  depends on more needs a new array of columns when that changes);
+  `Meter`'s `tones`, over a segment's hue; `detailTone` on a `Timeline`'s
+  track. The words around it say what is wrong, never the colour alone.
 - **`CodeView`**: `numbers`, the lines' own instead of counted ones (above).
 - **`Timestamp`**: `size`, a large clock that counts up. **`Timeline`**:
-  `muted` on a track, for one that is silenced or switched off.
+  `muted` on a track, for one that is silenced or switched off, and
+  `nowLabel`, the words in now's chip in place of the time.
+- **`Steps`**: `end` in an item, a few words at the end of its title's line
+  (`14:22`), in the vertical form that isn't `compact`.
 - **`DataGrid`**: `checked`, the keys of the rows marked (an array; without
   it there are no boxes), and `onCheck(keys)` with all of them, those of rows
   a filter hides too. Marking shows at once; set `checked` to what you keep.
@@ -670,7 +688,8 @@ What catalogue 6 adds to older pieces:
   size: what stayed, what went and what came, word by word.
 - **`Chart`** (bars): `ahead`, the points still to come, drawn hollow after a
   line at now. `onSelect` counts them after the ones of `series`; with
-  `live`, one turns solid when its time comes.
+  `live`, one turns solid when its time comes. `zeros` draws a point of 0 as
+  a small tick, so that "none" and "not read" (null) don't look the same.
 - **`Waveform`**: `source="mic"` draws the recording that runs, with nothing
   from the script.
 - **`Button`** and **`IconButton`**: `onHold(phase)`, for a button that works
@@ -685,7 +704,9 @@ What catalogue 6 adds to older pieces:
   each the character it writes in the person's layout. Put a ListDetail
   inside the Page, never a Page in its `list`: side by side the shortcuts of
   the Page around it and of the detail's Page both work, the detail's first.
-  A phone shows nothing of them: never the only way to do something.
+  A phone shows nothing of them: never the only way to do something. `keys`
+  on a `Button` writes the key small at its end, on the desktop only; it is
+  a hint, and the shortcut does the work.
 - **`iii.nav.push` from a widget** opens the app with the page on top, within
   5 s of a touch on a widget of the app; else `forbidden`, as
   `iii.chat.start` and `iii.chat.open` from one.

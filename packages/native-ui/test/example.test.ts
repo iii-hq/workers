@@ -546,7 +546,7 @@ describe('examples/catalog6', () => {
     const root = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
     await root.mount('root')
     const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
-    expect(pages).toHaveLength(22)
+    expect(pages).toHaveLength(23)
     for (const page of pages) {
       for (const windowClass of ['compact', 'wide'] as const) {
         const h = await open(page, { env: { windowClass } })
@@ -693,6 +693,20 @@ describe('examples/catalog6', () => {
     expect(last(h, 'pt')).toBe('11 shows nothing')
     await expect(h.select('pt-own', 1039)).rejects.toThrow(/1039 is not a line of CodeView/)
     expect(h.prop('pt-counted', 'numbers')).toBeUndefined()
+  })
+
+  it('puts the cells past the limit in a tone, and says so in words', async () => {
+    const h = await open('details')
+    const toned = () =>
+      (h.items('dt-grid') as { key: string; cells: string[]; tones?: (string | null)[] }[])
+        .filter((r) => r.tones)
+        .map((r) => [r.key, r.cells[1], r.tones])
+    expect(toned()).toEqual([['o4813', '5, gave up', [null, 'danger']]])
+    await h.press('dt-limit-3')
+    expect(toned()).toEqual([
+      ['o4813', '5, gave up', [null, 'danger']],
+      ['o4814', '3, gave up', [null, 'danger']],
+    ])
   })
 
   it('has a clock that counts up at a size, and tracks that are muted', async () => {
