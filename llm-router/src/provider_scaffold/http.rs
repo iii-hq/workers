@@ -34,6 +34,16 @@ pub fn require_local(local_only: bool, api_url: &str) -> Result<(), String> {
     )
 }
 
+/// Refuses every `local_only` call: for a provider that always uses an account
+/// service, whatever its `api_url` says. The router refuses it first; this is
+/// for a call that did not come through the router.
+pub fn refuse_local_only(local_only: bool) -> Result<(), String> {
+    if !local_only {
+        return Ok(());
+    }
+    Err("provider/not_local: the call is local_only and this provider always uses a remote account service".into())
+}
+
 /// `reqwest::Client::builder()` that keeps loopback requests on this machine.
 /// Requests to any other host use the environment's proxies and follow
 /// redirects as reqwest does by default.
@@ -129,6 +139,13 @@ mod tests {
             let error = require_local(true, url).unwrap_err();
             assert!(error.starts_with("provider/not_local"), "{url}: {error}");
         }
+    }
+
+    #[test]
+    fn an_account_service_refuses_every_local_only_call() {
+        assert!(refuse_local_only(false).is_ok());
+        let error = refuse_local_only(true).unwrap_err();
+        assert!(error.starts_with("provider/not_local"), "{error}");
     }
 
     #[tokio::test]

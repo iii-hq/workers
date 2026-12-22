@@ -209,8 +209,18 @@ not `local` is refused with `router/not_local` before anything is sent. The
 router passes the flag on to `provider::<id>::stream` and
 `provider::<id>::embed`, and the provider checks the endpoint it is about to
 call (`provider_scaffold::http::require_local`), since an edit can replace it
-after the router looked. A call it refuses fails with `provider/not_local`. A
-router or provider built before the flag ignores it.
+after the router looked. A provider that always uses an account service refuses
+every such call. A router or provider built before the flag ignores it.
+
+A refusal by the provider reads differently per surface, and `not_local` is
+never its code:
+
+- `router::embed` fails with `provider/not_local: ...` in the error message.
+- `router::chat` ends the stream with an `error` frame whose `error_message`
+  starts with `provider/not_local`, and answers `error.code`
+  `router/provider_rejected`.
+- `router::complete` answers normally, with that assistant error as its
+  message.
 
 Limit: a proxy on loopback that forwards to a cloud API reads as `local`.
 

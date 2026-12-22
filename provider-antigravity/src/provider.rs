@@ -14,6 +14,7 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
+use llm_router::provider_scaffold::http::refuse_local_only;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::{call, observe_router_ready, register};
 use llm_router::types::events::{ErrorKind, StopReason};
@@ -648,6 +649,10 @@ impl Provider {
     ) {
         if self.closed() {
             lock(frames).error(&shutting_down(), ErrorKind::Transient, None);
+            return;
+        }
+        if let Err(refused) = refuse_local_only(input.local_only) {
+            lock(frames).error(&refused, ErrorKind::Permanent, None);
             return;
         }
         let tools: Vec<AgentFunction> = input
