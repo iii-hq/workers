@@ -32,9 +32,10 @@ const COMPOSE_FILE: &str = "worker-compose.yaml";
 // dependency) are not reported; add a code when a hand-written file fails on it.
 const REFUSED_FORMAT: &str = "INVALID_COMPOSE_FILE";
 
-/// The validator answers in well under a second. A write call that is done
-/// is not held longer than this by the check, however many compose files it
-/// wrote: not by a validator that does not answer, nor by a read that hangs.
+/// The validator answers in well under a second. The compose files of a
+/// write call share this deadline: it ends the check's wait for the validator
+/// or for a read. It cannot cut short a call that blocks the thread, such as
+/// resolving the path or removing the copy.
 const CHECK_WAIT: Duration = Duration::from_secs(5);
 
 /// File systems stamp a change with a clock that moves in steps. Linux at
@@ -125,12 +126,21 @@ impl<'a> Check<'a> {
     }
 
     /// The validator's words go to whoever wrote the file, and they quote what
-    /// it read. So it reads only what the writer can read anyway.
+    /// it read. So it is given a compose file the jail lets the writer reach,
+    /// and no text that can name a variable.
     async fn refusal(&self, path: &str) -> Option<String> {
         // Through the jail again, as `coder::read-file` would: the path may
         // lead somewhere else since the write.
+        // shortcut: resolved, then opened by name, so a folder above the file
+        // swapped for a link in between is followed; goes when the resolver
+        // opens by handle.
         let readable = self.resolver.require_writable_scope(self.scope, path);
-        let text = regular_text(&readable.ok()?, self.limit).await?;
+        let readable = readable.ok()?;
+        // The name rule is about the file opened: a link may stand at `path` by now.
+        if readable.file_name()? != COMPOSE_FILE {
+            return None;
+        }
+        let text = regular_text(&readable, self.limit).await?;
         // The validator fills `${VAR}` in from the Compose daemon's
         // environment. A text with no `$`, and no `\` (which YAML reads as an
         // escape that may stand for one), names no variable.
@@ -664,6 +674,20 @@ mod tests {
             let path = project.file(COMPOSE_FILE, text);
             assert_eq!(project.notice(&validator, &path).await, None, "{text}");
         }
+        assert!(validator.asked().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_link_to_a_file_of_another_name_is_not_read() {
+        let project = Project::new();
+        std::fs::write(project.root.join("notes.yaml"), WRONG).unwrap();
+        let path = project.root.join(COMPOSE_FILE);
+        std::os::unix::fs::symlink("notes.yaml", &path).unwrap();
+        let validator = Validator::refusing();
+
+        let notice = project.notice(&validator, path.to_str().unwrap()).await;
+
+        assert_eq!(notice, None);
         assert!(validator.asked().is_empty());
     }
 
