@@ -954,6 +954,7 @@
 [data-iii-ui='control-plane'] .cp-ck-t { display: flex; flex-direction: column; min-width: 0; font-size: 13px; line-height: 18px; color: var(--color-ink-faint); overflow-wrap: anywhere; }
 [data-iii-ui='control-plane'] .cp-ck-t > b { color: var(--color-ink); font-size: 14px; line-height: 20px; font-weight: var(--font-weight-semibold); }
 [data-iii-ui='control-plane'] .cp-ck-n { font-size: 12px; }
+[data-iii-ui='control-plane'] .cp-ck-c { color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-ck-b { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; }
 [data-iii-ui='control-plane'] .cp-ck-steps { display: flex; gap: 4px; max-width: 160px; margin-top: 6px; }
 [data-iii-ui='control-plane'] .cp-ck-steps > i { flex: 1; height: 6px; border-radius: var(--radius-xs); background: var(--color-surface-active); }

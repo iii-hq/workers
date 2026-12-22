@@ -1,38 +1,35 @@
 /**
- * "Is it live?" on the screen of a message: what iii cloud runs of the project
- * the message is about, as an answer to give (design/cloud.md 3.7). It reads
- * the same `cloud` as the project's line, which is kept up to date. The
- * context of the message is a photo of when it came: only what doesn't age is
- * taken from it, the title of the commit that is live and where a change went
- * up. Free of React.
+ * "Is it live?" on the screen of a message (design/cloud.md 3.7). The machine says which change the message asks about
+ * and where it is (`brief.live`), checked against production at every reading. A message that doesn't ask has no card,
+ * and one whose change nobody can tell has no answer: what the project has live says nothing of a change. The project's
+ * line gives what is around the answer: its place on the way, trouble, and iii cloud not answering. Free of React.
  */
 
 import { type CloudView, type LineStep, type LineTone, lineOf } from './cloud-line'
-import type { CloudEnvironment, CloudProject, MessageChange, MessageContext } from './types'
+import type { CloudProject, MessageBrief, MessageChange, MessageContext, MessageLive } from './types'
 
 export interface CloudAnswer {
   id: string
   /** Its name, for when the project is linked to several. */
   name: string
-  /** `live`: up; `way`: a deployment; `here`: commits that wait; `unsure`: nobody can tell. */
+  /** `live`: up; `way`: in a deployment; `here`: it waits; `unsure`: nobody can tell. */
   shape: 'live' | 'way' | 'here' | 'unsure'
   tone: LineTone
   /** What the mark holds. */
-  sign: 'check' | 'up' | 'cut' | '!' | '?' | (string & {})
+  sign: 'check' | 'up' | 'wait' | '!' | '?'
   /** Whether something is live beside it. */
   serving: boolean
   title: string
+  /** The change the answer is about: the title of its commit, as text. */
+  change: string | null
   fact: string
   /** The six steps, while a deployment runs. */
   steps: LineStep[]
-  /** Where what is live opens. Only when that is the answer: beside "Not live yet" it would open the old one. */
+  /** Where what is live opens, only when that is the answer. */
   visit: string | null
   /** The sentence for the box; null when the person had better write it. */
   reply: string | null
 }
-
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
-const NOT_YET = "Not yet, it isn't live."
 
 /** "09:00" today, "yesterday at 09:00", "Dec 20 at 09:00": the viewer's clock. */
 export function sinceText(at: number, now: number): string {
@@ -44,94 +41,74 @@ export function sinceText(at: number, now: number): string {
 }
 
 /** The address as a person writes it, and only one a browser may open. */
-function addressOf(url: string | null): { href: string; host: string } | null {
+function addressOf(url: string | null | undefined): { href: string; host: string } | null {
   if (!url || !/^https?:\/\//.test(url)) return null
   return { href: url, host: url.replace(/^https?:\/\//, '').replace(/\/+$/, '') }
 }
 
-function waitingCommits(e: CloudEnvironment): { count: number; here: number } {
-  const count = e.not_live?.count ?? 0
-  return { count, here: Math.max(0, count - (e.not_live?.on_github ?? 0)) }
+/** "#41, since 09:00": what production serves now. */
+function servesText(p: CloudProject, now: number): string {
+  const live = p.environment?.live
+  if (!live) return 'nothing'
+  const at = live.at ? Date.parse(live.at) : Number.NaN
+  return `#${live.number}${Number.isNaN(at) ? '' : `, since ${sinceText(at, now)}`}`
 }
 
-/** The title of the commit that is live, when the message's context knew this same deployment. */
-function titleOf(p: CloudProject, context: MessageContext | null | undefined): string | null {
-  const known = context?.cloud?.find((c) => c.project === p.name && c.environment === p.environment?.name)
-  return known?.live && known.live.deployment === p.environment?.live?.number ? (known.live.changes?.[0] ?? null) : null
+/** Which change it is, nobody can tell: what is live, and no word on the change. */
+function unsure(p: CloudProject, now: number): CloudAnswer {
+  return {
+    id: p.id,
+    name: p.name,
+    shape: 'unsure',
+    tone: 'idle',
+    sign: '?',
+    serving: p.environment?.live != null,
+    title: "Can't tell which change",
+    change: null,
+    fact: `Live now: ${servesText(p, now)}`,
+    steps: [],
+    visit: null,
+    reply: null,
+  }
 }
 
-function answerOf(p: CloudProject, context: MessageContext | null | undefined, now: number): CloudAnswer | null {
-  const e = p.environment
-  if (!e) return null
-  const line = lineOf(p)
-  const loud = line.stations.find((s) => s.loud)
-  const address = addressOf(e.url)
-  const number = e.live ? `#${e.live.number}` : null
-  const since = line.since == null ? null : sinceText(line.since, now)
-  const base = { id: p.id, name: p.name, serving: e.live != null, steps: [], visit: null }
-  const visit = e.live ? (address?.href ?? null) : null
+function answerOf(p: CloudProject, live: MessageLive, lang: string | null | undefined, now: number): CloudAnswer {
+  const change = live.commit?.title || null
+  const loud = lineOf(p).stations.find((s) => s.loud)
+  const base = { id: p.id, name: p.name, change, serving: p.environment?.live != null, steps: [], visit: null, reply: null }
+  // The person who wrote reads the sentence: it is only there in the language it is written in.
+  const said = (text: string) => (lang === 'en' ? text : null)
 
-  // Up and in trouble, or stopped: a ready-made "yes" would mislead.
-  if (loud?.at === 'live')
-    return { ...base, shape: 'live', tone: loud.tone, sign: '!', title: loud.title, fact: loud.detail, visit, reply: null }
-
-  if (loud?.at === 'way' && loud.tone === 'run')
+  if (live.answer === 'live') {
+    const address = addressOf(live.url)
+    const visit = address?.href ?? null
+    // Up and in trouble, or stopped: a ready-made "yes" would mislead.
+    if (loud?.at === 'live') return { ...base, shape: 'live', tone: loud.tone, sign: '!', title: loud.title, fact: `It is in ${servesText(p, now)}`, visit }
+    return {
+      ...base,
+      shape: 'live',
+      tone: 'ok',
+      sign: 'check',
+      title: 'Live now',
+      fact: `In ${servesText(p, now)}`,
+      visit,
+      reply: said(address ? `Yes, it's live: ${address.host}` : "Yes, it's live."),
+    }
+  }
+  if (live.answer === 'moving') {
+    const running = loud?.at === 'way' && loud.tone === 'run'
     return {
       ...base,
       shape: 'way',
       tone: 'run',
       sign: 'up',
       title: 'On its way',
-      fact: `#${e.latest?.number} ${e.latest?.stage ? `at ${loud.detail}` : loud.detail.toLowerCase()}`,
-      steps: loud.ring.length > 1 ? loud.ring : [],
-      reply: `It's on its way: #${e.latest?.number} is ${e.latest?.stage === 'build' ? 'building' : 'deploying'} now.`,
-    }
-
-  if (loud?.at === 'way' && loud.tone !== 'ink')
-    return { ...base, shape: 'way', tone: loud.tone, sign: loud.tone === 'stuck' ? 'cut' : '!', title: 'Not live yet', fact: `${loud.title}. ${loud.detail}`, reply: NOT_YET }
-
-  const { count, here } = waitingCommits(e)
-  if (loud) {
-    const up = count - here
-    const where = here === 0 ? `on GitHub${e.branch ? `, ${e.branch}` : ''}` : up === 0 ? 'on this machine' : `: ${here} on this machine, ${up} on GitHub`
-    return {
-      ...base,
-      shape: here > 0 ? 'here' : 'way',
-      tone: 'ink',
-      sign: count > 99 ? '99+' : String(count),
-      title: 'Not live yet',
-      fact: `${plural(count, 'commit')}${where.startsWith(':') ? '' : ' '}${where}`,
-      // Only when all of them are here: the sentence goes to somebody else.
-      reply: up === 0 ? 'Not yet. The changes are on my machine.' : NOT_YET,
+      fact: running ? `#${live.deployment} ${p.environment?.latest?.stage ? `at ${loud.detail}` : loud.detail.toLowerCase()}` : `In #${live.deployment}`,
+      steps: running && loud.ring.length > 1 ? loud.ring : [],
+      reply: said(`It's on its way: #${live.deployment} is ${live.stage === 'build' ? 'building' : 'deploying'} now.`),
     }
   }
-
-  if (!number) return { ...base, shape: 'live', tone: 'idle', sign: '', title: 'Not live yet', fact: 'No deployment is live', reply: NOT_YET }
-
-  // Git couldn't count what isn't up: not the same as nothing.
-  if (!e.not_live) {
-    const title = titleOf(p, context)
-    const what = [number, title].filter(Boolean).join(', ')
-    return {
-      ...base,
-      shape: 'unsure',
-      tone: 'idle',
-      sign: '?',
-      title: "Can't tell which change",
-      fact: `Live now: ${what}${since ? `, since ${since}` : ''}`,
-      reply: title ? `Live now is "${title}"${since ? `, since ${since}` : ''}. Is that the one?` : null,
-    }
-  }
-  return {
-    ...base,
-    shape: 'live',
-    tone: 'ok',
-    sign: 'check',
-    title: since ? `Live since ${since}` : 'Live',
-    fact: [number, address?.host].filter(Boolean).join(', '),
-    visit,
-    reply: `Yes, live${since ? ` since ${since}` : ''}${address ? `: ${address.host}` : '.'}`,
-  }
+  return { ...base, shape: 'here', tone: 'ink', sign: 'wait', title: 'Not live yet', fact: base.serving ? `Live now: ${servesText(p, now)}` : 'Nothing is live yet', reply: said("Not yet, it isn't live.") }
 }
 
 export interface CloudKnows {
@@ -140,10 +117,22 @@ export interface CloudKnows {
   asOf: number | null
 }
 
-/** The card's answers, one per project of iii cloud. Null where there is nothing to say: no worker, no link, no answer yet. */
-export function cloudKnows(view: CloudView | null, context: MessageContext | null | undefined, now: number): CloudKnows | null {
-  if (view?.kind !== 'lines') return null
-  const answers = view.projects.map((p) => answerOf(p.project, context, now)).filter((a): a is CloudAnswer => a != null)
+/** Something went live after the machine checked the change: its answer waits for the next reading. */
+function overtaken(p: CloudProject, live: MessageLive): boolean {
+  const [went, read] = [Date.parse(p.environment?.live?.at ?? ''), Date.parse(live.read_at ?? '')]
+  return went > read
+}
+
+/**
+ * The card's answer. Null when the message doesn't ask whether something is live, or there is nothing to say of it: no
+ * worker, no link, no production.
+ */
+export function cloudKnows(view: CloudView | null, brief: MessageBrief | null | undefined, now: number): CloudKnows | null {
+  const live = brief?.live
+  if (!live || view?.kind !== 'lines') return null
+  const projects = view.projects.map((p) => p.project).filter((p) => p.environment)
+  const asked = ['live', 'moving', 'not_live'].includes(live.answer) ? projects.find((p) => p.name === live.project) : undefined
+  const answers = asked && !overtaken(asked, live) ? [answerOf(asked, live, brief?.lang, now)] : (asked ? [asked] : projects).map((p) => unsure(p, now))
   if (answers.length === 0) return null
   return { answers: view.asOf ? answers.map((a) => ({ ...a, reply: null })) : answers, asOf: view.asOf }
 }

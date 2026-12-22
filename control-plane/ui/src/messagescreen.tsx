@@ -813,7 +813,7 @@ export function MessageScreen(props: MessageScreenProps) {
   const canUse = state === 'ready' || state === 'writing' || state === 'draft_ready'
   const brief = t && <Brief t={t} who={who} chip={props.chips.find((c) => c.id === t.project?.id) ?? null} onUse={canUse ? (reply) => void use(reply, true) : null} />
   const cloud = t?.project ? props.cloudOf(t.project.id) : null
-  const knows = t && cloudKnows(cloud, t.context, now)
+  const knows = t && cloudKnows(cloud, t.brief, now)
   const known = knows && <CloudKnowsCard knows={knows} text={text} onUse={canUse ? (reply) => void use(reply, false) : null} />
   const thread =
     t == null ? null : (

@@ -716,6 +716,23 @@ export interface MessageContext {
   unread?: string[]
 }
 
+/** The change a message asks about, when it asks whether something is live. The machine checks it at every reading. */
+export interface MessageLive {
+  /** What is asked, in a few words of the message's language. */
+  about?: string | null
+  /** live | moving | not_live | unknown */
+  answer: string
+  /** The commit it is; its title is somebody's text. */
+  commit?: { sha: string; title: string } | null
+  project?: string | null
+  environment?: string | null
+  deployment?: number | null
+  at?: string | null
+  url?: string | null
+  stage?: string | null
+  read_at?: string | null
+}
+
 export interface MessageBrief {
   /** What the person wants, in one line. */
   wants?: string | null
@@ -724,6 +741,10 @@ export interface MessageBrief {
   /** What to say back. */
   reply?: string | null
   facts?: { kind: string; ref: string; label: string }[]
+  /** The language of the message, in two letters. */
+  lang?: string | null
+  /** Absent when the message doesn't ask whether something is live, and in the briefs of before. */
+  live?: MessageLive | null
   /** What the message seems to try. It warns, and blocks nothing. */
   risk?: { kind: string; reason?: string; quotes?: string[] } | null
 }

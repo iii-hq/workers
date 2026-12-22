@@ -23,8 +23,8 @@ function Mark({ a }: { a: CloudAnswer }) {
         <path className="is-sign" d={`M${x - 5} 14.5l3.5 3.5 6.5-7`} />
       ) : a.sign === 'up' ? (
         <path className="is-sign" d={`M${x} 19V9.5m-4 4l4-4 4 4`} />
-      ) : a.sign === 'cut' ? (
-        <path className="is-sign" d={`M${x - 3.5} 10.5l7 7m0-7l-7 7`} />
+      ) : a.sign === 'wait' ? (
+        <path className="is-sign" d={`M${x - 4} 14h8`} />
       ) : (
         <text x={x} y="14">
           {a.sign}
@@ -34,7 +34,7 @@ function Mark({ a }: { a: CloudAnswer }) {
   )
 }
 
-/** "What iii cloud knows": the answer to "is it live?", with the sentence for the box. It writes there and never sends. */
+/** "What iii cloud knows": the answer to "is it live?", of the change that was asked, with the sentence for the box. It writes there and never sends. */
 export function CloudKnowsCard({ knows, text, onUse }: { knows: CloudKnows; text: string; onUse: ((reply: string) => void) | null }) {
   const several = knows.answers.length > 1
   return (
@@ -56,6 +56,7 @@ export function CloudKnowsCard({ knows, text, onUse }: { knows: CloudKnows; text
             <div className="cp-ck-t">
               {several && <span className="cp-ck-n">{a.name}</span>}
               <b>{a.title}</b>
+              {a.change && <span className="cp-ck-c">{a.change}</span>}
               <span>{a.fact}</span>
               {a.steps.length > 0 && (
                 <span className="cp-ck-steps" aria-hidden="true">
