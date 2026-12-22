@@ -1,7 +1,7 @@
 //! `approval::on-turn-completed` — the target of this worker's observer of
-//! `harness::on-turn-completed`. Purges the turn's pending
-//! records AND its filesystem-access-watch attempt counters when it goes terminal
-//! (covers `harness::stop` cancellation cascades and failed turns). A
+//! `harness::on-turn-completed`. Purges the turn's pending records, its
+//! filesystem-access-watch attempt counters and its approval receipts when it
+//! goes terminal (covers `harness::stop` cancellation cascades and failed turns). A
 //! `completed` turn has no live holds by construction — the purge is then
 //! a harmless stale-record cleanup.
 
@@ -38,12 +38,15 @@ pub async fn handle(
     let purged_attempts =
         filesystem_access_state::purge_matching(deps.iii.as_ref(), |r| r.turn_id == event.turn_id)
             .await;
-    if purged > 0 || purged_attempts > 0 {
+    let purged_receipts = deps.receipts.purge(|r| r.turn_id == event.turn_id);
+    deps.held.purge(|_, held| held.turn_id == event.turn_id);
+    if purged > 0 || purged_attempts > 0 || purged_receipts > 0 {
         tracing::info!(
             turn_id = %event.turn_id,
             purged,
             purged_attempts,
-            "terminal turn: pending approvals + filesystem-access-watch attempts purged"
+            purged_receipts,
+            "terminal turn: pending approvals, filesystem-access-watch attempts and approval receipts purged"
         );
     }
     Ok(EventAck { ok: true })

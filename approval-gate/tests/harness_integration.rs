@@ -143,6 +143,49 @@ async fn harness_pre_call_hold_then_resolve_allow() {
     .await;
 }
 
+/// A call the harness's hook holds names the harness as the worker that put
+/// it in the inbox, from the gate's own copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_the_harness_hook_holds_is_held_by_the_harness() {
+    with_harness_stack(BootOpts::needs_approval_with_harness(), |stack| async move {
+        let iii = &stack.iii;
+        call(iii, "session::ensure", json!({"session_id":"s_h"}))
+            .await
+            .expect("ensure session");
+        iii.register_function(
+            "shell::run",
+            RegisterFunction::new_async(|_req: serde_json::Value| async {
+                Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+            }),
+        );
+        state_set(iii, "harness_turn", "s_h", turn_record("s_h", "running", json!({}))).await;
+        let pending = call(
+            iii,
+            "harness::function::call",
+            json!({
+                "session_id": "s_h",
+                "call": { "id": "c_h", "function_id": "shell::run", "arguments": { "cmd": "echo hi" } }
+            }),
+        )
+        .await
+        .expect("call");
+        assert_eq!(pending["pending"], json!(true));
+        let shown = call(
+            iii,
+            "approval::get-pending",
+            json!({ "session_id": "s_h", "function_call_id": "c_h", "full_arguments": true }),
+        )
+        .await
+        .expect("get-pending");
+        let pending = &shown["pending"];
+        assert_eq!(pending["held_by"], json!("harness"), "{shown}");
+        assert_eq!(pending["held_by_gate"], json!(true), "{shown}");
+        assert_eq!(pending["arguments_complete"], json!(true), "{shown}");
+        assert_eq!(pending["arguments"]["cmd"], json!("echo hi"), "{shown}");
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn resolve_deny_delivers_is_error_through_harness() {
     with_harness_stack(
@@ -212,6 +255,109 @@ async fn resolve_deny_delivers_is_error_through_harness() {
             let turn = state_get(iii, "harness_turn", "s_2").await;
             assert_eq!(turn["calls"]["c_deny"]["state"], json!("done"));
             assert_eq!(turn["calls"]["c_other"]["state"], json!("pending"));
+        },
+    )
+    .await;
+}
+
+/// The real harness runs the released function inside the `execute` call
+/// `approval::resolve` makes, with the arguments the gate held: the function
+/// takes the receipt once, and nothing is left after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_function_takes_its_receipt_once_through_the_harness() {
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            call(iii, "session::ensure", json!({"session_id":"s_r"}))
+                .await
+                .expect("ensure session");
+
+            let answers = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+            {
+                let client = iii.clone();
+                let answers = answers.clone();
+                iii.register_function(
+                    "pay::send",
+                    RegisterFunction::new_async(move |req: Value| {
+                        let client = client.clone();
+                        let answers = answers.clone();
+                        async move {
+                            for _ in 0..2 {
+                                let reply = call(
+                                    &client,
+                                    "approval::receipt::consume",
+                                    json!({
+                                        "session_id": "s_r",
+                                        "function_id": "pay::send",
+                                        "arguments": req.clone(),
+                                    }),
+                                )
+                                .await?;
+                                answers.lock().unwrap().push(reply["approved"].clone());
+                            }
+                            Ok::<_, iii_sdk::errors::Error>(json!({ "sent": true }))
+                        }
+                    }),
+                );
+            }
+
+            // The turn as the harness parks it on a hold: the call pending, held by
+            // the gate, with the arguments the chain had reached. Integral floats
+            // and key order as the model wrote them.
+            let arguments = json!({ "to": "a", "amount": 10.0 });
+            let turn = turn_record(
+                "s_r",
+                "awaiting_functions",
+                json!({ "c_pay": {
+                    "state": "pending",
+                    "function_id": "pay::send",
+                    "held_by": "approval::gate",
+                    "held_arguments": arguments,
+                    "pending_at": 1,
+                }}),
+            );
+            state_set(iii, "harness_turn", "s_r", turn).await;
+            let mut input = hook_input("s_r", "c_pay", "pay::send");
+            input["call"]["arguments"] = arguments.clone();
+            // As the harness's pre-call hook delivers it: only its holds get
+            // the gate's copy, and with it a receipt.
+            let input: approval_gate::types::HookInput = serde_json::from_value(input).unwrap();
+            let gate = approval_gate::testkit::as_harness(approval_gate::functions::gate::handle(
+                &stack.deps,
+                input,
+            ))
+            .await
+            .expect("gate");
+            assert_eq!(gate, approval_gate::types::HookOutput::Hold);
+            let held = state_get(iii, "approval_pending", "s_r/c_pay").await;
+            // The digest stays in the gate's memory.
+            assert!(held.get("arguments_digest").is_none(), "{held}");
+            assert_eq!(held["arguments_complete"], json!(true), "{held}");
+            assert!(answers.lock().unwrap().is_empty(), "nothing runs on hold");
+
+            let res = call(
+                iii,
+                "approval::resolve",
+                json!({ "session_id": "s_r", "function_call_id": "c_pay", "decision": "allow" }),
+            )
+            .await
+            .expect("resolve");
+            assert_eq!(res["resolved"], json!(true));
+            assert_eq!(*answers.lock().unwrap(), vec![json!(true), json!(false)]);
+
+            let after = call(
+                iii,
+                "approval::receipt::consume",
+                json!({
+                    "session_id": "s_r",
+                    "function_id": "pay::send",
+                    "arguments": { "amount": 10, "to": "a" },
+                }),
+            )
+            .await
+            .expect("consume");
+            assert_eq!(after, json!({ "approved": false, "refused": "no_allow" }));
         },
     )
     .await;

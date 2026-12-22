@@ -5,6 +5,7 @@
 
 pub mod approve_always;
 pub mod clear_settings;
+pub mod consume_receipt;
 pub mod evaluate;
 pub mod filesystem_access_watch;
 pub mod gate;
@@ -69,6 +70,9 @@ pub const APPROVE_ALWAYS_DESC: &str = "Record a per-session 'approve always' gra
 pub const EVALUATE_ID: &str = "approval::evaluate";
 pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.";
 
+pub const CONSUME_RECEIPT_ID: &str = "approval::receipt::consume";
+pub const CONSUME_RECEIPT_DESC: &str = "Ask, from inside a function, whether a person allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once. Grants, mode full, allow rules and policy allows leave no receipt.";
+
 pub const GET_SETTINGS_ID: &str = "approval::get-settings";
 pub const GET_SETTINGS_DESC: &str = "Read the session's effective settings (stored record or configuration defaults); never writes.";
 
@@ -90,6 +94,10 @@ pub struct Deps {
     /// Hot-swappable config snapshot, sourced from the `configuration`
     /// worker and reloaded live (see [`crate::configuration`]).
     pub config: ConfigCell,
+    /// Approval receipts in flight (see [`crate::receipts`]).
+    pub receipts: crate::receipts::ReceiptStore,
+    /// The gate's own copy of each call it holds (see [`crate::held`]).
+    pub held: crate::held::HeldCalls,
 }
 
 impl Deps {
@@ -138,6 +146,7 @@ where
 {
     let deps = deps.clone();
     let decides = DECISION_IDS.contains(&id);
+    let observable = !UNOBSERVABLE_IDS.contains(&id);
     let id = id.to_string();
     RegisterFunction::new_async(move |req: Req| {
         let deps = deps.clone();
@@ -151,6 +160,7 @@ where
         }
     })
     .description(description)
+    .observable(observable)
 }
 
 /// Register one typed handler under `id`.
@@ -179,6 +189,10 @@ pub const DECISION_IDS: &[&str] = &[
     REMOVE_ALWAYS_ALLOW_ID,
     CLEAR_SETTINGS_ID,
 ];
+
+/// Functions whose payloads carry a held call's whole arguments (or a
+/// decider's view of them): nobody may observe them.
+pub const UNOBSERVABLE_IDS: &[&str] = &[GATE_ID, GET_PENDING_ID, CONSUME_RECEIPT_ID];
 
 /// Refuse a decision from a caller `deciders` does not name.
 pub async fn require_decider(deps: &Deps, function_id: &str) -> Result<(), ApprovalError> {
@@ -256,6 +270,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        CONSUME_RECEIPT_ID,
+        CONSUME_RECEIPT_DESC,
+        |d, r| async move { consume_receipt::handle(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
         GET_SETTINGS_ID,
         GET_SETTINGS_DESC,
         |d, r| async move { get_settings::handle(&d, r).await },
@@ -327,10 +348,10 @@ where
 pub fn catalog() -> Vec<FunctionSpec> {
     use crate::types::{
         AlwaysAllowMutationRequest, ApproveAlwaysRequest, ClearSettingsRequest,
-        ClearSettingsResponse, EvaluateRequest, EvaluateResponse, EventAck, GetPendingRequest,
-        GetPendingResponse, GetSettingsRequest, GetSettingsResponse, HookInput, HookOutput,
-        ListPendingRequest, ListPendingResponse, ResolveRequest, ResolveResponse, SetModeRequest,
-        SettingsResponse,
+        ClearSettingsResponse, ConsumeReceiptRequest, ConsumeReceiptResponse, EvaluateRequest,
+        EvaluateResponse, EventAck, GetPendingRequest, GetPendingResponse, GetSettingsRequest,
+        GetSettingsResponse, HookInput, HookOutput, ListPendingRequest, ListPendingResponse,
+        ResolveRequest, ResolveResponse, SetModeRequest, SettingsResponse,
     };
     use on_session_deleted::SessionDeletedEvent;
     use on_turn_completed::TurnCompletedEvent;
@@ -352,6 +373,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             REMOVE_ALWAYS_ALLOW_DESC,
         ),
         spec::<ApproveAlwaysRequest, SettingsResponse>(APPROVE_ALWAYS_ID, APPROVE_ALWAYS_DESC),
+        spec::<ConsumeReceiptRequest, ConsumeReceiptResponse>(
+            CONSUME_RECEIPT_ID,
+            CONSUME_RECEIPT_DESC,
+        ),
         spec::<GetSettingsRequest, GetSettingsResponse>(GET_SETTINGS_ID, GET_SETTINGS_DESC),
         spec::<ClearSettingsRequest, ClearSettingsResponse>(CLEAR_SETTINGS_ID, CLEAR_SETTINGS_DESC),
         spec::<crate::observed::Delivered<SessionDeletedEvent>, EventAck>(

@@ -182,6 +182,30 @@ impl Engine {
     }
 }
 
+/// Run `fut` as the harness's pre-call hook runs `approval::gate`: in an
+/// invocation whose caller is the harness.
+pub async fn as_harness<F: std::future::Future>(fut: F) -> F::Output {
+    as_caller(crate::held::HOLDER, fut).await
+}
+
+/// Run `fut` in an invocation the engine stamped with caller `name`.
+pub async fn as_caller<F: std::future::Future>(name: &str, fut: F) -> F::Output {
+    let invocation = iii_sdk::InvocationCtx {
+        function_id: "approval::gate".into(),
+        invocation_id: "inv_hook".into(),
+        caller: Some(iii_sdk::protocol::Caller {
+            worker_name: Some(name.into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 1,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    iii_sdk::scope(invocation, fut).await
+}
+
 /// The name the test client connects under, in the test stack's `deciders`.
 pub const TEST_DECIDER: &str = "approval-gate-tests";
 
@@ -356,6 +380,11 @@ pub struct BootOpts {
     /// When true, the fake `harness::function::resolve` answers
     /// `resolved: false`, as the harness does for a call already settled.
     pub function_resolve_settled: bool,
+    /// A function the fake `harness::function::resolve` calls with each
+    /// request (every action, so a test also sees what a `deliver` left), as
+    /// the harness runs the released call during its own call. Its replies
+    /// land in `TestStack::executed`.
+    pub on_execute: Option<String>,
 }
 
 impl Default for BootOpts {
@@ -373,6 +402,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            on_execute: None,
         }
     }
 
@@ -384,6 +414,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            on_execute: None,
         }
     }
 
@@ -395,6 +426,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            on_execute: None,
         }
     }
 
@@ -406,6 +438,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            on_execute: None,
         }
     }
 
@@ -417,6 +450,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            on_execute: None,
         }
     }
 
@@ -428,6 +462,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            on_execute: None,
         }
     }
 
@@ -439,6 +474,7 @@ impl BootOpts {
             function_resolve_replacement: None,
             function_resolve_fails: false,
             function_resolve_settled: false,
+            on_execute: None,
         }
     }
 
@@ -458,6 +494,13 @@ impl BootOpts {
         self.function_resolve_settled = true;
         self
     }
+
+    /// The fake `harness::function::resolve` calls `function_id` with each
+    /// request, as the harness runs a released call.
+    pub fn running_on_execute(mut self, function_id: impl Into<String>) -> Self {
+        self.on_execute = Some(function_id.into());
+        self
+    }
 }
 
 pub struct TestStack {
@@ -474,6 +517,8 @@ pub struct TestStack {
     /// The pending record of each call's key, as stored when the fake
     /// `harness::function::resolve` received the call.
     pub pending_at_resolve: CallLog,
+    /// Replies of `BootOpts::on_execute`, one per release.
+    pub executed: CallLog,
     /// `approval::on-pending-created` events, delivered as output.
     pub created: CallLog,
     /// `approval::on-pending-resolved` events, delivered as output.
@@ -532,6 +577,12 @@ async fn wait_for_function(iii: &IIIClient, function_id: &str, payload: Value) -
     false
 }
 
+/// Whether the engine lists `function_id` within 15 s.
+async fn wait_for_registered(iii: &IIIClient, function_id: &str) -> bool {
+    let probe = json!({ "function_id": function_id });
+    wait_for_function(iii, "engine::functions::info", probe).await
+}
+
 pub fn log_push(log: &CallLog, value: Value) {
     log.lock().unwrap_or_else(|p| p.into_inner()).push(value);
 }
@@ -574,25 +625,32 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         iii: iii.clone(),
         sink: Arc::new(Emitter::new(iii.clone())),
         config: config.clone(),
+        receipts: Default::default(),
+        held: Default::default(),
     });
     functions::register_all(&iii, &deps);
 
     let harness_calls: CallLog = Arc::default();
     let pending_at_resolve: CallLog = Arc::default();
+    let executed: CallLog = Arc::default();
     if !opts.real_harness {
         let log = harness_calls.clone();
         let seen = pending_at_resolve.clone();
+        let executed = executed.clone();
         let iii_for_resolve = iii.clone();
         let replacement = opts.function_resolve_replacement.clone();
         let fails = opts.function_resolve_fails;
         let settled = opts.function_resolve_settled;
+        let on_execute = opts.on_execute.clone();
         iii.register_function(
             "harness::function::resolve",
             RegisterFunction::new_async(move |req: Value| {
                 let log = log.clone();
                 let seen = seen.clone();
+                let executed = executed.clone();
                 let iii = iii_for_resolve.clone();
                 let replacement = replacement.clone();
+                let on_execute = on_execute.clone();
                 async move {
                     log_push(&log, req.clone());
                     let key = format!(
@@ -604,6 +662,12 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                         &seen,
                         state_get(&iii, crate::pending::PENDING_SCOPE, &key).await,
                     );
+                    if let Some(target) = &on_execute {
+                        let reply = call(&iii, target, req.clone())
+                            .await
+                            .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+                        log_push(&executed, reply);
+                    }
                     if fails {
                         return Err(iii_sdk::errors::Error::Handler("boom".into()));
                     }
@@ -735,6 +799,14 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
             "harness worker did not become ready: {}",
             std::fs::read_to_string(engine.dir.join("harness.log")).unwrap_or_default()
         );
+        // `harness::status` answering does not mean the harness registered
+        // the rest: wait for each function the tests call.
+        for function_id in ["harness::function::resolve", "harness::sweep-pending"] {
+            assert!(
+                wait_for_registered(&iii, function_id).await,
+                "the harness never registered {function_id}"
+            );
+        }
         // The gate's observer of `harness::hook::on-pre-call` stays pending
         // until the harness registers its hook function.
         await_active(&gate_observer, configuration::HOOK_ON_PRE_CALL_FN).await;
@@ -750,6 +822,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         config,
         harness_calls,
         pending_at_resolve,
+        executed,
         created,
         resolved,
         _harness_workers: harness_workers,
