@@ -145,7 +145,8 @@ export function firstSentence(text: string, most = 120): string {
 /** The row of one that does not need a person now. */
 export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: string | null): string {
   const p = c.problem
-  const said = [p.worker]
+  // Beside the worker's name, where a narrow row does not cut it.
+  const said = [c.ignored ? `${p.worker}, ignored now` : p.worker]
   if (c.taken) said.push(p.link ? 'its fix is linked' : 'its fix was sent to a chat')
   else if (asksYou(c)) said.push('its agent waits for your answer')
   else if (isLooking(c)) said.push('an agent is looking')
@@ -162,7 +163,6 @@ export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: st
           : `${c.stopped ? 'stopped' : 'last'} at ${b}`,
     )
   }
-  if (c.ignored) said.push(UNREAD)
   return said.join(' · ')
 }
 

@@ -238,7 +238,7 @@ describe('a worker that reads nothing', () => {
     expect(said).not.toMatch(/quiet since|stopped/i)
     const first = await words('root')
     expect(first).toContain('inventory · the last one at 11:30, as last Friday, its worker is ignored now')
-    expect(first).toContain('checkout · last at 12:02 · its worker is ignored now')
+    expect(first).toContain('checkout, ignored now · last at 12:02')
     expect(first).not.toMatch(/quiet since|stopped|still going/i)
   })
 

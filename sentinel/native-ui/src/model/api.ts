@@ -266,7 +266,8 @@ const WORD_CHARS = 24
 
 /** Cut at a word where there is one. */
 function shorten(text: string, max: number): string {
-  const chars = [...text]
+  // A character takes two places at most: the rest of a long text is not looked at.
+  const chars = [...text.slice(0, 2 * max + 2)]
   if (chars.length <= max) return text
   const head = chars.slice(0, max).join('')
   const last = /\s(\S*)$/.exec(head)
