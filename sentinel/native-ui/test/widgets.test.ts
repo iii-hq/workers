@@ -249,16 +249,18 @@ describe('the others', () => {
     const w = world()
     const said = async (...ignored: string[]) => {
       w.status = { ...STATUS, ignore_services: ignored }
-      const host = await home('silenced', 'M', {}, w)
-      return [read(host, 'silenced').filter((t) => /not found|declined|ignored$/.test(t)), read(host, 'silenced-next')]
+      return home('silenced', 'M', {}, w)
     }
-    expect(await said('mailer')).toEqual([
-      ['Card declined by the bank', 'Address not found', 'its worker is ignored'],
-      ['288 more and Card declined by the bank comes back'],
-    ])
-    expect((await said('mailer', 'checkout'))[1]).toEqual(['Their workers are ignored now'])
-    Object.assign(w.groups.card.row, { status: 'resolved' })
-    expect((await said('mailer'))[1]).toEqual(['1 still counted, 1 of an ignored worker'])
+    // There is room for two: those that can come back are first.
+    const some = await said('mailer')
+    expect(read(some, 'silenced')).not.toContain('Address not found')
+    expect(read(some, 'silenced-next')).toEqual(['288 more and Card declined by the bank comes back'])
+    expect(read(await said('mailer', 'checkout'), 'silenced-next')).toEqual(['Their workers are ignored now'])
+    w.groups.card.row.status = 'resolved'
+    const mixed = await said('mailer')
+    expect(read(mixed, 'silenced')).toEqual(expect.arrayContaining(['Address not found', 'its worker is ignored']))
+    expect(read(mixed, 'silenced')).not.toContain('43 of 50')
+    expect(read(mixed, 'silenced-next')).toEqual(['1 still counted, 1 of an ignored worker'])
   })
 
   it('Found has the last cause, and what it stands on', async () => {
