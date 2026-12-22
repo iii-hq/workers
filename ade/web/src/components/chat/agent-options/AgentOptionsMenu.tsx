@@ -65,9 +65,11 @@ export function agentOptionsNotes(
 ): string[] {
   const hasMode = view.options.some((option) => option.permission)
   const requests =
-    view.autoAllow && !view.asks
-      ? `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
-      : 'This chat shows you each request.'
+    view.asks || view.autoAllow === false
+      ? 'This chat shows you each request.'
+      : view.autoAllow === 'edits'
+        ? `acp-client allows reads and file changes in this chat's folder, and shows you the rest.${hasMode ? ' Pick a mode to be asked for everything.' : ''}`
+        : `acp-client allows every request in this chat.${hasMode ? ' Pick a mode to be asked.' : ''}`
   return running
     ? ['Takes effect with your next message.', requests]
     : [requests]
