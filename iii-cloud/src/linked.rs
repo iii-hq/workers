@@ -636,10 +636,7 @@ async fn have(ctx: &Arc<Ctx>, local: &Local, sha: &str, fetch: bool, until: Inst
     let (root, want) = (local.root.clone(), sha.to_owned());
     let key = format!("fetch\n{}\n{sha}", root.display());
     once(ctx, key, until, async move {
-        git(&root, &["fetch", "origin", &want])
-            .await
-            .ok()
-            .map(|_| want)
+        tool::fetch_commit(&root, &want).await.ok().map(|_| want)
     })
     .await;
     here().await

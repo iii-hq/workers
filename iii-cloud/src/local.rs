@@ -550,9 +550,8 @@ fn committed(root: &Path, rel: &str) -> bool {
     if std::fs::symlink_metadata(root.join(rel)).is_err() {
         return false;
     }
-    let untracked = std::process::Command::new("git")
+    let untracked = crate::tool::git_command(root)
         .args(["--literal-pathspecs", "ls-files", "--error-unmatch", rel])
-        .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

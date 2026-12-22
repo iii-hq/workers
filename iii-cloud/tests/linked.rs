@@ -11,7 +11,7 @@ use iii_cloud::ctx::Ctx;
 use iii_cloud::linked::status;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
-use support::repo::{Repo, git, repo};
+use support::repo::{Repo, git, lock_mark, out_of_date, repo};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -457,7 +457,9 @@ async fn a_squash_made_by_github_is_told_with_the_head_of_its_pull_request() {
     let mine = commit(&r.checkout, "a", "One");
     let seed = r.root.path().join("seed");
     let squash = commit(&seed, "a", "One (#42)");
-    git(&seed, &["push", r.origin.to_str().unwrap(), "main"]);
+    git(&seed, &["tag", "v1"]);
+    git(&seed, &["push", r.origin.to_str().unwrap(), "main", "v1"]);
+    let refs = git(&r.checkout, &["show-ref"]);
     let server = cloud(vec![project(
         SHOP,
         "Shop",
@@ -494,6 +496,9 @@ async fn a_squash_made_by_github_is_told_with_the_head_of_its_pull_request() {
         asked.trim(),
         format!("api repos/ada/hello-iii/commits/{squash}/pulls")
     );
+    // The fetch brought the commit and nothing that a `git pull` of the person reads.
+    assert!(!r.checkout.join(".git/FETCH_HEAD").exists());
+    assert_eq!(git(&r.checkout, &["show-ref"]), refs);
 
     // What came after the pull request is not live, in the folder or in the worktree of an agent;
     // one that was amended says nothing.
@@ -549,6 +554,30 @@ async fn it_only_reads() {
         git(&r.checkout, &["status", "--porcelain", "--branch"]),
         tree
     );
+}
+
+/// The folder is read every minute, with the person and the agents at work in it: a lock of ours
+/// there would fail their `git commit`.
+#[tokio::test]
+async fn it_takes_no_lock_of_the_folders_git() {
+    let r = repo();
+    let sha = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&sha)).await;
+    let h = signed_in(&server);
+    let (dot_git, file) = (
+        r.checkout.join(".git"),
+        r.checkout.join("worker-compose.yaml"),
+    );
+    let mark = || (lock_mark(&dot_git), lock_mark(&dot_git.join("index")));
+    out_of_date(&file);
+    let before = mark();
+    let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+    assert_eq!(got.folders[0].checkout.as_ref().unwrap().changed, 0);
+    assert_eq!(iii_cloud::handoff::compose_files(&r.checkout).len(), 1);
+    assert!(mark() == before, "a read of ours wrote in .git");
+    // The same reading by git as a person runs it does write: the test would see it.
+    git(&r.checkout, &["status", "--porcelain"]);
+    assert!(mark() != before);
 }
 
 /// `git status` asks a file watcher that never answers: the folder comes without a checkout, and

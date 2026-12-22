@@ -38,6 +38,22 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// Makes git's next `status` want to write the index: a tracked file has another time.
+pub fn out_of_date(tracked: &Path) {
+    let file = std::fs::File::options().write(true).open(tracked).unwrap();
+    let hour = std::time::Duration::from_secs(3600);
+    file.set_modified(std::time::SystemTime::now() - hour)
+        .unwrap();
+}
+
+/// Moves when git takes the lock: `index.lock` is made in the folder of the index (its time) and
+/// takes the index's place (its inode).
+pub fn lock_mark(path: &Path) -> (u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).unwrap();
+    (m.ino(), m.mtime(), m.mtime_nsec())
+}
+
 pub struct Repo {
     pub root: tempfile::TempDir,
     pub origin: PathBuf,
