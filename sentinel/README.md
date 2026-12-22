@@ -294,11 +294,15 @@ shape nobody knows, or under a name that says nothing. Add its pattern to
 What is already stored goes through the built-in set again after each start and
 once a day, so a shape that a new version knows reaches it too; a problem keeps
 its place and its history. The groups go first, and new failures wait for them
-in the queue; the rest goes while they come in. A pass that stops is tried
-again within minutes: `status.stored` counts its rows and says when one last
-ended, or why the last try did not. A pattern of your own in
+in the queue, ten minutes at most; the rest goes while they come in. A pass
+that stops is tried again within minutes: `status.stored` counts its rows and
+says when one last ended, or why the last try did not. A pattern of your own in
 `redaction.patterns` holds for the failures captured after you write it, not
 for the ones already stored.
+
+Two groups that differed only in a secret read the same after that. Both stay,
+with their history: one goes on counting, and `sentinel::groups::get` of the
+other says which in `same_as`.
 
 Version 0.2.10 and older took only the beginning of some values
 (`[redacted:key_value] dXNlcjpw…`). The rest goes, once, when it is quoted or

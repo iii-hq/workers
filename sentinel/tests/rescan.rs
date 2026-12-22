@@ -540,6 +540,8 @@ impl Db for Between {
 /// a value goes once, and the word behind it stays.
 #[tokio::test]
 async fn two_sentinels_on_one_store_take_the_rest_of_a_value_once() {
+    // More than one page, or neither ever comes to a row the other has passed.
+    let names: Vec<String> = (10..38).map(|n| format!("step {n}")).collect();
     for at in [
         "row_key, title",
         "UPDATE sentinel_groups",
@@ -549,9 +551,9 @@ async fn two_sentinels_on_one_store_take_the_rest_of_a_value_once() {
         let (one, other) = db::two_dbs().await;
         let other = Arc::new(Store::new(other));
         other.migrate().await.expect("migrate");
-        for name in ["charge", "refund", "void"] {
+        for name in &names {
             let message = format!("{name} {LEFT}");
-            stored(&other, &message, &identity(&message)).await;
+            stored(&other, &message, name).await;
         }
         upgrade(&other).await;
         let theirs = other.clone();
@@ -559,8 +561,8 @@ async fn two_sentinels_on_one_store_take_the_rest_of_a_value_once() {
             go(&theirs).await;
         }));
         go(&one).await;
-        let want = ["charge", "refund", "void"].map(|name| format!("{name} {TAKEN}"));
-        assert_eq!(samples(&other).await, want, "{at}");
+        let want = names.iter().map(|name| format!("{name} {TAKEN}"));
+        assert_eq!(samples(&other).await, want.collect::<Vec<_>>(), "{at}");
         for (table, name) in [
             ("sentinel_groups", "group"),
             ("sentinel_occurrences", "one"),

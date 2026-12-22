@@ -270,11 +270,10 @@ impl<D: Db> Pass<'_, D> {
                 after = column(row, "row_key").unwrap_or_default().to_string();
                 batch.extend(self.rewrite(table, &after, row, &mut through));
                 if batch.iter().map(Rewrite::bytes).sum::<usize>() > BYTES {
-                    self.write(table, std::mem::take(&mut batch), &mut through)
-                        .await?;
+                    self.write(table, std::mem::take(&mut batch)).await?;
                 }
             }
-            self.write(table, batch, &mut through).await?;
+            self.write(table, batch).await?;
             self.counters
                 .set_pass(|pass| pass.rows_read += rows.len() as u64);
             if rows.len() < table.page {
@@ -292,28 +291,19 @@ impl<D: Db> Pass<'_, D> {
     /// Several rows in one transaction, all of it or nothing: a group that lost
     /// its secret and not its old identity could never be told from another
     /// afterwards.
-    async fn write(
-        &self,
-        table: &Table,
-        batch: Vec<Rewrite>,
-        through: &mut String,
-    ) -> Result<(), SentinelError> {
+    async fn write(&self, table: &Table, batch: Vec<Rewrite>) -> Result<(), SentinelError> {
         if batch.is_empty() {
             return Ok(());
         }
         let steps = batch.iter().flat_map(|one| one.steps.clone()).collect();
         let done = self.erasing(steps).await?;
-        let (mut at, mut all) = (0, true);
+        let mut at = 0;
         for one in batch {
             let went = done.get(at).is_some_and(|step| step.affected_rows > 0);
             at += one.steps.len();
-            all &= went;
             if went || self.again(table, &one.key).await? {
                 self.counters.set_pass(|pass| pass.rows_rewritten += 1);
             }
-        }
-        if !all {
-            *through = self.through(table).await?;
         }
         Ok(())
     }
