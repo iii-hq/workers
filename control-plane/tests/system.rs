@@ -663,3 +663,42 @@ async fn resources_identity_and_a_stop_through_the_system_worker() {
     let _ = impostor.kill();
     let _ = impostor.wait();
 }
+
+/// D-45: a machine whose entry was stored before the ports nobody owns
+/// showed by default (seeded whole, with the old `false`) shows them once
+/// the control plane starts again: nobody chose that `false`.
+#[tokio::test]
+async fn a_machine_stored_with_the_old_default_shows_the_ports() {
+    let Some(engine) = Engine::start_configured() else {
+        return;
+    };
+    let Some(_system) = System::start(&engine.url) else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let outside = Outside::listen(data.path());
+    let harness = connect(&engine.url, "harness-fake").await;
+    harness_with_project(&harness);
+    let caller = connect(&engine.url, "test-caller").await;
+    {
+        // The entry exists once a control plane has started (its own store).
+        let first = tempfile::tempdir().unwrap();
+        let _plane = ControlPlane::start(&engine.url, first.path());
+        wait_ready(&caller).await;
+    }
+    // The entry as the old defaults seeded it: whole, without a number.
+    let mut old = iii_control_plane::config::PolicyConfig::default().to_json();
+    old["resources"]["show_unmanaged_listeners"] = json!(false);
+    if let Some(entry) = old.as_object_mut() {
+        entry.remove("defaults");
+    }
+    call_with_namespace(&caller, old).await;
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    wait_ready(&caller).await;
+    let shown = until(90, || row_of_pid(&caller, "ports", &outside.pid)).await;
+    assert!(
+        shown.is_some(),
+        "the port shows: the old default was not a choice"
+    );
+    drop(outside);
+}

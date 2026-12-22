@@ -19,6 +19,9 @@ pub const CONFIG_NAME: &str = "Activity";
 pub const CONFIG_DESCRIPTION: &str =
     "Budgets, policies, retention and sharing for what runs on this machine.";
 pub const CONTRACT: u32 = 1;
+/// The defaults a stored entry was seeded with. 2: the ports nobody owns
+/// show by default (`resources.show_unmanaged_listeners`).
+pub const DEFAULTS: u32 = 2;
 pub const RELOAD_FN_ID: &str = "control-plane::on-config-change";
 
 /// The entry id of this process: `III_CONFIG_NAME` when a supervisor assigns
@@ -38,12 +41,20 @@ pub fn config_id() -> &'static str {
 fn contract() -> u32 {
     CONTRACT
 }
+/// An entry stored without `defaults` was seeded before they had a number.
+fn first_defaults() -> u32 {
+    1
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PolicyConfig {
     /// Shape marker; always 1.
     #[serde(default = "contract")]
     pub contract: u32,
+    /// The defaults this entry was seeded with ([`DEFAULTS`]); a value only
+    /// the defaults chose follows newer ones on load ([`PolicyConfig::upgrade`]).
+    #[serde(default = "first_defaults")]
+    pub defaults: u32,
     /// Priority order, highest first.
     #[serde(default = "default_priorities")]
     pub priorities: Vec<String>,
@@ -80,6 +91,7 @@ impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
             contract: CONTRACT,
+            defaults: DEFAULTS,
             priorities: default_priorities(),
             classes: default_classes(),
             budgets: Budgets::default(),
@@ -98,6 +110,21 @@ impl Default for PolicyConfig {
 }
 
 impl PolicyConfig {
+    /// Brings an entry seeded with older defaults to today's where the
+    /// defaults, not the person, chose (D-45): the entry is seeded whole, so
+    /// before 2 a stored `show_unmanaged_listeners: false` is the old default
+    /// (nobody turned it off: it was off). Returns whether anything changed.
+    pub fn upgrade(&mut self) -> bool {
+        if self.defaults >= DEFAULTS {
+            return false;
+        }
+        if self.defaults < 2 {
+            self.resources.show_unmanaged_listeners = true;
+        }
+        self.defaults = DEFAULTS;
+        true
+    }
+
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
     }
@@ -546,7 +573,19 @@ pub async fn load(iii: &IIIClient) -> Result<PolicyConfig, String> {
     match iii_config_client::fetch(iii, config_id()).await? {
         None => Ok(PolicyConfig::default()),
         Some(value) => match PolicyConfig::from_json(&value) {
-            Ok(config) => Ok(config),
+            Ok(mut config) => {
+                if config.upgrade() {
+                    tracing::info!(
+                        entry = config_id(),
+                        defaults = DEFAULTS,
+                        "the stored control-plane configuration follows the new defaults"
+                    );
+                    if let Err(error) = set(iii, config.to_json()).await {
+                        tracing::warn!(%error, "could not store the upgraded control-plane configuration");
+                    }
+                }
+                Ok(config)
+            }
             Err(why) => {
                 tracing::warn!(
                     entry = config_id(),
@@ -563,10 +602,14 @@ pub async fn load(iii: &IIIClient) -> Result<PolicyConfig, String> {
 }
 
 async fn replace_with_defaults(iii: &IIIClient) -> Result<(), iii_sdk::Error> {
+    set(iii, PolicyConfig::default().to_json()).await
+}
+
+async fn set(iii: &IIIClient, value: Value) -> Result<(), iii_sdk::Error> {
     iii.call(
         iii_sdk::CallRequest {
             function_id: "configuration::set".into(),
-            payload: json!({ "id": config_id(), "value": PolicyConfig::default().to_json() }),
+            payload: json!({ "id": config_id(), "value": value }),
             action: None,
             timeout_ms: Some(5_000),
         }
@@ -650,6 +693,31 @@ mod tests {
         assert_eq!(config.federation.remote_commands, "off");
         assert!(!config.federation.sharing);
         assert_eq!(config.priorities[0], "interactive");
+    }
+
+    /// D-45: an entry seeded whole before the ports showed by default holds
+    /// the old `false`, which nobody chose: it follows the new default once.
+    /// An entry of today's defaults keeps the person's `false`.
+    #[test]
+    fn an_entry_seeded_with_the_old_defaults_shows_the_ports() {
+        let mut old = PolicyConfig::from_json(
+            &json!({ "contract": 1, "resources": { "show_unmanaged_listeners": false } }),
+        )
+        .unwrap();
+        assert_eq!(old.defaults, 1);
+        assert!(old.upgrade(), "it is stored again");
+        assert!(old.resources.show_unmanaged_listeners);
+        assert_eq!(old.to_json()["defaults"], DEFAULTS);
+        assert!(!old.upgrade(), "once");
+
+        let mut chosen = PolicyConfig::from_json(&json!({
+            "contract": 1, "defaults": DEFAULTS,
+            "resources": { "show_unmanaged_listeners": false },
+        }))
+        .unwrap();
+        assert!(!chosen.upgrade());
+        assert!(!chosen.resources.show_unmanaged_listeners);
+        assert!(!PolicyConfig::default().upgrade());
     }
 
     /// SPEC, "O que está fora do iii": the ports programs outside iii open
