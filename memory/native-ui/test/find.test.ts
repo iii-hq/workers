@@ -22,7 +22,7 @@ const tiles = () =>
 describe('find', () => {
   it('what it is made of, by place, then by subject inside one', async () => {
     await find()
-    expect(tiles()).toEqual(['You 15', 'acme/shop 22', 'acme/site 6', 'Reviewer 3'])
+    expect(tiles()).toEqual(['You 15', 'acme/shop 22', 'site 6', 'Reviewer 3'])
     expect(label()).toBe('46 MEMORIES')
     await host.select('map', SHOP)
     expect(label()).toBe('22 IN ACME/SHOP')

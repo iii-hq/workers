@@ -31,7 +31,7 @@ describe('one memory', () => {
     expect(told()).toBe('Tell it [when it comes up] in [acme/shop], until [I say otherwise].')
     expect(read(host, 'from')).toEqual([
       'WHERE IT CAME FROM',
-      '6 Nov',
+      'Today 11:52',
       '“It’s the warehouse again. They are always slow around noon on Fridays.”',
       'Fix the stock sync',
       'Read more of it',
@@ -47,9 +47,9 @@ describe('one memory', () => {
     expect(read(host, 'was')).toEqual([
       'IT USED TO SAY',
       'Newest first',
-      '18 Dec',
-      'warehouse-api is slow at noon.',
       '27 Nov',
+      'warehouse-api is slow at noon.',
+      '6 Nov',
       'The warehouse is slow at lunch time.',
     ])
     expect(read(host, 'also')).toEqual([
@@ -185,6 +185,25 @@ describe('one memory', () => {
   it('one that was never there', async () => {
     await memory(SHOP, 'nope')
     expect(shown(host, 'not-here')).toBe(true)
+  })
+
+  it('each of its old words has the day it began to say them', async () => {
+    await memory(SHOP, 's15')
+    for (const words of ['Prices are stored in cents.', 'Prices are stored in cents, as integers.']) {
+      await host.press('change')
+      await host.type('draft', words)
+      await host.press('save')
+    }
+    expect(read(host, 'was')).toEqual([
+      'IT USED TO SAY',
+      'Newest first',
+      '18 Dec',
+      'Prices are stored in cents.',
+      '8 Dec',
+      'Prices are stored in cents, never as decimals.',
+      '12 Nov',
+      'Prices are stored as decimals.',
+    ])
   })
 
   it('reworded, moved and then forgotten, it is the last words that left', async () => {

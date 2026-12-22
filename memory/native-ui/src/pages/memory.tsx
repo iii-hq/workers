@@ -362,6 +362,10 @@ function Said(props: { by: string; text: string }) {
   )
 }
 
+/** When it began to say `old`: a rewording keeps the day it was first learnt, so it is when the words before it left. */
+const began = (old: Memory, was: readonly Memory[]): number =>
+  Math.max(old.first, ...was.filter((b) => b.into === old.id && b.first === old.first).map((b) => b.gone ?? 0))
+
 export function UsedToSay(props: { memory: Memory }) {
   const was = useWas(() => props.memory)
   return (
@@ -372,7 +376,7 @@ export function UsedToSay(props: { memory: Memory }) {
           <Column>
             <Row gap={12} align="start" padding={[10, 0]}>
               <Text role="small" tone="muted" width={52}>
-                {dateText(moment().clock, old.gone ?? 0, moment().now)}
+                {dateText(moment().clock, began(old, was()), moment().now)}
               </Text>
               <Text weight={1} tone="secondary">
                 {old.text}

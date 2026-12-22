@@ -102,7 +102,7 @@ export function EndingPage(props: { params: JsonObject }) {
                 {head()}
               </Text>
             </Column>
-            <Column padding={[0, 0, 16, 0]}>
+            <Column padding={[0, 12, 16, 12]}>
               <Timeline
                 testTag="lanes"
                 now

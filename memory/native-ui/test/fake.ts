@@ -132,7 +132,11 @@ export function answersOf(w: World): Answers {
             ...more,
           })
           const note = m.confidence === 'stated'
-          const out: Json[] = [entry(m.created_at, 'learnt', note ? { by: 'agent' } : {})]
+          // One that came to take another's place was not learnt then: the other was replaced.
+          const renewed = w.records[bank].some(
+            (old) => old.superseded_by === m.id && Math.abs(Number(old.invalid_at) - Number(m.created_at)) < 60_000,
+          )
+          const out: Json[] = renewed ? [] : [entry(m.created_at, 'learnt', note ? { by: 'agent' } : {})]
           if (Number(m.corroboration) > 0) out.push(entry(m.stated_at, 'said'))
           if (m.invalid_at !== undefined) {
             out.push(

@@ -53,13 +53,19 @@ export function inView(m: Memory, view: View, at: Moment): boolean {
 const REST = '…'
 /** Subjects of one memory are one tile, past this many. */
 const TILES = 12
+/** The share of the map under which a tile is narrow. */
+const NARROW = 0.2
 
 /** The tiles of what `memories` are about: by place, or by subject inside one. */
 export function tiles(memories: readonly Memory[], places: readonly Place[], inside: Place | null): TreemapItem[] {
   if (!inside) {
     return places.flatMap((p) => {
       const n = memories.filter((m) => m.bank === p.bank).length
-      return n ? [{ id: p.bank, label: p.name, detail: count(n, 'memory', 'memories'), value: n, hue: p.hue }] : []
+      if (!n) return []
+      // A small tile has room for a word and a number.
+      const narrow = n < memories.length * NARROW
+      const label = narrow ? p.name.slice(p.name.lastIndexOf('/') + 1) : p.name
+      return [{ id: p.bank, label, detail: narrow ? String(n) : count(n, 'memory', 'memories'), value: n, hue: p.hue }]
     })
   }
   const by = new Map<string, number>()

@@ -83,7 +83,7 @@ const ROWS: Row[] = [
   ['y11','you','home','Ana’s son is called Tomás. He turns seven on 9 February.',1,'12-02 10:11','12-02 10:11','chat','Release 2.4','Tomás turns seven on 9 February, I want that day free.',{}],
   ['y15','you','tools','Ana is learning Rust and likes a short why beside new syntax.',1,'12-17 18:22','12-17 18:22','chat','Learning Rust','I’m still learning, tell me why when it’s new.',{}],
   ['y10','you','home','Ana is allergic to peanuts.',1,'11-21 12:03','11-21 12:03','chat','Team lunch','Order for eight, and no peanuts, I’m allergic.',{}],
-  ['s1','shop','warehouse-api','warehouse-api is slow around noon on Fridays.',3,'11-06 12:20','12-18 11:52','chat','Fix the stock sync','It’s the warehouse again. They are always slow around noon on Fridays.',{was:[['27 Nov','warehouse-api is slow at noon.'],['6 Nov','The warehouse is slow at lunch time.']]}],
+  ['s1','shop','warehouse-api','warehouse-api is slow around noon on Fridays.',3,'12-18 11:52','12-18 11:52','chat','Fix the stock sync','It’s the warehouse again. They are always slow around noon on Fridays.',{was:[['27 Nov','warehouse-api is slow at noon.'],['6 Nov','The warehouse is slow at lunch time.']]}],
   ['s5','shop','billing','Leo owns billing. Ask him about invoices.',4,'11-04 15:33','12-14 15:20','chat','PR digest','Invoices? That’s Leo. Billing is his.',{}],
   ['s4','shop','inventory','The stock sync always retries three times.',1,'12-18 10:31','12-18 10:31','chat','Fix the stock sync','Keep it at three retries for this release.',{}],
   ['s3','shop','warehouse-api','The warehouse portal has no API. Check it in a browser.',1,'12-18 13:40','12-18 13:40','agent','Fix the stock sync','',{}],
