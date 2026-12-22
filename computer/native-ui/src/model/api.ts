@@ -28,10 +28,9 @@ export const FN = {
 
 /**
  * The live screen, by the host alone: each new frame with its picture inside,
- * a viewer that renews its lease, and what a finger does. A double tap comes
- * as two taps, which the computer hears as a double click.
+ * and a viewer that renews its lease.
  */
-export const WIRE: JsonObject = {
+export const WATCH: JsonObject = {
   frames: { fn: 'computer::on-frame-event', args: { session_id: '$session' } },
   seed: { fn: 'computer::frame', args: { session_id: '$session', since_frame: '$seq' } },
   start: {
@@ -40,14 +39,26 @@ export const WIRE: JsonObject = {
     renewMs: 6000,
   },
   stop: { fn: 'computer::screencast::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
-  input: {
-    fn: FN.act,
-    // With the picture it was made on: the worker clicks only what the person saw.
-    tap: { session_id: '$session', action: 'click', x: '$x', y: '$y', seen_frame: '$seq' },
-    scroll: { session_id: '$session', action: 'scroll', x: '$x', y: '$y', scroll_px: ['$dx', '$dy'] },
-    type: { session_id: '$session', action: 'type', text: '$text' },
-    key: { session_id: '$session', action: 'press', keys: ['$key'] },
-  },
+}
+
+/**
+ * The same with what a finger does, for whoever has the wheel: the worker
+ * takes it from `holder` only, and clicks only what the picture it was made on
+ * showed. A double tap comes as two taps, which the computer hears as a double
+ * click.
+ */
+export const driveWire = (holder: string): JsonObject => {
+  const act = (does: JsonObject): JsonObject => ({ session_id: '$session', holder, ...does })
+  return {
+    ...WATCH,
+    input: {
+      fn: FN.act,
+      tap: act({ action: 'click', x: '$x', y: '$y', seen_frame: '$seq' }),
+      scroll: act({ action: 'scroll', x: '$x', y: '$y', scroll_px: ['$dx', '$dy'], seen_frame: '$seq' }),
+      type: act({ action: 'type', text: '$text' }),
+      key: act({ action: 'press', keys: ['$key'] }),
+    },
+  }
 }
 
 export interface Picture {
@@ -86,6 +97,8 @@ export interface Act {
   ok: boolean
   /** Whether the screen changed; null: not known. */
   changed: boolean | null
+  /** Why it isn't known, when the worker looked. */
+  unsure: 'next_act' | 'moving' | null
   settled: boolean
   conversation: Conversation | null
   before: Picture | null
@@ -107,7 +120,8 @@ export interface Machine {
 export interface Hold {
   since: number
   until: number
-  holder: string | null
+  /** This device has it. */
+  yours: boolean
 }
 
 export interface RunBrief {
@@ -158,6 +172,8 @@ export interface Task {
   goal: string
   /** The field it needs a text for. */
   asks: string | null
+  /** The field hides what is typed in it: its app says so. */
+  secret: boolean
   inputKeys: string[]
   answerable: boolean
   startedAt: number
@@ -217,6 +233,7 @@ export function readAct(raw: unknown): Act | null {
     app: str(a.app),
     ok: a.ok !== false,
     changed: typeof a.changed === 'boolean' ? a.changed : null,
+    unsure: a.unsure === 'next_act' || a.unsure === 'moving' ? a.unsure : null,
     settled: a.settled !== false,
     conversation: readConversation(a.conversation),
     before: readPicture(a.before),
@@ -270,7 +287,7 @@ function readSession(raw: unknown): Session | null {
     sees: coordinates?.supported !== false,
     blind: str(coordinates?.reason),
     reads: semantic?.supported === true,
-    hold: hold && until !== null ? { since: num(hold.since_ms) ?? 0, until, holder: str(hold.holder) } : null,
+    hold: hold && until !== null ? { since: num(hold.since_ms) ?? 0, until, yours: hold.yours === true } : null,
     run: readRun(s.run),
   }
 }
@@ -313,6 +330,7 @@ export function readTask(raw: unknown): Task | null {
     appPid: num(r.app_pid),
     goal: str(r.goal) ?? '',
     asks: str(r.asks),
+    secret: r.asks_secret === true,
     inputKeys: kept(list(r.input_keys).map(str)),
     answerable: r.answerable === true,
   }

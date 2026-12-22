@@ -13,6 +13,7 @@ import {
   createSignal,
   iii,
   type JsonObject,
+  on,
   onCleanup,
   untrack,
   useContext,
@@ -59,7 +60,9 @@ export function usePlace(): Accessor<boolean> {
 // ── What is known ───────────────────────────────────────────────────────────
 
 const [sessions, setSessions] = createSignal<readonly Session[] | null>(null)
-/** Newest first, from every computer. */
+/** The most acts a list has: every step goes through all of them. The rest is a page away. */
+export const MOST = 300
+/** The newest ones first, from every computer. */
 const [acts, setActs] = createSignal<readonly Act[]>([])
 const [more, setMore] = createSignal(false)
 const [past, setPast] = createSignal<readonly Machine[]>([])
@@ -108,8 +111,9 @@ export const none = (): string => (more() ? 'Nothing among the last ones.' : 'No
 export const since = (): number | null => acts()[acts().length - 1]?.at ?? null
 
 export const holder = createRoot(() => {
-  // Who has the wheel is told apart by a word this device made up once.
-  const [mine, setMine] = createSignal(`app-${Math.floor(Math.random() * 1e12).toString(36)}`)
+  // A word this device made up once. Whoever says it has the wheel: the worker tells it to nobody.
+  const word = () => Math.floor(Math.random() * 2 ** 52).toString(36)
+  const [mine, setMine] = createSignal(`app-${word()}${word()}`)
   let read: Promise<string> | null = null
   return {
     mine,
@@ -126,9 +130,9 @@ export const holder = createRoot(() => {
     },
   }
 })
-/** The worker says when a hold begins and ends: no clock of this device decides it. */
+/** The worker says when a hold begins and ends, and whose it is: no clock of this device decides it. */
 export const holds = (s: Session): boolean => !!s.hold
-export const iHold = (s: Session): boolean => holds(s) && s.hold?.holder === holder.mine()
+export const iHold = (s: Session): boolean => s.hold?.yours === true
 
 /** An agent goes on without getting anywhere; a person at the wheel is trying by hand. */
 export const stuck = (s: Session): Stuck | null => (holds(s) ? null : stuckOn(acts(), s.computer, now()))
@@ -188,6 +192,8 @@ export const waiting = createRoot(() => {
 // ── Reading ─────────────────────────────────────────────────────────────────
 
 const PAGE = 200
+/** How many more a list that is gone through asks for. */
+const MORE = 100
 export const call = (fn: string, payload: JsonObject = {}, timeoutMs = 15_000): Promise<unknown> =>
   iii.call(fn, payload, { timeoutMs })
 
@@ -247,17 +253,13 @@ export async function load(): Promise<void> {
   const heard: Act[] = []
   hearing.add(heard)
   try {
-    const [open, raw] = await Promise.all([
-      read('open', FN.sessions),
-      read('journal', FN.journal, { within_ms: DAY, limit: PAGE }),
-      holder.ready(),
-    ])
+    const [open, raw] = await Promise.all([readOpen(), read('journal', FN.journal, { within_ms: DAY, limit: PAGE })])
     if (raw !== null) {
       const journal = readJournal(raw)
       synced(journal.now ?? readNow(open))
       take(journal)
-      setActs(merged(journal.acts, journal.keeps.enabled ? heard : []))
       setMore(journal.more)
+      showActs(merged(journal.acts, journal.keeps.enabled ? heard : []))
     }
     if (open !== null) showOpen(open)
     setLoadError('')
@@ -268,46 +270,152 @@ export async function load(): Promise<void> {
   }
 }
 
-/** Only the computers: a name, the wheel or a task changed. */
-export async function loadSessions(): Promise<void> {
+/** The computers; the one this device has the wheel of is told apart by the word only it knows. */
+const readOpen = async (): Promise<unknown> => read('open', FN.sessions, { holder: await holder.ready() })
+
+/** Only the computers: a name, the wheel or a task changed. False when nobody answered. */
+export async function loadSessions(): Promise<boolean> {
   try {
-    const raw = await read('open', FN.sessions)
-    if (raw === null) return
-    synced(readNow(raw))
-    showOpen(raw)
+    const raw = await readOpen()
+    if (raw !== null) {
+      synced(readNow(raw))
+      showOpen(raw)
+    }
+    return true
   } catch {
     // The next event, or the next load, says it.
+    return false
   }
 }
 
-let older: Promise<void> | null = null
-/** The acts before the oldest one, of the last day. */
-export function loadOlder(): Promise<void> {
-  const last = untrack(acts)[untrack(acts).length - 1]
-  if (!last || !untrack(more)) return Promise.resolve()
-  const began = ++moment
-  older ??= call(FN.journal, { within_ms: DAY, before: last.id, limit: PAGE })
-    .then(readJournal)
-    .then((journal) => {
-      // Asked for before the list was forgotten, or its pictures were.
-      if (began < changed.journal) return
-      take(journal)
-      setMore(journal.more)
-      setActs((known) => merged(known, journal.acts))
-    })
-    .catch((e) => iii.ui.toast(why(e), 'error'))
-    .finally(() => {
-      older = null
-    })
-  return older
+/** Shows the newest of them; the older ones are asked for when somebody goes that far. */
+const showActs = (all: readonly Act[]) => {
+  if (all.length > MOST) setMore(true)
+  setActs(all.length > MOST ? all.slice(0, MOST) : all)
 }
 
-/** A day before the last one, for the page of the day: not kept here. */
-export async function readDay(from: number, to: number): Promise<Journal> {
-  const began = ++moment
-  const journal = readJournal(await call(FN.journal, { since: from, until: to, limit: 500 }))
-  if (began > changed.journal) take(journal)
-  return journal
+/** What a list is of: a computer, a time; all of the last day otherwise. */
+export interface Asked {
+  computer?: string | null
+  /** With `to`: a time that is over. Without: the last day, as it goes on. */
+  from?: number
+  to?: number
+}
+
+/** A list of acts that is gone through, newest first: at most `MOST` of them here at a time. */
+export interface Past {
+  acts: Accessor<readonly Act[]>
+  /** There are older ones than these, or newer. */
+  older: Accessor<boolean>
+  newer: Accessor<boolean>
+  loadOlder: () => Promise<void>
+  loadNewer: () => Promise<void>
+  /** Its first page is here. */
+  ready: Accessor<boolean>
+  failed: Accessor<string>
+}
+
+type Pages = { acts: readonly Act[]; older: boolean; newer: boolean }
+
+/** Goes through what was done, in both directions, from where the last things are. */
+export function usePast(asked: Accessor<Asked>): Past {
+  const what = createMemo(asked, undefined, {
+    equals: (a, b) => a.computer === b.computer && a.from === b.from && a.to === b.to,
+  })
+  const over = () => what().to !== undefined
+  const latest = createMemo(() => {
+    const { computer } = what()
+    return computer ? acts().filter((a) => a.computer === computer) : acts()
+  })
+  /** Null while the last things say it all. */
+  const [pages, setPages] = createSignal<Pages | null>(null)
+  const [failed, setFailed] = createSignal('')
+  const now = (): Pages => pages() ?? { acts: over() ? [] : latest(), older: !over() && more(), newer: false }
+
+  /** One page of it, or null when it is of something else by now, or was forgotten meanwhile. */
+  const page = async (more: JsonObject): Promise<Journal | null> => {
+    const of = untrack(what)
+    const began = ++moment
+    const { computer, from, to } = of
+    const time: JsonObject = to === undefined ? { within_ms: DAY } : { since: from ?? 0, until: to }
+    const journal = readJournal(await call(FN.journal, { ...time, ...(computer ? { computer } : {}), ...more }))
+    if (untrack(what) !== of || began < changed.journal) return null
+    take(journal)
+    return journal
+  }
+
+  createEffect(
+    on(what, () => {
+      setPages(null)
+      setFailed('')
+      if (!untrack(over)) return
+      page({ limit: PAGE }).then(
+        (journal) => journal && setPages({ acts: journal.acts, older: journal.more, newer: false }),
+        (e) => setFailed(why(e)),
+      )
+    }),
+  )
+  // The list goes on while it is gone through, until it is full: nothing moves away from under the person.
+  createEffect(
+    on(
+      latest,
+      (all) => {
+        const have = untrack(pages)
+        if (!have || untrack(over)) return
+        // Nothing is remembered any more.
+        if (!all.length) return void setPages(null)
+        const top = have.acts[0]
+        const known = new Set(have.acts.map((a) => a.id))
+        const settled = new Map(all.filter((a) => known.has(a.id)).map((a) => [a.id, a]))
+        const come = have.newer ? [] : all.filter((a) => !known.has(a.id) && (!top || a.id > top.id))
+        const fits = have.acts.length + come.length <= MOST
+        setPages({
+          ...have,
+          acts: [...(fits ? come : []), ...have.acts.map((a) => settled.get(a.id) ?? a)],
+          newer: have.newer || !fits,
+        })
+      },
+      { defer: true },
+    ),
+  )
+
+  let busy: Promise<void> | null = null
+  const go = (more: () => Promise<void>) => {
+    busy ??= more()
+      .catch((e) => iii.ui.toast(why(e), 'error'))
+      .finally(() => {
+        busy = null
+      })
+    return busy
+  }
+  return {
+    acts: () => now().acts,
+    older: () => now().older,
+    newer: () => now().newer,
+    ready: () => !over() || pages() !== null,
+    failed,
+    loadOlder: () =>
+      go(async () => {
+        const last = untrack(now).acts[untrack(now).acts.length - 1]
+        if (!last || !untrack(now).older) return
+        const journal = await page({ before: last.id, limit: MORE })
+        if (!journal) return
+        const have = untrack(now)
+        const all = merged(have.acts, journal.acts)
+        // The newest leave: they are one press away.
+        setPages({ acts: all.slice(-MOST), older: journal.more, newer: have.newer || all.length > MOST })
+      }),
+    loadNewer: () =>
+      go(async () => {
+        const first = untrack(now).acts[0]
+        if (!first || !untrack(now).newer) return
+        const journal = await page({ after: first.id, limit: MORE })
+        if (!journal) return
+        const have = untrack(now)
+        const all = merged(have.acts, journal.acts)
+        setPages({ acts: all.slice(0, MOST), older: have.older || all.length > MOST, newer: journal.more })
+      }),
+  }
 }
 
 function onActed(payload: unknown): void {
@@ -316,7 +424,7 @@ function onActed(payload: unknown): void {
   if (!act || !untrack(keeps).enabled) return
   for (const heard of hearing) heard.push(act)
   setNow(clock())
-  setActs((known) => withAct(known, act))
+  showActs(withAct(untrack(acts), act))
   if (act.settled && act.after) saw(act.session, act.after)
 }
 
@@ -346,7 +454,11 @@ function follow(): () => void {
       iii.on(FN.onActed, {}, onActed),
       iii.on(FN.onStarted, {}, reading(load)),
       iii.on(FN.onStopped, {}, reading(load)),
-      iii.on(FN.onChanged, {}, reading(loadSessions)),
+      iii.on(
+        FN.onChanged,
+        {},
+        reading(async () => void (await loadSessions())),
+      ),
     ]
     onCleanup(() => {
       clearTimeout(soon)

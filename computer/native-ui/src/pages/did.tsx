@@ -36,7 +36,7 @@ import { openChat, share } from '../actions'
 import { strip, timesNowhere } from '../model/acts'
 import { type Act, fileOf, type Picture } from '../model/api'
 import { actions, actTitle, many, ordinal, outcome, wentNowhere } from '../model/words'
-import { acts, actsOf, keeps, loadOlder, machineOf, more, nameOf, none, OnScreen, sessions } from '../store'
+import { acts, keeps, machineOf, more, nameOf, none, OnScreen, sessions, usePast } from '../store'
 import { pointOf, regionOf, Waiting } from '../ui'
 import { KeepNote } from './keep'
 
@@ -208,7 +208,12 @@ export function DidPage(props: { params: JsonObject }) {
     return [...counts].map(([computer, count]) => ({ computer, count }))
   })
   const computer = () => picked() ?? tabs()[0]?.computer ?? ''
-  const all = createMemo(() => actsOf(computer()))
+  const past = usePast(() => ({ computer: computer() }))
+  const all = past.acts
+  /** The list has a part of them. */
+  const cut = () => past.older() || past.newer()
+  const count = (t: { computer: string; count: number }) =>
+    t.computer === computer() ? `${all().length}${cut() ? '+' : ''}` : `${t.count}${more() ? '+' : ''}`
   const wrong = createMemo(() => all().filter(wentNowhere))
   const listed = createMemo(() => (nothing() ? wrong() : all()))
   const shown = useShown(listed, first)
@@ -260,7 +265,7 @@ export function DidPage(props: { params: JsonObject }) {
                         selected={t.computer === computer()}
                         onPress={() => switchTo(t.computer)}
                       >
-                        {`${nameOf(t)} ${t.count}${more() ? '+' : ''}`}
+                        {`${nameOf(t)} ${count(t)}`}
                       </Chip>
                     )}
                   </For>
@@ -294,7 +299,7 @@ export function DidPage(props: { params: JsonObject }) {
                   Everything
                 </Chip>
                 <Chip testTag="nothing" selected={nothing()} onPress={() => setNothing(true)}>
-                  {`Changed nothing ${wrong().length}${more() ? '+' : ''}`}
+                  {`Changed nothing ${wrong().length}${cut() ? '+' : ''}`}
                 </Chip>
               </Row>
             </Show>
@@ -315,7 +320,14 @@ export function DidPage(props: { params: JsonObject }) {
                   />
                 ),
               ]}
-              onEndReached={() => void (more() && loadOlder())}
+              onEndReached={() => void past.loadOlder()}
+              header={
+                <Row padding={[0, 8]} visible={past.newer()}>
+                  <Button testTag="newer" kind="ghost" small onPress={() => void past.loadNewer()}>
+                    Show newer ones
+                  </Button>
+                </Row>
+              }
               footer={<KeepNote />}
             />
           </Column>

@@ -72,9 +72,30 @@ describe('a task that asks', () => {
     expect(host.prop('go-on', 'enabled')).toBe(false)
   })
 
-  it('a field for a password hides what is written', async () => {
-    await task(acme({ tasks: { c1: { ...TASK, asks: 'Password' } } }))
-    expect(host.prop('answer-text', 'keyboard')).toBe('password')
+  it.each([
+    ['Password', false, 'password'],
+    ['Пароль', false, 'password'],
+    ['Passwort', false, 'password'],
+    ['Mot de passe', false, 'password'],
+    ['Kennwort', false, 'password'],
+    ['CVV', false, 'password'],
+    // Its app says it hides what is typed, whatever it is called.
+    ['Chave de acesso', true, 'password'],
+    ['Shelf', false, undefined],
+  ])('a field that hides what is typed hides it here too: %s', async (asks, asks_secret, keyboard) => {
+    await task(acme({ tasks: { c1: { ...TASK, asks, asks_secret } } }))
+    expect(host.prop('answer-text', 'keyboard') ?? undefined).toBe(keyboard)
+  })
+
+  it('whose task it is, and a step that was refused', async () => {
+    const run = { ...ASKING, stage: 'running', conversation: { id: 'chat-7', name: 'Count shelf C' } }
+    const world = acme({ sessions: [{ ...MAC, run }], tasks: { c1: { ...TASK, ...run } } })
+    world.acts = world.acts.map((a) => (a.action === 'invoke' ? { ...a, ok: false } : a))
+    await task(world)
+    expect(read(host)[1]).toBe('An agent’s task is on')
+    expect(items()[0].slice(0, 2)).toEqual(['Pressed “Add a line”', 'failed'])
+    await changes(host, world, 'c1', { run: { ...run, stage: 'ended', ended_ms: NOW } }, 'run')
+    expect(read(host)[1]).toBe('An agent’s task ended')
   })
 
   it('one that waited too long says so, and can only be ended', async () => {

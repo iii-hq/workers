@@ -13,7 +13,6 @@ import {
   createMemo,
   createSignal,
   For,
-  Icon,
   iii,
   Page,
   Row,
@@ -31,7 +30,6 @@ import type { Act, Session, Task } from '../model/api'
 import { actions, asks, MINUTE, wentNowhere } from '../model/words'
 import {
   actsOf,
-  loadOlder,
   machineOf,
   more,
   nameOf,
@@ -46,6 +44,7 @@ import {
 } from '../store'
 import {
   ActRow,
+  Blind,
   Each,
   groupTitle,
   isRoomy,
@@ -75,6 +74,7 @@ const TOLD = 335
 /** How many of the last things done are shown as pictures. */
 const CROPS = 5
 const GAP = 12
+const NARROW = 620
 /** The page's bar, the name over the screen, and what is under it. */
 const AROUND = 330
 
@@ -212,6 +212,8 @@ function Middle(props: {
   const meant = useMeant(createMemo(() => `${props.driving} ${props.of.session}`))
   /** The width the screen has; its height follows its shape, and leaves room for what is under it. */
   const width = () => Math.max(320, iii.env.width - SCREENS - (isRoomy() ? TOLD : 0) - 2 * 24)
+  /** No room for a name, or for a line of keys, beside the buttons: on half of a foldable. */
+  const narrow = () => width() < NARROW
   const height = () => {
     const { width: w, height: h } = props.of
     const whole = width() / (w && h ? w / h : 1.6)
@@ -222,77 +224,87 @@ function Middle(props: {
     if (wheel.mine()) return `You have the wheel, ${wheel.said()}`
     return wheel.lost() ? 'Only watching' : 'Taking the wheel'
   }
-  return (
-    <Column weight={1} padding={[GAP, 24, 0, 24]} gap={GAP}>
-      <Row gap={8} align="center">
-        <Column weight={1} gap={2}>
-          <Text role="heading" maxLines={1} testTag="main-name">
-            {nameOf(props.of)}
-          </Text>
-          <Text
-            role="small"
-            tone={!props.driving && stuck(props.of) ? 'attention' : 'muted'}
-            maxLines={1}
-            testTag="main-state"
-          >
-            {said()}
-          </Text>
-        </Column>
-        <Button testTag="near" kind="ghost" visible={props.of.sees} onPress={() => view.toggle()}>
-          {view.near() ? 'Whole screen' : 'Larger'}
-        </Button>
-        <Show
-          when={!props.driving}
-          fallback={
-            <Button
-              testTag="give-back"
-              kind="primary"
-              loading={busy()}
-              onPress={() =>
-                meant() &&
-                void once(async () => {
-                  await wheel.back()
-                  props.onDrive(false)
-                })
-              }
-            >
-              {wheel.end()}
-            </Button>
-          }
-        >
-          <Button testTag="stop" kind="outline" loading={stopping()} onPress={() => void stopIt(() => stop(props.of))}>
-            Stop
-          </Button>
+  const name = () => (
+    <Column weight={narrow() ? undefined : 1} gap={2}>
+      <Text role="heading" maxLines={1} testTag="main-name">
+        {nameOf(props.of)}
+      </Text>
+      <Text
+        role="small"
+        tone={!props.driving && stuck(props.of) ? 'attention' : 'muted'}
+        maxLines={narrow() ? 2 : 1}
+        testTag="main-state"
+      >
+        {said()}
+      </Text>
+    </Column>
+  )
+  const buttons = () => (
+    <>
+      <Button testTag="near" kind="ghost" visible={props.of.sees} onPress={() => view.toggle()}>
+        {view.near() ? 'Whole screen' : 'Larger'}
+      </Button>
+      <Show
+        when={!props.driving}
+        fallback={
           <Button
-            testTag="wheel"
+            testTag="give-back"
             kind="primary"
-            icon="hand"
-            visible={props.of.sees}
+            loading={busy()}
             onPress={() =>
               meant() &&
-              void mayTake(props.of).then((may) => {
-                if (!may) return
-                wheel.take()
-                props.onDrive(true)
+              void once(async () => {
+                await wheel.back()
+                props.onDrive(false)
               })
             }
           >
-            Take the wheel
+            {wheel.end()}
           </Button>
-        </Show>
-        <More of={props.of} />
-      </Row>
-      <Show
-        when={props.of.sees}
-        fallback={
-          <Column height={200} align="center" justify="center" gap={8}>
-            <Icon name="eye-off" tone="muted" />
-            <Text tone="muted" align="center" testTag="blind">
-              {props.of.blind ?? 'The screen of this computer can’t be shown.'}
-            </Text>
-          </Column>
         }
       >
+        <Button testTag="stop" kind="outline" loading={stopping()} onPress={() => void stopIt(() => stop(props.of))}>
+          Stop
+        </Button>
+        <Button
+          testTag="wheel"
+          kind="primary"
+          icon="hand"
+          visible={props.of.sees}
+          onPress={() =>
+            meant() &&
+            void mayTake(props.of).then((may) => {
+              if (!may) return
+              wheel.take()
+              props.onDrive(true)
+            })
+          }
+        >
+          Take the wheel
+        </Button>
+      </Show>
+      <More of={props.of} />
+    </>
+  )
+  return (
+    <Column weight={1} padding={[GAP, 24, 0, 24]} gap={GAP}>
+      <Show
+        when={narrow()}
+        fallback={
+          <Row gap={8} align="center">
+            {name()}
+            {buttons()}
+          </Row>
+        }
+      >
+        <Column gap={8}>
+          {name()}
+          <Row gap={8} align="center" justify="end">
+            {buttons()}
+          </Row>
+        </Column>
+      </Show>
+      <Show when={props.of.sees} fallback={<Blind of={props.of} height={200} />}>
         <Driven of={props.of} mine={props.driving && wheel.mine()} view={view} height={height()} />
       </Show>
       <Scroll weight={1}>
@@ -300,14 +312,24 @@ function Middle(props: {
           <NotYours of={props.of} wheel={wheel} />
           <Show when={props.driving}>
             <Column gap={8}>
-              <Row gap={GAP}>
-                <Column width={360}>
-                  <KeyRow of={props.of} enabled={wheel.mine()} />
-                </Column>
-                <Column weight={1}>
-                  <ChordRow of={props.of} enabled={wheel.mine()} />
-                </Column>
-              </Row>
+              <Show
+                when={!narrow()}
+                fallback={
+                  <>
+                    <KeyRow of={props.of} enabled={wheel.mine()} />
+                    <ChordRow of={props.of} enabled={wheel.mine()} />
+                  </>
+                }
+              >
+                <Row gap={GAP}>
+                  <Column width={360}>
+                    <KeyRow of={props.of} enabled={wheel.mine()} />
+                  </Column>
+                  <Column weight={1}>
+                    <ChordRow of={props.of} enabled={wheel.mine()} />
+                  </Column>
+                </Row>
+              </Show>
               <TypeField of={props.of} enabled={wheel.mine()} />
             </Column>
           </Show>
@@ -432,8 +454,8 @@ function ToldOn(props: { of: Session; onPick: (s: Session) => void }) {
             when={!more()}
             fallback={
               <Row padding={[0, SIDE]}>
-                <Button testTag="older" kind="ghost" small onPress={() => void loadOlder()}>
-                  Show older ones
+                <Button testTag="older" kind="ghost" small onPress={() => go.did({ computer: props.of.computer })}>
+                  All of it
                 </Button>
               </Row>
             }

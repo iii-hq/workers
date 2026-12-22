@@ -27,6 +27,8 @@ describe('what needs the person', () => {
       'This Mac stopped here. Your task: delivery 4418 is on the stock sheet.',
     ])
     expect(read(host, 'stuck-c2').slice(0, 2)).toEqual(['Sandbox', 'The last 3 clicks changed nothing'])
+    const [place] = host.findAll({ type: 'Image' }, { within: host.find('stuck-c2').id })
+    expect(place.props?.point).toEqual({ x: 127 / 1280, y: 410 / 800, tone: 'attention' })
     await host.type('answer-text', 'C-14')
     await host.press('go-on')
     await host.tick(100)

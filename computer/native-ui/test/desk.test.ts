@@ -52,6 +52,27 @@ describe('a wide window', () => {
     expect(read(host, 'crops').at(-1)).toBe('Clicked here 3 times')
   })
 
+  it('half of a foldable has room for the name, every button and every key', async () => {
+    /** Whether two of them are in one line: not only side by side with everything else. */
+    const inLine = (one: string, other: string) =>
+      host
+        .findAll({ type: 'Row' })
+        .filter((row) => !host.findAll('screens', { within: row.id }).length)
+        .some((row) => [one, other].every((tag) => host.findAll(tag, { within: row.id }).length > 0))
+    for (const [width, together] of [
+      [735, false],
+      [1366, true],
+    ] as const) {
+      await desk(acme(), width)
+      expect(['near', 'stop', 'wheel', 'more'].every((tag) => visible(host, tag))).toBe(true)
+      expect(inLine('main-name', 'stop')).toBe(together)
+      await host.press('wheel')
+      await host.tick(500)
+      expect(inLine('key-esc', 'chord-copy')).toBe(together)
+      if (!together) host.dispose()
+    }
+  })
+
   it('takes the wheel in its place, and gives it back when another one is looked at', async () => {
     await desk()
     expect(holds()).toEqual([])
@@ -61,7 +82,7 @@ describe('a wide window', () => {
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     expect(visible(host, 'crops')).toBe(false)
     await host.press('key-tab')
-    expect(called(host, 'computer::act')).toEqual([{ session_id: 'c2', action: 'press', keys: ['tab'] }])
+    expect(called(host, 'computer::act')).toMatchObject([{ session_id: 'c2', action: 'press', keys: ['tab'] }])
     await host.press('screen-c3')
     await host.tick(100)
     expect(holds().at(-1)).toMatchObject({ session_id: 'c2', seconds: 0 })

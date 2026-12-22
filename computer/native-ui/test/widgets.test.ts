@@ -63,6 +63,7 @@ describe('on a computer', () => {
     const world = await home('one', 'L')
     expect(frame('one')).toMatchObject({ title: 'Sandbox', open: 'live', openParams: { session: 'c2' } })
     expect(host.prop('state', 'text')).toBe('The last 3 clicks changed nothing')
+    expect(host.prop('thumb-c2', 'point')).toEqual({ x: 127 / 1280, y: 410 / 800, tone: 'attention' })
     await host.press('wheel')
     await host.tick(100)
     expect(host.deck.map((c) => [c.name, c.params]).at(-1)).toEqual(['wheel', { session: 'c2' }])
@@ -103,6 +104,9 @@ describe('the rest', () => {
   it('what they did: as many as fit', async () => {
     await home('did', 'L')
     expect(host.findAll({ type: 'ListRow' })).toHaveLength(4)
+    // Each with the part of the screen it touched, and the pointer on it: not one that has no place.
+    const points = host.findAll({ type: 'Image' }).map((image) => image.props?.point)
+    expect(points).toEqual([{ x: 127 / 1280, y: 410 / 800, tone: 'attention' }, undefined, undefined, undefined])
     host.dispose()
     await home('did', 'M')
     expect(host.findAll({ type: 'ListRow' })).toHaveLength(1)

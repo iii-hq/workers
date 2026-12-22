@@ -6,14 +6,12 @@
 import {
   Button,
   Column,
-  createEffect,
   createMemo,
   createSignal,
   For,
   IconButton,
   iii,
   type JsonObject,
-  onCleanup,
   Page,
   Row,
   Scroll,
@@ -30,9 +28,9 @@ import {
 } from '@iii-dev/native-ui'
 import { share } from '../actions'
 import { PAUSE, type Stretch, stretches, timesNowhere } from '../model/acts'
-import { type Act, why } from '../model/api'
+import type { Act } from '../model/api'
 import { actions, actTitle, DAY, MINUTE, ordinal, outcome, wentNowhere } from '../model/words'
-import { acts, keeps, loadOlder, machineOf, more, nameOf, now, readDay, sessions } from '../store'
+import { keeps, machineOf, nameOf, now, type Past, sessions, usePast } from '../store'
 import { ActRow, isRoomy, SIDE, Waiting } from '../ui'
 import { Asked, Nothing, ShownPicture, useShown } from './did'
 import { KeepNote } from './keep'
@@ -49,26 +47,9 @@ export function DayPage(props: { params: JsonObject }) {
   const on = typeof props.params.computer === 'string' ? props.params.computer : null
   /** How many days back; 0 follows what is done now. */
   const [back, setBack] = createSignal(0)
-  const [day, setDay] = createSignal<{ acts: Act[]; more: boolean } | null>(null)
-  const [failed, setFailed] = createSignal('')
-  const [end, setEnd] = createSignal(untrack(now))
-  createEffect(() => {
-    const days = back()
-    setDay(null)
-    setFailed('')
-    if (!days) return
-    const to = untrack(now) - days * DAY
-    setEnd(to)
-    let gone = false
-    onCleanup(() => {
-      gone = true
-    })
-    readDay(to - DAY, to).then(
-      (journal) => gone || setDay({ acts: journal.acts, more: journal.more }),
-      (e) => gone || setFailed(why(e)),
-    )
-  })
-  const list = () => (back() ? (day()?.acts ?? []) : acts())
+  const end = createMemo(() => (back() ? untrack(now) - back() * DAY : 0))
+  const past = usePast(() => (back() ? { from: end() - DAY, to: end() } : {}))
+  const list = past.acts
   const works = createMemo(() => stretches(list()))
 
   const [picked, setPicked] = createSignal<string | null>(null)
@@ -156,14 +137,14 @@ export function DayPage(props: { params: JsonObject }) {
     >
       <Show when={sessions()} fallback={<Waiting />}>
         <Show
-          when={!failed()}
+          when={!past.failed()}
           fallback={
             <Text tone="danger" padding={24} testTag="failure">
-              {failed()}
+              {past.failed()}
             </Text>
           }
         >
-          <Show when={!back() || day()} fallback={<Spinner testTag="loading" padding={32} />}>
+          <Show when={past.ready()} fallback={<Spinner testTag="loading" padding={32} />}>
             <Show
               when={keeps().enabled && work()}
               fallback={
@@ -201,10 +182,10 @@ export function DayPage(props: { params: JsonObject }) {
                         of={w()}
                         on={shown.act()?.id}
                         onPick={(act) => shown.pick(act.id)}
-                        partial={!back() && more()}
-                        cut={!!day()?.more}
+                        past={past}
                         more={
-                          (back() ? !!day()?.more : more()) && w().from - (list()[list().length - 1]?.at ?? 0) <= PAUSE
+                          (past.older() && w().from - (list()[list().length - 1]?.at ?? 0) <= PAUSE) ||
+                          (past.newer() && (list()[0]?.at ?? 0) - w().to <= PAUSE)
                         }
                       />
                     </Scroll>
@@ -285,9 +266,8 @@ function Work(props: {
   of: Stretch
   on: string | undefined
   onPick: (act: Act) => void
-  partial: boolean
-  cut: boolean
-  /** It may have begun before what was read. */
+  past: Past
+  /** It may have begun before what is listed, or gone on after it. */
   more: boolean
 }) {
   const title = () => {
@@ -338,14 +318,28 @@ function Work(props: {
           )}
         </For>
       </Column>
-      <Row padding={[0, 8]} visible={props.partial}>
-        <Button testTag="older" kind="ghost" small enabled={iii.env.online} onPress={() => void loadOlder()}>
-          Show what was done before
+      <Row gap={8} padding={[0, 8]} visible={props.past.older() || props.past.newer()}>
+        <Button
+          testTag="older"
+          kind="ghost"
+          small
+          visible={props.past.older()}
+          enabled={iii.env.online}
+          onPress={() => void props.past.loadOlder()}
+        >
+          What was done before
+        </Button>
+        <Button
+          testTag="newer"
+          kind="ghost"
+          small
+          visible={props.past.newer()}
+          enabled={iii.env.online}
+          onPress={() => void props.past.loadNewer()}
+        >
+          What was done after
         </Button>
       </Row>
-      <Text role="small" tone="muted" padding={[0, SIDE]} visible={props.cut} testTag="cut">
-        More was done that day than fits here: only its last 500 are shown.
-      </Text>
       <KeepNote />
     </Column>
   )

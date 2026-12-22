@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ACTS, act, at, MAC, NOW, SANDBOX } from './data'
-import { acme, app, called, KEEPS, read, visible, type World } from './fake'
+import { acme, acts, app, called, KEEPS, read, visible, type World } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -65,6 +65,34 @@ describe('what they did', () => {
     await host.press('nothing')
     expect(rows()).toHaveLength(3)
     expect(rows().every((r) => r.hue === AMBER && r.detail === 'Nothing changed')).toBe(true)
+  })
+
+  it('says what is not known, and why, and never that nothing changed', async () => {
+    const more = (i: number, more: object) => act(SANDBOX, NOW - i * 11_000, { action: 'click', x: 5, y: i, ...more })
+    const world = acme({
+      acts: [
+        more(1, { changed: undefined, unsure: 'next_act' }),
+        more(2, { changed: undefined, unsure: 'moving' }),
+        more(3, { changed: undefined, before: undefined }),
+        more(4, { ok: false, changed: false }),
+        more(5, { settled: false, changed: undefined }),
+      ],
+    })
+    await did({}, world)
+    expect(rows().map((r) => r.detail)).toEqual([
+      'The next one came too soon to tell',
+      'Too much moves by itself to tell',
+      'No picture to compare',
+      'The computer refused it',
+      'Looking at the screen',
+    ])
+    expect(host.prop('said', 'text')).toBe(', the next one came too soon to tell')
+    expect(rows()[3].hue).toBe(AMBER)
+    expect(read(host).filter((t) => t.startsWith('Changed nothing'))).toEqual(['Changed nothing 1'])
+    // A bar that was refused is no bar that was done.
+    const tones = host.prop('bars', 'tones') as unknown[]
+    const [refused, done] = [tones.filter(Boolean)[1], tones.filter(Boolean).at(-1)]
+    expect(refused).not.toEqual(done)
   })
 
   it('goes through them from the oldest, before and after, and stops at the newest', async () => {
@@ -131,10 +159,70 @@ describe('what stays', () => {
     await host.mount('did')
     await host.tick(10)
     expect(host.find({ type: 'Page' }).props?.subtitle).toBe('200+ actions')
+    // The other computer's are read when somebody asks for them.
+    expect(rows()).toHaveLength(200)
     host.dispose()
     host = await app(world)
     await host.mount('live', { session: 'c1' })
     await host.tick(10)
     expect(host.prop('quiet', 'text')).toBe('Nothing among the last ones.')
+  })
+})
+
+describe('a day with more than fits here', () => {
+  const COUNT = 950
+  const long = () =>
+    acme({
+      acts: Array.from({ length: COUNT }, (_, i) =>
+        act(i % 10 ? SANDBOX : MAC, NOW - i * 11_000, { action: 'click', x: i, y: i % 800 }),
+      ),
+    })
+  const keys = () => rows().map((r) => r.key)
+  const end = async () => {
+    await host.emit('rows', 'endReached')
+    await host.tick(10)
+  }
+
+  it('is gone through to its end and back, and never more than 300 are here', async () => {
+    const world = await did({ computer: 'c2-1' }, long())
+    const all = world.acts.filter((a) => a.computer === 'c2-1').map((a) => a.id)
+    for (let i = 0; i < 12; i++) {
+      await end()
+      expect(rows().length).toBeLessThanOrEqual(300)
+    }
+    expect(keys()).toEqual(all.slice(-300))
+    expect(host.prop('on-c2-1', 'text')).toBe('Sandbox 300+')
+    const asked = called(host, 'computer::journal::list').length
+    await end()
+    expect(called(host, 'computer::journal::list')).toHaveLength(asked)
+    for (let i = 0; i < 12 && visible(host, 'newer'); i++) {
+      await host.press('newer')
+      await host.tick(10)
+      expect(rows().length).toBeLessThanOrEqual(300)
+    }
+    expect(keys()).toEqual(all.slice(0, 300))
+    expect(visible(host, 'newer')).toBe(false)
+  })
+
+  it('what is done meanwhile comes on top while there is room, and waits when there is not', async () => {
+    const world = await did({ computer: 'c2-1' }, long())
+    await end()
+    const before = keys().length
+    const next = act(SANDBOX, NOW + 1000, { action: 'click', x: 1, y: 1 })
+    await acts(host, world, next)
+    expect(keys()[0]).toBe(next.id)
+    expect(keys()).toHaveLength(before + 1)
+    await end()
+    expect(visible(host, 'newer')).toBe(true)
+    const shown = keys()
+    await acts(host, world, act(SANDBOX, NOW + 2000, { action: 'click', x: 1, y: 1 }))
+    expect(keys()).toEqual(shown)
+  })
+
+  it('only what is done live never fills the app either', async () => {
+    const world = await did({}, acme({ acts: [] }))
+    for (let i = 0; i < 320; i++) await acts(host, world, act(SANDBOX, NOW + i * 1000, { action: 'click', x: i, y: 5 }))
+    expect(rows()).toHaveLength(300)
+    expect(host.find({ type: 'Page' }).props?.subtitle).toBe('300+ actions')
   })
 })

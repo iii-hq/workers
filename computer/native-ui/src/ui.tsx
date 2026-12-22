@@ -34,7 +34,7 @@ import {
 } from '@iii-dev/native-ui'
 import { menu } from './actions'
 import { type Group, NEAR_IT, triedText } from './model/acts'
-import { type Act, fileOf, type Picture, type Session, WIRE } from './model/api'
+import { type Act, fileOf, type Picture, type Session, WATCH } from './model/api'
 import { actTitle, ago, asks, outcome, outcomeOn, spotOf, verb, wentNowhere, works } from './model/words'
 import {
   holds,
@@ -325,6 +325,16 @@ export function useView(
   }
 }
 
+/** In the place of a screen that can't be shown: why not. */
+export const Blind = (props: { of: Session; height?: number; weight?: number }) => (
+  <Column height={props.height} weight={props.weight} align="center" justify="center" gap={8} padding={24}>
+    <Icon name="eye-off" tone="muted" />
+    <Text tone="muted" align="center" testTag="blind">
+      {props.of.blind ?? 'The screen of this computer can’t be shown.'}
+    </Text>
+  </Column>
+)
+
 /** The live screen, to look at: nothing a finger does on it reaches the computer. */
 export const LiveScreen = (props: {
   of: Session
@@ -334,24 +344,14 @@ export const LiveScreen = (props: {
   view?: View
   testTag?: string
 }) => (
-  <Show
-    when={props.of.sees}
-    fallback={
-      <Column height={props.height} weight={props.weight} align="center" justify="center" gap={8} padding={24}>
-        <Icon name="eye-off" tone="muted" />
-        <Text tone="muted" align="center" testTag="blind">
-          {props.of.blind ?? 'The screen of this computer can’t be shown.'}
-        </Text>
-      </Column>
-    }
-  >
+  <Show when={props.of.sees} fallback={<Blind of={props.of} height={props.height} weight={props.weight} />}>
     {/* The column has the height: a computer's app gives a live screen none of its own. */}
     <Column height={props.height} weight={props.weight}>
       <RemoteScreen
         testTag={props.testTag ?? 'live'}
         a11yLabel={`The screen of ${nameOf(props.of)}, live`}
         session={props.of.session}
-        wire={WIRE}
+        wire={WATCH}
         mode="view"
         mobile={false}
         width={-1}

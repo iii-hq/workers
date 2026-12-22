@@ -1,7 +1,7 @@
 /**
- * The opening on a phone (D11 A): the computer in use, large and live, with
- * the pointer where it was last pressed; the others under it, and what was
- * done on all of them.
+ * The opening on a phone (D11 A): the computer in use, large, as it was a
+ * moment ago, with the pointer where it was last pressed; the others under it,
+ * and what was done on all of them.
  */
 import {
   Button,
@@ -21,7 +21,7 @@ import {
 import { mayTake, push } from '../actions'
 import { type Group, triedText } from '../model/acts'
 import type { Session } from '../model/api'
-import { asks, MINUTE } from '../model/words'
+import { asks, MINUTE, SECOND } from '../model/words'
 import {
   acts,
   grouped,
@@ -40,8 +40,8 @@ import {
 import {
   ActRow,
   AskedRow,
+  Blind,
   Each,
-  LiveScreen,
   More,
   Notice,
   Quiet,
@@ -57,6 +57,8 @@ import {
 } from '../ui'
 import { First } from './add'
 
+/** How old the picture of the one on top may be. */
+const PREVIEW_MS = 2 * SECOND
 /** How many rows of what they did the wall shows; the rest is a page away. */
 const ROWS = 6
 
@@ -165,9 +167,14 @@ export function WallPage() {
 
 /** The one on top: its screen is the button. */
 function Main(props: { of: Session }) {
+  // A picture now and then: a live one would keep the computer busy, and use up a phone's data, for a page to choose from.
+  const picture = usePicture(() => props.of, PREVIEW_MS)
+  const width = () => iii.env.width - 2 * SIDE - 2
   return (
     <Card testTag="main" onPress={() => go.live(props.of)} gap={0} padding={1}>
-      <LiveScreen of={props.of} height={props.of.sees ? tall(props.of, iii.env.width - 34) : 160} />
+      <Show when={props.of.sees} fallback={<Blind of={props.of} height={160} />}>
+        <Thumb of={props.of} picture={picture()} width={width()} height={tall(props.of, width())} pointed />
+      </Show>
       <Row gap={8} align="center" padding={[12, 8, 12, 14]}>
         <Column weight={1} gap={2}>
           <Text role="heading" maxLines={1} testTag="main-name">

@@ -80,12 +80,17 @@ export const STUCK = 3
 /** After this long nobody is trying any more. */
 const STILL_TRYING = 15 * MINUTE
 
-/** The last acts of one computer changed nothing, and it wasn't long ago. */
+/** An agent did it, or a task: not a person with their own hands. */
+export const byItself = (act: Act): boolean => act.conversation !== null || act.run !== null
+
+/** The last things an agent did on one computer changed nothing, and it wasn't long ago. */
 export function stuckOn(acts: readonly Act[], computer: string, now: number): Stuck | null {
   const last: Act[] = []
   for (const act of acts) {
     if (act.computer !== computer || (!act.settled && !last.length)) continue
     if (act.action === 'move') continue
+    // A person's own click that went nowhere says nothing of the agent; one that did something moved it on.
+    if (!byItself(act) && wentNowhere(act)) continue
     if (!wentNowhere(act)) break
     last.push(act)
   }
@@ -137,7 +142,9 @@ export function stretches(acts: readonly Act[]): Stretch[] {
     open.set(act.computer, next)
     all.push(next)
   }
-  for (const s of all) s.stuck = s.acts.length >= STUCK && s.acts.slice(0, STUCK).every(wentNowhere)
+  for (const s of all) {
+    s.stuck = s.acts.length >= STUCK && s.acts.slice(0, STUCK).every((a) => byItself(a) && wentNowhere(a))
+  }
   return all
 }
 

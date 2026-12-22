@@ -118,8 +118,8 @@ export function outcome(act: Act): string {
   if (!act.settled) return 'Looking at the screen'
   if (act.changed === false) return 'Nothing changed'
   if (act.changed) return 'The screen changed'
-  // Another act began before the screen had time to change.
-  if (act.before && act.after) return 'The next one came too soon to tell'
+  if (act.unsure === 'next_act') return 'The next one came too soon to tell'
+  if (act.unsure === 'moving') return 'Too much moves by itself to tell'
   return 'No picture to compare'
 }
 
@@ -158,6 +158,12 @@ export const osText = (os: string): string => SYSTEMS.get(os.toLowerCase()) ?? o
 
 export const isSandbox = (m: Machine): boolean => m.endpoint.startsWith('sandbox:')
 export const isNative = (m: Machine): boolean => m.endpoint === 'native'
+/** What goes to this address can be read on the way: it has no encryption, and leaves the engine's computer. */
+export function readable(endpoint: string): boolean {
+  const [, scheme, host] = /^(?:([a-z]+):\/\/)?(?:[^@/]*@)?(\[[^\]]*\]|[^:/]*)/i.exec(endpoint.trim()) ?? []
+  if (!host || endpoint === 'native' || /^sandbox$/i.test(host) || /^(wss|https)$/i.test(scheme ?? '')) return false
+  return !/^(localhost|127(\.\d+){1,3}|\[::1\]|0\.0\.0\.0)$/i.test(host)
+}
 /** The computer the engine runs on, before it is open. */
 export const nativeName = (os: string): string =>
   os === 'macos' ? 'This Mac' : os === 'windows' ? 'This PC' : 'This computer'

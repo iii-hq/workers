@@ -153,18 +153,25 @@ export async function mayTake(s: Session): Promise<boolean> {
 /** Asked for this long, and again before it ends: whoever goes away leaves it. */
 const HOLD_S = 30
 
-export async function takeWheel(s: Session): Promise<boolean> {
+/**
+ * Takes the wheel, or with `renew` goes on with it while it is still this
+ * device's. False: it is not. `null`: nobody answered.
+ */
+export async function askWheel(s: Session, renew: boolean): Promise<boolean | null> {
   try {
-    const mine = await holder.ready()
-    const { hold } = (await change(FN.hold, { session_id: s.session, seconds: HOLD_S, holder: mine })) as {
-      hold?: { holder?: unknown }
-    }
-    if (hold?.holder !== mine) throw new Error('Somebody else has the wheel')
-    if (!iHold(s)) await loadSessions()
-    return true
+    const { hold } = (await change(FN.hold, {
+      session_id: s.session,
+      seconds: HOLD_S,
+      holder: await holder.ready(),
+      ...(renew ? { renew } : {}),
+    })) as { hold?: { yours?: unknown } }
+    const mine = hold?.yours === true
+    if (mine !== iHold(s)) await loadSessions()
+    return mine
   } catch (e) {
-    fail(e)
-    return false
+    // Renewing goes on by itself: its next try says it, or the wheel is lost.
+    if (!renew) fail(e)
+    return null
   }
 }
 

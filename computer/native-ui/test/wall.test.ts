@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ACTS, act, at, DESK, NOW, SANDBOX } from './data'
-import { acme, acts, app, called, changes, read, visible, type World } from './fake'
+import { acme, acts, app, called, changes, held, read, visible, type World } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -20,17 +20,20 @@ async function wall(world: World = acme(), options: Parameters<typeof app>[1] = 
 const deck = () => host.deck.map((c) => [c.name, c.params])
 
 describe('the wall at 14:26:08', () => {
-  it('has the one in use on top, live, with the pointer where it was last pressed', async () => {
+  it('has the one in use on top, a moment old, with the pointer where it was last pressed', async () => {
     await wall()
     expect(read(host).slice(0, 3)).toEqual(['Computer', '3 open, 1 in use', '2 computers need you'])
     expect(host.prop('main-name', 'text')).toBe('Sandbox')
     expect(host.prop('main-state', 'text')).toBe('An agent clicked 8 s ago')
-    const live = host.find('live')
-    expect(live.props).toMatchObject({ session: 'c2', point: { x: 127 / 1280, y: 410 / 800, tone: 'attention' } })
-    expect(host.prop('live', 'mode')).toBe('view')
+    expect(host.prop('thumb-c2', 'point')).toEqual({ x: 127 / 1280, y: 410 / 800, tone: 'attention' })
+    // A page to choose from: no live screen, but a picture now and then.
+    expect(host.findAll({ type: 'RemoteScreen' })).toEqual([])
+    const looks = () => called(host, 'computer::look').filter((c) => c.session_id === 'c2')
+    expect(looks()).toEqual([{ session_id: 'c2', max_age_ms: 2000 }])
     // It keeps the time by itself.
     await host.tick(4000)
     expect(host.prop('main-state', 'text')).toBe('An agent clicked 12 s ago')
+    expect(looks()).toHaveLength(3)
   })
 
   it('says how many need the person, and opens them', async () => {
@@ -87,13 +90,39 @@ describe('what happens while it is open', () => {
     expect(visible(host, 'notice')).toBe(true)
     await acts(host, world, moved)
     expect(visible(host, 'notice')).toBe(false)
-    expect(host.prop('live', 'point')).toMatchObject({ hue: 'blue' })
+    expect(host.prop('thumb-c2', 'point')).toMatchObject({ hue: 'blue' })
     expect(called(host, 'computer::journal::list')).toHaveLength(1)
+  })
+
+  it('clicks of the person’s own that go nowhere are nobody stuck', async () => {
+    const world = await wall(acme({ sessions: [SANDBOX, DESK], acts: [] }))
+    const own = (n: number, more = {}) =>
+      act(SANDBOX, NOW + n * 1000, { action: 'click', x: 5, y: 5, changed: false, conversation: undefined, ...more })
+    for (const n of [1, 2, 3]) await acts(host, world, own(n))
+    expect(visible(host, 'notice')).toBe(false)
+    // An agent's do count, and the person's between them take nothing away.
+    const theirs = { conversation: { id: 'chat-7', name: 'Count shelf C' } }
+    for (const n of [4, 5]) await acts(host, world, own(n, theirs))
+    await acts(host, world, own(6))
+    expect(visible(host, 'notice')).toBe(false)
+    await acts(host, world, own(7, theirs))
+    expect(host.prop('notice-text', 'text')).toBe('3 clicks on Sandbox changed nothing')
+    // Until the person's click does something.
+    await acts(host, world, own(8, { changed: true }))
+    expect(visible(host, 'notice')).toBe(false)
+  })
+
+  it('after a quarter of an hour nobody is trying any more', async () => {
+    await wall(acme({ sessions: [SANDBOX, DESK] }))
+    await host.tick(14 * 60_000)
+    expect(visible(host, 'notice')).toBe(true)
+    await host.tick(2 * 60_000)
+    expect(visible(host, 'notice')).toBe(false)
   })
 
   it('somebody takes the wheel, and gives it back', async () => {
     const world = await wall()
-    await changes(host, world, 'c2', { hold: { since_ms: NOW, until_ms: NOW + 30_000, holder: 'another phone' } })
+    await changes(host, world, 'c2', held(world, 'c2', NOW))
     expect(host.prop('main-state', 'text')).toBe('Somebody else has the wheel')
     await changes(host, world, 'c2', { hold: undefined })
     expect(host.prop('main-state', 'text')).toMatch(/^An agent clicked/)

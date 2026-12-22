@@ -34,6 +34,17 @@ describe('one computer, live', () => {
     expect(called(host, 'computer::act')).toEqual([])
   })
 
+  it('is watched by somebody who says for how long, and says it again', async () => {
+    await live('c2')
+    const { start, stop, frames } = host.prop('live', 'wire') as Record<string, { args: object; renewMs: number }>
+    expect(start.args).toEqual({ session_id: '$session', viewer_id: '$viewer', lease_ms: 20_000 })
+    expect(start.renewMs * 2).toBeLessThan(20_000)
+    expect(stop.args).toEqual({ session_id: '$session', viewer_id: '$viewer' })
+    expect(frames.args).toEqual({ session_id: '$session' })
+    // A screen to look at takes nothing from a finger.
+    expect(host.prop('live', 'wire')).not.toHaveProperty('input')
+  })
+
   it('says that it goes nowhere, since when, and shows it', async () => {
     await live('c2')
     expect(host.prop('stuck-text', 'text')).toBe('Clicked here 3 times')
@@ -76,6 +87,7 @@ it('typing leaves the pointer where it was, and the part of the screen that is s
   await host.mount('live', { session: 'c2' })
   await host.tick(100)
   const before = [host.prop('live', 'point'), host.prop('live', 'region')]
+  expect(before[0]).toMatchObject({ x: expect.any(Number), y: expect.any(Number), tone: 'attention' })
   expect(before).not.toContain(null)
   await acts(host, world, act(SANDBOX, NOW + 1000, { action: 'type', characters: 4 }))
   expect([host.prop('live', 'point'), host.prop('live', 'region')]).toEqual(before)

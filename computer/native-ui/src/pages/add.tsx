@@ -22,8 +22,9 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
+import { READABLE } from '../drive'
 import { FN, type Session, why } from '../model/api'
-import { isNative, nativeName } from '../model/words'
+import { isNative, nativeName, readable } from '../model/words'
 import { call, change, load, nameOf, session, sessions, setChosen } from '../store'
 import { Middle } from '../ui'
 
@@ -224,6 +225,14 @@ function Form(props: { onOpen: (session: string) => void }) {
                 onChange={setAddress}
                 onSubmit={() => void open()}
               />
+              <Text
+                role="small"
+                tone="attention"
+                testTag="readable"
+                visible={!addressError(address().trim()) && readable(address())}
+              >
+                {READABLE}
+              </Text>
             </Show>
             <Show when={opening() || grant() >= 0}>
               <Steps testTag="steps" items={steps()} />

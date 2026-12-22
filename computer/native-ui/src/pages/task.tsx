@@ -54,8 +54,12 @@ export function TaskPage(props: { params: JsonObject }) {
   )
 }
 
-/** Words a field that hides what is typed has in its name. */
-const SECRET = /pass|pin|secret|token|code|senha|contra/i
+/**
+ * Words the name of a field that hides what is typed has in it. Only where no
+ * app says what the field is: one the person names before the task begins.
+ */
+const SECRET =
+  /\b(pin|otp|pwd|cv[vc])\b|pass|secret|token|code|clave|senha|contrase|kennwort|parol|wachtwoord|l[öo]senord|adgangskode|salasana|has[łl]o|heslo|[şs]ifre|парол|סיסמ|كلمة|密码|密碼|パスワード|暗証|비밀번호/i
 export const isSecret = (field: string): boolean => SECRET.test(field)
 
 /** `Delivery, Count and Shelf` */
@@ -78,7 +82,8 @@ function TaskOn(props: { of: Session }) {
   const subtitle = () => {
     if (form()) return 'It uses the screen like a person would'
     const stage = run()?.stage
-    return stage === 'asking' ? 'Your task waits for you' : stage === 'running' ? 'Your task is on' : 'Your task ended'
+    const whose = run()?.conversation ? 'An agent’s task' : 'Your task'
+    return `${whose} ${stage === 'asking' ? 'waits for you' : stage === 'running' ? 'is on' : 'ended'}`
   }
   return (
     <Page
@@ -244,6 +249,8 @@ export function useAnswer(of: () => Session, task: () => Task) {
   const [answering, answer] = useRunOnce(task)
   const [ending, endIt] = useRunOnce(task)
   const field = () => task().asks ?? 'the field'
+  // Its app says it hides what is typed; its name is the second to say so.
+  const secret = () => task().secret || isSecret(field())
   // Written for one question: never the answer to the next one.
   createEffect(
     on(
@@ -254,6 +261,7 @@ export function useAnswer(of: () => Session, task: () => Task) {
   )
   return {
     field,
+    secret,
     text,
     setText,
     answering,
@@ -312,8 +320,8 @@ const AnswerField = (props: { answer: ReturnType<typeof useAnswer>; weight?: num
     a11yLabel={props.answer.field()}
     weight={props.weight}
     value={props.answer.text()}
-    placeholder={isSecret(props.answer.field()) ? undefined : 'Its text'}
-    keyboard={isSecret(props.answer.field()) ? 'password' : 'text'}
+    placeholder={props.answer.secret() ? undefined : 'Its text'}
+    keyboard={props.answer.secret() ? 'password' : 'text'}
     imeAction="send"
     autocorrect={false}
     onChange={props.answer.setText}

@@ -70,6 +70,43 @@ function watched(host: TestHost): () => number {
 }
 
 const WIDE = { env: { width: 1440, height: 900, windowClass: 'wide' as const } }
+/** As many again, and more, on the worker: they are asked for as somebody goes through them. */
+const BEHIND = Array.from({ length: 4700 }, (_, i) => {
+  const at = NOW - (300 + i) * 11_000
+  return act(i % 2 ? SANDBOX : MAC, at, { action: 'click', x: i % 1280, y: i % 800, conversation: talk(i) })
+})
+it.each([
+  ['did', {}, {}],
+  ['did', {}, WIDE],
+])('with 5,000 of them, every step of %s fits too (%o, %o)', async (name, params, options) => {
+  let longest = Infinity
+  for (let i = 0; i < 8 && (i < 2 || longest >= STEP * SCALE); i++) {
+    const world = acme({ acts: [...many, ...BEHIND] })
+    const host = await app(world, options)
+    const took = watched(host)
+    await host.mount(name, params)
+    await host.tick(10)
+    for (let page = 0; page < 6; page++) {
+      if ('env' in options) await host.press('older')
+      else await host.emit('rows', 'endReached')
+      await host.tick(10)
+    }
+    for (let page = 0; page < 3; page++) {
+      await host.press('newer')
+      await host.tick(10)
+    }
+    await acts(host, world, act(SANDBOX, NOW + 1000, { action: 'click', x: 5, y: 5 }))
+    await host.tick(1000)
+    longest = Math.min(longest, took())
+    const { exceptions, violations } = host
+    host.dispose()
+    expect([exceptions, violations]).toEqual([[], []])
+  }
+  if (process.env.III_TIMES)
+    process.stderr.write(`5,000 behind, ${name}${'env' in options ? ' wide' : ''}: ${longest.toFixed(0)} ms\n`)
+  expect(longest).toBeLessThan(STEP * SCALE)
+})
+
 it.each([
   ['root', {}, {}],
   ['live', { session: 'c2' }, {}],

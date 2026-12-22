@@ -1,13 +1,14 @@
 /**
- * At the wheel: a person has it, so an agent's clicks are refused until it is
- * given back. It is asked for again while the page is on screen, and ends by
- * itself when nobody asks: a phone that goes away never keeps a computer.
+ * At the wheel: a person has it, so everybody else's clicks are refused until
+ * it is given back. It is renewed while the page is on screen, and ends by
+ * itself when nobody renews it: a phone that goes away never keeps a computer.
  */
 import {
   type Accessor,
   Button,
   Card,
   Chip,
+  Column,
   createEffect,
   createMemo,
   createSignal,
@@ -25,10 +26,10 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { giveBack, takeWheel } from './actions'
-import { FN, type Session, WIRE, why } from './model/api'
-import { isSandbox, running } from './model/words'
-import { call, holds, iHold, lastPlaced, nameOf, now, OnScreen, session } from './store'
+import { askWheel, giveBack } from './actions'
+import { driveWire, FN, type Session, why } from './model/api'
+import { isSandbox, readable, running } from './model/words'
+import { call, holder, holds, iHold, lastPlaced, loadSessions, nameOf, now, OnScreen, session } from './store'
 import { pointOf, REACTION_MS, type View } from './ui'
 
 /** The hold is asked for this often; it lasts three times as long. */
@@ -57,17 +58,19 @@ export interface Wheel {
 const wheels = new Map<string, number>()
 
 /**
- * Takes the wheel when `wanted` says so and keeps it while the page is on
- * screen. `over`: since when somebody else has it whom the person said to
- * take it from.
+ * Takes the wheel once, when `wanted` says so, and goes on with it while the
+ * page is on screen. Whoever lost it, to somebody else or because their device
+ * was away, takes it again with a press of their own. `over`: since when
+ * somebody else has it whom the person said to take it from.
  */
 export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boolean> = () => true, over = 0): Wheel {
   const place = useContext(OnScreen)
   /** A yes that stays a yes asks for nothing anew. */
   const want = createMemo(() => wanted())
+  let from = over
   const theirs = () => {
     const s = of()
-    return !!s && holds(s) && !iHold(s) && s.hold?.since !== over
+    return !!s && holds(s) && !iHold(s) && s.hold?.since !== from
   }
   const [lost, setLost] = createSignal(untrack(theirs))
   const mine = createMemo(() => {
@@ -75,26 +78,42 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
     return !!s && iHold(s)
   })
   const id = createMemo(() => of()?.session ?? '')
+  /** It is had, or was: it is only renewed from then on. */
+  let had = untrack(mine)
+  /** The person gives it back. */
+  let leaving = false
   /** The session this page asked for: its answer may still be on the way when the person leaves. */
   let asked = ''
-  const ask = () => {
+  const ask = async (still: () => boolean) => {
+    if (!had) {
+      // What is known may be from before the connection was lost.
+      if (!(await loadSessions()) || !still()) return
+      if (untrack(theirs)) return void setLost(true)
+    }
     const s = untrack(of)
     if (!s) return
     asked = s.session
-    void takeWheel(s)
+    const got = await askWheel(s, had)
+    if (got) had = true
+    else if (got === false && still()) setLost(true)
   }
-  // Somebody else has it now: this page stops asking, or the two would take it from each other for ever.
-  createEffect((had: boolean) => {
+  // It ended, or somebody else has it: this page stops asking, or two would take it from each other for ever.
+  createEffect((before: boolean) => {
     const has = mine()
-    const s = untrack(of)
-    if (had && !has && untrack(want) && s && holds(s)) setLost(true)
+    if (has) had = true
+    if (before && !has && !leaving && untrack(want)) setLost(true)
     return has
-  }, false)
+  }, untrack(mine))
   createEffect(() => {
     if (!id() || !want() || lost() || !iii.env.visible || !iii.env.online || !place()) return
-    ask()
-    const timer = setInterval(ask, RENEW_MS)
-    onCleanup(() => clearInterval(timer))
+    let gone = false
+    const still = () => !gone
+    void ask(still)
+    const timer = setInterval(() => void ask(still), RENEW_MS)
+    onCleanup(() => {
+      gone = true
+      clearInterval(timer)
+    })
   })
   // Whoever leaves the page leaves the wheel, and not half a minute later.
   createEffect(() => {
@@ -105,21 +124,27 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
       const left = (wheels.get(s.session) ?? 1) - 1
       wheels.set(s.session, left)
       // By its id: what the page looks at may be another one by now.
-      const theirs = untrack(() => session(s.session))
-      if (!left && theirs && (iHold(theirs) || (asked === s.session && !holds(theirs)))) void giveBack(theirs)
+      const now = untrack(() => session(s.session))
+      if (!left && now && (iHold(now) || (asked === s.session && !holds(now)))) void giveBack(now)
     })
   })
   const time = () => running(now() - (of()?.hold?.since ?? now()))
   return {
     mine,
     lost,
-    take: () => setLost(false),
+    take: () => {
+      from = untrack(of)?.hold?.since ?? 0
+      had = untrack(mine)
+      leaving = false
+      setLost(false)
+    },
     time,
     // Without a connection it can't be asked for again, and ends by itself.
     said: () => `${time()}. ${iii.env.online ? 'No agent can click' : 'Not connected'}`,
     back: async () => {
       const s = untrack(of)
       if (!s || !untrack(mine)) return
+      leaving = true
       await giveBack(s)
       iii.ui.toast('Given back. It finds the screen as you left it.')
     },
@@ -129,7 +154,8 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
 
 async function act(s: Session, payload: { action: string; keys?: string[]; text?: string }): Promise<boolean> {
   try {
-    const done = (await call(FN.act, { session_id: s.session, ...payload }, 30_000)) as { ok?: unknown } | null
+    const asked = { session_id: s.session, holder: await holder.ready(), ...payload }
+    const done = (await call(FN.act, asked, 30_000)) as { ok?: unknown } | null
     if (done?.ok !== true) throw new Error('The computer didn’t do it')
     return true
   } catch (e) {
@@ -142,6 +168,7 @@ export const press = (s: Session, keys: string[]) => act(s, { action: 'press', k
 /** The screen, in the hands of the person: a tap clicks, a drag moves the picture. */
 export function Driven(props: { of: Session; mine: boolean; view: View; weight?: number; height?: number }) {
   let said = 0
+  const wire = createMemo(() => driveWire(holder.mine()))
   // The second tap on "Take the wheel" is not a click on the screen that came under it.
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
@@ -164,7 +191,7 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
         testTag="wheel-screen"
         a11yLabel={`The screen of ${nameOf(props.of)}. A tap clicks there`}
         session={props.of.session}
-        wire={WIRE}
+        wire={wire()}
         mode={open() ? 'interact' : 'view'}
         mobile={false}
         width={-1}
@@ -261,6 +288,9 @@ export const ChordRow = (props: { of: Session; enabled: boolean; padding?: numbe
   </Scroll>
 )
 
+/** Of an address without encryption. */
+export const READABLE = 'The way there isn’t encrypted: what you type can be read on that network.'
+
 /** What is written here is typed there. It is hidden until the person shows it, and it is kept nowhere. */
 export function TypeField(props: { of: Session; enabled: boolean; placeholder?: string }) {
   const [text, setText] = createSignal('')
@@ -283,37 +313,42 @@ export function TypeField(props: { of: Session; enabled: boolean; placeholder?: 
     setBusy(false)
   }
   return (
-    <Row gap={8} align="center">
-      <TextField
-        testTag="text"
-        a11yLabel={`Type on ${inWords(props.of)}`}
-        weight={1}
-        value={text()}
-        placeholder={props.placeholder ?? `Type on ${inWords(props.of)}`}
-        keyboard={hidden() ? 'password' : 'text'}
-        imeAction="send"
-        autocorrect={false}
-        enabled={props.enabled}
-        onChange={setText}
-        onSubmit={() => void send()}
-      />
-      <IconButton
-        testTag="hide"
-        icon={hidden() ? 'eye-off' : 'eye'}
-        label={hidden() ? 'Show what is written' : 'Hide what is written'}
-        active={hidden()}
-        onPress={() => setHidden(!hidden())}
-      />
-      <Button
-        testTag="type"
-        a11yLabel="Type it"
-        kind="primary"
-        icon="corner-down-left"
-        loading={busy()}
-        enabled={props.enabled && text() !== ''}
-        onPress={() => void send()}
-      />
-    </Row>
+    <Column gap={4}>
+      <Row gap={8} align="center">
+        <TextField
+          testTag="text"
+          a11yLabel={`Type on ${inWords(props.of)}`}
+          weight={1}
+          value={text()}
+          placeholder={props.placeholder ?? `Type on ${inWords(props.of)}`}
+          keyboard={hidden() ? 'password' : 'text'}
+          imeAction="send"
+          autocorrect={false}
+          enabled={props.enabled}
+          onChange={setText}
+          onSubmit={() => void send()}
+        />
+        <IconButton
+          testTag="hide"
+          icon={hidden() ? 'eye-off' : 'eye'}
+          label={hidden() ? 'Show what is written' : 'Hide what is written'}
+          active={hidden()}
+          onPress={() => setHidden(!hidden())}
+        />
+        <Button
+          testTag="type"
+          a11yLabel="Type it"
+          kind="primary"
+          icon="corner-down-left"
+          loading={busy()}
+          enabled={props.enabled && text() !== ''}
+          onPress={() => void send()}
+        />
+      </Row>
+      <Text role="small" tone="attention" visible={readable(props.of.endpoint)} testTag="readable">
+        {READABLE}
+      </Text>
+    </Column>
   )
 }
 
