@@ -32,9 +32,13 @@ struct Data {
     fail_turn_gets: std::collections::BTreeSet<String>,
     /// Reads of `fail_turn_gets` sessions that pass before they fail.
     pass_turn_gets: usize,
+    /// The next read of a turn record fails, and no other.
+    fail_turn_get: bool,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// A function that fails for as long as it is named here.
+    down: Option<&'static str>,
     /// The conversation each fork was copied from.
     forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
@@ -78,6 +82,9 @@ impl Data {
         if let Some((_, happens)) = self.meanwhile.take_if(|(id, _)| *id == function) {
             happens(self);
         }
+        if self.down == Some(function) {
+            return Err(format!("{function} unavailable"));
+        }
         if action["type"] == "enqueue" {
             if self.fail_enqueues > 0 {
                 self.fail_enqueues -= 1;
@@ -88,6 +95,10 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
+        let gets_turn = function == "state::get" && scope == crate::state::TURN_SCOPE;
+        if gets_turn && std::mem::take(&mut self.fail_turn_get) {
+            return Err("turn read unavailable".into());
+        }
         match function {
             "state::get" | "harness::state::get"
                 if scope == crate::state::TURN_SCOPE && self.fail_turn_gets.contains(key) =>
@@ -4168,7 +4179,12 @@ mod child_reports {
                 .delivered
         );
         assert_eq!(fires(&stack, "p").len(), 1);
-        assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
+        // The retry removes it once its message has landed.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while stored_binding(&stack, "cr_t1_call-1").await.is_some() {
+            assert!(tokio::time::Instant::now() < deadline, "it stays");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5077,7 +5093,10 @@ mod after_a_stop {
                 stack.reset("s", TurnStatus::Completed).await;
             }
             let at = stack.deps.cancels.tick(None);
+            // The chat may not be there yet either.
+            stack.data.lock().unwrap().gone = new;
             assert!(!stop(&stack).await);
+            stack.data.lock().unwrap().gone = false;
             let sent = arrives_late(&stack, "What is left?", at).await;
             assert!(turn(&stack).await.abort);
             assert_stopped(&stack, &sent.turn_id).await;
@@ -5140,25 +5159,123 @@ mod after_a_stop {
     }
 
     /// But a stop that ended the compaction after a turn ended nothing else:
-    /// what waited for it gets its turn.
+    /// what waited for it gets its turn, and so does what was on its way. Any
+    /// other stop is about that too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_of_the_compaction_leaves_what_waited_for_it() {
+        for waits in [true, false] {
+            for (compaction_stopped, again) in [(true, false), (true, true), (false, false)] {
+                let stack = running().await;
+                let cancels = &stack.deps.cancels;
+                let at = cancels.tick(None);
+                let asked_at = cancels.tick(None);
+                cancels.note_stop("s", asked_at);
+                if again {
+                    cancels.note_stop("s", cancels.tick(None));
+                }
+                let mut record = turn(&stack).await;
+                record.status = TurnStatus::Completed;
+                record.compaction_stopped = compaction_stopped;
+                let answered = match (compaction_stopped, waits) {
+                    // As the end of the compaction left it.
+                    (true, _) => asked_at,
+                    (false, true) => at,
+                    // What it answered was written after that stop.
+                    (false, false) => cancels.tick(None),
+                };
+                record.written_at = Some(answered);
+                record.continues = waits;
+                crate::state::put_turn(&stack.deps.iii, &record, 1000)
+                    .await
+                    .unwrap();
+                if waits {
+                    step(&stack, FIRST).await;
+                } else {
+                    arrives_late(&stack, "What is left?", at).await;
+                }
+                let next = turn(&stack).await;
+                assert_eq!(started(&stack), [next.turn_id.as_str()]);
+                let stopped = again || !compaction_stopped;
+                assert_eq!(next.abort, stopped, "{waits} {again}");
+                assert_eq!(cancels.is_fired(&next.turn_id), stopped);
+                if !stopped {
+                    // The same stop, that looks again once the turn began.
+                    assert!(!stop_from(&stack, asked_at).await);
+                    assert!(!turn(&stack).await.abort);
+                }
+            }
+        }
+    }
+
+    /// A message written after a second stop of the compaction is not about it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_after_the_stops_of_the_compaction_gets_its_turn() {
         let stack = running().await;
+        let cancels = &stack.deps.cancels;
         let mut record = turn(&stack).await;
         record.status = TurnStatus::Completed;
-        record.continues = true;
         record.compaction_stopped = true;
-        record.written_at = Some(stack.deps.cancels.tick(None));
+        record.written_at = Some(cancels.tick(None));
         crate::state::put_turn(&stack.deps.iii, &record, 1000)
             .await
             .unwrap();
-        let asked_at = stack.deps.cancels.tick(None);
-        stack.deps.cancels.note_stop("s", asked_at);
-        step(&stack, FIRST).await;
+        cancels.note_stop("s", record.written_at.unwrap());
+        cancels.note_stop("s", cancels.tick(None));
+        let at = cancels.tick(None);
+        arrives_late(&stack, "What is left?", at).await;
         let next = turn(&stack).await;
         assert_eq!(started(&stack), [next.turn_id.as_str()]);
         assert!(!next.abort);
-        assert!(!stack.deps.cancels.is_fired(&next.turn_id));
+        assert_eq!(next.written_at, Some(at));
+    }
+
+    /// A stop that was refused stopped nothing: the turn goes on, and so does
+    /// what came before the stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_stop_leaves_what_came_before_it() {
+        // Its sub-agents can't be read, or they can and its turn can't.
+        for down in ["session::list", "state::get"] {
+            let stack = Stack::new().await;
+            stack.reset("s", TurnStatus::Completed).await;
+            let at = stack.deps.cancels.tick(None);
+            // One before it was not refused, and still counts.
+            let earlier = stack.deps.cancels.tick(None);
+            stack.deps.cancels.note_stop("s", earlier);
+            let after = stack.deps.cancels.tick(None);
+            let fails = move |data: &mut Data| data.down = Some(down);
+            stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
+            let req = StopRequest {
+                session_id: "s".into(),
+                ..Default::default()
+            };
+            let refused = Box::pin(stop::handle(&stack.deps, req)).await;
+            assert!(refused.is_err(), "{down}");
+            stack.data.lock().unwrap().down = None;
+            let counts = stack.deps.cancels.stopped_since("s", Some(at));
+            assert_eq!(counts, Some(earlier), "{down}");
+            arrives_late(&stack, "What is left?", after).await;
+            assert!(!turn(&stack).await.abort, "{down}");
+        }
+
+        // One that reached its turn counts, whatever failed: the write after
+        // that, or the first look at the turn as well.
+        for looks_twice in [false, true] {
+            let stack = running().await;
+            let at = stack.deps.cancels.tick(None);
+            let fails = move |data: &mut Data| {
+                data.down = Some("state::set");
+                data.fail_turn_get = looks_twice;
+            };
+            stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
+            let req = StopRequest {
+                session_id: "s".into(),
+                ..Default::default()
+            };
+            assert!(Box::pin(stop::handle(&stack.deps, req)).await.is_err());
+            assert!(!stack.data.lock().unwrap().fail_turn_get);
+            assert!(stack.deps.cancels.is_fired(FIRST));
+            assert!(stack.deps.cancels.stopped_since("s", Some(at)).is_some());
+        }
     }
 
     /// It comes when the turn is being written, and finds the one before.
@@ -5564,6 +5681,22 @@ mod sent_again_after_a_crash {
         forget_key(&stack);
         set(&stack, |record| record.status = TurnStatus::Completed).await;
         assert_known(&stack, &first, 0).await;
+    }
+
+    /// It joined a turn that was stopped by then: the next one answers it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_turn_with_one_after_it_knows_it() {
+        let stack = in_a_function().await;
+        assert!(stop(&stack).await);
+        let first = person_says(&stack, TEXT).await;
+        assert_eq!(first.merged, Some(true));
+        // While it ends, and once the next one took the record.
+        forget_key(&stack);
+        assert_known(&stack, &first, 0).await;
+        forget_key(&stack);
+        step(&stack, FIRST).await;
+        assert_ne!(turn(&stack).await.turn_id, FIRST);
+        assert_known(&stack, &first, 1).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

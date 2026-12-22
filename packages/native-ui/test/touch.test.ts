@@ -68,7 +68,7 @@ describe("the person's touch", () => {
     expect(await answered('toast', false)).toBe('gone forbidden')
   })
 
-  it('starts one recording, whatever comes of it', async () => {
+  it('starts one recording at most, and is used up by a no', async () => {
     const h = await open()
     await h.press('twice')
     expect(log(h)).toBe('second forbidden')
@@ -81,6 +81,21 @@ describe("the person's touch", () => {
     const no = await open({ micAllowed: false, ui: { mic: () => false } })
     await no.press('twice')
     expect(log(no)).toBe('second forbidden, first denied')
+    await again(no)
+    expect(log(no)).toBe('second forbidden, first denied, again forbidden')
+  })
+
+  it('is left by a start that finds a recording running', async () => {
+    const h = await open()
+    await h.press('press')
+    await h.press('press')
+    expect(log(h)).toBe('press busy')
+    await h.endRecording('interrupted')
+    await again(h)
+    expect(h.recordings).toHaveLength(2)
+    await h.endRecording('interrupted')
+    await again(h)
+    expect(log(h)).toBe('press busy, press interrupted, again interrupted, again forbidden')
   })
 
   it('lasts 5 s, and no Stop of the app or change of page', async () => {

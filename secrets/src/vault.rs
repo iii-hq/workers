@@ -73,6 +73,10 @@ pub struct SecretRecord {
     pub last_resolved_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_by: Option<String>,
+    /// The worker that created it with `secrets::compare-and-set`; absent
+    /// for its own use; absent when it was created for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
     /// `names::mask` of the value.
     pub hint: String,
     /// `MasterKey::fingerprint` of the value.
@@ -241,6 +245,7 @@ impl SecretRecord {
             last_resolved_at: self.last_resolved_at.clone(),
             last_resolved_by: self.last_resolved_by.clone(),
             backend: self.backend.as_ref().map(|backend| backend.worker.clone()),
+            created_by: self.created_by.clone(),
         }
     }
 }
@@ -263,6 +268,7 @@ impl EnvGrant {
             last_resolved_at: self.last_resolved_at.clone(),
             last_resolved_by: self.last_resolved_by.clone(),
             backend: None,
+            created_by: None,
         }
     }
 }
