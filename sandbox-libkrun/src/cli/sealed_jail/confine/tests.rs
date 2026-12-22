@@ -931,6 +931,10 @@ fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
     assert_eq!(files[1].metadata().unwrap().mode() & 0o7777, 0o755);
     // A cached (writeback) write is refused: every write is the caller's.
     assert_eq!(kernel.call(16, 3, &write_in(fh, 0, 1, b"x")).0, -EOPNOTSUPP);
+    // SQLite's open, as the kernel sends it: O_NOFOLLOW arrives.
+    let sqlite = kernel.ok(14, 3, &open(O_RDWR | O_NOFOLLOW | O_LARGEFILE));
+    let read = kernel.ok(15, 3, &read_in(word(&sqlite), 4096));
+    assert_eq!(read, b"first b-written");
     // No append or truncate open. This INIT offers no ATOMIC_O_TRUNC; a real
     // kernel negotiates it with this server and sends O_TRUNC in OPEN, which
     // the owner refuses here. Without it, a truncate is a SETATTR (below).
@@ -1201,12 +1205,25 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
     };
     assert_eq!(map, MAP_FAILED);
     assert_eq!(io::Error::last_os_error().raw_os_error(), Some(ENODEV));
-    for flags in [O_APPEND, O_TRUNC] {
+    for flags in [O_APPEND, O_TRUNC, O_SYNC, O_DSYNC, O_DIRECT] {
         let opened = std::fs::OpenOptions::new()
             .write(true)
             .custom_flags(flags)
             .open(&path);
         refused(opened.map(drop));
+    }
+    // Flags without effect on one regular file open both entries, in the
+    // mode of each: the kernel keeps O_CREAT, O_NOCTTY and O_CLOEXEC, and
+    // sends O_NOFOLLOW (SQLite sets it on every open) and O_NONBLOCK.
+    for flags in [O_NOFOLLOW, O_NONBLOCK, O_NOCTTY | O_NOFOLLOW | O_NONBLOCK] {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).custom_flags(flags);
+        let read_only = opts.open(&read_only).unwrap();
+        let n = read_only.read_at(&mut bytes, 0).unwrap();
+        assert_eq!(&bytes[..n], b"first a", "{flags:#x}");
+        let database = opts.write(true).create(true).open(&path).unwrap();
+        let n = database.read_at(&mut bytes, 0).unwrap();
+        assert_eq!(&bytes[..n], b"first b-written", "{flags:#x}");
     }
     // fsync succeeds, and the owner never syncs the host file.
     held.sync_all().unwrap();

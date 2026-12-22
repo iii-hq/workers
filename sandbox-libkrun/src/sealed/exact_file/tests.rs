@@ -75,6 +75,58 @@ fn narrowed_handles_and_positional_io_preserve_each_slot() -> io::Result<()> {
     owner.drain()
 }
 
+/// Of all 32 bits, an open takes only the access mode and the three flags
+/// without effect on one regular file; they give no more access than the
+/// mode alone. SQLite opens every database with `O_NOFOLLOW`.
+#[test]
+fn an_open_takes_only_the_flags_without_effect() -> io::Result<()> {
+    use GrantMode::{ReadOnly, ReadWrite};
+    // The guest's Linux values, never the host's `libc`: O_TRUNC, O_NONBLOCK,
+    // and O_LARGEFILE with O_NOFOLLOW (x86_64; aarch64 in the other order).
+    const TRUNC: u32 = 0x200;
+    const HARMLESS: [u32; 3] = [0x800, 0x8000, 0x2_0000];
+    let file = tempfile::tempfile()?;
+    file.write_all_at(b"kept", 0)?;
+    let modes = vec![ReadOnly, ReadWrite];
+    let slots = modes
+        .iter()
+        .map(|&m| Ok((file.try_clone()?, m)))
+        .collect::<io::Result<_>>()?;
+    let (owner, channels) = Owner::new(G, slots)?;
+    let client = Client::new(G, channels, modes)?;
+    let (ro, rw) = (client.slot(0)?, client.slot(1)?);
+    let code = |r: io::Result<u64>| r.err().and_then(|e| e.raw_os_error());
+    for flag in (2..32).map(|bit| 1u32 << bit) {
+        let answer = (!HARMLESS.contains(&flag)).then_some(libc::EOPNOTSUPP);
+        for access in 0..3 {
+            assert_eq!(code(open(&rw, access | flag)), answer, "{access} {flag:#x}");
+        }
+        let answer = if flag == TRUNC {
+            Some(libc::EROFS)
+        } else {
+            answer
+        };
+        assert_eq!(code(open(&ro, flag)), answer, "read-only {flag:#x}");
+        for access in 1..3 {
+            assert_eq!(code(open(&ro, access | flag)), Some(libc::EROFS));
+        }
+    }
+    let all = HARMLESS.iter().sum::<u32>();
+    assert_eq!(code(open(&rw, 3 | all)), Some(libc::EOPNOTSUPP));
+    let h = open(&ro, all)?;
+    assert_eq!(read(&ro, h, 0, 8)?, b"kept");
+    assert!(write(&ro, h, 0, b"x").is_err());
+    let h = open(&rw, all)?;
+    assert!(write(&rw, h, 0, b"x").is_err());
+    let h = open(&rw, 1 | all)?;
+    assert!(read(&rw, h, 0, 1).is_err());
+    let h = open(&rw, 2 | all)?;
+    assert_eq!(write(&rw, h, 0, b"K")?, 1);
+    assert_eq!(read(&rw, h, 0, 8)?, b"Kept");
+    owner.revoke()?;
+    owner.drain()
+}
+
 #[test]
 fn overwrites_have_no_lifetime_byte_budget() -> io::Result<()> {
     let file = tempfile::tempfile()?;
