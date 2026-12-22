@@ -145,6 +145,19 @@ where
     ))
 }
 
+/// Maximum sequential router calls made by `walk`. Device entries do
+/// not consume an attempt, and strict presets stop at the first failure.
+pub fn engine_attempts(preset: &Preset) -> usize {
+    if preset.fallback == Fallback::Fail {
+        return usize::from(first_engine_entry(preset).is_some());
+    }
+    preset
+        .chain
+        .iter()
+        .filter(|entry| entry.place != Some(Place::Device))
+        .count()
+}
+
 /// The first entry this worker renders: the one a preset's tags are for.
 pub fn first_engine_entry(preset: &Preset) -> Option<&ChainEntry> {
     preset
@@ -233,6 +246,16 @@ mod tests {
             preset: preset.into(),
             language: language.map(str::to_string),
         })
+    }
+
+    #[test]
+    fn attempts_match_the_walk_policy() {
+        let s = settings();
+        assert_eq!(engine_attempts(&s.presets["english"]), 3);
+        assert_eq!(engine_attempts(&s.presets["strict"]), 1);
+        let mut device = s.presets["strict"].clone();
+        device.chain.truncate(1);
+        assert_eq!(engine_attempts(&device), 0);
     }
 
     #[test]

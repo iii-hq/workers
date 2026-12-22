@@ -15,6 +15,7 @@ use tokio::sync::RwLock;
 use crate::config::WorkerConfig;
 
 mod speech;
+mod speech_entry;
 pub use speech::{read_speech, store_speech};
 
 /// Hot-swappable config snapshot shared with every handler. A handler takes a
@@ -47,6 +48,7 @@ const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
 /// Register the schema without replacing an existing value. The optional seed
 /// or built-in default becomes `initial_value` only on the first registration.
 pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
+    speech_entry::check_deployment(iii).await?;
     iii_console_ui::register_configuration_identity(iii, "voice", config_id());
     let mut payload = json!({
         "id": config_id(),
@@ -61,7 +63,7 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     // preserved without a client-side read-then-register race.
     payload["initial_value"] = seed.cloned().unwrap_or_default().to_json();
     ensure_configuration(iii, payload).await?;
-    speech::register_speech(iii, seed.map(|cfg| &cfg.speech)).await
+    speech_entry::register_speech(iii, seed.map(|cfg| &cfg.speech)).await
 }
 
 #[path = "../../crates/config-client/src/initialization.rs"]
@@ -136,23 +138,23 @@ pub struct OnConfigChangeResponse {
 pub fn observe_config_changes(
     iii: &IIIClient,
     cell: ConfigCell,
-    on_reload: Arc<dyn Fn(Arc<WorkerConfig>) + Send + Sync>,
+    on_reload: Arc<dyn Fn(bool) + Send + Sync>,
 ) -> ObserverHandle {
     let cell_for_fn = cell.clone();
     let engine = iii.clone();
     iii.register_function(
         CONFIG_FN_ID,
-        RegisterFunction::new_async(move |_event: OnConfigChangeEvent| {
+        RegisterFunction::new_async(move |event: OnConfigChangeEvent| {
             let cell = cell_for_fn.clone();
             let engine = engine.clone();
             let on_reload = on_reload.clone();
             async move {
-                // Reload speech even if the deployment edit failed validation.
-                let current = match on_config_change(&engine, &cell).await {
-                    Some(cfg) => cfg,
-                    None => cell.read().await.clone(),
-                };
-                on_reload(current);
+                // The id is only a hint about which entry to read. Never
+                // apply values from the event. A speech-only change must
+                // leave the deployment and its recognizers alone.
+                let deployment_changed = reload_deployment(&event, speech_entry::speech_id())
+                    && on_config_change(&engine, &cell).await;
+                on_reload(deployment_changed);
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
         })
@@ -164,7 +166,10 @@ pub fn observe_config_changes(
 
     iii.observe(
         Source::function(ON_UPDATED_FN)
-            .filters(config_update_filters(config_id(), speech::speech_id()))
+            .filters(config_update_filters(
+                config_id(),
+                speech_entry::speech_id(),
+            ))
             .capture([Capture::Output]),
         CONFIG_FN_ID,
     )
@@ -178,13 +183,16 @@ fn config_update_filters(id: &str, speech_id: &str) -> Value {
     })
 }
 
-/// Reload from the AUTHORITATIVE configuration. Returns the new snapshot when
-/// one was applied.
+fn reload_deployment(event: &OnConfigChangeEvent, speech_id: &str) -> bool {
+    event.id.as_deref() != Some(speech_id)
+}
+
+/// Reload from the AUTHORITATIVE configuration. Returns true on success.
 ///
 /// The caller-supplied event payload is deliberately ignored:
 /// `voice::on-config-change` is a bus function, so trusting a `new_value` in
 /// the payload would let any caller repoint the transcription endpoint.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<WorkerConfig>> {
+async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> bool {
     let cfg = match fetch_config(iii).await {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -192,12 +200,12 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<Work
                 error = %e,
                 "config-change: failed to fetch authoritative configuration; keeping previous config"
             );
-            return None;
+            return false;
         }
     };
     apply_config(cell, cfg).await;
     tracing::info!("voice configuration reloaded");
-    Some(cell.read().await.clone())
+    true
 }
 
 /// `true` for the one error that is an answer rather than a failure: the entry
@@ -285,6 +293,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_speech_change_skips_deployment_and_recognizer_reload() {
+        let reload = |id: Option<&str>| {
+            reload_deployment(
+                &OnConfigChangeEvent {
+                    id: id.map(str::to_owned),
+                },
+                "speech-id",
+            )
+        };
+        assert!(!reload(Some("speech-id")));
+        assert!(reload(Some("voice")));
+        assert!(reload(None));
+    }
 
     #[test]
     fn config_observer_selects_updates_of_this_entry() {

@@ -42,6 +42,9 @@ pub struct StartRequest {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StartResponse {
     pub session_id: String,
+    /// The live model and, after `+`, the second-pass model this session
+    /// asks for (`router` when the router picks). `stop` returns what the
+    /// router answered with.
     pub model: String,
     pub sample_rate: u32,
 }
@@ -107,6 +110,11 @@ pub struct StopResponse {
     pub text: String,
     pub segments: Vec<Segment>,
     pub duration_secs: f32,
+    /// On the `router` backend, each `provider::model` the router reported
+    /// for this session's second passes. Absent when none answered with text,
+    /// so the live model's words stand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_models: Vec<String>,
     /// The recognizer's text before the clean-up pass; absent when the pass
     /// did not run or did not change anything.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,7 +126,7 @@ pub struct StopResponse {
 
 pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, String> {
     let reason = if req.discard { "discarded" } else { "stopped" };
-    let transcript = state
+    let (transcript, final_models) = state
         .sessions
         .stop(&req.session_id, req.discard, reason)
         .await?;
@@ -158,6 +166,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         text,
         segments: transcript.segments,
         duration_secs: transcript.duration_secs,
+        final_models,
         raw_text,
         cleanup_model,
     })

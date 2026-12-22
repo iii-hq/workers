@@ -133,6 +133,13 @@ fn transcribe_target<'a>(
     (model, language)
 }
 
+/// The model dictation asks for: its second pass names no language, so
+/// `stt.router.language` decides whether a language's own final model
+/// replaces `stt.router.model`. `None` lets the router pick.
+pub fn dictation_model(cfg: &WorkerConfig) -> Option<&str> {
+    transcribe_target(cfg, None).0
+}
+
 /// Transcribe a whole buffer through `router::transcribe`. Returns the
 /// transcript and the `provider::model` that produced it.
 pub async fn transcribe(

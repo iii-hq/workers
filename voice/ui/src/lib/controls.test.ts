@@ -7,7 +7,7 @@ import { MicButton, useMicPointer } from './mic'
 import { useBarTail } from './bar-tail'
 import type { DictationStatus } from './dictation'
 import { createVoiceTurnSummary } from '../turn-summary'
-import { speak } from './client'
+import { doctor } from './client'
 import { subscribeAutoReplies } from './voice-chat'
 
 // Small deterministic hook host: real control code and controller, no DOM or
@@ -45,10 +45,13 @@ vi.mock('./capture', () => ({
   MIC_DENIED: 'microphone access was denied',
   MIC_INSECURE: 'the microphone needs a secure (https) page',
 }))
-vi.mock('./client', () => ({
-  speak: vi.fn(),
-  // The footer row asks the worker whether it should show at all.
-  doctor: vi.fn(async () => ({ chat_controls: true })),
+vi.mock('./client', async (original) => ({
+  ...await original<typeof import('./client')>(),
+  doctor: vi.fn(async () => ({
+    chat_controls: true,
+    speech_version: 3,
+    tts: { backend: 'piper', available: true, playing: 0, presets: { languages: 1, available: true, max_attempts: 2 } },
+  })),
   dictationStart: (iii: any, req: any) => iii.call('voice::dictation::start', req),
   dictationStop: (iii: any, req: any) => iii.call('voice::dictation::stop', req),
 }))
@@ -215,6 +218,7 @@ describe('chat read-aloud controls use current availability on every attempt', (
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
     view(); await Promise.resolve(); await Promise.resolve()
     const toggle = all(view()).find((node) => isValidElement<any>(node) && (node.props as { 'aria-pressed'?: boolean })['aria-pressed'] === false) as ReactElement<any>
+    expect(all(view())).toContain('Language presets can send chat text to a speech provider even with a local engine.')
     toggle.props.onClick(); view()
     const options = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2]
     await options.streaming!.prepare('**Olá.**', false)
@@ -222,14 +226,17 @@ describe('chat read-aloud controls use current availability on every attempt', (
     options.streaming!.onChunk('Olá.')
     expect(playback.enqueue).toHaveBeenCalledOnce()
     await playback.enqueue.mock.calls[0][0]()
-    expect(speak).toHaveBeenCalledWith({ call }, { text: 'Olá.', text_format: 'plain' })
+    expect(call).toHaveBeenCalledWith('voice::speak', {
+      text: 'Olá.', text_format: 'plain', local_only: false, if_speech_version: 3, max_attempts: 2,
+    }, { timeoutMs: 250_000 })
     options.onReply({ id: 'reply', text: '**Olá.**' })
     expect(playback.play).not.toHaveBeenCalled()
     options.onStarted()
     expect(playback.stop).toHaveBeenCalled()
   })
   it('can retry after installing a voice without remounting the chat', async () => {
-    const registration = createVoiceTurnSummary({ iii: {} } as Host)
+    const speak = vi.fn()
+    const registration = createVoiceTurnSummary({ iii: { call: speak } } as unknown as Host)
     const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: false } as SessionTurnSummaryProps))
     view(); await Promise.resolve(); await Promise.resolve()
@@ -253,6 +260,9 @@ describe('chat read-aloud controls use current availability on every attempt', (
     await Promise.resolve(); await Promise.resolve()
     expect(playback.state.phase).toBe('speaking')
     expect(speak).toHaveBeenCalledTimes(2)
-    expect(speak).toHaveBeenLastCalledWith({}, { text: 'Hello.', text_format: 'markdown' })
+    expect(doctor).toHaveBeenCalledTimes(2)
+    expect(speak).toHaveBeenLastCalledWith('voice::speak', {
+      text: 'Hello.', text_format: 'markdown', local_only: false, if_speech_version: 3, max_attempts: 2,
+    }, { timeoutMs: 250_000 })
   })
 })

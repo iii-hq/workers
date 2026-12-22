@@ -25,8 +25,15 @@ pub struct SttReport {
     /// `local`, `whisper_cpp`, `router` or `openai`.
     pub backend: String,
     /// The model that writes final text: bundled local, whisper.cpp GGML,
-    /// router, or OpenAI-compatible endpoint model.
+    /// router, or OpenAI-compatible endpoint model. On `router` this is the
+    /// deployment's `stt.router.model`, which a language's own final model in
+    /// the speech settings replaces.
     pub model: String,
+    /// On `router`, the model a dictation started now asks for in its second
+    /// pass, after the speech settings for `stt.router.language`. Sessions
+    /// already open keep the one in `voice::dictation::list`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dictation_model: Option<String>,
     pub installed: bool,
     pub loaded: bool,
     /// Compute backend of the loaded embedded Whisper model.
@@ -81,6 +88,10 @@ pub struct TtsReport {
 pub struct PresetRouting {
     /// Languages whose preset `voice::speak` picks on its own.
     pub languages: usize,
+    /// How many of those languages have a worker-rendered entry.
+    pub renderable_languages: usize,
+    /// Longest possible chain for an automatically selected language.
+    pub max_attempts: usize,
     /// One of those presets has an entry this worker renders, and llm-router
     /// lists text-to-speech models to render it with.
     pub available: bool,
@@ -138,6 +149,8 @@ impl KeepsReport {
 pub struct Response {
     pub stt: SttReport,
     pub tts: TtsReport,
+    /// Pass to voice::speak as if_speech_version to reject a stale report.
+    pub speech_version: u64,
     /// Whether the Voice setup has applied the selected models.
     pub setup_completed: bool,
     /// The clean-up pass over finished dictations.
@@ -165,6 +178,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         SttBackend::Local => SttReport {
             backend: "local".into(),
             model: cfg.stt.model.clone(),
+            dictation_model: None,
             installed: live_installed,
             loaded: live_loaded,
             whisper_device: None,
@@ -186,6 +200,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             SttReport {
                 backend: "whisper_cpp".into(),
                 model: cfg.stt.whisper_cpp.model.clone(),
+                dictation_model: None,
                 installed: readiness.installed,
                 loaded: readiness.load_ms.is_some(),
                 whisper_device: readiness.device,
@@ -204,10 +219,11 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         SttBackend::Router => SttReport {
             backend: "router".into(),
             model: if cfg.stt.router.model.trim().is_empty() {
-                "router picks".into()
+                ROUTER_PICKS.into()
             } else {
                 cfg.stt.router.model.clone()
             },
+            dictation_model: Some(router_dictation_model(&cfg)),
             installed: true,
             loaded: true,
             whisper_device: None,
@@ -225,6 +241,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         SttBackend::Openai => SttReport {
             backend: "openai".into(),
             model: cfg.stt.openai.model.clone(),
+            dictation_model: None,
             installed: true,
             loaded: true,
             whisper_device: None,
@@ -312,6 +329,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     Ok(Response {
         stt,
         tts,
+        speech_version: cfg.speech.version,
         setup_completed: cfg.setup_completed,
         cleanup,
         chat_controls: cfg.tts.chat_controls,
@@ -322,20 +340,33 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     })
 }
 
-/// Languages whose preset `voice::speak` picks on its own (with presets set,
-/// a call naming no preset or voice resolves to one of these), and whether
-/// one of those presets has an entry this worker renders.
-fn automatic_presets(speech: &SpeechSettings) -> (usize, bool) {
-    let presets: Vec<_> = speech
+/// Stands in for a model id when the configuration names none.
+const ROUTER_PICKS: &str = "router picks";
+
+fn router_dictation_model(cfg: &crate::config::WorkerConfig) -> String {
+    crate::router::dictation_model(cfg)
+        .unwrap_or(ROUTER_PICKS)
+        .to_string()
+}
+
+/// Count languages, including those whose preset only a device can run.
+/// Automatic requests can select any one of the configured chains.
+fn automatic_presets(speech: &SpeechSettings) -> (usize, usize, usize) {
+    let mut languages = 0;
+    let mut renderable = 0;
+    let mut longest = 0;
+    for preset in speech
         .languages
         .values()
         .filter_map(|language| language.speak.as_deref())
         .filter_map(|id| speech.presets.get(id))
-        .collect();
-    let renderable = presets
-        .iter()
-        .any(|preset| preset_speech::first_engine_entry(preset).is_some());
-    (presets.len(), renderable)
+    {
+        let attempts = preset_speech::engine_attempts(preset);
+        languages += 1;
+        renderable += usize::from(attempts > 0);
+        longest = longest.max(attempts);
+    }
+    (languages, renderable, longest)
 }
 
 async fn preset_routing(
@@ -343,13 +374,13 @@ async fn preset_routing(
     cfg: &crate::config::WorkerConfig,
     tts: &TtsReport,
 ) -> Option<PresetRouting> {
-    let (languages, renderable) = automatic_presets(&cfg.speech);
+    let (languages, renderable_languages, max_attempts) = automatic_presets(&cfg.speech);
     if languages == 0 {
         return None;
     }
     let problem = if cfg.tts.backend == TtsBackend::Off {
         Some("read-aloud is off (tts.backend), so presets do not read either".to_string())
-    } else if !renderable {
+    } else if renderable_languages == 0 {
         Some("every entry of the language presets is where: device".to_string())
     } else if cfg.tts.backend == TtsBackend::Router {
         // Already asked for the backend itself.
@@ -359,6 +390,8 @@ async fn preset_routing(
     };
     Some(PresetRouting {
         languages,
+        renderable_languages,
+        max_attempts,
         available: problem.is_none(),
         problem,
     })
@@ -422,8 +455,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_dictation_model_follows_the_language_override() {
+        let mut cfg = crate::config::WorkerConfig::default();
+        assert_eq!(router_dictation_model(&cfg), ROUTER_PICKS);
+        cfg.stt.router.model = "openai::whisper-1".into();
+        cfg.speech = serde_json::from_value(serde_json::json!({
+            "languages": { "de": { "transcribe": { "final": "elevenlabs::scribe_v2" } } }
+        }))
+        .unwrap();
+        assert_eq!(router_dictation_model(&cfg), "openai::whisper-1");
+        cfg.stt.router.language = "de".into();
+        assert_eq!(router_dictation_model(&cfg), "elevenlabs::scribe_v2");
+    }
+
+    #[test]
     fn automatic_presets_count_languages_and_skip_device_only_chains() {
-        assert_eq!(automatic_presets(&SpeechSettings::default()), (0, false));
+        assert_eq!(automatic_presets(&SpeechSettings::default()), (0, 0, 0));
         let speech: SpeechSettings = serde_json::from_value(serde_json::json!({
             "languages": {
                 "en": { "speak": "english" },
@@ -431,15 +478,15 @@ mod tests {
             },
             "presets": {
                 "english": { "chain": [{ "model": "provider::on-device", "where": "device" }] },
-                "deutsch": { "chain": [{ "model": "elevenlabs::eleven_v3" }] }
+                "deutsch": { "chain": [{ "model": "elevenlabs::eleven_v3" }, { "model": "second" }] }
             }
         }))
         .unwrap();
         // A preset no language speaks with is never picked on its own.
-        assert_eq!(automatic_presets(&speech), (1, false));
+        assert_eq!(automatic_presets(&speech), (1, 0, 0));
         let mut speech = speech;
         speech.languages.get_mut("fr").unwrap().speak = Some("deutsch".into());
-        assert_eq!(automatic_presets(&speech), (2, true));
+        assert_eq!(automatic_presets(&speech), (2, 1, 2));
     }
 
     #[test]

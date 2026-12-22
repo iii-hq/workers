@@ -73,29 +73,71 @@ async fn refine_within<T>(
         .map_err(|_| "second pass timed out".to_string())?
 }
 
+/// What one second pass answered.
+#[derive(Debug, PartialEq)]
+struct Refined {
+    text: String,
+    /// The `provider::model` llm-router says wrote it; other engines run the
+    /// model the session label already names.
+    model: Option<String>,
+}
+
+impl From<String> for Refined {
+    fn from(text: String) -> Self {
+        Self { text, model: None }
+    }
+}
+
+/// Keep the model a second pass reported, once each. A blank answer leaves
+/// the streaming text in place, so its model wrote nothing.
+fn note_model(models: &mut Vec<String>, refined: &Refined) {
+    if let Some(model) = &refined.model
+        && !refined.text.trim().is_empty()
+        && !models.contains(model)
+    {
+        models.push(model.clone());
+    }
+}
+
+/// The second-pass model a remote engine is asked for.
+fn remote_label(cfg: &WorkerConfig) -> String {
+    match cfg.stt.backend {
+        SttBackend::Router => crate::router::dictation_model(cfg)
+            .unwrap_or("router")
+            .to_string(),
+        SttBackend::Openai => cfg.stt.openai.model.clone(),
+        SttBackend::Local | SttBackend::WhisperCpp => String::new(),
+    }
+}
+
 impl Refiner {
-    async fn refine(&self, audio: Vec<f32>) -> Result<String, String> {
+    async fn refine(&self, audio: Vec<f32>) -> Result<Refined, String> {
         match self {
-            Refiner::Local(loaded) => refine_within(loaded.refine(&audio), REFINE_TIMEOUT_MS).await,
+            Refiner::Local(loaded) => refine_within(loaded.refine(&audio), REFINE_TIMEOUT_MS)
+                .await
+                .map(Refined::from),
             Refiner::WhisperCpp { engine, cfg } => refine_within(
                 engine.whisper.transcribe(cfg, audio, None),
                 REFINE_TIMEOUT_MS,
             )
             .await
-            .map(|transcript| transcript.text),
+            .map(|transcript| transcript.text.into()),
             Refiner::Remote { iii, cfg } => match cfg.stt.backend {
                 SttBackend::Router => {
                     crate::router::transcribe_within(iii, cfg, &audio, None, REFINE_TIMEOUT_MS)
                         .await
-                        .map(|(transcript, _)| transcript.text)
+                        .map(|(transcript, model)| Refined {
+                            text: transcript.text,
+                            model: Some(model),
+                        })
                 }
                 SttBackend::Openai => refine_within(
                     engine::remote_transcribe(cfg, &audio, None),
                     REFINE_TIMEOUT_MS,
                 )
                 .await
-                .map(|transcript| transcript.text),
-                SttBackend::Local | SttBackend::WhisperCpp => Ok(String::new()),
+                .map(|transcript| transcript.text.into()),
+                SttBackend::Local | SttBackend::WhisperCpp => Ok(String::new().into()),
             },
         }
     }
@@ -104,12 +146,7 @@ impl Refiner {
         match self {
             Refiner::Local(loaded) => loaded.key.model.clone(),
             Refiner::WhisperCpp { cfg, .. } => cfg.stt.whisper_cpp.model.clone(),
-            Refiner::Remote { cfg, .. } => match cfg.stt.backend {
-                SttBackend::Router if cfg.stt.router.model.trim().is_empty() => "router".into(),
-                SttBackend::Router => cfg.stt.router.model.trim().to_string(),
-                SttBackend::Openai => cfg.stt.openai.model.clone(),
-                SttBackend::Local | SttBackend::WhisperCpp => String::new(),
-            },
+            Refiner::Remote { cfg, .. } => remote_label(cfg),
         }
     }
 }
@@ -122,10 +159,10 @@ struct RefineJob {
 }
 
 impl RefineJob {
-    async fn refined_text(self) -> Option<String> {
+    async fn run(self) -> Option<Refined> {
         let refiner = self.refiner?;
         match refiner.refine(self.audio).await {
-            Ok(text) => Some(text),
+            Ok(refined) => Some(refined),
             Err(e) => {
                 tracing::warn!(error = %e, "second pass failed; streaming text stands");
                 None
@@ -168,7 +205,10 @@ impl RefineQueue {
 pub struct Session {
     pub id: String,
     pub output_function_id: String,
+    /// The live model and, after `+`, the second-pass model asked for.
     pub model: String,
+    /// Models the router reported for the second passes that answered.
+    final_models: Vec<String>,
     stream: Stream,
     refiner: Option<Arc<Refiner>>,
     seq: u64,
@@ -285,7 +325,13 @@ impl Session {
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct SessionSummary {
     pub session_id: String,
+    /// The live model and, after `+`, the second-pass model this session
+    /// asks for, fixed when it started.
     pub model: String,
+    /// On the `router` backend, each `provider::model` the router reported
+    /// for a second pass so far. Absent until one answers with text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub final_models: Vec<String>,
     pub started_at_ms: i64,
     pub duration_secs: f32,
     pub segments: u32,
@@ -378,6 +424,7 @@ impl Sessions {
             id: id.clone(),
             output_function_id,
             model: model.clone(),
+            final_models: Vec::new(),
             stream: loaded.open_stream(),
             refiner,
             seq: 0,
@@ -449,8 +496,14 @@ impl Sessions {
         Ok(((samples.len() as f32 / TARGET_SAMPLE_RATE as f32) * 1000.0) as u32)
     }
 
-    /// Close a session, flushing the recognizer unless `discard`.
-    pub async fn stop(&self, id: &str, discard: bool, reason: &str) -> Result<Transcript, String> {
+    /// Close a session, flushing the recognizer unless `discard`. Returns the
+    /// transcript and the models the router reported for its second passes.
+    pub async fn stop(
+        &self,
+        id: &str,
+        discard: bool,
+        reason: &str,
+    ) -> Result<(Transcript, Vec<String>), String> {
         let handle = self
             .inner
             .lock()
@@ -466,6 +519,7 @@ impl Sessions {
             session.queue.clear();
             session.segments.clear();
             session.partial.clear();
+            session.final_models.clear();
         } else {
             let mut passes: Vec<tokio::task::JoinHandle<()>> = session.passes.drain(..).collect();
             for seg in session.stream.finish() {
@@ -479,6 +533,7 @@ impl Sessions {
             session = handle.lock().await;
         }
         let transcript = session.transcript();
+        let final_models = session.final_models.clone();
         tracing::info!(
             session_id = %id,
             reason,
@@ -508,7 +563,7 @@ impl Sessions {
                 },
             )
             .await;
-        Ok(transcript)
+        Ok((transcript, final_models))
     }
 
     pub async fn list(&self) -> Vec<SessionSummary> {
@@ -519,6 +574,7 @@ impl Sessions {
             out.push(SessionSummary {
                 session_id: s.id.clone(),
                 model: s.model.clone(),
+                final_models: s.final_models.clone(),
                 started_at_ms: now_ms() - s.started_at.elapsed().as_millis() as i64,
                 duration_secs: s.duration_secs(),
                 segments: s.stream.segment(),
@@ -571,10 +627,13 @@ impl Sessions {
         let emitter = self.emitter.clone();
         tokio::spawn(async move {
             let index = job.index;
-            let refined = job.refined_text().await;
+            let refined = job.run().await;
             let mut session = handle.lock().await;
+            if let Some(refined) = &refined {
+                note_model(&mut session.final_models, refined);
+            }
             let output = session.output_function_id.clone();
-            for event in session.settle(index, refined) {
+            for event in session.settle(index, refined.map(|r| r.text)) {
                 deliver(&emitter, &output, &event).await;
             }
         })
@@ -641,6 +700,43 @@ mod tests {
     }
 
     #[test]
+    fn the_router_label_names_the_model_dictation_asks_for() {
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.backend = SttBackend::Router;
+        assert_eq!(remote_label(&cfg), "router");
+        cfg.stt.router.model = " openai::whisper-1 ".into();
+        cfg.speech = serde_json::from_value(serde_json::json!({
+            "languages": { "de": { "transcribe": { "final": "elevenlabs::scribe_v2" } } }
+        }))
+        .unwrap();
+        assert_eq!(remote_label(&cfg), "openai::whisper-1");
+        cfg.stt.router.language = "de-CH".into();
+        assert_eq!(remote_label(&cfg), "elevenlabs::scribe_v2");
+        cfg.stt.router.language = "en".into();
+        assert_eq!(remote_label(&cfg), "openai::whisper-1");
+        // The override belongs to the router engine alone.
+        cfg.stt.router.language = "de".into();
+        cfg.stt.backend = SttBackend::Openai;
+        assert_eq!(remote_label(&cfg), cfg.stt.openai.model);
+    }
+
+    #[test]
+    fn returned_models_are_kept_once_and_only_with_text() {
+        let answer = |text: &str, model: &str| Refined {
+            text: text.into(),
+            model: Some(model.into()),
+        };
+        let mut models = Vec::new();
+        note_model(&mut models, &answer("  ", "openai::whisper-1"));
+        note_model(&mut models, &Refined::from("local text".to_string()));
+        assert!(models.is_empty());
+        note_model(&mut models, &answer("Hallo.", "elevenlabs::scribe_v2"));
+        note_model(&mut models, &answer("Welt.", "elevenlabs::scribe_v2"));
+        note_model(&mut models, &answer("Ja.", "openai::whisper-1"));
+        assert_eq!(models, ["elevenlabs::scribe_v2", "openai::whisper-1"]);
+    }
+
+    #[test]
     fn output_function_ids_are_checked() {
         assert!(validate_output_function_id("iii::voice-ui::transcript::console-1").is_ok());
         assert!(validate_output_function_id("").is_err());
@@ -678,13 +774,13 @@ mod tests {
             })),
         };
         assert_eq!(
-            job(cfg.clone()).refined_text().await.as_deref(),
-            Some("Bom dia.")
+            job(cfg.clone()).run().await,
+            Some(Refined::from("Bom dia.".to_string()))
         );
 
         let slow_model = tmp.path().join("slow.bin");
         std::fs::write(&slow_model, b"custom weights").unwrap();
         cfg.stt.whisper_cpp.model = slow_model.to_string_lossy().into_owned();
-        assert_eq!(job(cfg).refined_text().await, None);
+        assert_eq!(job(cfg).run().await, None);
     }
 }

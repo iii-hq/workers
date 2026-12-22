@@ -419,11 +419,12 @@ configured `tts.max_speak_chars` still applies; select a shorter passage if need
 One record in the voice configuration says which voice reads each language
 and which models transcribe it, so every caller of `voice::speak`, and every
 client that reads the record, follows the same choices. It lives under
-`speech` in a separate configuration entry, `voice-speech` by default.
-The worker appends `-speech` to its deployment configuration id, using
-a hash for names that would exceed 64 characters. This follows the
-Harness chat settings pattern. A preset save never writes the deployment
-entry, so a simultaneous change to the engine or microphone survives.
+`speech` in a separate configuration entry. Its id is `voice-speech-`
+followed by the first 48 lowercase hex digits of the SHA-256 digest of
+the deployment configuration id. Voice reserves that exact form for
+speech records. The entry description names the deployment. A preset
+save never writes the deployment entry, so a simultaneous change to the
+engine or microphone survives.
 Keep provider credentials in the provider. The speech record accepts
 neither environment references nor secret references.
 
@@ -474,20 +475,43 @@ speech:
   and the router's `provider`, `model`, `voice` and `duration_secs`, plus
   `words` (asked with `words: true`) and `characters_billed` where the router
   returns them.
+- **Read aloud and chat.** `voice::doctor` reports `speech_version` and,
+  when language presets are configured, `tts.presets.renderable_languages`
+  and `max_attempts`. A mix of device-only and worker-rendered presets
+  shows partial availability. The console allows 120 seconds per possible
+  router attempt in the longest automatic chain, plus ten seconds for the
+  reply. Device entries are skipped. A strict chain gets one attempt.
+  The console sends `if_speech_version` and `max_attempts` to `voice::speak`.
+  A report showing only Host or Piper also sets `local_only: true`, which
+  refuses provider synthesis even if the version is unchanged. The worker
+  checks these optional fields against the snapshot used for synthesis.
+  Review a changed route before retrying. Failed text is never replayed
+  automatically.
 - **Tags** go before every sentence (`sentence`) or clause (`clause`) of the
   text sent to the first entry the worker renders, for providers that read
   bracketed directions; a fallback voice gets the text without them.
 - **Transcription.** On the `router` backend, `voice::transcribe` and the
   second pass of dictated sentences use the `transcribe.final` model of the
   call's language (or `stt.router.language`) in place of `stt.router.model`,
-  so those ids must be router models there.
+  so those ids must be router models there. `voice::doctor` reports the
+  target for a new session as `stt.dictation_model`. Stop open sessions
+  before changing providers. A session keeps its original second-pass
+  settings until stopped. Its `model` names the requested models.
+  `voice::dictation::list` and `voice::dictation::stop` also include
+  `final_models` when the router returned text. These are distinct
+  provider and model ids for successful answers, so they cannot tell
+  you about failed attempts or timeouts.
 - **Changes are live and announced.** `voice::settings::set` replaces the
   record and `voice::presets::set` / `remove` edit one preset; a write that
   changes something raises `version`, takes effect on the next call with no
   restart, and emits `voice::on-settings-changed { version }`. Pass
   `if_version` to refuse a write when the record changed since you read it.
   Use one active Voice writer per deployment. Events are best effort.
-  Clients should also refresh after reconnecting. Agent reads and writes require approval by default.
+  After reconnecting or a failed reload, call `voice::settings::get` with
+  `refresh: true` to reconcile storage under the same lock as a save.
+  This can repair a version and announce a change. A plain `{}` still
+  reads the live snapshot during a conflict or storage outage.
+  Agent reads and writes require approval by default.
 - **Direct edits.** Use the Voice functions for concurrent edits. A reload
   raises the version of a same-version edit. A lower version is repaired
   only when the rest of the record matches. If it differs, Voice keeps its
@@ -503,12 +527,25 @@ speech:
   may see the replacement, and a crash, repeated races or a lost reply can
   prevent recovery. Inspect storage before retrying. Edits to files the
   engine has not yet loaded are outside this check.
-- **Startup and rollback.** A YAML seed can supply `speech`. A stored inline
-  record from an earlier preview takes precedence as a one-time seed.
-  The separate entry wins thereafter. New deployment values omit `speech`,
-  so older binaries can read them. For an existing preview entry, back up
-  the raw configuration, verify the separate record, and remove the inline
-  `speech` field before starting a binary that predates presets.
+- **Startup.** Voice needs a valid speech record before serving any
+  function. If the stored record is invalid, repair or restore it through
+  configuration. Starting with defaults could route audio or text to
+  a different provider. On first use, Voice imports a preview build's
+  `<deployment id>-speech` entry named `Voice speech settings` if present,
+  then checks for inline `speech`, then uses a YAML seed or defaults.
+  Only the first available record is imported. A broken import stops
+  startup. A supplied YAML file must itself be valid.
+- **Upgrades and rollback.** Stop preview workers before upgrading.
+  The separate record wins over obsolete inline settings at boot and on
+  reload. The engine still expands environment references across the
+  deployment, so remove any unresolved ones. The old preview entry stays
+  in place and receives no further updates. Back it up and reconcile any
+  changes before rolling back. A deployment cannot reuse an id still
+  occupied by a preview speech record. If a preview deployment and a
+  speech record already shared an id, verify ownership and restore the
+  intended settings before upgrading. Back up the raw deployment, verify
+  the separate record and remove inline `speech` before starting a binary
+  that predates presets.
 
 ```bash
 iii call voice::presets::set id=english 'preset={"chain":[{"model":"elevenlabs::eleven_v3","voice":"<voice id>"}]}'

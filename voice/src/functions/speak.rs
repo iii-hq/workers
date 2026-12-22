@@ -56,6 +56,15 @@ pub struct Request {
     /// Ask the router for per-word timings (router backend and presets).
     #[serde(default)]
     pub words: bool,
+    /// Refuse a change since the caller inspected voice::doctor or settings.
+    #[serde(default)]
+    pub if_speech_version: Option<u64>,
+    /// Never send this text to a provider, even if a language preset matches.
+    #[serde(default)]
+    pub local_only: bool,
+    /// Refuse a preset whose possible router calls exceed the caller's budget.
+    #[serde(default)]
+    pub max_attempts: Option<usize>,
 }
 
 pub type Response = Spoken;
@@ -84,6 +93,35 @@ fn spoken(speech: Speech) -> Spoken {
     }
 }
 
+/// Check the same snapshot used for synthesis, before any provider call.
+/// The version alone cannot guard a deployment backend change or a restart.
+fn check_route(
+    req: &Request,
+    cfg: &WorkerConfig,
+    resolved: Option<&Resolved>,
+) -> Result<(), String> {
+    if req
+        .if_speech_version
+        .is_some_and(|v| v != cfg.speech.version)
+    {
+        return Err("Speech settings changed. Refresh and review the voice before reading.".into());
+    }
+    if req.local_only
+        && (resolved.is_some()
+            || matches!(cfg.tts.backend, TtsBackend::Router | TtsBackend::Openai))
+    {
+        return Err(
+            "The route now requires a provider. Refresh and review it before reading.".into(),
+        );
+    }
+    if let (Some(route), Some(limit)) = (resolved, req.max_attempts)
+        && preset_speech::engine_attempts(&cfg.speech.presets[&route.preset]) > limit
+    {
+        return Err("The voice needs more attempts than requested. Refresh before reading.".into());
+    }
+    Ok(())
+}
+
 pub async fn handle(state: &AppState, mut req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
     if let Some(speed) = req.speed {
@@ -96,7 +134,9 @@ pub async fn handle(state: &AppState, mut req: Request) -> Result<Response, Stri
         voice: req.voice.as_deref(),
         language: req.language.as_deref(),
     };
-    if let Some(resolved) = preset_speech::resolve(&cfg.speech, ask, &text)? {
+    let resolved = preset_speech::resolve(&cfg.speech, ask, &text)?;
+    check_route(&req, &cfg, resolved.as_ref())?;
+    if let Some(resolved) = resolved {
         if cfg.tts.backend == TtsBackend::Off {
             return Err("read-aloud is disabled (tts.backend is off)".to_string());
         }
@@ -194,6 +234,39 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_report_cannot_silently_switch_to_a_provider() {
+        let mut cfg = WorkerConfig::default();
+        let req: Request = serde_json::from_value(serde_json::json!({
+            "text": "hello", "local_only": true, "if_speech_version": 0
+        }))
+        .unwrap();
+        assert!(check_route(&req, &cfg, None).is_ok());
+        for backend in [TtsBackend::Router, TtsBackend::Openai] {
+            cfg.tts.backend = backend;
+            assert!(check_route(&req, &cfg, None).is_err());
+        }
+        cfg.tts.backend = TtsBackend::Piper;
+        cfg.speech = serde_json::from_value(serde_json::json!({
+            "languages":{"en":{"speak":"reader"}},
+            "presets":{"reader":{"chain":[{"model":"first"},{"model":"second"}]}}
+        }))
+        .unwrap();
+        let route = preset_speech::resolve(&cfg.speech, Ask::default(), &req.text).unwrap();
+        assert!(route.is_some());
+        assert!(check_route(&req, &cfg, route.as_ref()).is_err());
+        let mut allowed = Request {
+            local_only: false,
+            max_attempts: Some(1),
+            ..req
+        };
+        assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
+        allowed.max_attempts = Some(2);
+        assert!(check_route(&allowed, &cfg, route.as_ref()).is_ok());
+        cfg.speech.version += 1;
+        assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
+    }
 
     #[test]
     fn a_speed_outside_the_range_is_refused() {

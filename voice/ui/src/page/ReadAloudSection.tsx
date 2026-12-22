@@ -9,7 +9,7 @@
 import { type Host, ShadcnButton, ShadcnTextarea, StatusPanel } from '@iii-dev/console-ui'
 import { Square, Volume2 } from '@iii-workers/icons'
 import { useState } from 'react'
-import { speak } from '../lib/client'
+import { speakFromReport } from '../lib/client'
 import { useBrowserPlayback } from '../lib/playback'
 import { blockedDetail, engineName, readingRoute, routeSummary } from '../lib/reading-route'
 import type { DoctorResponse } from '../lib/types'
@@ -32,7 +32,7 @@ export function ReadAloudSection({ host, report }: { host: Host; report: DoctorR
   const busy = state.phase === 'speaking' || state.phase === 'loading'
   const onSpeak = () => {
     const body = selectedText || text.trim()
-    if (body) void play(() => speak(host.iii, { text: body, text_format: 'markdown' }))
+    if (body) void play(() => speakFromReport(host.iii, { text: body, text_format: 'markdown' }, report))
   }
 
   return (

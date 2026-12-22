@@ -138,7 +138,7 @@ export function VoicePage({
     const listens =
       stt.backend === 'local'
         ? nameOf(finalReady && stt.final_model ? stt.final_model : stt.live_model)
-        : nameOf(stt.model)
+        : stt.dictation_model ?? nameOf(stt.model)
     // Language presets read first, so the engine alone is not what speaks.
     const presetsFirst = readingRoute(tts).presetLanguages > 0 ? 'Language presets · Default engine: ' : ''
     const speaks = tts.backend === 'off' ? 'Read aloud off' : `${presetsFirst}${engineName(tts.backend)}`

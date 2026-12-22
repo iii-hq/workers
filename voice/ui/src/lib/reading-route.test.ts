@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import type { ExtensionIii } from '@iii-dev/console-ui'
+import { speakFromReport } from './client'
 import { blockedDetail, readingRoute, routeSummary } from './reading-route'
 import type { DoctorResponse } from './types'
 
 type Tts = DoctorResponse['tts']
 
 const tts = (over: Partial<Tts>): Tts => ({ backend: 'piper', available: true, playing: 0, ...over })
-const presets = (available: boolean, problem?: string) => ({ languages: 2, available, problem })
+const presets = (available: boolean, problem?: string) => ({ languages: 2, renderable_languages: 2, max_attempts: 2, available, problem })
 
 describe('readingRoute', () => {
   it('reads only the engine on a worker without presets, old or new', () => {
@@ -53,5 +55,41 @@ describe('readingRoute', () => {
     expect(readingRoute(before).canSpeak).toBe(true)
     expect(readingRoute(after).canSpeak).toBe(false)
     expect(readingRoute(before).canSpeak).toBe(true)
+  })
+})
+
+describe('automatic reading routes', () => {
+  it('allows playback but warns when some languages only have device voices', () => {
+    const report = tts({ presets: { ...presets(true), renderable_languages: 1 } })
+    const route = readingRoute(report)
+    expect(route).toMatchObject({ state: 'partial', canSpeak: true })
+    expect(routeSummary(route, report, 'Piper')).toContain('device-only')
+    expect(readingRoute(tts({ presets: presets(true) })).state).toBe('ready')
+  })
+
+  it('keeps text local if the displayed report only showed a local engine', async () => {
+    const call = vi.fn()
+    await speakFromReport({ call } as unknown as ExtensionIii, { text: 'Example' },
+      { tts: tts({}), speech_version: 0 })
+    expect(call).toHaveBeenCalledWith('voice::speak',
+      { text: 'Example', if_speech_version: 0, local_only: true, max_attempts: 1 },
+      { timeoutMs: 130_000 })
+  })
+
+  it('rejects a chain beyond the browser timer range before submitting text', async () => {
+    const call = vi.fn()
+    const report = tts({ presets: { ...presets(true), max_attempts: 18_000 } })
+    await expect(speakFromReport({ call } as unknown as ExtensionIii, { text: 'Example' },
+      { tts: report })).rejects.toThrow('Too many speech attempts')
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('allows a whole fallback chain and binds playback to the reported revision', async () => {
+    const call = vi.fn()
+    await speakFromReport({ call } as unknown as ExtensionIii, { text: 'Example' },
+      { tts: tts({ presets: presets(true) }), speech_version: 7 })
+    expect(call).toHaveBeenCalledWith('voice::speak',
+      { text: 'Example', if_speech_version: 7, local_only: false, max_attempts: 2 },
+      { timeoutMs: 250_000 })
   })
 })

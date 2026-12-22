@@ -95,7 +95,7 @@ pub struct TranscribeSettings {
     pub live: Option<String>,
 
     /// Model for the final text. On the `router` backend, `voice::transcribe`
-    /// uses it for this language in place of `stt.router.model`.
+    /// and dictation use it for this language in place of `stt.router.model`.
     #[serde(rename = "final")]
     pub final_model: String,
 

@@ -72,7 +72,7 @@ export function Overview({
   const selected = stt.backend === 'local' ? stt.final_model || NONE : stt.backend === 'whisper_cpp' ? stt.model : REMOTE_MODEL
   const selectedModel = transcriptionModels.find((model) => model.id === selected)
   const transcriptionOptions = modelOptions(transcriptionModels, selected !== NONE && selected !== REMOTE_MODEL ? selected : '')
-  if (selected === REMOTE_MODEL) transcriptionOptions.unshift({ value: REMOTE_MODEL, label: stt.model, description: 'Configured provider' })
+  if (selected === REMOTE_MODEL) transcriptionOptions.unshift({ value: REMOTE_MODEL, label: stt.dictation_model ?? stt.model, description: 'New dictation sessions' })
   transcriptionOptions.push({ value: NONE, label: 'Live model only', description: 'English · fast · no punctuation' })
   const routerStt = useRouterSpeechModels(host.iii, 'stt', stt.backend === 'router')
   const routerTts = useRouterSpeechModels(host.iii, 'tts', tts.backend === 'router')
@@ -201,11 +201,11 @@ export function Overview({
         {stt.backend === 'router' ? (
           <Facts>
             <Fact
-              label="Model"
+              label="Default model"
               hint={
                 <>
-                  Audio goes to the provider that serves this model; its key lives in the router's Settings. While you
-                  dictate, live words stay local and each finished sentence is re-decoded by this model.
+                  Language settings can override this default. Live words stay local. New dictation sessions send
+                  finished sentences to {stt.dictation_model ?? stt.model}. Open sessions keep their original route.
                 </>
               }
             >
@@ -218,7 +218,7 @@ export function Overview({
                     choose(
                       ['stt', 'router', 'model'],
                       next,
-                      next ? `Transcripts use ${next}.` : 'The router picks the model.',
+                      next ? `Default transcription model set to ${next}.` : 'The router chooses the default model.',
                     )
                   }
                   options={routerModelOptions(
@@ -333,7 +333,7 @@ export function Overview({
           {routeNote ? (
             <Fact label="Language presets" hint={routeNote}>
               <StatusBadge tone={route.state === 'ready' ? 'ok' : 'warn'}>
-                {route.presetsReady ? 'Read first' : 'Cannot read'}
+                {!route.presetsReady ? 'Cannot read' : route.deviceOnlyLanguages > 0 ? 'Partial' : 'Read first'}
               </StatusBadge>
             </Fact>
           ) : null}

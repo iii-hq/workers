@@ -9,7 +9,8 @@ import type { Host, SessionTurnSummaryProps, SessionTurnSummaryRegistration } fr
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Volume2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
-import { doctor, speak } from '../lib/client'
+import { doctor, speakFromReport } from '../lib/client'
+import type { DoctorResponse } from '../lib/types'
 import { useBrowserPlayback } from '../lib/playback'
 import { fetchSpokenReply, selectedChatText, subscribeAutoReplies, type SpokenReply } from '../lib/voice-chat'
 
@@ -17,21 +18,26 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
   function VoiceTurnSummary({ sessionId, isStreaming }: SessionTurnSummaryProps) {
     // Hidden until the worker says otherwise. Workers before 0.2 do not
     // report the flag; they always showed the row.
-    const [shown, setShown] = useState(false)
+    const [report, setReport] = useState<DoctorResponse | null>(null)
+    const { state: speakState, play, enqueue, stop: onStop } = useBrowserPlayback()
+    const failed = speakState.phase === 'error'
+    const needsReport = report === null
     useEffect(() => {
+      // Keep the request bound to its original report. A failure refreshes
+      // the next explicit attempt without replaying any text.
+      if (!needsReport && !failed) return
       let cancelled = false
       doctor(host.iii)
         .then((res) => {
-          if (!cancelled) setShown(res.chat_controls ?? true)
+          if (!cancelled) setReport(res)
         })
         .catch(() => {
-          if (!cancelled) setShown(false)
+          if (!cancelled && !failed) setReport(null)
         })
       return () => {
         cancelled = true
       }
-    }, [])
-    const { state: speakState, play, enqueue, stop: onStop } = useBrowserPlayback()
+    }, [failed, host, needsReport])
     const [lastReply, setLastReply] = useState<SpokenReply | null>(null)
     const [selected, setSelected] = useState('')
     const [autoSession, setAutoSession] = useState<string | null>(null)
@@ -52,7 +58,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     }, [sessionId])
 
     useEffect(() => {
-      if (!autoRead) return
+      if (!autoRead || !report) return
       try {
         return subscribeAutoReplies(host.iii, sessionId, {
           initialReplyId: replyRef.current?.id,
@@ -60,7 +66,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
           onStarted: onStop,
           streaming: {
             prepare: (text, complete) => host.iii.call('voice::speech::prepare', { text, complete }),
-            onChunk: (text) => enqueue(() => speak(host.iii, { text, text_format: 'plain' })),
+            onChunk: (text) => enqueue(() => speakFromReport(host.iii, { text, text_format: 'plain' }, report)),
           },
           onReply: setLastReply,
           onError: (error) => { setAutoError(errorMessage(error)); setAutoSession(null); onStop() },
@@ -68,7 +74,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
       } catch (error) {
         setAutoError(errorMessage(error))
       }
-    }, [sessionId, autoRead, enqueue, onStop])
+    }, [sessionId, autoRead, enqueue, onStop, report])
 
     useEffect(() => {
       if (isStreaming) return
@@ -96,15 +102,20 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     useEffect(() => { if (speakState.phase === 'error') setAutoSession(null) }, [speakState.phase])
 
     const onReadAloud = () => {
-      if (lastReply) void play(() => speak(host.iii, { text: lastReply.text, text_format: 'markdown' }))
+      if (lastReply && report) void play(() => speakFromReport(host.iii, { text: lastReply.text, text_format: 'markdown' }, report))
     }
 
 
     const busy = speakState.phase === 'speaking' || speakState.phase === 'loading'
 
-    if (!shown) return null
+    if (!report || report.chat_controls === false) return null
     return (
       <div className="voice-turn-summary">
+        {(report.tts.presets?.languages ?? 0) > 0 ? (
+          <span className="voice-sub">Language presets can send chat text to a speech provider even with a local engine.</span>
+        ) : report.tts.backend === 'router' || report.tts.backend === 'openai' ? (
+          <span className="voice-sub">Reading sends chat text to a speech provider.</span>
+        ) : null}
         <button type="button" className="voice-turn-action" aria-pressed={autoRead}
           title="Read replies as they arrive. Language presets can send text to a speech provider even with a local engine."
           onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : sessionId); if (autoRead) onStop() }}>
@@ -113,7 +124,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
         </button>
         {selected && !busy ? <button type="button" className="voice-turn-action"
           onPointerDown={(event) => event.preventDefault()}
-          onClick={() => { const text = selected; void play(() => speak(host.iii, { text, text_format: 'plain' })) }}
+          onClick={() => { const text = selected; void play(() => speakFromReport(host.iii, { text, text_format: 'plain' }, report)) }}
           title={`Read only the selected passage (${selected.length} characters). Language presets may send text to a provider.`}>
           <Volume2 size={16} />Read selection
         </button> : null}

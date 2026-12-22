@@ -2,7 +2,8 @@
 //! chat defaults. Saving a preset cannot replace a simultaneous change to
 //! the read-aloud backend, and a Settings draft cannot replace a preset.
 
-use super::{call_configuration_with_retry, config_id, ensure_configuration};
+use super::call_configuration_with_retry;
+use super::speech_entry::speech_id;
 use crate::speech_settings::SpeechSettings;
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
@@ -11,62 +12,8 @@ use serde_json::{Value, json};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SpeechEntry {
+pub(super) struct SpeechEntry {
     speech: SpeechSettings,
-}
-
-fn entry_id(id: &str) -> String {
-    if id.len() <= 64 - "-speech".len() {
-        return format!("{id}-speech");
-    }
-    // The configuration worker limits ids to 64 ASCII characters.
-    use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(id.as_bytes()));
-    format!("voice-speech-{digest:.48}")
-}
-
-pub(super) fn speech_id() -> &'static str {
-    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ID.get_or_init(|| entry_id(config_id()))
-}
-
-fn seed_value(deployment: &Value, seed: Option<&SpeechSettings>) -> Result<Value, String> {
-    // Import an inline record from a pre-release build once. Reading raw
-    // avoids ever copying expanded configuration into the speech record.
-    let speech = match deployment.get("speech") {
-        Some(raw) if !raw.is_null() => serde_json::from_value::<SpeechSettings>(raw.clone())
-            .map_err(|_| "invalid inline speech settings".to_string())?,
-        _ => seed.cloned().unwrap_or_default(),
-    };
-    speech.validate()?;
-    Ok(json!({ "speech": speech }))
-}
-
-pub(super) async fn register_speech(
-    iii: &IIIClient,
-    seed: Option<&SpeechSettings>,
-) -> Result<(), String> {
-    let deployment = call_configuration_with_retry(
-        iii,
-        "configuration::get",
-        json!({"id": config_id(), "raw": true}),
-    )
-    .await?;
-    let raw = deployment
-        .get("value")
-        .ok_or("missing voice configuration value")?;
-    let initial = seed_value(raw, seed)?;
-    ensure_configuration(
-        iii,
-        json!({
-            "id": speech_id(),
-            "name": "Voice speech settings",
-            "description": "Presets, language choices and dictation defaults. Edit through Voice.",
-            "schema": schemars::schema_for!(SpeechEntry),
-            "initial_value": initial,
-        }),
-    )
-    .await
 }
 
 async fn read_raw(iii: &IIIClient) -> Result<Value, String> {
@@ -82,7 +29,7 @@ async fn read_raw(iii: &IIIClient) -> Result<Value, String> {
         .ok_or_else(|| "missing speech settings entry".into())
 }
 
-fn decode(value: Value) -> Result<SpeechSettings, String> {
+pub(super) fn decode(value: Value) -> Result<SpeechSettings, String> {
     let entry: SpeechEntry =
         serde_json::from_value(value).map_err(|_| "invalid speech settings entry".to_string())?;
     entry.speech.validate()?;
@@ -171,11 +118,12 @@ mod tests {
 
     #[tokio::test]
     async fn preset_saves_cannot_replace_deployment_fields() {
-        let deployment = json!({"tts":{"backend":"off"}, "speech":{"version":4,"speed":1.25}});
-        let seed = seed_value(&deployment, Some(&SpeechSettings::default())).unwrap();
-        assert_eq!(seed["speech"]["speed"], 1.25);
-        let entry = decode(seed.clone()).unwrap();
-        assert_eq!(entry_id("office-voice"), "office-voice-speech");
+        let entry = SpeechSettings {
+            version: 4,
+            speed: 1.25,
+            ..Default::default()
+        };
+        let seed = json!({ "speech": entry });
         save(
             &entry,
             &entry,
@@ -258,14 +206,5 @@ mod tests {
         .await;
         assert_eq!(result.unwrap_err(), "timeout");
         assert_eq!(writes, 1);
-    }
-
-    #[test]
-    fn long_deployment_ids_keep_distinct_bounded_speech_keys() {
-        let first = entry_id(&"a".repeat(64));
-        let second = entry_id(&format!("{}b", "a".repeat(63)));
-        assert!(first.len() <= 64);
-        assert_ne!(first, second);
-        assert_eq!(entry_id("voice"), "voice-speech");
     }
 }

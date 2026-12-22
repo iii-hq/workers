@@ -34,6 +34,7 @@ export type ReadingRoute = {
   /** Languages whose preset reads instead of the engine; 0 when none or on an older worker. */
   presetLanguages: number
   presetsReady: boolean
+  deviceOnlyLanguages: number
   /** The engine runs on the worker, so only the preset path sends text to a provider. */
   engineIsLocal: boolean
 }
@@ -42,10 +43,11 @@ export function readingRoute(tts: Tts): ReadingRoute {
   const presetLanguages = tts.presets?.languages ?? 0
   const presetsReady = presetLanguages > 0 && tts.presets?.available === true
   const engineIsLocal = tts.backend === 'host' || tts.backend === 'piper'
-  const base = { presetLanguages, presetsReady, engineIsLocal }
+  const deviceOnlyLanguages = Math.max(0, presetLanguages - (tts.presets?.renderable_languages ?? presetLanguages))
+  const base = { presetLanguages, presetsReady, engineIsLocal, deviceOnlyLanguages }
   if (tts.backend === 'off') return { ...base, state: 'off', canSpeak: false, presetsReady: false }
   const canSpeak = tts.available || presetsReady
-  const presetsFine = presetLanguages === 0 || presetsReady
+  const presetsFine = presetLanguages === 0 || (presetsReady && deviceOnlyLanguages === 0)
   const state = tts.available && presetsFine ? 'ready' : canSpeak ? 'partial' : 'blocked'
   return { ...base, state, canSpeak }
 }
@@ -61,8 +63,11 @@ export function routeSummary(route: ReadingRoute, tts: Tts, engine: string): str
     const why = tts.presets?.problem ? ` (${tts.presets.problem})` : ''
     return `${first} Preset playback is unavailable${why}. ${engine} does not stand in for a failed preset.`
   }
-  if (!tts.available) return `${first} ${engine} is not ready, so text without a matching preset cannot play.`
-  return `${first} ${engine} reads text when no preset matches.`
+  const coverage = route.deviceOnlyLanguages > 0
+    ? ' Some presets are device-only. The worker cannot play them and does not switch to the default engine.'
+    : ''
+  if (!tts.available) return `${first}${coverage} ${engine} is not ready, so text without a matching preset cannot play.`
+  return `${first}${coverage} ${engine} reads text when no preset matches.`
 }
 
 /** Why Speak is unavailable, or null when a request can go. */

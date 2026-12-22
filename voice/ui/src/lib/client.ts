@@ -6,6 +6,7 @@
  */
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
+import { readingRoute } from './reading-route'
 import type {
   CustomModelEntry,
   DictationListResponse,
@@ -57,9 +58,29 @@ export function transcribe(iii: ExtensionIii, req: TranscribeRequest): Promise<T
 }
 
 export function speak(iii: ExtensionIii, req: SpeakRequest, attempts = 1): Promise<SpeakResponse> {
-  // Each sequential attempt can use router.rs's full 120 seconds.
-  const timeoutMs = Math.min(2_147_483_647, Math.max(1, attempts) * 120_000 + 10_000)
-  return iii.call<SpeakResponse>('voice::speak', req, { timeoutMs })
+  // Each sequential attempt can use the full router timeout. Never silently
+  // truncate a deadline beyond the range of a browser timer.
+  const maxAttempts = Math.max(1, attempts)
+  const timeoutMs = maxAttempts * 120_000 + 10_000
+  if (!Number.isSafeInteger(maxAttempts) || timeoutMs > 2_147_483_647) {
+    return Promise.reject(new Error('Too many speech attempts for browser playback.'))
+  }
+  return iii.call<SpeakResponse>('voice::speak', { ...req, max_attempts: maxAttempts }, { timeoutMs })
+}
+
+/** Use the displayed snapshot, including for queued chat fragments. The
+ * worker rejects changed routes before synthesis. Never retry text silently. */
+export function speakFromReport(
+  iii: ExtensionIii,
+  req: SpeakRequest,
+  report: Pick<DoctorResponse, 'tts' | 'speech_version'>,
+): Promise<SpeakResponse> {
+  const route = readingRoute(report.tts)
+  return speak(iii, {
+    ...req,
+    local_only: route.engineIsLocal && route.presetLanguages === 0,
+    if_speech_version: report.speech_version,
+  }, report.tts.presets?.max_attempts ?? 1)
 }
 
 export function speakStop(iii: ExtensionIii, req: SpeakStopRequest = {}): Promise<SpeakStopResponse> {

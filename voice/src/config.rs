@@ -53,9 +53,13 @@ pub struct WorkerConfig {
     #[serde(default = "default_session_idle_secs")]
     pub session_idle_secs: u64,
 
-    /// Seed for the separate speech entry. The running worker replaces
-    /// this field with its live snapshot, independently of deployment edits.
+    /// Only a seed for the separate speech entry. Once that entry exists,
+    /// this field is ignored.
+    // The schema accepts anything here, or the engine would refuse the whole
+    // deployment entry over a leftover record nobody reads. The running worker
+    // keeps its live speech snapshot in this field.
     #[serde(default)]
+    #[schemars(with = "Value")]
     pub speech: crate::speech_settings::SpeechSettings,
 }
 
@@ -706,10 +710,14 @@ impl WorkerConfig {
     /// Parse a config from a JSON value already env-expanded by the
     /// configuration worker. Does NOT run [`expand_env`] (double expansion
     /// would be a bug) and tolerates a zero-field object (serde defaults fill
-    /// in).
+    /// in). An inline `speech` is dropped unread: the separate speech entry
+    /// is authoritative, and its first import checks the inline record.
     pub fn from_json(value: &Value) -> Result<Self, String> {
-        let parsed: Self =
-            serde_json::from_value(value.clone()).map_err(|e| format!("json parse: {e}"))?;
+        let mut value = value.clone();
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("speech");
+        }
+        let parsed: Self = serde_json::from_value(value).map_err(|e| format!("json parse: {e}"))?;
         parsed.validate()
     }
 
@@ -879,17 +887,45 @@ mod tests {
     }
 
     #[test]
-    fn a_speech_record_with_a_dangling_preset_is_rejected() {
-        let ok = serde_json::json!({ "speech": {
-            "languages": { "en": { "speak": "english" } },
-            "presets": { "english": { "chain": [ { "model": "edge", "voice": "en-US-AndrewNeural" } ] } }
-        }});
-        let cfg = WorkerConfig::from_json(&ok).unwrap();
+    fn a_speech_seed_with_a_dangling_preset_is_rejected() {
+        let cfg = WorkerConfig::from_yaml(
+            "speech:\n  languages: { en: { speak: english } }\n  presets: { english: { chain: [{ model: edge }] } }",
+        )
+        .unwrap();
         assert_eq!(cfg.speech.presets["english"].chain[0].model, "edge");
-        let dangling =
-            serde_json::json!({ "speech": { "languages": { "en": { "speak": "gone" } } } });
-        let err = WorkerConfig::from_json(&dangling).unwrap_err();
+        let err =
+            WorkerConfig::from_yaml("speech: { languages: { en: { speak: gone } } }").unwrap_err();
         assert!(err.contains("gone"), "{err}");
+    }
+
+    /// Boot and reload both read the deployment entry with `from_json`.
+    #[test]
+    fn an_obsolete_inline_speech_record_cannot_block_the_deployment() {
+        for speech in [
+            serde_json::json!({ "speed": 1.5 }),
+            serde_json::json!({ "languages": { "en": { "speak": "gone" } } }),
+            serde_json::json!({ "unknown": true }),
+            serde_json::json!("not a record"),
+            Value::Null,
+        ] {
+            let cfg = WorkerConfig::from_json(
+                &serde_json::json!({ "max_sessions": 3, "speech": speech }),
+            )
+            .unwrap();
+            assert_eq!(cfg.max_sessions, 3);
+            assert_eq!(cfg.speech, WorkerConfig::default().speech);
+        }
+        let invalid = serde_json::json!({ "max_sessions": 0, "speech": "not a record" });
+        assert!(WorkerConfig::from_json(&invalid).is_err());
+
+        // The engine checks the stored value against this schema on every
+        // read. The property must exist, because unknown ones are refused.
+        let schema = WorkerConfig::json_schema();
+        assert_eq!(schema["additionalProperties"], false);
+        let speech = schema["properties"]["speech"].as_object().unwrap();
+        for key in speech.keys() {
+            assert!(["description", "default"].contains(&key.as_str()), "{key}");
+        }
     }
 
     #[test]

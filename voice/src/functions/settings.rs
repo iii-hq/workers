@@ -41,7 +41,12 @@ pub struct SettingsStore {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct GetRequest {}
+pub struct GetRequest {
+    /// Reconcile with storage as on a configuration update. This may repair
+    /// the stored version. Omit to inspect the live record during a conflict.
+    #[serde(default)]
+    pub refresh: bool,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetRequest {
@@ -117,8 +122,24 @@ fn entry(settings: &SpeechSettings, id: &str, preset: &Preset) -> PresetEntry {
     }
 }
 
-pub async fn get(state: &AppState, _req: GetRequest) -> Result<SpeechSettings, String> {
-    Ok(state.cfg.read().await.speech.clone())
+pub async fn get(state: &AppState, req: GetRequest) -> Result<SpeechSettings, String> {
+    read_settings(&state.settings, &state.cfg, req, || refresh_locked(state)).await
+}
+
+async fn read_settings<F>(
+    store: &SettingsStore,
+    cell: &ConfigCell,
+    req: GetRequest,
+    refresh: impl FnOnce() -> F,
+) -> Result<SpeechSettings, String>
+where
+    F: std::future::Future<Output = Result<SpeechSettings, String>>,
+{
+    if !req.refresh {
+        return Ok(cell.read().await.speech.clone());
+    }
+    let _guard = store.write.lock().await;
+    refresh().await
 }
 
 pub async fn presets_list(
@@ -326,6 +347,35 @@ mod tests {
             speed,
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_retries_storage_but_a_plain_get_preserves_access_to_live_settings() {
+        let store = SettingsStore::default();
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        let refresh = || serde_json::from_value(json!({"refresh":true})).unwrap();
+        let failed = read_settings(&store, &cell, refresh(), || async {
+            assert!(store.write.try_lock().is_err());
+            Err("offline".into())
+        })
+        .await;
+        assert!(failed.is_err());
+        let live = read_settings(
+            &store,
+            &cell,
+            serde_json::from_value(json!({})).unwrap(),
+            || async { Err("unexpected storage read".into()) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(live, SpeechSettings::default());
+        let recovered = read_settings(&store, &cell, refresh(), || async {
+            assert!(store.write.try_lock().is_err());
+            Ok(at(3, 1.5))
+        })
+        .await
+        .unwrap();
+        assert_eq!(recovered, at(3, 1.5));
     }
 
     #[test]

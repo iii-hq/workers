@@ -1,0 +1,445 @@
+//! Which configuration entry holds a deployment's speech settings, and how
+//! that entry is filled the first time.
+//!
+//! Compose names a deployment `<namespace>-<container-key>`, so `voice-speech`
+//! can be a Voice deployment of its own. Speech entries therefore use hashed
+//! ids that no deployment may take. `configuration::ensure` replaces the
+//! schema even when it keeps the value, so every entry is checked before it.
+
+use std::future::Future;
+
+use iii_sdk::IIIClient;
+use serde_json::{Value, json};
+
+use super::speech::{SpeechEntry, decode};
+use super::{call_configuration_with_retry, config_id, initialization, is_not_found};
+use crate::speech_settings::SpeechSettings;
+
+/// Reserved ids are this prefix and `DIGEST_LEN` hex digits. The prefix alone
+/// is not reserved: Compose can produce `voice-speech-prod`.
+const PREFIX: &str = "voice-speech-";
+/// Keeps ids within the configuration worker's 64 characters.
+const DIGEST_LEN: usize = 48;
+/// Stored with the entry. Identifies a speech record written by a preview
+/// build, so it must not change.
+const ENTRY_NAME: &str = "Voice speech settings";
+
+fn entry_id(deployment: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(deployment.as_bytes()));
+    format!("{PREFIX}{}", &digest[..DIGEST_LEN])
+}
+
+fn is_reserved(id: &str) -> bool {
+    id.strip_prefix(PREFIX).is_some_and(|digest| {
+        digest.len() == DIGEST_LEN
+            && digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Preview builds used `<deployment>-speech`, or `entry_id` when too long.
+fn preview_id(deployment: &str) -> Option<String> {
+    let id = format!("{deployment}-speech");
+    (id.len() <= 64).then_some(id)
+}
+
+pub(super) fn speech_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| entry_id(config_id()))
+}
+
+/// Run before the deployment entry is registered.
+pub(super) async fn check_deployment(iii: &IIIClient) -> Result<(), String> {
+    check_deployment_with(config_id(), |function, payload| {
+        call_configuration_with_retry(iii, function, payload)
+    })
+    .await
+}
+
+pub(super) async fn register_speech(
+    iii: &IIIClient,
+    seed: Option<&SpeechSettings>,
+) -> Result<(), String> {
+    register_with(config_id(), seed, |function, payload| {
+        call_configuration_with_retry(iii, function, payload)
+    })
+    .await
+}
+
+async fn check_deployment_with<F, Fut>(deployment: &str, mut call: F) -> Result<(), String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    if is_reserved(deployment) {
+        return Err(format!(
+            "configuration id `{deployment}` is reserved for speech settings; choose another"
+        ));
+    }
+    if let Some(value) = stored_value(&mut call, deployment).await?
+        && is_speech_record(&mut call, deployment, &value).await?
+    {
+        return Err(format!(
+            "configuration `{deployment}` holds another Voice deployment's speech settings; \
+             choose another configuration id"
+        ));
+    }
+    Ok(())
+}
+
+async fn register_with<F, Fut>(
+    deployment: &str,
+    seed: Option<&SpeechSettings>,
+    mut call: F,
+) -> Result<(), String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    let id = entry_id(deployment);
+    let mut payload = json!({
+        "id": id,
+        "name": ENTRY_NAME,
+        "description": format!(
+            "Presets, language choices and dictation defaults of the Voice deployment \
+             `{deployment}`. Edit through Voice."
+        ),
+        "schema": schemars::schema_for!(SpeechEntry),
+    });
+    match stored_value(&mut call, &id).await? {
+        // The stored entry is authoritative. Older sources are not even read,
+        // so a broken leftover cannot stop the worker.
+        Some(stored) => {
+            decode(stored).map_err(|e| format!("configuration `{id}`: {e}"))?;
+        }
+        None => {
+            let speech = first_settings(deployment, seed, &mut call).await?;
+            payload["initial_value"] = json!({ "speech": speech });
+        }
+    }
+    initialization::ensure_with(payload, call).await
+}
+
+/// What a new entry starts with: the entry of a preview build, else the
+/// deployment's inline record, else the seed file, else the defaults.
+async fn first_settings<F, Fut>(
+    deployment: &str,
+    seed: Option<&SpeechSettings>,
+    call: &mut F,
+) -> Result<SpeechSettings, String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    if let Some(preview) = preview_id(deployment)
+        && let Some(value) = stored_value(call, &preview).await?
+    {
+        if is_speech_record(call, &preview, &value).await? {
+            return decode(value).map_err(|e| format!("configuration `{preview}`: {e}"));
+        }
+        tracing::warn!(
+            entry = %preview,
+            "not a speech settings entry; nothing was imported from it"
+        );
+    }
+    // Raw, so expanded variables are never copied into the speech record.
+    let stored = stored_value(call, deployment).await?;
+    let speech = match stored.as_ref().and_then(|value| value.get("speech")) {
+        Some(inline) if !inline.is_null() => {
+            serde_json::from_value::<SpeechSettings>(inline.clone())
+                .map_err(|_| "invalid inline speech settings".to_string())?
+        }
+        _ => seed.cloned().unwrap_or_default(),
+    };
+    speech.validate()?;
+    Ok(speech)
+}
+
+/// The raw value of an entry. `None` when it is missing or null, which is
+/// when `configuration::ensure` would seed it.
+async fn stored_value<F, Fut>(call: &mut F, id: &str) -> Result<Option<Value>, String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    match call("configuration::get", json!({ "id": id, "raw": true })).await {
+        Ok(mut response) => response
+            .get_mut("value")
+            .map(Value::take)
+            .map(|value| (!value.is_null()).then_some(value))
+            .ok_or_else(|| format!("configuration::get returned no value for `{id}`")),
+        Err(e) if is_not_found(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether Voice wrote this entry as a speech record. The shape alone does not
+/// tell: a deployment may store nothing but an inline `speech`.
+async fn is_speech_record<F, Fut>(call: &mut F, id: &str, value: &Value) -> Result<bool, String>
+where
+    F: FnMut(&'static str, Value) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    let only_speech = value
+        .as_object()
+        .is_some_and(|fields| fields.len() == 1 && fields.contains_key("speech"));
+    if !only_speech {
+        return Ok(false);
+    }
+    match call("configuration::schema", json!({ "id": id })).await {
+        Ok(entry) => Ok(entry.get("name").and_then(Value::as_str) == Some(ENTRY_NAME)),
+        Err(e) if is_not_found(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::future::{Ready, ready};
+
+    /// Stored entries as `(name, value)`, and every `ensure` payload received.
+    #[derive(Default)]
+    struct Store {
+        entries: RefCell<BTreeMap<String, (String, Value)>>,
+        ensured: RefCell<Vec<Value>>,
+    }
+
+    impl Store {
+        fn with(entries: &[(&str, &str, Value)]) -> Self {
+            let store = Self::default();
+            for (id, name, value) in entries {
+                store
+                    .entries
+                    .borrow_mut()
+                    .insert(id.to_string(), (name.to_string(), value.clone()));
+            }
+            store
+        }
+
+        fn call(&self, function: &'static str, payload: Value) -> Ready<Result<Value, String>> {
+            let id = payload["id"].as_str().unwrap().to_string();
+            let mut entries = self.entries.borrow_mut();
+            let missing = || "remote error (NOT_FOUND): missing".to_string();
+            ready(match function {
+                "configuration::get" => {
+                    assert_eq!(payload["raw"], true);
+                    entries
+                        .get(&id)
+                        .map(|(_, value)| json!({ "id": id, "value": value }))
+                        .ok_or_else(missing)
+                }
+                "configuration::schema" => entries
+                    .get(&id)
+                    .map(|(name, _)| json!({ "id": id, "name": name }))
+                    .ok_or_else(missing),
+                "configuration::ensure" => {
+                    let entry = entries.entry(id).or_default();
+                    entry.0 = payload["name"].as_str().unwrap().to_string();
+                    if entry.1.is_null() {
+                        entry.1 = payload["initial_value"].clone();
+                    }
+                    self.ensured.borrow_mut().push(payload);
+                    Ok(json!({}))
+                }
+                other => panic!("unexpected call to {other}"),
+            })
+        }
+
+        async fn check(&self, deployment: &str) -> Result<(), String> {
+            check_deployment_with(deployment, |f, p| self.call(f, p)).await
+        }
+
+        async fn register(
+            &self,
+            deployment: &str,
+            seed: Option<&SpeechSettings>,
+        ) -> Result<(), String> {
+            register_with(deployment, seed, |f, p| self.call(f, p)).await
+        }
+
+        fn value(&self, id: &str) -> Value {
+            self.entries.borrow()[id].1.clone()
+        }
+
+        /// The stored speed identifies which source an entry was filled from.
+        fn speed(&self, deployment: &str) -> Value {
+            self.value(&entry_id(deployment))["speech"]["speed"].clone()
+        }
+    }
+
+    fn speech(speed: f64) -> Value {
+        json!({ "speech": { "speed": speed } })
+    }
+
+    /// Parses, but names a preset that does not exist.
+    fn dangling() -> Value {
+        json!({ "speech": { "languages": { "en": { "speak": "gone" } } } })
+    }
+
+    fn malformed() -> Value {
+        json!({ "speech": "not a record" })
+    }
+
+    #[test]
+    fn speech_ids_are_bounded_distinct_and_never_a_deployment_id() {
+        let long = "a".repeat(64);
+        let sibling = format!("{}b", "a".repeat(63));
+        let ids = ["voice", "voice-speech", long.as_str(), sibling.as_str()].map(entry_id);
+        for (i, id) in ids.iter().enumerate() {
+            assert!(id.len() <= 64 && is_reserved(id), "{id}");
+            assert!(!ids[..i].contains(id));
+        }
+        for deployment in [
+            "voice",
+            "voice-speech",
+            "voice-speech-prod",
+            "voice-speech-0123456789abcdef",
+        ] {
+            assert!(!is_reserved(deployment), "{deployment}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_entry_wins_over_a_broken_inline_record() {
+        let id = entry_id("voice");
+        for inline in [dangling(), malformed()] {
+            let store = Store::with(&[
+                ("voice", "Voice", inline),
+                (id.as_str(), ENTRY_NAME, speech(1.25)),
+            ]);
+            store.register("voice", None).await.unwrap();
+            assert_eq!(store.value(&id), speech(1.25));
+            let ensured = store.ensured.borrow();
+            assert_eq!(ensured.len(), 1);
+            assert!(ensured[0].get("initial_value").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invalid_stored_entry_is_refused_before_its_schema_changes() {
+        let id = entry_id("voice");
+        // The last value belongs to something other than Voice speech.
+        for stored in [dangling(), malformed(), json!({ "tts": {} })] {
+            let store = Store::with(&[
+                ("voice", "Voice", speech(1.5)),
+                (id.as_str(), ENTRY_NAME, stored.clone()),
+            ]);
+            let err = store.register("voice", None).await.unwrap_err();
+            assert!(err.contains(&id), "{err}");
+            assert_eq!(store.value(&id), stored);
+            assert!(store.ensured.borrow().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_inline_record_is_imported_once() {
+        let store = Store::with(&[("voice", "Voice", speech(1.5))]);
+        let seed = SpeechSettings {
+            speed: 2.0,
+            ..Default::default()
+        };
+        store.register("voice", Some(&seed)).await.unwrap();
+        assert_eq!(store.speed("voice"), 1.5);
+        store
+            .entries
+            .borrow_mut()
+            .insert("voice".into(), ("Voice".into(), speech(3.0)));
+        store.register("voice", Some(&seed)).await.unwrap();
+        assert_eq!(store.speed("voice"), 1.5);
+    }
+
+    #[tokio::test]
+    async fn a_first_import_rejects_a_broken_inline_record() {
+        for inline in [dangling(), malformed()] {
+            let store = Store::with(&[("voice", "Voice", inline)]);
+            assert!(store.register("voice", None).await.is_err());
+            assert!(store.ensured.borrow().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_stored_record_the_seed_or_the_defaults_apply() {
+        let seed = SpeechSettings {
+            speed: 2.0,
+            ..Default::default()
+        };
+        for deployment in [json!({}), json!({ "speech": null }), Value::Null] {
+            for (seed, speed) in [(Some(&seed), 2.0), (None, 1.0)] {
+                let store = Store::with(&[
+                    ("voice", "Voice", deployment.clone()),
+                    (entry_id("voice").as_str(), ENTRY_NAME, Value::Null),
+                ]);
+                store.register("voice", seed).await.unwrap();
+                assert_eq!(store.speed("voice"), speed);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_preview_entry_is_copied_and_left_in_place() {
+        let store = Store::with(&[
+            ("voice", "Voice", dangling()),
+            ("voice-speech", ENTRY_NAME, speech(1.25)),
+        ]);
+        store.register("voice", None).await.unwrap();
+        assert_eq!(store.speed("voice"), 1.25);
+        assert_eq!(store.value("voice-speech"), speech(1.25));
+        assert_eq!(store.ensured.borrow().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_preview_entry_is_reported_not_replaced_by_defaults() {
+        let store = Store::with(&[
+            ("voice", "Voice", json!({})),
+            ("voice-speech", ENTRY_NAME, dangling()),
+        ]);
+        let err = store.register("voice", None).await.unwrap_err();
+        assert!(err.contains("voice-speech"), "{err}");
+        assert!(store.ensured.borrow().is_empty());
+    }
+
+    /// `voice-speech` is a deployment here, even when it stores only `speech`.
+    #[tokio::test]
+    async fn another_deployment_is_neither_imported_nor_changed() {
+        for other in [json!({ "tts": { "backend": "off" } }), speech(3.0)] {
+            let store = Store::with(&[
+                ("voice", "Voice", json!({})),
+                ("voice-speech", "Voice", other.clone()),
+            ]);
+            for deployment in ["voice", "voice-speech"] {
+                store.check(deployment).await.unwrap();
+            }
+            store.register("voice", None).await.unwrap();
+            assert_eq!(store.speed("voice"), 1.0);
+            assert_eq!(store.value("voice-speech"), other);
+            assert_eq!(store.ensured.borrow()[0]["id"], entry_id("voice"));
+            store.register("voice-speech", None).await.unwrap();
+            assert_ne!(entry_id("voice"), entry_id("voice-speech"));
+            assert_eq!(store.value("voice-speech"), other);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deployment_cannot_take_over_a_speech_entry() {
+        let store = Store::with(&[("voice-speech", ENTRY_NAME, speech(1.25))]);
+        assert!(store.check("voice-speech").await.is_err());
+        assert!(store.check(&entry_id("voice")).await.is_err());
+        store.check("voice").await.unwrap();
+        assert!(store.ensured.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_never_a_missing_entry() {
+        let failing = |function: &'static str, _: Value| {
+            assert_eq!(function, "configuration::get");
+            ready(Err::<Value, _>("remote error (TIMEOUT): slow".to_string()))
+        };
+        assert!(check_deployment_with("voice", failing).await.is_err());
+        assert!(register_with("voice", None, failing).await.is_err());
+    }
+}

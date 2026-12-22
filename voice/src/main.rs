@@ -214,20 +214,24 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     configuration::observe_config_changes(
         &iii,
         cell.clone(),
-        Arc::new(move |cfg| {
+        Arc::new(move |deployment_changed| {
             let engine = reload_engine.clone();
             let state = reload_state.clone();
             tokio::spawn(async move {
-                // A speech settings change made in Settings is announced too.
-                functions::settings::on_reload(&state).await;
-                if let Some(loaded) = engine.current().await
-                    && loaded.key != LoadKey::from_config(&cfg)
-                {
-                    tracing::info!(
-                        "speech model settings changed; the recognizer reloads on next use"
-                    );
-                    engine.invalidate().await;
+                if deployment_changed {
+                    // Compare with the current deployment, never a snapshot
+                    // captured before another reload. Hold it through eviction.
+                    let cfg = state.cfg.read().await;
+                    if let Some(loaded) = engine.current().await
+                        && loaded.key != LoadKey::from_config(&cfg)
+                    {
+                        tracing::info!(
+                            "speech model settings changed; the recognizer reloads on next use"
+                        );
+                        engine.invalidate().await;
+                    }
                 }
+                functions::settings::on_reload(&state).await;
             });
         }),
     );
