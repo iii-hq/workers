@@ -25,6 +25,8 @@ import { setChatSession, setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
 import { contextOf, isTicket } from './company'
 import { useQuestion } from './confirm-view'
+import { ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
+import { scheduleCounts, splitHousekeeping } from './schedules-model'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { newBrowsers, othersChip, projectChips } from './first'
 import { ProjectsStrip } from './first-view'
@@ -36,7 +38,7 @@ import { MessageScreen } from './messagescreen'
 import { isCatchingUp, isUnresponsive, queueEntries, stripView, workViewState } from './model'
 import { ownActivityId } from './model-detail'
 import { channelDown, type GroupBy, isMessageItem, messageThreadOf, settleUnlinked, splitMessages, threadIdOf } from './model-messages'
-import { bulkCounts, flagsOf } from './model-work'
+import { bulkCounts, flagsOf, isScheduled } from './model-work'
 import { NewWorkDialog, StartedPanel, type StartedInfo } from './newwork'
 import { openInTerminal, StopOutsidePopover } from './outside'
 import { PreviewHost } from './preview'
@@ -94,6 +96,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const chat = useActivityChat(host)
   const [scope, setScope] = useBriefingScope()
   const summary = useSummary(host, scope)
+  const schedules = useSchedules(host)
   const federation = useRead(host, 'federation-page', useCallback(() => fetchFederation(host.iii), [host]), ['control-plane::on-federation-changed'])
   const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
@@ -155,6 +158,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
 
   // What the chat is about follows the selection: a row, else the project filter.
   const selectedActivity = selectedId ? (known.get(selectedId) ?? null) : null
+  const selectedSchedule = scheduleOf(selectedActivity, schedules.data?.rows)
   const filterProject = filters.project !== 'all' ? (projects.find((p) => p.id === filters.project) ?? null) : null
   useEffect(() => {
     setSelection(contextOf({ project: filterProject ? { id: filterProject.id, name: filterProject.name } : null, activity: selectedActivity }))
@@ -199,8 +203,10 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       }
       ask(null)
       setSelectedId(id)
+      const row = known.get(id)
+      if (row && isScheduled(row)) setFilters((f) => ({ ...NO_FILTERS, show: 'schedules', scheduleSort: f.scheduleSort }))
     },
-    [host, view, openThread],
+    [host, view, openThread, known, ask],
   )
 
   const openLink = useCallback(
@@ -426,7 +432,23 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   } else if (state === 'loading') body = <WorkSkeleton phone={narrow || phone} />
   else if (state === 'error') body = <WorkError message={work.error ?? ''} onRetry={work.refresh} />
   else if (snapshot) {
-    const detail = selectedId ? (
+    const rowLine = lineAt('row') && question.request?.target.activity_id ? { id: question.request.target.activity_id, node: lineAt('row') } : null
+    const detail = selectedSchedule && selectedActivity ? (
+      <ScheduleDetail
+        host={host}
+        key={selectedSchedule.id}
+        row={selectedSchedule}
+        activity={selectedActivity}
+        layout={wide ? 'side' : 'drill'}
+        projectName={projectName}
+        line={lineAt('detail')}
+        onClose={closeSide}
+        onAsk={ask}
+        onOpen={onOpen}
+        onOpenConversation={(id) => openConversationOf(host, id)}
+        onChanged={schedules.refresh}
+      />
+    ) : selectedId ? (
       <DetailPanel
         host={host}
         key={selectedId}
@@ -491,7 +513,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           order={order}
           beside={sideOpen ? (question.panel ? 'preview' : 'detail') : null}
           marks={question.marks}
-          line={lineAt('row') && question.request?.target.activity_id ? { id: question.request.target.activity_id, node: lineAt('row') } : null}
+          line={rowLine}
           phone={narrow || phone}
           result={
             question.done ?? (outsideNote ? (
@@ -531,6 +553,26 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           catchingUp={isCatchingUp(load.status)}
           messageHandlers={messageHandlers}
           messageRows={messageRows}
+          scheduleCounts={schedules.data && scheduleCounts(splitHousekeeping(schedules.data.rows).rows)}
+          schedules={
+            <SchedulesView
+              data={schedules}
+              activities={active}
+              projectName={projectName}
+              project={filters.project !== 'all' ? filters.project : null}
+              search={filters.search}
+              sort={filters.scheduleSort}
+              selectedId={selectedId}
+              onSelect={onSelect}
+              onAsk={ask}
+              onOpenConversation={(id) => openConversationOf(host, id)}
+              onNewWork={handlers.onNewWork}
+              onClear={() => setFilters({ ...filters, search: '', project: 'all' })}
+              line={rowLine}
+              narrow={narrow || phone}
+              tight={sideOpen}
+            />
+          }
           groupBy={groupBy}
           onGroupBy={setGroupBy}
         />
@@ -608,7 +650,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   )
   const drillIn = (narrow || phone) && newWorkView
   // One text box per screen: where another one is open, the ask bar leaves and the header asks instead.
-  const writing = Boolean(drillIn || (view === 'work' && (message != null || (!question.panel && selectedActivity?.capabilities.includes('message')))))
+  const writing = Boolean(drillIn || ((narrow || phone) && drillOpen && selectedSchedule) || (view === 'work' && (message != null || (!question.panel && selectedActivity?.capabilities.includes('message')))))
   const small = narrow || phone
   const startWork = (
     <Button size="sm" variant="primary" onClick={handlers.onNewWork}>

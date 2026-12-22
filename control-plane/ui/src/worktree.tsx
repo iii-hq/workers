@@ -270,7 +270,6 @@ function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLEleme
       return h.onOpenTerminal?.(a)
     case 'details':
     case 'uses':
-    case 'edit_schedule':
     case 'open_worker':
     case 'open_cloud':
       return h.onOpen(a.id)
@@ -567,7 +566,7 @@ function toggled(set: ReadonlySet<string>, id: string): Set<string> {
   return next
 }
 
-/** One Panel per project: header, treegrid, then the Finished and Scheduled folds. */
+/** One Panel per project: header, treegrid, then the Finished fold. */
 export function ProjectPanel({
   group,
   ctx,
@@ -589,7 +588,6 @@ export function ProjectPanel({
   const [shownAll, setShownAll] = useState<ReadonlySet<string>>(new Set())
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set())
   const [finishedOpen, setFinishedOpen] = useState(false)
-  const [scheduledOpen, setScheduledOpen] = useState(false)
   const roots = useMemo(() => (visibleIds ? pruneTree(group.roots, visibleIds) : group.roots), [group.roots, visibleIds])
   const items = useMemo(() => flattenRows(roots, closed, shownAll, openGroups, FIRST_CHILDREN), [roots, closed, shownAll, openGroups])
   const isOpen = open || forceOpen
@@ -599,9 +597,8 @@ export function ProjectPanel({
   const finished = useMemo(() => (visibleIds ? group.finished.filter((a) => visibleIds.has(a.id)) : group.finished), [group.finished, visibleIds])
   const lastEnded = finished[0]?.finished_at
   const finishedSummary = lastEnded ? `the last one ended ${minutesWord(lastEnded, ctx.now)} ago` : null
-  const nextScheduled = group.scheduled.map((s) => s.next_run_at).filter((n): n is number => n != null).sort((x, y) => x - y)[0]
   const columns = columnsFor(
-    [...items.flatMap((it) => (it.type === 'row' ? [it.node.activity] : it.type === 'group' ? it.entry.nodes.map((n) => n.activity) : [])), ...(scheduledOpen ? group.scheduled : []), ...(finishedOpen ? finished : [])],
+    [...items.flatMap((it) => (it.type === 'row' ? [it.node.activity] : it.type === 'group' ? it.entry.nodes.map((n) => n.activity) : [])), ...(finishedOpen ? finished : [])],
     ctx.tight,
   )
   return (
@@ -688,12 +685,6 @@ export function ProjectPanel({
               />
             )
           })}
-          {!visibleIds && group.scheduled.length > 0 && (
-            <>
-              <FoldLine icon={<Clock size={16} />} label="Scheduled" count={group.scheduled.length} summary={nextScheduled ? `Scheduled task · next run in ${Math.max(0, Math.round((nextScheduled - ctx.now) / 60000))} min` : 'Scheduled task'} open={scheduledOpen} onToggle={() => setScheduledOpen(!scheduledOpen)} />
-              {scheduledOpen && group.scheduled.map((a) => <WorkRow key={a.id} a={a} parent={null} ctx={ctx} columns={columns} />)}
-            </>
-          )}
           {finished.length > 0 && (
             <>
               <FoldLine icon={<CheckCircle2 size={16} />} label="Finished" count={finished.length} summary={finishedSummary} open={finishedOpen} onToggle={() => setFinishedOpen(!finishedOpen)} tick />
@@ -728,7 +719,7 @@ export function FlatPanel({ rows, ctx, chip, onClear, projectNames }: { rows: Ac
             <X size={16} />
           </IconButton>
         </span>
-        <span className="cp-ui-sp cp-ui-faint cp-wk-sum">{rows.length} items · finished, scheduled and workers stay folded</span>
+        <span className="cp-ui-sp cp-ui-faint cp-wk-sum">{rows.length} items · what finished and the workers stay folded</span>
       </div>
       <Grid label="All work" columns={columns} tight={ctx.tight} narrow={ctx.narrow}>
         {rows.map((a) => (

@@ -35,6 +35,7 @@ import {
   workGroups,
 } from './model-work'
 import { NeedsYouPanel } from './needsyou'
+import { type scheduleCounts as countSchedules, scheduleWords } from './schedules-model'
 import type { ActivitySummary, ResourcesSummary, SummaryResponse } from './types'
 import { FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
 
@@ -79,6 +80,9 @@ export interface WorkViewProps {
   messageHandlers: MessagePageHandlers
   /** The open message items as rows, read once by the page. */
   messageRows: MessageRowModel[]
+  /** The Schedules lens, and how many it holds. */
+  schedules: ReactNode
+  scheduleCounts: ReturnType<typeof countSchedules> | null
   /** Held by the page so it survives the drill-in. */
   groupBy: GroupBy
   onGroupBy: (by: GroupBy) => void
@@ -212,7 +216,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, summary, order, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -307,13 +311,15 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
   const none = nothingMatches ? noMatch(filters, filters.project !== 'all' ? projectName(filters.project) : null) : null
   const sortChip = SORTS.find((s) => s.value === filters.sort)?.chip ?? ''
   const messagesOnly = filters.show === 'messages'
+  const schedulesOnly = filters.show === 'schedules'
+  const lens = filters.show !== 'all'
   const outsideOnly = filters.startedBy === 'outside'
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
     <div ref={setRoot} className={`cp-wk-work ${narrow ? 'is-narrow' : ''} ${dim ? 'is-dim' : ''}`} onKeyDown={keys.onKeyDown} onFocus={keys.onFocus}>
       {result}
-      {beside !== 'preview' && !messagesOnly && (
+      {beside !== 'preview' && !lens && (
         <NeedsYouPanel
           items={project ? needItems.filter((i) => i.project_id === project) : needItems}
           messages={project ? needMessages.filter((m) => m.project?.id === project) : needMessages}
@@ -327,16 +333,16 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
           dim={catchingUp}
         />
       )}
-      {beside == null && briefing}
+      {beside == null && !lens && briefing}
       {beside == null && (
         <div className="cp-fs-row">
-          <Counts words={countLine(counts, { heavy: heavyRows.length, outside: project || phone || narrow ? 0 : outsideCount(active) })} />
+          {!(lens && (phone || narrow)) && <Counts words={schedulesOnly ? (scheduleCounts ? scheduleWords(scheduleCounts) : []) : countLine(counts, { heavy: heavyRows.length, outside: project || phone || narrow ? 0 : outsideCount(active) })} />}
           {catchingUp && (
             <span className="cp-wk-chip">
               <LoaderCircle size={16} className="iii-ui-spin" /> Catching up
             </span>
           )}
-          <FilterBar filters={filters} onFilters={onFilters} projects={projects} messages={needMessages.length} phone={phone || narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
+          <FilterBar filters={filters} onFilters={onFilters} projects={projects} messages={needMessages.length} schedules={scheduleCounts?.total ?? 0} phone={phone || narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
         </div>
       )}
       {messagesOnly && (
@@ -350,7 +356,8 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
           other={<OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />}
         />
       )}
-      {!messagesOnly && heavy && (
+      {schedulesOnly && schedules}
+      {!lens && heavy && (
         <StatusPanel
           variant="warn"
           headline={heavy.headline}
@@ -373,7 +380,7 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
           }
         />
       )}
-      {messagesOnly ? null : idle && !filtering ? (
+      {lens ? null : idle && !filtering ? (
         <>
           <section className="cp-wk-panel">
             <EmptyState

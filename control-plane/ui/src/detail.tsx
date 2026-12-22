@@ -29,6 +29,7 @@ import { type DetailSnapshot, } from './api'
 import { fetchOrigin } from './api-company'
 import { PAGE_ID } from './chat-slots'
 import { useQuestion } from './confirm-view'
+import { nameIn } from './model-work'
 import { glyphIcon } from './glyphs'
 import { Lens } from './lens'
 import { useDetail, useRelations } from './live'
@@ -69,6 +70,7 @@ import { CountTile, FactList, Sparkline } from './ui'
 import { ToneDot } from './work'
 
 const NOTHING: ReadonlySet<string> = new Set()
+const NOBODY: ReadonlyMap<string, ActivitySummary> = new Map()
 const NOT_FOUND = /not.?found|no such/i
 
 /** The state of the activity over its history: one bar per stretch, markers for commands. */
@@ -546,8 +548,8 @@ export function DetailPanel({
         <header className="cp-ui-dt-h">
           <Icon size={16} />
           <span className="cp-ui-dt-title">
-            <b>{activity?.label ?? 'Activity'}</b>
-            {activity && <span className="cp-ui-mono cp-ui-faint cp-ui-trunc">{activity.name}</span>}
+            <b className="cp-ui-trunc">{activity ? nameIn(activity as ActivitySummary, NOBODY) : 'Activity'}</b>
+            {activity && <span className="cp-ui-faint">{activity.label}</span>}
           </span>
           {onMaximize && (
             <IconButton label="Open in its own pane" size="sm" variant="ghost" onClick={onMaximize}>
@@ -562,7 +564,7 @@ export function DetailPanel({
       {drill && activity && (
         <h2 className="cp-ui-dt-h2">
           <Icon size={16} />
-          {activity.label}
+          {nameIn(activity as ActivitySummary, NOBODY)}
         </h2>
       )}
       <div className="cp-ui-dt-scroll">

@@ -161,13 +161,13 @@ describe('a saved schedule of the cron (A20)', () => {
   it('offers Run now in the row, in its menu and in its detail, beside Pause and Stop (D-36)', () => {
     expect(rowKindOf(waits, null)).toBe('schedule')
     expect(quickActions(waits, 'schedule', row).map((q) => q.id)).toEqual(['run_now', 'pause'])
-    expect(menuItems(waits, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'run_now', 'pause', 'stop', 'edit_schedule', 'ask'])
+    expect(menuItems(waits, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'run_now', 'pause', 'stop', 'ask'])
     expect(rowActions(waits)).toEqual(['run', 'pause', 'stop'])
   })
 
   it('offers Resume and Stop once paused, and nothing once it ended', () => {
     expect(quickActions(paused, 'schedule', row).map((q) => q.id)).toEqual(['resume', 'stop'])
-    expect(menuItems(paused, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'run_now', 'resume', 'stop', 'edit_schedule', 'ask'])
+    expect(menuItems(paused, 'schedule', menu).map((m) => m.id)).toEqual(['details', 'run_now', 'resume', 'stop', 'ask'])
     expect(rowActions(paused)).toEqual(['run', 'resume', 'stop'])
     expect(quickActions(ended, 'schedule', row)).toEqual([])
     expect(rowActions(ended)).toEqual([])
@@ -175,7 +175,7 @@ describe('a saved schedule of the cron (A20)', () => {
 })
 
 describe('grouping', () => {
-  it('folds finished and scheduled inside each project, needs first then CPU', () => {
+  it('folds what finished inside each project and leaves schedules to their lens, needs first then CPU', () => {
     const a1 = act({ id: '1', project_id: 'A', cpu_percent: 5 })
     const b1 = act({ id: '2', project_id: 'B', cpu_percent: 50 })
     const c1 = act({ id: '3', project_id: 'C', cpu_percent: 1 })
@@ -186,7 +186,6 @@ describe('grouping', () => {
     const g = workGroups([a1, b1, c1, sched, w, loose], [done], [{ id: 'A', name: 'Alpha', active_count: 0, attention_count: 0 }, { id: 'C', name: 'Gamma', active_count: 0, attention_count: 1 }], [item({ project_id: 'C' })])
     expect(g.projects.map((p) => p.title)).toEqual(['Gamma', 'B', 'Alpha'])
     const alpha = g.projects.find((p) => p.title === 'Alpha')!
-    expect(alpha.scheduled).toHaveLength(1)
     expect(alpha.finished).toHaveLength(1)
     expect(alpha.rowCount).toBe(1)
     expect(g.other?.title).toBe('Other work')
@@ -282,7 +281,7 @@ describe('one count of running (D-1)', () => {
     expect(countsAsRunning(act({ kind: 'terminal.agent', reason: 'idle' }))).toBe(true)
   })
 
-  it('gives the project panel the same number', () => {
+  it('gives the project panel the same number, without the schedules, which are in their lens', () => {
     const rows = [
       act({ id: 'r' }),
       act({ id: 'q', observed_state: 'pending' }),
@@ -291,7 +290,7 @@ describe('one count of running (D-1)', () => {
       act({ id: 'n', kind: 'workflow.node' }),
     ]
     const groups = workGroups(rows, [], [], [])
-    expect(groups.projects[0]?.running).toBe(4)
+    expect(groups.projects[0]?.running).toBe(3)
   })
 })
 

@@ -23,6 +23,7 @@ import {
 import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideKind, outsideStartedBy, outsideStatus, outsideTitle } from './model-outside'
 import { buildTree, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
 import type { ActivitySummary, AttentionItem, ProjectRow } from './types'
+import type { ScheduleSort } from './schedules-model'
 
 // --- what a row is ---------------------------------------------------------------------
 
@@ -127,7 +128,7 @@ export function rowTitle(a: ActivitySummary, rk: RowKind): { name: string; sub: 
 export const rowKindIn = (a: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>): RowKind => rowKindOf(a, a.parent_id ? (byId.get(a.parent_id) ?? null) : null)
 export const nameIn = (a: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>): string => rowTitle(a, rowKindIn(a, byId)).name
 
-export type KindFilter = 'all' | 'agent' | 'subagent' | 'workflow' | 'step' | 'shell' | 'devserver' | 'browser' | 'schedule'
+export type KindFilter = 'all' | 'agent' | 'subagent' | 'workflow' | 'step' | 'shell' | 'devserver' | 'browser'
 
 export const KIND_FILTER: { value: KindFilter; label: string; plural: string }[] = [
   { value: 'all', label: 'All kinds', plural: '' },
@@ -138,7 +139,6 @@ export const KIND_FILTER: { value: KindFilter; label: string; plural: string }[]
   { value: 'shell', label: 'Shell jobs', plural: 'Shell jobs' },
   { value: 'devserver', label: 'Dev servers', plural: 'Dev servers' },
   { value: 'browser', label: 'Browser sessions', plural: 'Browser sessions' },
-  { value: 'schedule', label: 'Scheduled tasks', plural: 'Scheduled tasks' },
 ]
 
 export function kindPlural(filter: KindFilter): string | null {
@@ -351,7 +351,6 @@ export type MenuId =
   | 'copy_command'
   | 'open_port'
   | 'uses'
-  | 'edit_schedule'
   | 'open_worker'
   | 'adopt'
   | 'keep'
@@ -385,7 +384,6 @@ const MENU_LABEL: Record<MenuId, string> = {
   copy_command: 'Copy command',
   open_port: 'Open port',
   uses: 'Show what uses it',
-  edit_schedule: 'Edit schedule',
   open_worker: 'Open worker',
   adopt: 'Adopt',
   keep: 'Keep',
@@ -430,7 +428,6 @@ export function menuItems(a: ActivitySummary, rk: RowKind, opts: { orphan: boole
   }
   if (rk === 'shell' || rk === 'devserver') out.push(...m(['copy_command']))
   if (rk === 'devserver') out.push(...m(['open_port', 'uses']))
-  if (rk === 'schedule') out.push(...m(['edit_schedule']))
   if (rk === 'worker') out.push(...m(['open_worker']))
   if (rk === 'workflow' && opts.fromCloud) out.push(...m(['open_cloud']))
   if (opts.orphan) out.push(...m(['keep']))
@@ -449,10 +446,8 @@ export interface ProjectGroup {
   id: string
   title: string
   projectId: string | null
-  /** Active rows that are not scheduled tasks. */
   roots: TreeNode[]
   rowCount: number
-  scheduled: ActivitySummary[]
   finished: ActivitySummary[]
   totals: Totals
   running: number
@@ -466,26 +461,23 @@ export interface WorkGroups {
 }
 
 function groupOf(id: string, title: string, projectId: string | null, rows: ActivitySummary[], finished: ActivitySummary[], needYou: number): ProjectGroup {
-  const scheduled = rows.filter(isScheduled)
-  const live = rows.filter((a) => !isScheduled(a))
-  const roots = buildTree(live)
+  const roots = buildTree(rows)
   return {
     id,
     title,
     projectId,
     // What iii runs first, then the programs of the project it only sees.
     roots: [...roots.filter((r) => !isOutside(r.activity)), ...roots.filter((r) => isOutside(r.activity))],
-    rowCount: live.length,
-    scheduled,
+    rowCount: rows.length,
     finished: [...finished].sort((a, b) => (b.finished_at ?? 0) - (a.finished_at ?? 0)),
-    totals: totalsOf(live),
+    totals: totalsOf(rows),
     running: rows.filter(countsAsRunning).length,
     needYou,
   }
 }
 
 /**
- * One group per project (finished and scheduled fold inside it), then "Other
+ * One group per project (what finished folds inside it; the schedules have their own lens), then "Other
  * work", then the workers. The projects follow the strip above them; without
  * it, the ones with something that needs you come first, then by CPU.
  */
@@ -505,7 +497,7 @@ export function workGroups(active: ActivitySummary[], completed: ActivitySummary
     if (!b) buckets.set(key, (b = { rows: [], done: [] }))
     return b
   }
-  for (const a of active) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '').rows.push(a)
+  for (const a of active) if (!isWorker(a) && !isScheduled(a) && !inOutsidePart(a)) bucket(a.project_id ?? '').rows.push(a)
   // A failure nobody looked at is stuck now, not history: it stays in the tree until it is restarted or dismissed.
   const unseen = new Set(attention.filter((i) => i.kind === 'failure').map((i) => i.activity_id))
   for (const a of completed) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '')[a.observed_state === 'failed' && unseen.has(a.id) ? 'rows' : 'done'].push(a)
@@ -520,7 +512,7 @@ export function workGroups(active: ActivitySummary[], completed: ActivitySummary
     return at < 0 ? order.length : at
   }
   groups.sort((a, b) => place(a) - place(b) || b.needYou - a.needYou || b.totals.cpu - a.totals.cpu || a.title.localeCompare(b.title))
-  return { projects: groups.filter((g) => g.rowCount + g.scheduled.length + g.finished.length > 0), other, workers }
+  return { projects: groups.filter((g) => g.rowCount + g.finished.length > 0), other, workers }
 }
 
 /** A large tree: projects with something that needs you open first; the rest fold to their header. */
@@ -709,14 +701,16 @@ export function heavyPanel(heavy: ActivitySummary[], projectName: (id: string | 
 
 export interface Filters {
   search: string
-  show: 'all' | 'messages'
+  show: 'all' | 'messages' | 'schedules'
   project: string
   kind: KindFilter
   startedBy: 'all' | OriginKey
   sort: SortKey
+  /** The Schedules lens keeps its own. */
+  scheduleSort: ScheduleSort
 }
 
-export const NO_FILTERS: Filters = { search: '', show: 'all', project: 'all', kind: 'all', startedBy: 'all', sort: 'tree' }
+export const NO_FILTERS: Filters = { search: '', show: 'all', project: 'all', kind: 'all', startedBy: 'all', sort: 'tree', scheduleSort: 'next' }
 
 /** What the Filters menu holds; the project shows on its own chip. */
 export function activeFilterCount(f: Filters): number {
@@ -741,7 +735,7 @@ export function filterActive(rows: ActivitySummary[], f: Filters, ctx: FilterCon
     if (f.project !== 'all' && a.project_id !== f.project) return false
     if (f.kind !== 'all' && rowKindOf(a, a.parent_id ? (ctx.byId.get(a.parent_id) ?? null) : null) !== f.kind) return false
     if (!matchesStartedBy(a, ctx.byId, f.startedBy)) return false
-    if (f.show === 'messages') return false
+    if (f.show !== 'all') return false
     if (!searchMatches(a, f.search, ctx.projectName(a.project_id))) return false
     return true
   })
