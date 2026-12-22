@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import running from '../../tests/fixtures/running.json'
 import { buildTree, rowActions } from './model'
 import {
   bulkCounts,
@@ -283,26 +284,22 @@ describe('sort, paths and filters', () => {
   })
 })
 
-describe('one count of running (D-1)', () => {
-  it('counts what control-plane::summary::get counts: not finished, not a node, a worker or a listener', () => {
-    expect(countsAsRunning(act({ observed_state: 'running' }))).toBe(true)
-    for (const observed_state of ['pending', 'starting', 'waiting', 'paused', 'stopping', 'unknown']) expect(countsAsRunning(act({ observed_state }))).toBe(true)
-    for (const observed_state of ['completed', 'stopped', 'failed']) expect(countsAsRunning(act({ observed_state }))).toBe(false)
-    for (const kind of ['workflow.node', 'worker.instance', 'process.listener']) expect(countsAsRunning(act({ kind }))).toBe(false)
-    expect(countsAsRunning(act({ kind: 'schedule.task' }))).toBe(true)
-    expect(countsAsRunning(act({ kind: 'terminal.agent', reason: 'idle' }))).toBe(true)
+describe('one count of running (A2)', () => {
+  const cases = running as unknown as (Partial<ActivitySummary> & { name: string; orphan?: boolean; running: boolean })[]
+
+  it.each(cases)('$name: running is $running, as in control-plane::summary::get', ({ orphan, running, ...row }) => {
+    expect(countsAsRunning(act({ ...row, id: 'x' }), new Set(orphan ? ['x'] : []))).toBe(running)
   })
 
-  it('gives the project panel the same number, without the schedules, which are in their lens', () => {
-    const rows = [
-      act({ id: 'r' }),
-      act({ id: 'q', observed_state: 'pending' }),
-      act({ id: 'w', observed_state: 'waiting' }),
-      act({ id: 's', kind: 'schedule.task' }),
-      act({ id: 'n', kind: 'workflow.node' }),
-    ]
-    const groups = workGroups(rows, [], [], [])
-    expect(groups.projects[0]?.running).toBe(3)
+  it('gives the project panel and a folded group the same number', () => {
+    const row = (id: string, o: Partial<ActivitySummary> = {}) => act({ id, name: 'Step name', kind: 'shell.job', ...o })
+    const rows = [row('r'), row('q', { observed_state: 'pending' }), row('w', { observed_state: 'waiting' }), row('o')]
+    const talk = act({ id: 'm', kind: 'message.thread' })
+    const orphan = { id: 'i', kind: 'orphan', activity_id: 'o', state: 'open' } as AttentionItem
+    const [project] = workGroups([...rows, talk], [], [], [orphan]).projects
+    expect(project?.running).toBe(1)
+    const [entry] = groupSiblings(buildTree(rows), null, new Set(), new Set(['o']))
+    expect(entry).toMatchObject({ type: 'group', running: 1 })
   })
 })
 

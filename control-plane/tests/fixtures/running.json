@@ -1,0 +1,23 @@
+[
+  { "name": "an agent at work", "kind": "agent.session", "observed_state": "running", "running": true },
+  { "name": "a run that is starting", "kind": "workflow.run", "observed_state": "starting", "running": true },
+  { "name": "a job that is stopping", "kind": "shell.job", "observed_state": "stopping", "running": true },
+  { "name": "an agent at work in a terminal", "kind": "terminal.agent", "observed_state": "running", "running": true },
+  { "name": "an agent at work outside iii", "kind": "terminal.agent", "observed_state": "running", "attributes": { "where": "outside" }, "running": true },
+  { "name": "an agent idle at its prompt", "kind": "terminal.agent", "observed_state": "running", "reason": "idle", "running": false },
+  { "name": "an agent that waits for the person", "kind": "agent.session", "observed_state": "waiting", "reason": "awaiting_answer", "running": false },
+  { "name": "a run in the queue", "kind": "workflow.run", "observed_state": "pending", "running": false },
+  { "name": "a paused job", "kind": "shell.job", "observed_state": "paused", "running": false },
+  { "name": "work nobody can see", "kind": "shell.job", "observed_state": "unknown", "running": false },
+  { "name": "an orphan job", "kind": "shell.job", "observed_state": "running", "orphan": true, "running": false },
+  { "name": "a run that failed", "kind": "workflow.run", "observed_state": "failed", "running": false },
+  { "name": "a conversation", "kind": "message.thread", "observed_state": "running", "running": false },
+  { "name": "a conversation that waits", "kind": "message.thread", "observed_state": "waiting", "running": false },
+  { "name": "a ticket in progress", "kind": "ticket", "observed_state": "running", "running": false },
+  { "name": "a schedule", "kind": "schedule", "observed_state": "running", "running": false },
+  { "name": "a step of a run", "kind": "workflow.node", "observed_state": "running", "running": false },
+  { "name": "a worker", "kind": "worker.instance", "observed_state": "running", "running": false },
+  { "name": "a port", "kind": "process.listener", "observed_state": "running", "running": false },
+  { "name": "a program outside iii", "kind": "process.outside", "observed_state": "running", "running": false },
+  { "name": "a container", "kind": "container", "observed_state": "running", "running": false }
+]

@@ -14,15 +14,13 @@ const DAY_MS: i64 = 86_400_000;
 pub const FRESH_MS: i64 = 600_000;
 
 /// `(input tokens, output tokens, micro-dollars)` spent between two readings
-/// of a cumulative counter; a counter that went back counts nothing.
-pub fn delta(previous: &Usage, current: &Usage) -> (i64, i64, i64) {
+/// of a cumulative counter; a counter that went back counts nothing. `None`
+/// for a cost nobody reported: it is not known, which is not zero.
+pub fn delta(previous: &Usage, current: &Usage) -> (i64, i64, Option<i64>) {
     let tokens = |now: u64, before: u64| now.saturating_sub(before) as i64;
-    let cost = match (current.cost_usd, previous.cost_usd) {
-        (Some(now), before) => {
-            ((now - before.unwrap_or(0.0)).max(0.0) * 1_000_000.0).round() as i64
-        }
-        (None, _) => 0,
-    };
+    let cost = current.cost_usd.map(|now| {
+        ((now - previous.cost_usd.unwrap_or(0.0)).max(0.0) * 1_000_000.0).round() as i64
+    });
     (
         tokens(current.input_tokens, previous.input_tokens),
         tokens(current.output_tokens, previous.output_tokens),
@@ -56,7 +54,7 @@ pub fn record(
         None => current.clone(),
     };
     let (input, output, cost) = delta(&previous, current);
-    if input == 0 && output == 0 && cost == 0 {
+    if input == 0 && output == 0 && cost.unwrap_or(0) == 0 {
         return Ok(());
     }
     conn.execute(
@@ -74,22 +72,40 @@ pub fn day_start(now: i64, offset_minutes: i32) -> i64 {
     (now + offset).div_euclid(DAY_MS) * DAY_MS - offset
 }
 
+/// The cost to show: `usd` when something reported one (`costed` events) or
+/// nothing was used at all, and `None` when tokens were used and nobody said
+/// what they cost.
+pub fn known(usd: f64, costed: i64, tokens: i64) -> Option<f64> {
+    (costed > 0 || tokens <= 0).then_some(usd)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Totals {
+    /// What was reported, zero when nothing was: what a budget is held against.
     pub usd: f64,
     pub tokens: u64,
+    /// How many events brought a cost.
+    pub costed: i64,
+}
+
+impl Totals {
+    /// What to show as spent (see [`known`]).
+    pub fn cost(&self) -> Option<f64> {
+        known(self.usd, self.costed, self.tokens as i64)
+    }
 }
 
 /// What was spent since `since`, for one project or for all of them.
 pub fn totals(conn: &Connection, project: Option<&str>, since: i64) -> rusqlite::Result<Totals> {
     conn.query_row(
-        "SELECT COALESCE(SUM(cost_microusd), 0), COALESCE(SUM(input_tokens + output_tokens), 0)
+        "SELECT COALESCE(SUM(cost_microusd), 0), COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(cost_microusd)
          FROM usage_events WHERE at >= ?1 AND (?2 IS NULL OR project_id = ?2)",
         params![since, project],
         |r| {
             Ok(Totals {
                 usd: r.get::<_, i64>(0)? as f64 / 1_000_000.0,
                 tokens: r.get::<_, i64>(1)? as u64,
+                costed: r.get(2)?,
             })
         },
     )
@@ -97,7 +113,7 @@ pub fn totals(conn: &Connection, project: Option<&str>, since: i64) -> rusqlite:
 
 pub fn by_project(conn: &Connection, since: i64) -> rusqlite::Result<HashMap<String, Totals>> {
     let mut statement = conn.prepare(
-        "SELECT project_id, SUM(cost_microusd), SUM(input_tokens + output_tokens)
+        "SELECT project_id, COALESCE(SUM(cost_microusd), 0), COALESCE(SUM(input_tokens + output_tokens), 0), COUNT(cost_microusd)
          FROM usage_events WHERE at >= ?1 AND project_id IS NOT NULL GROUP BY project_id",
     )?;
     statement
@@ -107,6 +123,7 @@ pub fn by_project(conn: &Connection, since: i64) -> rusqlite::Result<HashMap<Str
                 Totals {
                     usd: r.get::<_, i64>(1)? as f64 / 1_000_000.0,
                     tokens: r.get::<_, i64>(2)? as u64,
+                    costed: r.get(3)?,
                 },
             ))
         })?
@@ -150,14 +167,14 @@ mod tests {
     fn a_cumulative_counter_becomes_increases_and_never_negative_ones() {
         assert_eq!(
             delta(&usage(10, 5, Some(0.5)), &usage(25, 9, Some(0.75))),
-            (15, 4, 250_000)
+            (15, 4, Some(250_000))
         );
         assert_eq!(
             delta(&usage(10, 5, Some(1.0)), &usage(3, 1, Some(0.2))),
-            (0, 0, 0),
+            (0, 0, Some(0)),
             "a counter that went back counts nothing"
         );
-        assert_eq!(delta(&usage(0, 0, None), &usage(7, 0, None)), (7, 0, 0));
+        assert_eq!(delta(&usage(0, 0, None), &usage(7, 0, None)), (7, 0, None));
     }
 
     #[test]

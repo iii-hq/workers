@@ -396,7 +396,7 @@ fn check_relation(ctx: &Ctx, req: &RelationRequest) -> Result<(), Error> {
 async fn projects(ctx: &Ctx) -> Result<ProjectsResponse, Error> {
     let known = crate::federation::project_list(ctx).await;
     let scope = read_scope(ctx);
-    let counts = ctx.store.project_counts().map_err(db)?;
+    let counts = crate::summary::per_project(&ctx.store).map_err(db)?;
     let mut projects: Vec<Value> = Vec::new();
     let mut listed = std::collections::HashSet::new();
     for project in &known {
