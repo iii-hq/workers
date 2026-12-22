@@ -40,6 +40,8 @@ struct Field {
     options: Vec<(String, Value)>,
     /// The free-text property that takes the person's "Other" text.
     custom: Option<String>,
+    /// The length that free text is held to.
+    custom_takes: Option<Typed>,
     /// What a field with no options takes.
     typed: Option<Typed>,
 }
@@ -310,6 +312,10 @@ pub fn form(params: &Value) -> Option<Form> {
                 .zip(options.into_iter().map(|(_, value, _)| value))
                 .collect(),
             custom: custom.cloned(),
+            custom_takes: custom.and_then(|key| match self::kind(&properties[key]) {
+                Some(Kind::Typed(typed)) => Some(typed),
+                _ => None,
+            }),
             typed,
         });
     }
@@ -336,15 +342,19 @@ enum Kind<'a> {
 }
 
 /// The whole number the decimal `text` writes, as `3.0` and `1e3` do, read
-/// from its digits. `None` for a fraction, and for a number an `i128` cannot
-/// hold.
+/// from its digits. `None` for a fraction, and for a number whose digits or
+/// power of ten an `i128` cannot hold.
 fn whole(text: &str) -> Option<i128> {
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     let (units, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let fraction = fraction.trim_end_matches('0');
     let digits = format!("{units}{fraction}").parse::<i128>().ok()?;
-    // The number is `digits` times ten to the power of `shift`.
-    let shift = exponent.parse::<i64>().ok()? - fraction.len() as i64;
+    // The number is `digits` times ten to the power of `shift`. An `i32`
+    // exponent leaves room for the subtraction.
+    let shift = i64::from(exponent.parse::<i32>().ok()?) - fraction.len() as i64;
+    if digits == 0 {
+        return Some(0);
+    }
     let by = 10_i128.checked_pow(u32::try_from(shift.unsigned_abs()).ok()?)?;
     match shift < 0 {
         true => (digits % by == 0).then(|| digits / by),
@@ -413,7 +423,8 @@ pub fn mistyped(form: &Form, answer: &AnswerRequest) -> Option<String> {
     }
     let mut answers = form.fields.iter().zip(&answer.answers);
     answers.find_map(|(field, item)| {
-        let (typed, text) = (field.typed.as_ref()?, typed_in(item)?);
+        let typed = field.typed.as_ref().or(field.custom_takes.as_ref())?;
+        let text = typed_in(item)?;
         let rule = typed.rule().filter(|_| typed.value(text).is_none())?;
         let text = single_line(text, MAX_NOTICE_MESSAGE_CHARS);
         Some(format!("For “{}”, “{text}” is not {rule}.", field.header))
@@ -452,7 +463,11 @@ pub fn outcome(form: &Form, answer: &AnswerRequest) -> Value {
         } else if let Some(picked) = item.choice.as_ref().and_then(value) {
             content.insert(field.key.clone(), picked);
         }
-        if let (Some(key), Some(other)) = (&field.custom, other) {
+        let takes = |text: &&str| {
+            let held = field.custom_takes.as_ref();
+            held.is_none_or(|typed| typed.value(text).is_some())
+        };
+        if let (Some(key), Some(other)) = (&field.custom, other.filter(takes)) {
             content.insert(key.clone(), json!(other));
         }
     }
@@ -1052,6 +1067,9 @@ mod tests {
         assert_eq!(whole.value("3.0"), Some(json!(3)));
         assert_eq!(whole.value("1.5e1"), Some(json!(15)));
         assert_eq!(whole.value("1000e-3"), Some(json!(1)));
+        // Nothing, however it is written, and an exponent no number has.
+        assert_eq!(whole.value("0e39"), Some(json!(0)));
+        assert_eq!(whole.value("1.1e-9223372036854775808"), None);
         let sent = whole
             .value("9007199254740993.0")
             .map(|value| value.to_string());
@@ -1229,6 +1247,30 @@ mod tests {
         assert_eq!(question["free_text"], false);
         let own = with(json!({"q": pick(), "q_custom": text()}), Value::Null);
         assert!(request(&own)["questions"][0].get("free_text").is_none());
+    }
+
+    // Prevents: a choice's own free text reaching the agent longer or shorter
+    // than the agent's schema takes, when the same text as a field of its own
+    // opens the card again.
+    #[test]
+    fn a_choices_own_free_text_keeps_its_length_bounds() {
+        let form = form(&with(
+            json!({"q": pick(), "q_custom": {"type": "string", "maxLength": 8}}),
+            Value::Null,
+        ))
+        .unwrap();
+        let typed = |text: &str| answer(json!([{"header": "Question", "other": text}]), false);
+        let long = typed("a text of twenty char");
+        assert_eq!(
+            mistyped(&form, &long).as_deref(),
+            Some("For “Question”, “a text of twenty char” is not at most 8 characters long.")
+        );
+        assert_eq!(outcome(&form, &long), accept(json!({})));
+        assert_eq!(mistyped(&form, &typed("12345678")), None);
+        assert_eq!(
+            outcome(&form, &typed("12345678")),
+            accept(json!({"q_custom": "12345678"}))
+        );
     }
 
     // Prevents: a text field that is a question of its own being taken for a

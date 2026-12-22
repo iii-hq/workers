@@ -234,6 +234,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   number the agent's schema wrote, not its nearest float. A number written with a point or
   an exponent (`3.0`, `1e3`) is read from its digits too, so a fraction a float rounds away
   no longer passes for a whole number.
+- **A choice's own free text is held to its length.** The text typed in a choice's "Other"
+  row went to the agent whatever `minLength` and `maxLength` the agent's schema gave that
+  text. It now opens the card again with the reason, as a text field of its own does.
 - A sign-in or a sign-out of an agent found without its adapter (Codex or
   pi with neither the adapter nor `npx`) starts nothing and says what to
   install. It tried to start the adapter by its name before.
