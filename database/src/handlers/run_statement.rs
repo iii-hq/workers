@@ -2,10 +2,12 @@
 
 use super::AppState;
 use crate::driver;
+use crate::fx::{Mysql, MysqlHost, Postgres, PostgresHost, SshServer};
 use crate::handle::PinnedConn;
 use crate::handlers::query::QueryResp;
 use crate::handlers::{query::err_to_str, query_rows_to_objects};
 use crate::value::JsonParam;
+use iii_sdk::fx::{Connect, Fx};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -27,8 +29,20 @@ pub async fn handle_run_statement(state: &AppState, req: RunReq) -> Result<Query
 
     let result = match &mut *guard {
         PinnedConn::Sqlite(slot) => driver::sqlite::run_prepared(slot, &sql, &params).await,
-        PinnedConn::Postgres(conn) => driver::postgres::run_prepared(conn, &sql, &params).await,
-        PinnedConn::Mysql(conn) => driver::mysql::run_prepared(conn, &sql, &params).await,
+        PinnedConn::Postgres(conn) => {
+            driver::postgres::run_prepared(conn, &sql, &params)
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
+                .await
+        }
+        PinnedConn::Mysql(conn) => {
+            driver::mysql::run_prepared(conn, &sql, &params)
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
+                .fx::<Connect<SshServer>>()
+                .await
+        }
     }
     .map_err(err_to_str)?;
 

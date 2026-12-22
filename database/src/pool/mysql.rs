@@ -3,6 +3,7 @@
 use crate::config::{PoolConfig, TlsConfig};
 use crate::connector::Connector;
 use crate::error::DbError;
+use crate::fx::MysqlHost;
 use crate::fx::{Mysql, SshServer};
 use iii_sdk::fx::{Connect, Fx};
 use mysql_async::{Pool as MyPool, PoolConstraints, PoolOpts};
@@ -113,6 +114,7 @@ impl MysqlPool {
                     .get_conn()
                     .await
                     .fx::<Connect<Mysql>>()
+                    .fx::<Connect<MysqlHost>>()
                     .fx::<Connect<SshServer>>();
             }
             return match self
@@ -120,6 +122,7 @@ impl MysqlPool {
                 .get_conn()
                 .await
                 .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
                 .fx::<Connect<SshServer>>()
             {
                 Err(mysql_async::Error::Driver(
@@ -133,6 +136,7 @@ impl MysqlPool {
                         .get_conn()
                         .await
                         .fx::<Connect<Mysql>>()
+                        .fx::<Connect<MysqlHost>>()
                         .fx::<Connect<SshServer>>()
                 }
                 other => other,
@@ -144,10 +148,7 @@ impl MysqlPool {
     pub async fn acquire(&self) -> Result<MysqlConn, DbError> {
         let db_name = self.db_name.to_string();
         let waited_ms = self.acquire_timeout.as_millis() as u64;
-        let fut = self
-            .get_conn()
-            .fx::<Connect<Mysql>>()
-            .fx::<Connect<SshServer>>();
+        let fut = self.get_conn();
         match tokio::time::timeout(self.acquire_timeout, fut).await {
             Ok(Ok(conn)) => Ok(conn),
             Ok(Err(e)) => {

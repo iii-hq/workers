@@ -14,6 +14,7 @@
 //! connection is down are lost. Observers that cannot tolerate a gap must
 //! reconcile on their own schedule; this is a doorbell, not a ledger.
 
+use crate::fx::PostgresHost;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -432,6 +433,7 @@ async fn listen_once(db: &str, connector: &Connector, bus: &RowChangeBus) -> Res
                 .connect(tls.clone())
                 .await
                 .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
                 .fx::<Connect<SshServer>>()
                 .map_err(|e| e.to_string())?;
             session(db, client, conn, bus).await
@@ -441,6 +443,7 @@ async fn listen_once(db: &str, connector: &Connector, bus: &RowChangeBus) -> Res
                 .connect(NoTls)
                 .await
                 .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
                 .fx::<Connect<SshServer>>()
                 .map_err(|e| e.to_string())?;
             session(db, client, conn, bus).await

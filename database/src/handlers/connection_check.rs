@@ -19,6 +19,7 @@
 //! entry it named), so nothing cross-tenant can leak — but a driver error
 //! that quotes a password must not turn it into log/UI text.
 
+use crate::fx::{PostgresHost, SqliteUrlFile};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -586,6 +587,7 @@ async fn probe_postgres(
                 .connect(connector.clone())
                 .await
                 .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
                 .fx::<Connect<SshServer>>()
                 .map_err(|e| pg_error(&e))?;
             tokio::spawn(async move {
@@ -598,6 +600,7 @@ async fn probe_postgres(
                 .connect(tokio_postgres::NoTls)
                 .await
                 .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
                 .fx::<Connect<SshServer>>()
                 .map_err(|e| pg_error(&e))?;
             tokio::spawn(async move {
@@ -702,7 +705,8 @@ async fn probe_sqlite(url: &str) -> Result<String, String> {
             &path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )
-        .fx::<Read<SqliteFile>>() // no create flag: the probe leaves no file
+        .fx::<Read<SqliteFile>>()
+        .fx::<Read<SqliteUrlFile>>() // no create flag: the probe leaves no file
         .map_err(|e| e.to_string())?;
         version(&conn)
     })

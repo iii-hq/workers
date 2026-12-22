@@ -2,7 +2,7 @@
   "config": {
     "databases": {
       "primary": { "driver": "sqlite", "database": "/tmp/fx-database.db" },
-      "lite": { "url": "sqlite:/tmp/fx-database.db", "display": { "color": "#00FFCC" } },
+      "lite": { "url": "sqlite:/tmp/fx-database-url.db", "display": { "color": "#00FFCC" } },
       "pgurl": { "url": "postgres://fx@pg.fx.invalid:5432/fx", "tls": { "mode": "disable" }, "display": { "color": "#FF0000" }, "folder": "/tmp/fx-queries" },
       "pghost": { "driver": "postgres", "host": "pg.fx.invalid", "port": 5433, "user": "fx", "database": "fx", "tls": { "mode": "disable" }, "display": { "color": "#FFAA00" } },
       "my": { "url": "mysql://fx@my.fx.invalid:3306", "tls": { "mode": "disable" }, "display": { "color": "#00FF00" } },
@@ -28,6 +28,11 @@
       "function": "database::execute",
       "name": "two statements in one call",
       "payload": { "sql": "DELETE FROM items WHERE id = 0; DELETE FROM items WHERE id = 0" }
+    },
+    {
+      "function": "database::execute",
+      "name": "the url form has its own file",
+      "payload": { "db": "lite", "sql": "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY)" }
     },
     {
       "function": "database::executeBatch",

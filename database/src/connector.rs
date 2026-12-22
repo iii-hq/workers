@@ -15,6 +15,7 @@
 //! lives only as long as a build, and every error message names the field
 //! and (for references) the reference — never a value.
 
+use crate::fx::{MysqlHost, SshPrivateKey};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr};
@@ -423,6 +424,7 @@ impl Connector {
             (Some(tls), Some(plain)) => match mysql_async::Conn::new(tls.clone())
                 .await
                 .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
                 .fx::<Connect<SshServer>>()
             {
                 Err(mysql_async::Error::Driver(
@@ -430,12 +432,14 @@ impl Connector {
                 )) => mysql_async::Conn::new(plain.clone())
                     .await
                     .fx::<Connect<Mysql>>()
+                    .fx::<Connect<MysqlHost>>()
                     .fx::<Connect<SshServer>>(),
                 other => other,
             },
             (Some(opts), None) | (None, Some(opts)) => mysql_async::Conn::new(opts.clone())
                 .await
                 .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
                 .fx::<Connect<SshServer>>(),
             (None, None) => Err(mysql_async::Error::Driver(
                 mysql_async::DriverError::ConnectionClosed,
@@ -593,12 +597,14 @@ fn start_tunnel(
                 ));
             } else {
                 let path = iii_worker_paths::resolve_path(text.trim());
-                let bytes = std::fs::read(&path).map_err(|e| {
-                    ConnectError::new(
-                        Stage::Ssh,
-                        format!("`ssh.private_key`: cannot read the key file ({e})"),
-                    )
-                })?;
+                let bytes = std::fs::read(&path)
+                    .fx::<Read<SshPrivateKey>>()
+                    .map_err(|e| {
+                        ConnectError::new(
+                            Stage::Ssh,
+                            format!("`ssh.private_key`: cannot read the key file ({e})"),
+                        )
+                    })?;
                 SecretValue::new(String::from_utf8(bytes).map_err(|_| {
                     ConnectError::new(Stage::Ssh, "`ssh.private_key`: the file is not text (PEM)")
                 })?)

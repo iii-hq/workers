@@ -13,8 +13,9 @@
 
 use iii_sdk::fx::{Address, Function, Host, Location, Place, Resource};
 
-/// The file of a SQLite entry: `database`, or the path of `url: sqlite:<path>`.
-/// The worker creates it (and its folder), reads it and writes it.
+/// The file of a SQLite entry: `database`, else the default. The worker creates
+/// it (and its folder), reads it and writes it. Each line with this type has
+/// [`SqliteUrlFile`] too.
 pub struct SqliteFile;
 
 impl Resource for SqliteFile {
@@ -26,7 +27,24 @@ impl Resource for SqliteFile {
     };
 }
 
-/// The PostgreSQL server of an entry (or the far end of its SSH tunnel).
+/// The same file in the other form, `url: sqlite:<path>`, which wins over
+/// `database`.
+pub struct SqliteUrlFile;
+
+impl Resource for SqliteUrlFile {
+    const PLACE: Place = Place::File {
+        path: Location::Config {
+            key: "databases.*.url",
+            default: None,
+        },
+    };
+}
+
+/// The PostgreSQL server of an entry (or the far end of its SSH tunnel). The
+/// `host`/`port` form is [`PostgresHost`], on each line with this type.
+///
+/// Known limit: `database::testConnection` takes its server (and its SQLite
+/// file) from the request, so these types do not name the place it reaches.
 pub struct Postgres;
 
 impl Host for Postgres {
@@ -36,13 +54,34 @@ impl Host for Postgres {
     };
 }
 
-/// The MySQL server of an entry (or the far end of its SSH tunnel).
+/// The PostgreSQL server of an entry in the `host`/`port` form.
+pub struct PostgresHost;
+
+impl Host for PostgresHost {
+    const ADDRESS: Address = Address::Config {
+        key: "databases.*.host",
+        default: Some("postgres://localhost:5432"),
+    };
+}
+
+/// The MySQL server of an entry (or the far end of its SSH tunnel). The
+/// `host`/`port` form is [`MysqlHost`], on each line with this type.
 pub struct Mysql;
 
 impl Host for Mysql {
     const ADDRESS: Address = Address::Config {
         key: "databases.*.url",
         default: Some("mysql://localhost:3306"), // the default port of the driver
+    };
+}
+
+/// The MySQL server of an entry in the `host`/`port` form.
+pub struct MysqlHost;
+
+impl Host for MysqlHost {
+    const ADDRESS: Address = Address::Config {
+        key: "databases.*.host",
+        default: Some("mysql://localhost:3306"),
     };
 }
 
@@ -105,6 +144,18 @@ impl Resource for TlsClientKey {
     const PLACE: Place = Place::File {
         path: Location::Config {
             key: "databases.*.tls.client_key",
+            default: None,
+        },
+    };
+}
+
+/// The private key file of an entry's `ssh` block, when the value is a path.
+pub struct SshPrivateKey;
+
+impl Resource for SshPrivateKey {
+    const PLACE: Place = Place::File {
+        path: Location::Config {
+            key: "databases.*.ssh.private_key",
             default: None,
         },
     };

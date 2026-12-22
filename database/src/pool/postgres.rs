@@ -3,6 +3,7 @@
 use crate::config::{PoolConfig, TlsConfig};
 use crate::connector::Connector;
 use crate::error::DbError;
+use crate::fx::PostgresHost;
 use crate::fx::{Postgres, SshServer};
 use deadpool_postgres::{Manager, ManagerConfig, Pool as DpPool, RecyclingMethod};
 use iii_sdk::fx::{Connect, Fx};
@@ -117,6 +118,7 @@ impl PostgresPool {
             .get()
             .await
             .fx::<Connect<Postgres>>()
+            .fx::<Connect<PostgresHost>>()
             .fx::<Connect<SshServer>>();
         got.map_err(|e| match e {
             deadpool_postgres::PoolError::Timeout(_) => DbError::PoolTimeout {

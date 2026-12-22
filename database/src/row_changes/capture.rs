@@ -23,6 +23,7 @@
 //! other worker is refused by the engine (`FORBIDDEN`): it would be a forged
 //! row change carrying this worker's identity.
 
+use crate::fx::SqliteUrlFile;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -654,12 +655,14 @@ impl NativeCapture {
                     conn.with(|c| -> Result<(), String> {
                         super::sqlite_watch::ensure_changelog(c)
                             .fx::<Write<SqliteFile>>()
+                            .fx::<Write<SqliteUrlFile>>()
                             .map_err(|e| e.to_string())?;
                         let pk = super::sqlite_watch::pk_columns(c, &table_owned)
                             .map_err(|e| e.to_string())?;
                         let sql = super::sqlite_watch::install_sql(&table_owned, &pk)?;
                         c.execute_batch(&sql)
                             .fx::<Write<SqliteFile>>()
+                            .fx::<Write<SqliteUrlFile>>()
                             .map_err(|e| e.to_string())
                     })
                 })

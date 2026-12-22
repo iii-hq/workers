@@ -3,6 +3,7 @@
 use crate::config::PoolConfig;
 use crate::error::DbError;
 use crate::fx::SqliteFile;
+use crate::fx::SqliteUrlFile;
 use iii_sdk::fx::{Fx, Read, Write};
 use r2d2::{Pool as R2Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
@@ -95,6 +96,7 @@ impl SqlitePool {
             if let Some(parent) = parent_dir_to_create(path) {
                 std::fs::create_dir_all(&parent)
                     .fx::<Write<SqliteFile>>()
+                    .fx::<Write<SqliteUrlFile>>()
                     .map_err(|e| DbError::ConfigError {
                         message: format!(
                             "sqlite: could not create parent directory {}: {e}",
@@ -124,7 +126,8 @@ impl SqlitePool {
             .max_size(pool_cfg.max)
             .idle_timeout(Some(Duration::from_millis(pool_cfg.idle_timeout_ms)))
             .build(manager)
-            .fx::<Write<SqliteFile>>() // opens the file, and creates it
+            .fx::<Write<SqliteFile>>()
+            .fx::<Write<SqliteUrlFile>>() // opens the file, and creates it
             .map_err(|e| DbError::ConfigError {
                 message: format!("sqlite pool init: {e}"),
             })?;
@@ -154,6 +157,7 @@ impl SqlitePool {
             let conn = pool
                 .get_timeout(timeout)
                 .fx::<Read<SqliteFile>>()
+                .fx::<Read<SqliteUrlFile>>()
                 .map_err(AcquireFailure::Pool)?;
             // Defense in depth against pool poisoning: if a previous holder
             // leaked an open transaction (the handler-boundary guard blocks

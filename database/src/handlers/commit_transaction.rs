@@ -6,9 +6,11 @@
 
 use super::AppState;
 use crate::driver;
+use crate::fx::{Mysql, MysqlHost, Postgres, PostgresHost, SshServer};
 use crate::handle::PinnedConn;
 use crate::handlers::query::err_to_str;
 use crate::transaction::driver_system;
+use iii_sdk::fx::{Connect, Fx};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -52,8 +54,20 @@ pub async fn handle_commit_transaction(
 
     let result = match &mut *guard {
         PinnedConn::Sqlite(slot) => driver::sqlite::tx_commit(slot).await,
-        PinnedConn::Postgres(client) => driver::postgres::tx_commit(client).await,
-        PinnedConn::Mysql(conn) => driver::mysql::tx_commit(conn).await,
+        PinnedConn::Postgres(client) => {
+            driver::postgres::tx_commit(client)
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
+                .await
+        }
+        PinnedConn::Mysql(conn) => {
+            driver::mysql::tx_commit(conn)
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
+                .fx::<Connect<SshServer>>()
+                .await
+        }
     };
 
     let duration_ms = (chrono::Utc::now() - started_at).num_milliseconds().max(0);
@@ -86,8 +100,20 @@ pub async fn handle_commit_transaction(
             // commands ignored" until the conn is closed.
             let rb = match &mut *guard {
                 PinnedConn::Sqlite(slot) => driver::sqlite::tx_rollback(slot).await,
-                PinnedConn::Postgres(client) => driver::postgres::tx_rollback(client).await,
-                PinnedConn::Mysql(conn) => driver::mysql::tx_rollback(conn).await,
+                PinnedConn::Postgres(client) => {
+                    driver::postgres::tx_rollback(client)
+                        .fx::<Connect<Postgres>>()
+                        .fx::<Connect<PostgresHost>>()
+                        .fx::<Connect<SshServer>>()
+                        .await
+                }
+                PinnedConn::Mysql(conn) => {
+                    driver::mysql::tx_rollback(conn)
+                        .fx::<Connect<Mysql>>()
+                        .fx::<Connect<MysqlHost>>()
+                        .fx::<Connect<SshServer>>()
+                        .await
+                }
             };
             state.log.error(
                 "db_tx_commit_failed",
