@@ -23,23 +23,53 @@ export function folded(text: string): string {
 
 const WORD = /[\p{L}\p{N}]+/gu
 
-/** The texts read before, folded: each key typed looks through all of them again. */
-let read = new Map<string, string>()
-const MANY = 10_000
+type Read = Pick<Memory, 'key' | 'text' | 'about'>
+/** Of each memory, the letters of its words and of what it is about, folded: they are read once. */
+const letters = new Map<string, { of: Read; low: string }>()
 
-/** Whether every word of `query` begins a word of a text, or the whole of it is in it. */
-export function finder(query: string): (text: string) => boolean {
+const known = (m: Read): string | undefined => {
+  const had = letters.get(m.key)
+  if (!had) return undefined
+  if (had.of !== m && (had.of.text !== m.text || had.of.about.join(' ') !== m.about.join(' '))) return undefined
+  return had.low
+}
+const lettersOf = (m: Read): string => {
+  const had = known(m)
+  if (had !== undefined) return had
+  const low = folded(`${m.text} ${m.about.join(' ')}`)
+  letters.set(m.key, { of: m, low })
+  return low
+}
+
+/** Letters read in one go: some milliseconds. One that may have an accent is worth many of the plain ones. */
+const STEP = 150_000
+const ACCENTED = 8
+/** Memories that left are kept until there are this many more than there are to read. */
+const LEFT = 1000
+
+/** Reads the letters of all of them, once each. It stops every `STEP`. */
+export function* reading(all: readonly Read[]): Generator<undefined, void> {
+  if (letters.size > 2 * all.length + LEFT) letters.clear()
+  let spent = 0
+  for (const m of all) {
+    if (known(m) !== undefined) continue
+    spent += m.text.length * (PLAIN.test(m.text) ? 1 : ACCENTED)
+    lettersOf(m)
+    if (spent > STEP) {
+      yield
+      spent = 0
+    }
+  }
+}
+
+/** Whether every word of `query` begins a word of a memory, or the whole of it is in it. */
+export function finder(query: string): (m: Read) => boolean {
   const q = folded(query.trim())
   if (!q) return () => true
   const words = q.match(WORD) ?? []
-  return (text) => {
-    let t = read.get(text)
-    if (t === undefined) {
-      if (read.size > MANY) read = new Map()
-      t = folded(text)
-      read.set(text, t)
-    }
-    return t.includes(q) || (words.length > 0 && words.every((w) => holds(t, w, true)))
+  return (m) => {
+    const low = lettersOf(m)
+    return low.includes(q) || (words.length > 0 && words.every((w) => holds(low, w, true)))
   }
 }
 

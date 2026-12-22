@@ -29,6 +29,7 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBack, forget, right } from '../actions'
 import { useHand, useKept, useShown } from '../hand'
+import { useLooked } from '../looking'
 import { keyOf, type Memory } from '../model/api'
 import { finder } from '../model/find'
 import { fits, LOOKS, rowOf, type Sort, type SweepRow, sorted, turned } from '../model/sweep'
@@ -96,16 +97,20 @@ const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
 
 /** The rows, the one picked among them, and the way to the next one. */
 export function useSweep() {
-  const words = (m: Memory) => `${m.text} ${m.about.join(' ')}`
   const gone = useGone(() => (show() === 'gone' ? places().map((p) => p.bank) : []))
-  const finds = createMemo(() => finder(query()))
-  const base = createMemo(() => {
-    const look = show()
-    const all =
-      look === 'gone' ? stillGone(gone.all() ?? []) : those(memories(), (m, at, learnt) => fits(m, look, at, learnt))
-    const is = finds()
-    return all.filter((m) => is(words(m)))
-  })
+  const looked = useLooked(
+    query,
+    createMemo(() => {
+      const look = show()
+      return look === 'gone'
+        ? stillGone(gone.all() ?? [])
+        : those(memories(), (m, at, learnt) => fits(m, look, at, learnt))
+    }),
+  )
+  /** The words that the rows were looked for with. */
+  const q = createMemo(() => looked().q)
+  const finds = createMemo(() => finder(q()))
+  const base = createMemo(() => looked().among.filter(finds()))
   const rows = createMemo(() => {
     const n = times()
     return sorted(n === null ? base() : base().filter((m) => Math.min(m.said, OFTEN) === n), places(), sort())
@@ -127,7 +132,7 @@ export function useSweep() {
   })
   // Other rows, as the person asked for: one that is not among them is not what they look at.
   createEffect((before: readonly unknown[] | undefined) => {
-    const asked = [show(), finds(), times()]
+    const asked = [show(), q(), times()]
     if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0) pick('')
     return asked
   }, undefined)
@@ -135,7 +140,7 @@ export function useSweep() {
   let order: readonly string[] = []
   createEffect(() => {
     if (!ready()) return
-    for (const what of [picked, show, finds, sort, times, gone.all]) what()
+    for (const what of [picked, show, q, sort, times, gone.all]) what()
     const now = untrack(rows).map((m) => m.key)
     // One that left is still where it was.
     if (!untrack(picked) || now.includes(untrack(picked))) order = now
@@ -160,8 +165,7 @@ export function useSweep() {
   const none = () => {
     if (show() === 'gone' && gone.error()) return `Couldn’t read them: ${gone.error()}`
     if (show() === 'gone' && !gone.all()) return 'Reading…'
-    const q = query().trim()
-    return q ? `Nothing about “${q}”.` : 'Nothing it knows fits that.'
+    return q() ? `Nothing about “${q()}”.` : 'Nothing it knows fits that.'
   }
   const beyond = () => (show() === 'gone' ? gone.beyond() : unread())
   return { base, rows, at, one, shown, steady, opened, step, none, beyond }

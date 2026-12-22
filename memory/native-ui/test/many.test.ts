@@ -19,11 +19,16 @@ const sentence = (from: number, words: number): string =>
 /** What they are about: 400 things, some of them much more often than others. */
 const thing = (i: number): string => word(9_000_000 + Math.floor(((i * 7919) % 1000) ** 2 / 2500))
 
-function many(n = 3000, words = 16): World {
+/** The same words in Cyrillic: letters whose accents are looked for, which costs many times more. */
+const LETTERS = 'ба це ди фо гу ха же ки ло му на пе ри со ту ва вэ хи йо зу'.split(' ')
+const cyrillic = (text: string): string =>
+  text.replace(/\b(?:[a-z]{2}){4}\b/g, (w) => w.replace(/../g, (two) => LETTERS[SOUNDS.indexOf(two)] ?? two))
+
+function many(n = 3000, words = 16, written = (text: string) => text): World {
   const all = records()
   for (let i = 0; i < n; i++) {
     const at = NOW - (i + 1) * HOUR
-    const text = `The ${thing(i)} number ${i} goes with ${sentence(i * 100, words)}, every ${i % 60} minutes.`
+    const text = written(`The ${thing(i)} number ${i} goes with ${sentence(i * 100, words)}, every ${i % 60} minutes.`)
     all[i % 3 ? SHOP : YOU].push(
       memoryOf(`b${i}`, text, {
         entities: [thing(i), thing(i + 1)],
@@ -127,6 +132,37 @@ describe('thousands of memories', () => {
     // Another letter: the card of before stays until there is another one.
     await host.type('text', `${text}.`)
     expect(shown(host, 'knows')).toBe(true)
+  })
+
+  it('the first letter reads the letters of all of them a part at a time, and nothing is said to be found before', async () => {
+    await page('find', false, many(3000, 110, cyrillic))
+    /** What the page says at the start of each turn. */
+    const said: string[] = []
+    const inner = host as unknown as { _budget: (ms: number, where: string, act: () => unknown) => unknown }
+    const spend = inner._budget.bind(host)
+    inner._budget = (...turn) => {
+      said.push(read(host, 'label')[0])
+      return spend(...turn)
+    }
+    await host.type('search', 'number 1234')
+    await host.tick(2000)
+    expect(said.length).toBeGreaterThan(5)
+    expect([...new Set(said)]).toEqual(['3,046 MEMORIES', '1 FOUND'])
+    expect(read(host, 'label')).toEqual(['1 FOUND'])
+    // They are read once: another letter finds at once, and so does what somebody told it meanwhile.
+    await host.type('search', 'number 123')
+    expect(read(host, 'label')).toEqual(['11 FOUND'])
+    await host.type('search', '')
+    expect(read(host, 'label')).toEqual(['3,046 MEMORIES'])
+
+    await page(
+      'root',
+      true,
+      many(3000, 110, (text) => text.replace(',', ' —')),
+    )
+    await host.type('wide-find', 'number 1234')
+    await host.tick(2000)
+    expect(host.items('table')).toHaveLength(1)
   })
 
   it('what it keeps to compare them takes as many pieces of the heap, however long they are', async () => {

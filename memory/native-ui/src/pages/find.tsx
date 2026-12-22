@@ -28,6 +28,7 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBack } from '../actions'
 import { useKept } from '../hand'
+import { useLooked } from '../looking'
 import { keyOf, type Memory } from '../model/api'
 import { finder, hits, inTile, inView, tiles, VIEWS, type View } from '../model/find'
 import { count } from '../model/time'
@@ -80,7 +81,9 @@ export function FindPage(props: { params: JsonObject }) {
   const opened = useOpened()
   if (tile()) setInside(true)
 
-  const q = () => query().trim()
+  const looked = useLooked(query, memories)
+  /** The words that what is on the page was looked for with. */
+  const q = () => looked().q
   const searches = () => q() !== ''
   const fresh = () => {
     opened.close()
@@ -100,11 +103,10 @@ export function FindPage(props: { params: JsonObject }) {
     setTile('')
   }
 
-  const words = (m: Memory) => `${m.text} ${m.about.join(' ')}`
   const finds = createMemo(() => finder(q()))
   const base = createMemo(() => {
     const [look, is] = [view(), finds()]
-    return those(memories(), (m, at) => inView(m, look, at) && is(words(m)))
+    return those(looked().among, (m, at) => inView(m, look, at) && is(m))
   })
   const map = createMemo(() => tiles(base(), places(), inside() ? place(bank()) : null))
   const found = createMemo(() =>
@@ -112,11 +114,17 @@ export function FindPage(props: { params: JsonObject }) {
       .filter((m) => (!bank() || m.bank === bank()) && (!tile() || inTile(m, tile(), map())))
       .sort((a, b) => b.last - a.last || (a.key < b.key ? -1 : 1)),
   )
-  const wantsGone = () => view() === 'gone' || searches()
+  const wantsGone = () => view() === 'gone' || query().trim() !== ''
   const gone = useGone(() => (wantsGone() ? places().map((p) => p.bank) : []))
-  const left = createMemo(() =>
-    stillGone(wantsGone() ? (gone.all() ?? []) : []).filter((m) => (!bank() || m.bank === bank()) && finds()(m.text)),
+  const lookedGone = useLooked(
+    query,
+    createMemo(() => stillGone(wantsGone() ? (gone.all() ?? []) : [])),
   )
+  const left = createMemo(() => {
+    const [{ q: words, among }, is] = [lookedGone(), finds()]
+    if (words !== q() || (view() !== 'gone' && !words)) return []
+    return among.filter((m) => (!bank() || m.bank === bank()) && is(m))
+  })
   const some = createMemo(() => drawn(found(), most()))
   const keys = useHeld(
     () =>
@@ -234,7 +242,9 @@ export function FindPage(props: { params: JsonObject }) {
             {`Couldn’t read what it does not tell any more: ${gone.error()}`}
           </Text>
           <Unread count={wantsGone() ? Math.max(unread(), gone.beyond()) : unread()} />
-          <Show when={!found().length && !left().length && (!wantsGone() || gone.all() !== null)}>
+          <Show
+            when={!found().length && !left().length && lookedGone().q === q() && (!wantsGone() || gone.all() !== null)}
+          >
             <EmptyState
               testTag="none"
               icon="search"

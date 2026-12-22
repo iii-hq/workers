@@ -98,7 +98,10 @@ describe('find', () => {
 
   it('accents and case do not count', async () => {
     host = await app(world())
-    expect(finder('sao PAU')('Ana lives in São Paulo')).toBe(true)
-    expect(finder('aulo x')('Ana lives in São Paulo')).toBe(false)
+    const ana = { key: 'k', text: 'Ana lives in São Paulo', about: ['Ana'] }
+    expect(finder('sao PAU')(ana)).toBe(true)
+    expect(finder('aulo x')(ana)).toBe(false)
+    // Its words are read again when it says something else.
+    expect(finder('rio')({ ...ana, text: 'Ana lives in Rio' })).toBe(true)
   })
 })
