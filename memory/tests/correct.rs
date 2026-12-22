@@ -299,3 +299,89 @@ async fn retry_is_idempotent() {
     let bank = deps.store().await.bank(BANK).await.unwrap();
     assert_eq!(bank.list(10, 0, false, None).await.0.len(), 1);
 }
+
+/// A person rewording their own memory, as the memory pages send it.
+async fn reword(deps: &Deps, old: &Memory, text: &str) -> CorrectResponse {
+    let req = json!({
+        "bank": BANK,
+        "id": old.id,
+        "text": text,
+        "reason": "reworded by the person",
+        "expected_memory": { "revision": old.revision },
+        "keep_count": true,
+    });
+    correct::correct(deps, serde_json::from_value(req).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_persons_rewording_keeps_the_count_the_pin_and_the_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let deps = offline_deps(dir.path());
+    let old = seed(
+        &deps,
+        Memory {
+            corroboration: 5,
+            pinned: true,
+            ..record(OLD)
+        },
+    )
+    .await;
+    let before = log(dir.path());
+
+    let response = reword(&deps, &old, NEW).await;
+
+    assert!(response.corrected, "{response:?}");
+    let new = response.memory.unwrap();
+    assert_eq!(
+        (new.id.as_str(), new.text.as_str()),
+        (&*fingerprint(NEW), NEW)
+    );
+    assert_eq!(
+        (new.corroboration, new.pinned, new.created_at),
+        (5, true, old.created_at)
+    );
+    assert_eq!((&new.tags, &new.entities), (&old.tags, &old.entities));
+    assert!(new.last_stated() > old.last_stated(), "said now");
+    let source = new.source.clone().unwrap();
+    assert_eq!(source.session_id, old.source.clone().unwrap().session_id);
+    assert!(source.correction_reason.is_some(), "no judge rewrites it");
+    let retired = response.superseded.unwrap();
+    assert_eq!(retired.superseded_by.as_deref(), Some(new.id.as_str()));
+    assert_eq!(
+        log(dir.path()).lines().count(),
+        before.lines().count() + 2,
+        "both records in one append"
+    );
+
+    // Back to the first words: they were retired, and a person may say them again.
+    let back = reword(&deps, &new, OLD).await;
+    assert!(back.corrected, "{back:?}");
+    let back = back.memory.unwrap();
+    assert_eq!((back.id.as_str(), back.corroboration), (old.id.as_str(), 5));
+    assert!(back.is_live() && back.superseded_by.is_none());
+
+    let reopened = Store::open(dir.path().to_path_buf()).unwrap();
+    let bank = reopened.bank(BANK).await.unwrap();
+    assert_eq!(bank.get(&back.id).await, Some(back));
+    assert_eq!(bank.list(10, 0, false, None).await.0.len(), 1);
+}
+
+#[tokio::test]
+async fn a_rewording_writes_nothing_over_a_change_or_another_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let deps = offline_deps(dir.path());
+    let old = seed(&deps, record(OLD)).await;
+    seed(&deps, record(NEW)).await;
+    let before = log(dir.path());
+    assert_skipped(&reword(&deps, &old, NEW).await, "text_exists");
+    assert_skipped(&reword(&deps, &old, OLD).await, "no_change");
+    assert_skipped(&reword(&deps, &old, "x").await, "invalid_text");
+    let stale = Memory {
+        revision: old.revision - 1,
+        ..old.clone()
+    };
+    assert_skipped(&reword(&deps, &stale, "Amber needs tin.").await, "changed");
+    assert_eq!(log(dir.path()), before);
+}

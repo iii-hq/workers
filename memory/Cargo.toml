@@ -35,6 +35,8 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 # Local-time dates for extraction excerpts and injected memories.
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The IANA timezones, for the days of `memory::journal`.
+chrono-tz = "0.10"
 regex = "1"
 # Bounded concurrent session reads (`memory::conversations`); iii-sdk already builds it.
 futures-util = "0.3"

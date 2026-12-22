@@ -362,7 +362,7 @@ pub(crate) fn snapshot_matches(
 
 /// Replace a small file whole: hidden temp file beside it, fsync, rename
 /// over. A crash leaves the old content or the new, never a torn file.
-fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let mut name = std::ffi::OsString::from(".");
     name.push(path.file_name().unwrap_or_default());
     name.push(".tmp");
@@ -479,6 +479,10 @@ pub(crate) fn run_blocking<T>(
     };
     std::future::ready(out)
 }
+
+/// A record to write and the one the caller read it from (`None`: the bank
+/// has none): what [`Bank::commit_all`] checks.
+pub(crate) type Change = (Memory, Option<Memory>);
 
 /// What a commit did — callers translate this into the emitted event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2459,6 +2463,87 @@ impl Bank {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Appends `line` to the bank's journal ([`crate::journal`]). Best
+    /// effort: the change it is about is already on disk.
+    pub(crate) async fn journal(&self, line: crate::journal::Line) {
+        let dir = self.dir.clone();
+        let written =
+            run_blocking(move || Ok(crate::journal::append(&dir, &line, now_ms())?)).await;
+        if let Err(e) = written {
+            tracing::warn!(bank = %self.name, error = %e, "a change's author was not written to the journal");
+        }
+    }
+
+    /// Every record the bank holds, retired ones included, and its journal
+    /// from `since` on: what [`crate::functions::journal`] puts in days.
+    pub(crate) async fn records_and_journal(
+        &self,
+        since: u64,
+    ) -> Result<(Vec<Memory>, Vec<crate::journal::Line>), MemoryError> {
+        let records = self.inner.read().await.memories.values().cloned().collect();
+        let dir = self.dir.clone();
+        let lines = run_blocking(move || Ok(crate::journal::read(&dir, since))).await?;
+        Ok((records, lines))
+    }
+
+    /// Commits several records at once, each only if the bank still holds
+    /// what the caller read (`None`: no such record): one append, so a crash
+    /// leaves all of them or none. False: one had changed, nothing written.
+    pub(crate) async fn commit_all(&self, mut records: Vec<Change>) -> Result<bool, MemoryError> {
+        for (memory, _) in &mut records {
+            self.redact_record(memory);
+        }
+        let mut inner = self.inner.write().await;
+        if records
+            .iter()
+            .any(|(memory, expected)| inner.memories.get(&memory.id) != expected.as_ref())
+        {
+            return Ok(false);
+        }
+        let mut lines = Vec::new();
+        for (memory, _) in &records {
+            push_line(&mut lines, memory)?;
+        }
+        let path = self.dir.join(MEMORIES_FILE);
+        run_blocking(move || append_log(&path, &lines)).await?;
+        for (memory, expected) in records {
+            if expected.is_some_and(|old| old.text != memory.text) {
+                inner.vectors.remove(&memory.id);
+            }
+            inner.publish(memory);
+        }
+        Ok(true)
+    }
+
+    /// `id` as the log wrote it at `revision`: every revision stays there.
+    pub(crate) async fn at_revision(
+        &self,
+        id: &str,
+        revision: u64,
+    ) -> Result<Option<Memory>, MemoryError> {
+        let path = self.dir.join(MEMORIES_FILE);
+        let id = id.to_string();
+        run_blocking(move || {
+            let mut found = None;
+            for line in std::io::BufReader::new(std::fs::File::open(&path)?).lines() {
+                let line = line?;
+                // The id first: most lines are another memory's.
+                if !line.contains(&id) {
+                    continue;
+                }
+                if let Ok(memory) = serde_json::from_str::<Memory>(&line)
+                    && memory.id == id
+                    && memory.revision == revision
+                {
+                    // The last one wins, as on replay.
+                    found = Some(memory);
+                }
+            }
+            Ok(found)
+        })
+        .await
     }
 }
 

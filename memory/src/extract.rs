@@ -44,6 +44,7 @@ use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::events::ItemEvent;
 use crate::hooks::ExtractJobInput;
+use crate::journal::{By, Cause, Kind};
 use crate::store::{Bank, PendingExtraction, Store};
 use crate::types::{Confidence, Memory, Provenance, fingerprint, local_date, now_ms};
 
@@ -2903,19 +2904,19 @@ async fn execute_run(
             } else {
                 tally.reinforced += 1;
             }
-            deps.emitter.item(event, at_name, &memory).await;
+            let mut cause = Cause::by(By::Agent);
+            if event == ItemEvent::Updated {
+                cause = cause.kind(Kind::Said);
+            }
+            deps.emitter.item(event, at, &memory, cause).await;
             touched.insert(at_name);
             saved += 1;
         }
         if let Some(retired) = retired {
             tally.superseded += 1;
+            let cause = Cause::by(By::Agent).why(Some("corrected in a later conversation"));
             deps.emitter
-                .item_with(
-                    ItemEvent::Superseded,
-                    at_name,
-                    &retired,
-                    Some("corrected in a later conversation"),
-                )
+                .item(ItemEvent::Superseded, at, &retired, cause)
                 .await;
         }
     }

@@ -1,12 +1,17 @@
 //! `memory::save/get/list/update/delete/pin` — memory CRUD. Every mutation
 //! goes through the bank's commit choke point and emits an item event.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::MemoryError;
 use crate::events::ItemEvent;
+use crate::journal::{By, Cause, Kind};
+use crate::store::{Bank, Change};
 use crate::types::{Confidence, Memory, Provenance, fingerprint, now_ms, stated_now_ms};
 
 /// Normalized entity handles: trimmed, lowercased, empty dropped, capped at
@@ -373,9 +378,18 @@ pub(crate) async fn save_in(
         }
     };
     let reason = crate::redact::reason(&labels);
-    deps.emitter
-        .item_with(event, &bank_name, &memory, reason.as_deref())
-        .await;
+    let by = if demoting {
+        By::Nightly
+    } else {
+        by(in_turn, None)
+    };
+    let cause = Cause::by(by).why(reason.as_deref());
+    let cause = if event == ItemEvent::Updated {
+        cause.kind(Kind::Said)
+    } else {
+        cause
+    };
+    deps.emitter.item(event, &bank, &memory, cause).await;
     crate::embed_client::spawn_backfill(deps, &bank_name);
     Ok(SaveResponse { memory, created })
 }
@@ -386,7 +400,7 @@ pub(crate) async fn save_in(
 /// counts against the turn's `cap`, and a retired one comes back only when
 /// it is a note a turn may revise.
 async fn turn_may_save(
-    bank: &crate::store::Bank,
+    bank: &Bank,
     existing: Option<&Memory>,
     turn_id: &str,
     cap: usize,
@@ -433,7 +447,7 @@ pub async fn get(deps: &Deps, req: GetRequest) -> Result<GetResponse, MemoryErro
     Ok(GetResponse { memory })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ListRequest {
     /// Bank; omitted: the calling session's bank, else the configured default.
     #[serde(default)]
@@ -449,12 +463,29 @@ pub struct ListRequest {
     /// Only memories carrying this tag.
     #[serde(default)]
     pub tag: Option<String>,
+    /// Also the titles of the conversations this page's memories came from
+    /// (`titles`). Ignored from inside a turn.
+    #[serde(default)]
+    pub titles: bool,
+    /// Also when this page's memories stop being told (`until`).
+    #[serde(default)]
+    pub until: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListResponse {
     pub memories: Vec<Memory>,
     pub total: usize,
+    /// With `titles`: conversation titles by `source.session_id`. One that
+    /// was deleted or has no title is left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub titles: Option<BTreeMap<String, String>>,
+    /// With `until`: by memory id, the instant (epoch ms) from which no turn
+    /// is told the memory unless it is said again; past, it is told no more.
+    /// Only those that stop: unpinned, naming a ticket, a pull request or a
+    /// commit, or tagged `transient`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<BTreeMap<String, u64>>,
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, MemoryError> {
@@ -470,7 +501,37 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, MemoryE
             req.tag.as_deref(),
         )
         .await;
-    Ok(ListResponse { memories, total })
+    let titles = if req.titles && !crate::scope::Caller::from_baggage().in_turn() {
+        let sessions = memories
+            .iter()
+            .filter_map(|m| m.source.as_ref()?.session_id.as_deref());
+        Some(crate::titles::titles(&deps.iii, sessions).await)
+    } else {
+        None
+    };
+    let until = req.until.then(|| {
+        memories
+            .iter()
+            .filter_map(|m| Some((m.id.clone(), until(deps, m)?)))
+            .collect()
+    });
+    Ok(ListResponse {
+        memories,
+        total,
+        titles,
+        until,
+    })
+}
+
+/// When `memory` stops being told, by the rule the injection hook applies
+/// ([`Memory::told_until`]), or 0 for one whose tickets are all closed.
+fn until(deps: &Deps, memory: &Memory) -> Option<u64> {
+    let until = memory.told_until()?;
+    Some(if deps.closed_tickets.hides(&memory.text) {
+        0
+    } else {
+        until
+    })
 }
 
 /// Shared response for update/delete/pin.
@@ -620,9 +681,12 @@ async fn update_once(
     {
         return Ok(None);
     }
-    let reason = update_reason(clamp_reason(req.reason), &labels);
+    let asked = clamp_reason(req.reason);
+    let by = by(in_turn, asked.as_deref());
+    let reason = update_reason(asked, &labels);
+    let cause = Cause::by(by).why(reason.as_deref());
     deps.emitter
-        .item_with(ItemEvent::Updated, &bank_name, &memory, reason.as_deref())
+        .item(ItemEvent::Updated, &bank, &memory, cause)
         .await;
     // The commit dropped the vector of the old text; embed the new one.
     if text_changed {
@@ -682,7 +746,8 @@ async fn delete_once(
         )));
     }
     if memory.invalid_at.is_none() {
-        match tombstone(deps, &bank_name, &bank, memory, None).await? {
+        let cause = Cause::by(by(caller.in_turn(), None));
+        match tombstone(deps, &bank, memory, cause).await? {
             Some(deleted) => memory = deleted,
             None => return Ok(None),
         }
@@ -690,14 +755,25 @@ async fn delete_once(
     Ok(Some(MemoryResponse { memory }))
 }
 
+/// Who a write comes from: the turn it was called in, else the consolidation
+/// worker, which says why of each change it makes, else a person, whose pages
+/// send no reason.
+fn by(in_turn: bool, reason: Option<&str>) -> By {
+    match (in_turn, reason) {
+        (true, _) => By::Agent,
+        (false, Some(_)) => By::Nightly,
+        (false, None) => By::You,
+    }
+}
+
 /// Tombstones `memory` as read (sets `invalid_at`) and emits `deleted` with
-/// `reason`. `Ok(None)`: it changed since the read, and nothing was written.
+/// the `cause`'s reason. `Ok(None)`: it changed since the read, and nothing
+/// was written.
 pub(crate) async fn tombstone(
     deps: &Deps,
-    bank_name: &str,
-    bank: &crate::store::Bank,
+    bank: &Bank,
     mut memory: Memory,
-    reason: Option<&str>,
+    cause: Cause<'_>,
 ) -> Result<Option<Memory>, MemoryError> {
     let expected = memory.clone();
     memory.invalid_at = Some(now_ms());
@@ -711,7 +787,7 @@ pub(crate) async fn tombstone(
         return Ok(None);
     }
     deps.emitter
-        .item_with(ItemEvent::Deleted, bank_name, &memory, reason)
+        .item(ItemEvent::Deleted, bank, &memory, cause)
         .await;
     Ok(Some(memory))
 }
@@ -863,19 +939,15 @@ pub async fn supersede(
             ),
         )
         .await?;
+    let cause = Cause::by(by(false, reason.as_deref())).why(reason.as_deref());
     deps.emitter
-        .item_with(
-            ItemEvent::Superseded,
-            &bank_name,
-            &retired,
-            reason.as_deref(),
-        )
+        .item(ItemEvent::Superseded, &bank, &retired, cause)
         .await;
     let reinforced = survivor.is_some();
     if let Some(survivor) = &survivor {
         // Both records are already durably committed by Bank::supersede.
         deps.emitter
-            .item_with(ItemEvent::Updated, &bank_name, survivor, reason.as_deref())
+            .item(ItemEvent::Updated, &bank, survivor, cause.kind(Kind::Said))
             .await;
     }
     Ok(SupersedeResponse {
@@ -885,9 +957,251 @@ pub async fn supersede(
     })
 }
 
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct RestoreItem {
+    /// Bank; omitted: the calling session's bank, else the configured default.
+    #[serde(default)]
+    pub bank: Option<String>,
+    pub id: String,
+    /// Its revision now, as the change being taken back wrote it: refused
+    /// when the memory changed since.
+    pub revision: u64,
+    /// The earlier revision to put back. Omitted: the change made the
+    /// memory, and taking it back forgets it.
+    #[serde(default)]
+    pub to: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RestoreRequest {
+    /// The memories one change wrote, all of them or none (1 to 16).
+    pub memories: Vec<RestoreItem>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RestoreResponse {
+    pub restored: bool,
+    /// The memories as they are now, in the request's order.
+    pub memories: Vec<Memory>,
+    /// Why nothing was written: `changed` (one of them changed since) or
+    /// `gone` (the log does not hold the earlier revision).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+/// Takes a change back: each memory as it was at an earlier revision, count,
+/// pin, date and all, written as a new one. A person's undo.
+pub async fn restore(deps: &Deps, req: RestoreRequest) -> Result<RestoreResponse, MemoryError> {
+    crate::scope::human_only(super::RESTORE_ID)?;
+    if req.memories.is_empty() || req.memories.len() > 16 {
+        return Err(MemoryError::InvalidInput(
+            "restore takes 1 to 16 memories".into(),
+        ));
+    }
+    let skipped = |why: &str| RestoreResponse {
+        restored: false,
+        memories: Vec::new(),
+        skipped: Some(why.into()),
+    };
+    let store = deps.store().await;
+    let now = now_ms();
+    // Read and checked whole before anything is written.
+    let mut banks: Vec<(Arc<Bank>, Vec<Change>)> = Vec::new();
+    for item in &req.memories {
+        let name = crate::scope::request_bank(deps, item.bank.clone()).await?;
+        let bank = store.bank(&name).await?;
+        let Some(current) = bank
+            .get(&item.id)
+            .await
+            .filter(|m| m.revision == item.revision)
+        else {
+            return Ok(skipped("changed"));
+        };
+        let mut memory = match item.to {
+            Some(to) if to < item.revision => match bank.at_revision(&item.id, to).await? {
+                Some(memory) => memory,
+                None => return Ok(skipped("gone")),
+            },
+            Some(_) => {
+                return Err(MemoryError::InvalidInput(
+                    "`to` must be an earlier revision".into(),
+                ));
+            }
+            None => Memory {
+                invalid_at: Some(now),
+                superseded_by: None,
+                ..current.clone()
+            },
+        };
+        memory.revision = current.revision + 1;
+        memory.updated_at = now;
+        let change = (memory, Some(current));
+        match banks.iter_mut().find(|(b, _)| b.name == bank.name) {
+            Some((_, changes)) => changes.push(change),
+            None => banks.push((bank, vec![change])),
+        }
+    }
+    // One append per bank. A change across two (a move) is put back where it
+    // was first, so a crash between the two leaves it told twice, never lost.
+    banks.sort_by_key(|(_, changes)| changes.iter().all(|(m, _)| !m.is_live()));
+    for (i, (bank, changes)) in banks.iter().enumerate() {
+        if !bank.commit_all(changes.clone()).await? {
+            if i == 0 {
+                return Ok(skipped("changed"));
+            }
+            return Err(still_changing(&changes[0].0.id));
+        }
+    }
+    let mut memories = BTreeMap::new();
+    for (bank, changes) in banks {
+        for (memory, old) in changes {
+            let was_live = old.is_some_and(|m| m.is_live());
+            let event = match (was_live, memory.is_live()) {
+                (false, true) => ItemEvent::Created,
+                (_, true) => ItemEvent::Updated,
+                (_, false) if memory.superseded_by.is_some() => ItemEvent::Superseded,
+                (_, false) => ItemEvent::Deleted,
+            };
+            let cause = Cause::by(By::You).kind(Kind::Undone);
+            deps.emitter.item(event, &bank, &memory, cause).await;
+            memories.insert((bank.name.clone(), memory.id.clone()), memory);
+        }
+        crate::embed_client::spawn_backfill(deps, &bank.name);
+    }
+    let mut out = Vec::new();
+    for item in &req.memories {
+        let name = crate::scope::request_bank(deps, item.bank.clone()).await?;
+        out.extend(memories.get(&(name, item.id.clone())).cloned());
+    }
+    Ok(RestoreResponse {
+        restored: true,
+        memories: out,
+        skipped: None,
+    })
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MoveRequest {
+    pub id: String,
+    /// The bank it is in.
+    pub from: String,
+    /// The bank it goes to; created when it does not exist.
+    pub to: String,
+    /// Snapshot of the memory as the caller read it (a full record or a
+    /// revision-bound projection): refused when the memory changed since.
+    pub expected_memory: serde_json::Value,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MoveResponse {
+    pub moved: bool,
+    /// The memory where it is told now, its count, pin, dates and source kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
+    /// The bank it is in now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bank: Option<String>,
+    /// The record it left behind in `from`, retired. Undo is
+    /// `memory::restore` of both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Memory>,
+    /// Why nothing was written: `changed` or `text_exists` (`to` already
+    /// tells it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+/// Takes a memory to another bank: who is told it changes, the memory does
+/// not. Into the default bank it is about the user, read under every
+/// repository's bank; out of it, no longer.
+pub async fn move_to(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, MemoryError> {
+    crate::scope::human_only(super::MOVE_ID)?;
+    if req.from == req.to {
+        return Err(MemoryError::InvalidInput(
+            "`from` and `to` are the same bank".into(),
+        ));
+    }
+    let skipped = |why: &str| MoveResponse {
+        moved: false,
+        memory: None,
+        bank: None,
+        left: None,
+        skipped: Some(why.into()),
+    };
+    let store = deps.store().await;
+    let from = store.bank(&req.from).await?;
+    let Some(old) = from.get(&req.id).await.filter(Memory::is_live) else {
+        return Ok(skipped("changed"));
+    };
+    if !crate::store::snapshot_matches(&old, &req.expected_memory)? {
+        return Ok(skipped("changed"));
+    }
+    let (to, created) = store.ensure_bank(&req.to, None).await?;
+    if created {
+        deps.emitter.bank("created", &req.to).await;
+    }
+    let before = to.get(&req.id).await;
+    if before.as_ref().is_some_and(Memory::is_live) {
+        return Ok(skipped("text_exists"));
+    }
+    let default_bank = deps.config().await.default_bank.clone();
+    let now = now_ms();
+    let mut memory = Memory {
+        updated_at: now,
+        // As `updated_at` moves: a legacy record goes by it.
+        stated_at: Some(old.last_stated()),
+        revision: before.as_ref().map_or(0, |m| m.revision + 1),
+        ..old.clone()
+    };
+    if req.to == default_bank {
+        crate::scope::into_layer(&mut memory.entities);
+    } else {
+        memory
+            .entities
+            .retain(|entity| entity != crate::scope::LAYER_ENTITY);
+    }
+    let left = Memory {
+        invalid_at: Some(now),
+        updated_at: now,
+        revision: old.revision + 1,
+        ..old.clone()
+    };
+    // Where it goes first: a crash between the two leaves it told in both
+    // places, never lost.
+    if !to.commit_all(vec![(memory.clone(), before)]).await? {
+        return Ok(skipped("changed"));
+    }
+    if !from.commit_all(vec![(left.clone(), Some(old))]).await? {
+        // It changed here meanwhile: it stays, and the copy goes.
+        let copy = Memory {
+            invalid_at: Some(now),
+            revision: memory.revision + 1,
+            ..memory.clone()
+        };
+        to.commit_all(vec![(copy, Some(memory))]).await?;
+        return Ok(skipped("changed"));
+    }
+    let cause = Cause::by(By::You).kind(Kind::Moved);
+    deps.emitter
+        .item(ItemEvent::Created, &to, &memory, cause)
+        .await;
+    deps.emitter
+        .item(ItemEvent::Deleted, &from, &left, cause)
+        .await;
+    crate::embed_client::spawn_backfill(deps, &req.to);
+    Ok(MoveResponse {
+        moved: true,
+        memory: Some(memory),
+        bank: Some(req.to),
+        left: Some(left),
+        skipped: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn an_entityless_save_into_the_default_bank_is_about_the_user() {
@@ -906,6 +1220,164 @@ mod tests {
         assert!(
             !about_the_user(&[], "main", "main", true),
             "a save from a turn is the agent's note"
+        );
+    }
+
+    async fn save_to(deps: &Deps, bank: &str, text: &str, entity: &str) -> Memory {
+        let req = json!({ "bank": bank, "text": text, "entities": [entity], "pinned": true });
+        save(deps, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap()
+            .memory
+    }
+
+    async fn go(deps: &Deps, memory: &Memory, from: &str, to: &str) -> MoveResponse {
+        let req = json!({
+            "id": memory.id, "from": from, "to": to,
+            "expected_memory": { "revision": memory.revision },
+        });
+        move_to(deps, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn put_back(deps: &Deps, memories: serde_json::Value) -> RestoreResponse {
+        restore(
+            deps,
+            serde_json::from_value(json!({ "memories": memories })).unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_move_takes_the_memory_whole_and_undo_brings_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let old = save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        assert_eq!(old.corroboration, 1);
+
+        let moved = go(&deps, &old, "shop", "main").await;
+        assert!(moved.moved, "{:?}", moved.skipped);
+        assert_eq!(moved.bank.as_deref(), Some("main"));
+        let (new, left) = (moved.memory.unwrap(), moved.left.unwrap());
+        assert_eq!(
+            (new.corroboration, new.pinned, new.created_at),
+            (1, true, old.created_at)
+        );
+        assert_eq!(new.last_stated(), old.last_stated(), "a move says nothing");
+        // In the default bank it is about the user, so every repository reads it.
+        assert_eq!(new.entities, ["releases", "user"]);
+        let store = deps.store().await;
+        let shop = store.bank("shop").await.unwrap();
+        let main = store.bank("main").await.unwrap();
+        assert_eq!(shop.counts().await.0, 0);
+        assert_eq!(main.get(&old.id).await, Some(new.clone()));
+
+        let back = put_back(
+            &deps,
+            json!([
+                { "bank": "main", "id": new.id, "revision": new.revision },
+                { "bank": "shop", "id": left.id, "revision": left.revision, "to": old.revision },
+            ]),
+        )
+        .await;
+        assert!(back.restored, "{:?}", back.skipped);
+        assert_eq!(main.counts().await.0, 0);
+        let there = shop.get(&old.id).await.unwrap();
+        assert_eq!(
+            there,
+            Memory {
+                revision: there.revision,
+                updated_at: there.updated_at,
+                ..old.clone()
+            }
+        );
+
+        // Out of the default bank it is one repository's again; a second
+        // copy is never made.
+        let main_only = save_to(&deps, "main", "Mira answers for billing.", "user").await;
+        let out = go(&deps, &main_only, "main", "shop").await.memory.unwrap();
+        assert_eq!(out.entities, Vec::<String>::new());
+        save_to(&deps, "site", "The freeze starts at 17:00.", "releases").await;
+        let twin = go(&deps, &there, "shop", "site").await;
+        assert_eq!(twin.skipped.as_deref(), Some("text_exists"));
+        let stale = go(&deps, &old, "shop", "site").await;
+        assert_eq!(stale.skipped.as_deref(), Some("changed"));
+    }
+
+    #[tokio::test]
+    async fn an_undo_never_writes_over_a_later_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let first = save_to(&deps, "shop", "Releases leave on Fridays.", "x").await;
+        let again = save_to(&deps, "shop", "Releases leave on Fridays.", "x").await;
+        let other = save_to(&deps, "shop", "Leo owns billing.", "x").await;
+        // Somebody else says it too.
+        let theirs = save_to(&deps, "shop", "Releases leave on Fridays.", "x").await;
+        let undo = json!([
+            { "bank": "shop", "id": other.id, "revision": other.revision },
+            { "bank": "shop", "id": again.id, "revision": again.revision, "to": first.revision },
+        ]);
+        let refused = put_back(&deps, undo).await;
+        assert_eq!(refused.skipped.as_deref(), Some("changed"));
+        let bank = deps.store().await.bank("shop").await.unwrap();
+        assert_eq!(bank.get(&theirs.id).await, Some(theirs.clone()));
+        assert_eq!(bank.get(&other.id).await, Some(other), "all or none");
+        let gone =
+            json!([{ "bank": "shop", "id": theirs.id, "revision": theirs.revision, "to": 0 }]);
+        std::fs::write(bank.dir().join("memories.jsonl"), "").unwrap();
+        assert_eq!(
+            put_back(&deps, gone).await.skipped.as_deref(),
+            Some("gone"),
+            "the log was cleared by hand"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_says_when_a_memory_runs_out_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let list_of = async |more: serde_json::Value| {
+            let mut req = json!({ "bank": "shop" });
+            req.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            list(&deps, serde_json::from_value(req).unwrap())
+                .await
+                .unwrap()
+        };
+        let mut ids = Vec::new();
+        for (text, tags, pinned) in [
+            ("Release 2.4 waits for #482.", vec![], false),
+            ("Leo is on call this week.", vec!["transient"], false),
+            ("Releases leave on Fridays.", vec![], false),
+            ("#471 needs a review.", vec![], true),
+        ] {
+            let req = json!({ "bank": "shop", "text": text, "tags": tags, "pinned": pinned });
+            let saved = save(&deps, serde_json::from_value(req).unwrap())
+                .await
+                .unwrap()
+                .memory;
+            ids.push((saved.id, saved.stated_at.unwrap()));
+        }
+        let plain = list_of(json!({})).await;
+        assert!(plain.until.is_none() && plain.titles.is_none());
+        let until = list_of(json!({ "until": true })).await.until.unwrap();
+        let week = crate::types::TRANSIENT_MAX_AGE_DAYS * 86_400_000;
+        let expected: BTreeMap<_, _> = ids[..2]
+            .iter()
+            .map(|(id, at)| (id.clone(), at + week))
+            .collect();
+        assert_eq!(until, expected);
+        // A turn never gets the titles of other conversations.
+        let from_a_turn = crate::scope::in_turn("s", "t", list_of(json!({ "titles": true }))).await;
+        assert!(from_a_turn.titles.is_none());
+        assert_eq!(
+            list_of(json!({ "titles": true })).await.titles,
+            Some(BTreeMap::new()),
+            "saved by hand: no conversation"
         );
     }
 

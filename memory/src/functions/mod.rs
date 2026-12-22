@@ -9,6 +9,7 @@
 pub mod banks;
 pub mod correct;
 pub mod items;
+pub mod journal;
 pub mod ops;
 pub mod preview;
 pub mod recall;
@@ -60,7 +61,8 @@ pub const GET_DESC: &str = "Fetch one memory by id, including superseded/tombsto
 
 pub const LIST_ID: &str = "memory::list";
 pub const LIST_DESC: &str = "List a bank's memories page by page, newest first. `include_superseded` shows history \
-     too.";
+     too, `titles` names the conversations they came from (outside a turn), and `until` says \
+     when those that run out stop being told.";
 
 pub const UPDATE_ID: &str = "memory::update";
 pub const UPDATE_DESC: &str = "Revise a memory's text, entities, or pin flag in place (same id, bumped revision; the \
@@ -83,6 +85,16 @@ pub const SUPERSEDE_DESC: &str = "Retire one memory in favor of another: tombsto
      plain delete. The consolidation seam; pinned memories cannot be superseded. reinforce \
      makes it a merge (the non-pinned survivor absorbs the retired record's observations); \
      reason is carried on the memory::on-item-changed events.";
+
+pub const RESTORE_ID: &str = "memory::restore";
+pub const RESTORE_DESC: &str = "Internal: take a change back. Each memory named returns to an earlier revision, its count, \
+     pin and dates included, or is forgotten when the change made it; refused (`changed`) when \
+     one of them changed since. A person's undo, refused from inside a turn.";
+
+pub const MOVE_ID: &str = "memory::move";
+pub const MOVE_DESC: &str = "Internal: take a memory to another bank, its count, pin, dates and source kept, and retire \
+     it where it was: another set of chats is told it. Into the default bank it is told in every \
+     repository. A person's choice, refused from inside a turn.";
 
 pub const TAGS_ID: &str = "memory::tags";
 pub const TAGS_DESC: &str = "List the tags across a bank's live memories with usage counts, most used first — the \
@@ -309,6 +321,26 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         true,
         |d, r| async move { correct::correct(&d, r).await },
     );
+    // A person's pages: what changed, a new place, and undo. As above.
+    register(
+        iii,
+        deps,
+        journal::JOURNAL_ID,
+        journal::JOURNAL_DESC,
+        true,
+        |d, r| async move { journal::journal(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        RESTORE_ID,
+        RESTORE_DESC,
+        true,
+        |d, r| async move { items::restore(&d, r).await },
+    );
+    register(iii, deps, MOVE_ID, MOVE_DESC, true, |d, r| async move {
+        items::move_to(&d, r).await
+    });
 
     tracing::info!("all memory::* functions registered");
 }
@@ -552,12 +584,40 @@ mod tests {
                 "updated_at": old.updated_at,
                 "text": old.text,
             }),
+            keep_count: false,
         };
         refused(correct::CORRECT_ID, correct::correct(&deps, req())).await;
         let bank = deps.store().await.bank("blog").await.unwrap();
         assert_eq!(bank.get(&old.id).await, Some(old.clone()));
         let fixed = correct::correct(&deps, req()).await.unwrap();
         assert!(fixed.corrected, "{:?}", fixed.skipped);
+    }
+
+    #[tokio::test]
+    async fn a_persons_pages_are_refused_from_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path());
+        let memory = saved(&deps, "The blog deploys on Fridays.").await;
+        let item = json!({ "bank": "blog", "id": memory.id, "revision": 0 });
+        let restore = || serde_json::from_value(json!({ "memories": [item] })).unwrap();
+        let go = json!({
+            "id": memory.id, "from": "blog", "to": "main", "expected_memory": { "revision": 0 },
+        });
+        let go = || serde_json::from_value(go.clone()).unwrap();
+        let read = || serde_json::from_value(json!({ "since": 0 })).unwrap();
+        refused(RESTORE_ID, items::restore(&deps, restore())).await;
+        refused(MOVE_ID, items::move_to(&deps, go())).await;
+        refused(journal::JOURNAL_ID, journal::journal(&deps, read())).await;
+        let bank = deps.store().await.bank("blog").await.unwrap();
+        assert_eq!(bank.get(&memory.id).await, Some(memory));
+        assert!(deps.store().await.bank("main").await.is_err());
+        // Outside one each runs, and none is on the public surface.
+        assert_eq!(journal::journal(&deps, read()).await.unwrap().total, 1);
+        assert!(items::move_to(&deps, go()).await.unwrap().moved);
+        for id in [RESTORE_ID, MOVE_ID, journal::JOURNAL_ID] {
+            assert!(catalog().iter().all(|spec| spec.function_id != id));
+            assert!(call_json(&deps, id, json!({})).await.is_none());
+        }
     }
 
     #[tokio::test]

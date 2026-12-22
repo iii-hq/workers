@@ -5522,6 +5522,7 @@ Formal."
         ] {
             bank.commit(m).await.unwrap();
         }
+                ..Default::default()
         let question = "which review round is waiting?";
         let out = asked_turn(&deps, "closed-user", "user", "main", question).await;
         let ids = out.annotations.unwrap()["memory_ids"].clone();

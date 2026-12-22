@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::deps::Deps;
+use crate::journal::{By, Cause};
 use crate::types::{Memory, TRANSIENT_TAG, now_ms};
 
 const DAY_MS: u64 = 86_400_000;
@@ -45,8 +46,8 @@ pub async fn retire_expired(deps: &Deps, bank_name: &str, now: u64, days: u64) -
         .collect();
     let mut retired = 0;
     for memory in stale {
-        match crate::functions::items::tombstone(deps, bank_name, &bank, memory, Some(REASON)).await
-        {
+        let cause = Cause::by(By::Nightly).why(Some(REASON));
+        match crate::functions::items::tombstone(deps, &bank, memory, cause).await {
             Ok(Some(_)) => retired += 1,
             Ok(None) => {}
             Err(e) => {
@@ -179,9 +180,10 @@ mod tests {
         })
         .await
         .unwrap();
-        let tombstoned = crate::functions::items::tombstone(&deps, "b", &bank, read, Some(REASON))
-            .await
-            .unwrap();
+        let tombstoned =
+            crate::functions::items::tombstone(&deps, &bank, read, Cause::by(By::Nightly))
+                .await
+                .unwrap();
         assert!(tombstoned.is_none());
         assert!(bank.get("old").await.unwrap().is_live());
     }

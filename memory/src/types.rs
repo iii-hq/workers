@@ -122,10 +122,19 @@ impl Memory {
     /// longer given it. Hidden: list still returns it until the sweep retires
     /// it (`crate::retire`), and get always does.
     pub fn expired(&self, now: u64) -> bool {
-        self.is_live()
+        self.told_until().is_some_and(|until| now > until)
+    }
+
+    /// The last instant a turn is given this memory unless it is said again;
+    /// `None` for one that does not run out ([`Memory::expired`]).
+    pub fn told_until(&self) -> Option<u64> {
+        let runs_out = self.is_live()
             && !self.pinned
-            && (self.tags.iter().any(|t| t == TRANSIENT_TAG) || names_work_item(&self.text))
-            && now.saturating_sub(self.last_stated()) > TRANSIENT_MAX_AGE_DAYS * 86_400_000
+            && (self.tags.iter().any(|t| t == TRANSIENT_TAG) || names_work_item(&self.text));
+        runs_out.then(|| {
+            self.last_stated()
+                .saturating_add(TRANSIENT_MAX_AGE_DAYS * 86_400_000)
+        })
     }
 }
 

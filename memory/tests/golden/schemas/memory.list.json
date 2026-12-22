@@ -1,5 +1,5 @@
 {
-  "description": "List a bank's memories page by page, newest first. `include_superseded` shows history too.",
+  "description": "List a bank's memories page by page, newest first. `include_superseded` shows history too, `titles` names the conversations they came from (outside a turn), and `until` says when those that run out stop being told.",
   "function_id": "memory::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -46,6 +46,16 @@
           "string",
           "null"
         ]
+      },
+      "titles": {
+        "default": false,
+        "description": "Also the titles of the conversations this page's memories came from (`titles`). Ignored from inside a turn.",
+        "type": "boolean"
+      },
+      "until": {
+        "default": false,
+        "description": "Also when this page's memories stop being told (`until`).",
+        "type": "boolean"
       }
     },
     "title": "ListRequest",
@@ -238,10 +248,32 @@
         },
         "type": "array"
       },
+      "titles": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "With `titles`: conversation titles by `source.session_id`. One that was deleted or has no title is left out.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "total": {
         "format": "uint",
         "minimum": 0.0,
         "type": "integer"
+      },
+      "until": {
+        "additionalProperties": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "description": "With `until`: by memory id, the instant (epoch ms) from which no turn is told the memory unless it is said again; past, it is told no more. Only those that stop: unpinned, naming a ticket, a pull request or a commit, or tagged `transient`.",
+        "type": [
+          "object",
+          "null"
+        ]
       }
     },
     "required": [

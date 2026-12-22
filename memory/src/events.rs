@@ -25,6 +25,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::journal::{Cause, Line};
+use crate::store::Bank;
 use crate::types::Memory;
 
 pub const ON_ITEM_CHANGED_FN: &str = "memory::on-item-changed";
@@ -129,23 +131,15 @@ impl Emitter {
         Self { iii }
     }
 
-    pub async fn item(&self, event: ItemEvent, bank: &str, memory: &Memory) {
-        self.item_with(event, bank, memory, None).await;
-    }
-
-    /// `item` plus the why (`memory::supersede`'s `reason`), carried on the
-    /// event so observers can explain automatic changes.
-    pub async fn item_with(
-        &self,
-        event: ItemEvent,
-        bank: &str,
-        memory: &Memory,
-        reason: Option<&str>,
-    ) {
+    /// A change of `memory` in `bank`, already committed: its line in the
+    /// bank's journal, then the event, which carries the `cause`'s reason so
+    /// observers can explain automatic changes.
+    pub async fn item(&self, event: ItemEvent, bank: &Bank, memory: &Memory, cause: Cause<'_>) {
+        bank.journal(Line::of(event, memory, cause)).await;
         if !self.iii.is_observed(ON_ITEM_CHANGED_FN) {
             return;
         }
-        let payload = item_event(event, bank, memory, reason);
+        let payload = item_event(event, &bank.name, memory, cause.reason);
         self.emit(ON_ITEM_CHANGED_FN, serde_json::to_value(payload))
             .await;
     }
