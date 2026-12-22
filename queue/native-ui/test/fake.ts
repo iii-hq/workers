@@ -109,10 +109,10 @@ export const only = (names: string[], more: Partial<World> = {}): World => {
 
 /** The worker's word on them, from what it counts. */
 function apart(q: QueueRow): boolean {
-  const moves = !!q.recent && [...q.recent.done, ...q.recent.gave_up].some((n) => n > 0)
-  return (
-    !!(q.internal || q.internal_to) && !q.no_listener && q.dlq_depth === 0 && (moves || (q.depth === 0 && !q.running))
-  )
+  if (!(q.internal || q.internal_to) || q.no_listener || q.dlq_depth !== 0) return false
+  const recent = q.recent as { done: number[]; gave_up: number[] } | null | undefined
+  const moves = !!recent && [...recent.done, ...recent.gave_up].some((n) => n > 0)
+  return moves || (q.depth === 0 && !q.running)
 }
 
 /** With the queues inside other workers among them, as the worker answers. */
