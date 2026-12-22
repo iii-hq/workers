@@ -340,6 +340,7 @@ pub(super) async fn connect(
     let Some(found) = find(ctx, channel).await else {
         return Err(not_connected(channel));
     };
+    let _guard = ONE_AT_A_TIME.lock().await;
     let before = of(ctx, channel)?.map(|to| to.sender_id);
     let connects = before.is_none();
     let was_off = change_kept(ctx, DISCONNECTED, |off: &mut Off| off.remove(channel))?.is_some();
@@ -453,6 +454,7 @@ pub(super) async fn change(ctx: &Ctx, request: ChangeRequest) -> Result<Connecte
     let Some(found) = find(ctx, channel).await else {
         return Err(not_connected(channel));
     };
+    let _guard = ONE_AT_A_TIME.lock().await;
     let to = request.to.trim();
     let place = match to.is_empty() {
         true => None,
@@ -503,10 +505,15 @@ async fn say(ctx: &Ctx, found: &Found, request: ConnectRequest) -> Result<Connec
     serde_json::from_value(answer).map_err(|e| remote("invalid_response", e.to_string()))
 }
 
+/// What a worker is told of its channel, one at a time: a Disconnect that
+/// reached it after the Connect that followed would undo it.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Tells each worker what it does not know yet: that its channel was
 /// disconnected, or where the person made it send. Called when they do it, when
 /// the engine's functions change and each minute.
 pub async fn tell(ctx: &Ctx) {
+    let _guard = ONE_AT_A_TIME.lock().await;
     // What cannot be read now is told in a minute.
     let off: Off = kept(ctx, DISCONNECTED).unwrap_or_default();
     for (channel, _) in off.into_iter().filter(|(_, told)| !told) {
@@ -528,7 +535,7 @@ pub async fn tell(ctx: &Ctx) {
         let Some(found) = find(ctx, &channel).await else {
             continue;
         };
-        // Taken out first: told twice at once, it would write twice to the chat.
+        // Taken out first: the person may change it again meanwhile.
         let mine = change_kept(ctx, UNTOLD, |untold: &mut BTreeSet<String>| {
             untold.remove(&channel)
         });
