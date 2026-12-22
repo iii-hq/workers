@@ -316,9 +316,14 @@ resolver pins one address per declared name:
 | a temporary or other failure, or no answer in 10 s for all the names | refused (S300); the error names the host and the reason | - |
 | a loopback address, an address that is not unicast, or only IPv6 | refused (S300); the error names the host and the reason | - |
 
-The next start looks up every name again. On macOS only the global DNS servers
-are asked the second time: when the server of a scoped resolver (a VPN) is down
-and a global one does not know the name, the name is closed.
+The next start looks up every name again. Limits of the lookup:
+
+- A `.local` name (mDNS) is not in DNS: the host's resolver alone decides.
+- A resolver can report a missing name of one label (`db`) as a temporary
+  failure, as systemd-resolved does. Such a name refuses the start.
+- On macOS only the global DNS servers are asked the second time. When the
+  server of a scoped resolver (a VPN) is down and a global one does not know
+  the name, the name is closed.
 
 Guest DNS is answered locally. An unknown name gets NXDOMAIN; a DNS lookup alone
 is not a refused TCP or UDP connection. The bounded refusal journal belongs to

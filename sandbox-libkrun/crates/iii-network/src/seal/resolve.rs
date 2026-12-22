@@ -23,8 +23,11 @@
 
 use std::ffi::CString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::Duration;
 
-use hickory_resolver::TokioResolver;
+use hickory_resolver::Resolver;
+use hickory_resolver::config::{NameServerConfig, ResolverConfig};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::{DnsError, NetError};
 use hickory_resolver::proto::op::ResponseCode;
 use libc::c_int;
@@ -34,7 +37,14 @@ use super::policy::DestinationFault;
 /// Every address of `name`, in the resolver's order; none when the name does
 /// not exist or has no address. It blocks as long as the host's resolver does.
 pub fn lookup(name: &str) -> Result<Vec<IpAddr>, DestinationFault> {
-    answer(getaddrinfo(name), || ask_name_servers(name))
+    answer(getaddrinfo(name), || {
+        // mDNS (RFC 6762): no name server knows these names.
+        if name.ends_with(".local") {
+            Ok(())
+        } else {
+            ask_name_servers(name)
+        }
+    })
 }
 
 fn answer(
@@ -54,37 +64,52 @@ fn answer(
     Ok(found)
 }
 
-/// Asks the host's name servers. No name server: no network.
 fn ask_name_servers(name: &str) -> Result<(), DestinationFault> {
+    // No configuration: no network.
+    let (config, _) = hickory_resolver::system_conf::read_system_conf()
+        .map_err(|_| DestinationFault::Temporary)?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| DestinationFault::Resolver)?
-        .block_on(async {
-            let mut builder = hickory_resolver::Resolver::builder_tokio()
-                .map_err(|_| DestinationFault::Temporary)?;
-            builder.options_mut().timeout = std::time::Duration::from_secs(2);
-            let resolver = builder.build().map_err(|_| DestinationFault::Temporary)?;
-            says_no_ipv4(&resolver, name).await
-        })
+        .block_on(no_ipv4(config.name_servers(), name, Duration::from_secs(2)))
 }
 
 /// `Ok` only when a name server says that `name` does not exist or has no IPv4
-/// address.
-async fn says_no_ipv4(resolver: &TokioResolver, name: &str) -> Result<(), DestinationFault> {
+/// address. One server after the other, as glibc: the first clear answer
+/// counts. A pool of them stops at the first failure.
+async fn no_ipv4(
+    servers: &[NameServerConfig],
+    name: &str,
+    wait: Duration,
+) -> Result<(), DestinationFault> {
     // With the root dot: no search list.
-    match resolver.ipv4_lookup(format!("{name}.")).await {
-        Err(NetError::Dns(DnsError::NoRecordsFound(no)))
-            if matches!(
-                no.response_code,
-                ResponseCode::NXDomain | ResponseCode::NoError
-            ) =>
-        {
-            Ok(())
+    let name = format!("{name}.");
+    for server in servers {
+        let mut builder = Resolver::builder_with_config(
+            ResolverConfig::from_name_servers(vec![server.clone()]),
+            TokioRuntimeProvider::default(),
+        );
+        builder.options_mut().timeout = wait;
+        builder.options_mut().attempts = 1;
+        let Ok(resolver) = builder.build() else {
+            continue;
+        };
+        match resolver.ipv4_lookup(name.as_str()).await {
+            Err(NetError::Dns(DnsError::NoRecordsFound(no)))
+                if matches!(
+                    no.response_code,
+                    ResponseCode::NXDomain | ResponseCode::NoError
+                ) =>
+            {
+                return Ok(());
+            }
+            // An address: the two resolvers do not agree.
+            Ok(_) => break,
+            Err(_) => {}
         }
-        // An address too: the two resolvers do not agree.
-        _ => Err(DestinationFault::Temporary),
     }
+    Err(DestinationFault::Temporary)
 }
 
 /// As `ToSocketAddrs`, which hides the error code.

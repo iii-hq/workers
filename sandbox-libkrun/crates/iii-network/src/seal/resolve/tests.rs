@@ -58,17 +58,15 @@ fn getaddrinfo_gives_every_address() {
     assert_eq!(lookup("a\0b"), Err(DestinationFault::Resolver));
 }
 
-/// What a name server answers to the second question.
+/// What the name servers answer to the second question.
 mod second_question {
-    use super::super::says_no_ipv4;
+    use super::super::no_ipv4;
     use super::*;
     use hickory_proto::op::Message;
     use hickory_proto::rr::rdata::{A, CNAME};
     use hickory_proto::rr::{Name, RData, Record};
     use hickory_proto::serialize::binary::{BinDecodable, BinEncodable};
-    use hickory_resolver::config::{NameServerConfig, ResolverConfig};
-    use hickory_resolver::net::runtime::TokioRuntimeProvider;
-    use std::time::Duration;
+    use tokio::net::UdpSocket;
 
     #[derive(Clone, Copy, Debug)]
     enum Reply {
@@ -78,69 +76,73 @@ mod second_question {
         Alias,
         Silent,
     }
+    use Reply::*;
+    const NX: Reply = Code(ResponseCode::NXDomain);
+    const FAIL: Reply = Code(ResponseCode::ServFail);
 
-    async fn asked(reply: Reply) -> Result<(), DestinationFault> {
-        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let mut config = NameServerConfig::udp(Ipv4Addr::LOCALHOST.into());
-        config.connections[0].port = server.local_addr().unwrap().port();
-        let mut builder = hickory_resolver::Resolver::builder_with_config(
-            ResolverConfig::from_name_servers(vec![config]),
-            TokioRuntimeProvider::default(),
-        );
-        builder.options_mut().timeout = Duration::from_millis(200);
-        builder.options_mut().attempts = 1;
-        let resolver = builder.build().unwrap();
-        let serve = async {
-            let mut buf = [0; 512];
-            loop {
-                let (n, from) = server.recv_from(&mut buf).await.unwrap();
-                let query = Message::from_bytes(&buf[..n]).unwrap();
-                let asked = query.queries[0].name().clone();
-                let mut answer = Message::response(query.id, query.op_code);
-                answer.metadata.recursion_available = true;
-                answer.add_query(query.queries[0].clone());
-                let gone = asked.to_ascii() == "gone.example.";
-                match reply {
-                    Reply::Silent => continue,
-                    Reply::Code(code) => answer.metadata.response_code = code,
-                    Reply::Address => {
-                        let peer = RData::A(A(Ipv4Addr::new(203, 0, 113, 9)));
-                        answer.add_answer(Record::from_rdata(asked, 60, peer));
-                    }
-                    Reply::Alias if gone => {
-                        let other = Name::from_ascii("other.example.").unwrap();
-                        let other = RData::CNAME(CNAME(other));
-                        answer.add_answer(Record::from_rdata(asked, 60, other));
-                    }
-                    Reply::Alias => {}
+    async fn serve(server: UdpSocket, reply: Reply) {
+        let mut buf = [0; 512];
+        loop {
+            let (n, from) = server.recv_from(&mut buf).await.unwrap();
+            let query = Message::from_bytes(&buf[..n]).unwrap();
+            let asked = query.queries[0].name().clone();
+            let mut answer = Message::response(query.id, query.op_code);
+            answer.metadata.recursion_available = true;
+            answer.add_query(query.queries[0].clone());
+            match reply {
+                Silent => continue,
+                Code(code) => answer.metadata.response_code = code,
+                Address => {
+                    let peer = RData::A(A(Ipv4Addr::new(203, 0, 113, 9)));
+                    answer.add_answer(Record::from_rdata(asked, 60, peer));
                 }
-                let raw = answer.to_bytes().unwrap();
-                server.send_to(&raw, from).await.unwrap();
+                Alias if asked.to_ascii() == "gone.example." => {
+                    let other = Name::from_ascii("other.example.").unwrap();
+                    let other = RData::CNAME(CNAME(other));
+                    answer.add_answer(Record::from_rdata(asked, 60, other));
+                }
+                Alias => {}
             }
-        };
-        tokio::select! {
-            result = says_no_ipv4(&resolver, "gone.example") => result,
-            () = serve => unreachable!(),
+            let raw = answer.to_bytes().unwrap();
+            server.send_to(&raw, from).await.unwrap();
         }
+    }
+
+    async fn asked(replies: &[Reply]) -> Result<(), DestinationFault> {
+        let mut servers = Vec::new();
+        for reply in replies {
+            let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mut config = NameServerConfig::udp(Ipv4Addr::LOCALHOST.into());
+            config.connections[0].port = server.local_addr().unwrap().port();
+            servers.push(config);
+            tokio::spawn(serve(server, *reply));
+        }
+        no_ipv4(&servers, "gone.example", Duration::from_millis(200)).await
     }
 
     #[tokio::test]
     async fn only_a_name_servers_no_is_no_ipv4_address() {
-        for reply in [
-            Reply::Code(ResponseCode::NXDomain),
-            Reply::Code(ResponseCode::NoError),
-            Reply::Alias,
+        for replies in [
+            &[NX][..],
+            &[Code(ResponseCode::NoError)],
+            &[Alias],
+            // The next server answers for one that fails.
+            &[FAIL, NX],
+            &[Code(ResponseCode::Refused), NX],
+            &[Silent, NX],
         ] {
-            assert_eq!(asked(reply).await, Ok(()), "{reply:?}");
+            assert_eq!(asked(replies).await, Ok(()), "{replies:?}");
         }
-        for reply in [
-            Reply::Code(ResponseCode::ServFail),
-            Reply::Code(ResponseCode::Refused),
-            Reply::Address,
-            Reply::Silent,
+        for replies in [
+            &[][..],
+            &[FAIL],
+            &[Code(ResponseCode::Refused)],
+            &[Silent, FAIL],
+            &[Address],
+            &[Address, NX],
         ] {
-            let result = asked(reply).await;
-            assert_eq!(result, Err(DestinationFault::Temporary), "{reply:?}");
+            let result = asked(replies).await;
+            assert_eq!(result, Err(DestinationFault::Temporary), "{replies:?}");
         }
     }
 }
