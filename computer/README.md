@@ -328,9 +328,9 @@ finger, about a twentieth of the screen's height, right before it clicks:
   blinks under the finger): nothing is clicked, and the call fails with
   `screen_changed`. The app says "The screen changed, nothing was clicked" and
   shows the new picture.
-- **It keeps looking different**: "This keeps moving. Tap again and it clicks,
-  unless something new came". The next tap there passes, once, on what that place
-  has shown in the pictures since, up to 0.3 s before the tap: another step of the
+- **It keeps looking different**: "This keeps moving. Tap again: it clicks unless
+  something new appeared". The next tap there passes, once, on what that place has
+  shown in the pictures since, up to 0.3 s before the tap: another step of the
   same spinner. A page or a dialog that came in its place is refused as changed,
   and so are most taps on a film that never shows the same again: press a key
   there instead, as space to pause it. The app shows the same words once in 5

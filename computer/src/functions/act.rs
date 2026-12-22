@@ -627,7 +627,7 @@ mod tests {
     const BUTTON: Box = (340, 280, 120, 40);
     const DIALOG: Box = (200, 200, 500, 300);
     const CHANGED: &str = "The screen changed, nothing was clicked";
-    const MOVES: &str = "This keeps moving. Tap again and it clicks, unless something new came";
+    const MOVES: &str = "This keeps moving. Tap again: it clicks unless something new appeared";
     const SIZE: &str = "The screen has another size, nothing was clicked";
 
     #[tokio::test]
@@ -735,7 +735,7 @@ mod tests {
         assert_eq!(phone.clicks(), 1);
     }
 
-    /// The page comes as the person goes for "Tap again and it clicks".
+    /// The page comes as the person goes for "Tap again: it clicks".
     #[tokio::test]
     async fn the_next_tap_never_lands_on_a_page_nobody_saw() {
         let phone = at_a_film().await;

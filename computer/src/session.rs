@@ -627,7 +627,7 @@ impl Session {
         // The person taps on the new picture: it comes now.
         self.frame_soon();
         Err(refused(if moving {
-            "This keeps moving. Tap again and it clicks, unless something new came"
+            "This keeps moving. Tap again: it clicks unless something new appeared"
         } else {
             "The screen changed, nothing was clicked"
         }))

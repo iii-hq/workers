@@ -553,7 +553,7 @@ mod tests {
         assert_ne!(tried(&aim, 9, 7_500, &film(10, 7_500)), Verdict::Lands);
     }
 
-    /// They read "Tap again and it clicks" of a spinner, and the page
+    /// They read "Tap again: it clicks" of a spinner, and the page
     /// comes before they do.
     #[test]
     fn the_yes_to_a_place_that_moves_is_not_one_to_what_comes_there() {
