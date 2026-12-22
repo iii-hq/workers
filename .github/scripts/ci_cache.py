@@ -49,6 +49,7 @@ import datetime
 import functools
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import os
@@ -88,6 +89,11 @@ ESCAPES = re.compile(r"""["'`(]/?((?:\.\./)+[^"'`)\n?]+)""")
 
 # A whole line: a doc link to another worker is not an input.
 COMMENT = re.compile(r"^\s*//.*$", re.M)
+
+
+# What a request can fail with: URLError and timeouts are OSErrors, and a
+# response cut short is an HTTPException.
+UNREACHABLE = (OSError, http.client.HTTPException)
 
 
 def git(*args: str) -> str:
@@ -421,7 +427,7 @@ class Bucket:
                     return None
                 if error.code < 500 and error.code != 429 or attempt == attempts:
                     raise
-            except (urllib.error.URLError, TimeoutError):
+            except UNREACHABLE:
                 if attempt == attempts:
                     raise
             time.sleep(attempt)
@@ -449,7 +455,7 @@ def unpack(data: bytes, worker: str, key: str, bin_dir: pathlib.Path) -> bool:
             binary = archive.extractfile(worker).read()  # type: ignore[union-attr]
     except (tarfile.TarError, zlib.error, EOFError, KeyError, ValueError, OSError, AttributeError):
         return False
-    if (manifest.get("worker"), manifest.get("key")) != (worker, key):
+    if not isinstance(manifest, dict) or (manifest.get("worker"), manifest.get("key")) != (worker, key):
         return False
     if manifest.get("sha256") != hashlib.sha256(binary).hexdigest():
         return False
@@ -461,7 +467,8 @@ def unpack(data: bytes, worker: str, key: str, bin_dir: pathlib.Path) -> bool:
 
 
 def trusted() -> bool:
-    return os.environ.get("GITHUB_REF") == "refs/heads/main" and os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
+    # A push, and nothing else: a run dispatched from main can check out any ref.
+    return os.environ.get("GITHUB_REF") == "refs/heads/main" and os.environ.get("GITHUB_EVENT_NAME") == "push"
 
 
 def readable_scopes() -> list[str]:
@@ -495,7 +502,7 @@ def command_fetch(args: argparse.Namespace, keys: Keys) -> int:
         for scope in readable_scopes():
             try:
                 data = bucket.request("GET", object_name("bin", scope, args.profile, worker, key))
-            except (urllib.error.URLError, TimeoutError) as error:
+            except UNREACHABLE as error:
                 warn(f"cache lookup of {worker} failed ({error}); building it")
                 return worker, None
             if data is not None and unpack(data, worker, key, args.bin_dir):
@@ -533,7 +540,7 @@ def command_store(args: argparse.Namespace, keys: Keys) -> int:
             data = pack(args.bin_dir, worker, key, keys.describe(worker))
             bucket.request("PUT", object_name("bin", writable_scope(), args.profile, worker, key), data)
             print(f"{worker:24} stored ({writable_scope()}, {len(data) >> 20} MB)", file=sys.stderr)
-        except (OSError, TimeoutError) as error:  # URLError is an OSError
+        except UNREACHABLE as error:
             warn(f"could not store {worker}: {error}")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
@@ -552,10 +559,12 @@ def command_unpassed(args: argparse.Namespace, keys: Keys) -> int:
             try:
                 data = bucket.request("GET", object_name("passed", scope, args.job, worker, key))
                 found = json.loads(data) if data else {}
-            except (OSError, TimeoutError, ValueError) as error:  # URLError is an OSError
+            except (*UNREACHABLE, ValueError) as error:
                 warn(f"could not look up {worker}'s last pass ({error}); running it")
                 return None
-            if found.get("key") == key and 0 <= time.time() - found.get("at", 0) < PASS_LASTS:
+            if not isinstance(found, dict) or not isinstance(found.get("at"), int):
+                continue
+            if found.get("key") == key and 0 <= time.time() - found["at"] < PASS_LASTS:
                 return found
         return None
 
@@ -569,7 +578,7 @@ def command_unpassed(args: argparse.Namespace, keys: Keys) -> int:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             summary.write(f"### {args.job}: {len(passed)} of {len(records)} already passed with this content\n\n")
             summary.write("| Worker | Passed in |\n| --- | --- |\n")
-            summary.writelines(f"| {worker} | {found['run']} |\n" for worker, found in sorted(passed.items()))
+            summary.writelines(f"| {worker} | {found.get('run', '')} |\n" for worker, found in sorted(passed.items()))
     return 0
 
 
@@ -583,7 +592,7 @@ def command_passed(args: argparse.Namespace, keys: Keys) -> int:
         body = json.dumps({"key": key, "at": int(time.time()), "run": f"{server}/{repository}/actions/runs/{run}"})
         try:
             bucket.request("PUT", object_name("passed", writable_scope(), args.job, worker, key), body.encode())
-        except (OSError, TimeoutError) as error:
+        except UNREACHABLE as error:
             warn(f"could not record that {worker} passed: {error}")
     return 0
 

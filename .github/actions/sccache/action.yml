@@ -6,7 +6,7 @@ description: >-
   here compiles without the cache; it never fails the job.
 
 # Who reads and writes what:
-#   main          R2 `main`, read-write
+#   push to main  R2 `main`, read-write
 #   pull request  R2 `main` read-only, then what the same pull request compiled
 #                 before, on the GitHub Actions cache (scoped to its ref)
 #   fork          no credentials: only its own GitHub Actions cache entries
@@ -50,7 +50,7 @@ runs:
         CI_CACHE_BUCKET: ${{ inputs.bucket }}
         CI_CACHE_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         CI_CACHE_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
-        TRUSTED: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        TRUSTED: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
       run: |
         # sccache cannot cache incremental builds.
         echo 'CARGO_INCREMENTAL=0' >> "$GITHUB_ENV"

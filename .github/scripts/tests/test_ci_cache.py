@@ -1,9 +1,12 @@
 """Content keys and storage of the CI binary cache (ci_cache.py)."""
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import pathlib
 import subprocess
+import tarfile
 
 import pytest
 
@@ -277,11 +280,43 @@ def test_an_entry_that_is_not_what_its_key_names_is_a_miss(repository, bucket, m
     run("store", binary(tmp_path / "target", "alpha"), "alpha")
     name = next(iter(bucket.objects))
     other = ci_cache.pack(tmp_path / "target", "alpha", "0" * 40, {})
-    for corrupt in (b"not an archive", bucket.objects[name][:40], other):
+    listed = io.BytesIO()
+    with tarfile.open(fileobj=listed, mode="w:gz") as archive:
+        for member, data in (("manifest.json", b"[]"), ("alpha", b"\x7fELF")):
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    for corrupt in (b"not an archive", bucket.objects[name][:40], other, listed.getvalue()):
         bucket.objects[name] = corrupt
         run("fetch", tmp_path / "target/back", "alpha")
         assert capsys.readouterr().out.split() == ["alpha"]
         assert not (tmp_path / "target/back/alpha").exists()
+
+
+def test_a_run_dispatched_from_main_does_not_publish_to_it(repository, bucket, monkeypatch, tmp_path):
+    # The benchmark checks out any ref it is given.
+    as_main(monkeypatch)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    run("store", binary(tmp_path / "target", "alpha"), "alpha")
+    assert [name.split("/")[3] for name in bucket.objects] == ["pr"]
+
+
+def test_a_response_cut_short_is_retried_and_then_a_miss(repository, monkeypatch, tmp_path, capsys):
+    as_pull_request(monkeypatch)
+    for name, value in (("ENDPOINT", "https://cache.invalid"), ("BUCKET", "b"), ("ACCESS_KEY_ID", "a"), ("SECRET_ACCESS_KEY", "s")):
+        monkeypatch.setenv(f"CI_CACHE_{name}", value)
+    attempts = []
+
+    class CutShort(io.BytesIO):
+        def read(self, *_):
+            attempts.append(1)
+            raise http.client.IncompleteRead(b"half")
+
+    monkeypatch.setattr(ci_cache.urllib.request, "urlopen", lambda *_, **__: CutShort())
+    monkeypatch.setattr(ci_cache.time, "sleep", lambda _: None)
+    run("fetch", tmp_path / "bin", "alpha")
+    assert len(attempts) == 3
+    assert capsys.readouterr().out.split() == ["alpha"]
 
 
 def test_without_credentials_everything_is_built_and_nothing_stored(repository, monkeypatch, tmp_path, capsys):
@@ -372,8 +407,9 @@ def test_a_pass_expires_and_a_broken_record_is_none(repository, bucket, monkeypa
     for record in ({**fresh, "at": fresh["at"] - ci_cache.PASS_LASTS}, {**fresh, "key": "other"}, {**fresh, "at": fresh["at"] + 3600}):
         bucket.objects[name] = json.dumps(record).encode()
         assert unpassed(capsys, "alpha") == ["alpha"]
-    bucket.objects[name] = b"{"
-    assert unpassed(capsys, "alpha") == ["alpha"]
+    for broken in (b"{", b"[]", b"{}", json.dumps({**fresh, "at": "now"}).encode()):
+        bucket.objects[name] = broken
+        assert unpassed(capsys, "alpha") == ["alpha"]
 
 
 def test_an_unreachable_bucket_runs_every_check(repository, monkeypatch, capsys):

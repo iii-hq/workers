@@ -110,7 +110,10 @@ inputs behind it: compare two commits to see why a worker was rebuilt.
   pull request reads them, and writes its binaries under `pr` and its compiled
   crates to its own GitHub Actions cache. A fork's pull request has no
   credentials: it compiles everything and stores nothing. Release builds never
-  read this bucket.
+  read this bucket. The split is a convention of the scripts, not of the key:
+  R2 limits a key to a bucket, not to a prefix, so a branch pushed to this
+  repository could write to `main` on purpose. Enforcing it takes a second
+  bucket whose write key only a GitHub environment limited to `main` holds.
 - **Profiles.** Pull requests build the stack in the `ci` profile: the release
   profile without LTO and with sixteen codegen units, at the same optimization
   level. The push to `main` tests the `release` profile, the one that ships,

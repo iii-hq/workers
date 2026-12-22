@@ -118,7 +118,7 @@ def test_the_compile_cache_is_written_by_main_alone() -> None:
     assert install["continue-on-error"] == "true"
     enable = named_step(steps, "Enable sccache")
     assert enable["env"]["TRUSTED"] == (
-        "${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}"
+        "${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}"
     )
     run = enable["run"]
     assert '[[ "$TRUSTED" == true ]] || export SCCACHE_S3_RW_MODE=READ_ONLY' in run
@@ -227,6 +227,9 @@ def test_harness_benchmark_is_manual_and_keeps_cold_caches_isolated() -> None:
     assert stack["with"]["endpoint"] == "${{ inputs.use-cache && secrets.CI_CACHE_ENDPOINT || '' }}"
     # A cold run is cold on every cache: no prebuilt binary, no sccache.
     assert stack["with"]["compile-cache"] == "${{ inputs.use-cache }}"
+    # And it is not handed the credentials.
+    for name in ("access-key-id", "secret-access-key"):
+        assert stack["with"][name].startswith("${{ inputs.use-cache && secrets."), name
     validate = workflow("_harness-integration.yml")["jobs"]["validate"]["steps"]
     sccache = next(step for step in validate if step.get("uses") == "./.github/actions/sccache")
     assert sccache["if"] == "inputs.use-cache"

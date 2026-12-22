@@ -131,8 +131,8 @@ jobs:
           compile-cache: ${{ inputs.use-cache }}
           endpoint: ${{ inputs.use-cache && secrets.CI_CACHE_ENDPOINT || '' }}
           bucket: ${{ vars.CI_CACHE_BUCKET }}
-          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
+          access-key-id: ${{ inputs.use-cache && secrets.CI_CACHE_ACCESS_KEY_ID || '' }}
+          secret-access-key: ${{ inputs.use-cache && secrets.CI_CACHE_SECRET_ACCESS_KEY || '' }}
 
       - name: Package immutable stack bundle
         run: |
