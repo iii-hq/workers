@@ -58,7 +58,7 @@ pub struct RouterCountTokensRequest {
     /// that render it into the prompt they bill.
     #[serde(default)]
     pub response_format: Option<ResponseFormat>,
-    /// The turn's `router::chat` tool choice (optional), for providers whose
+    /// Optional tool choice for the turn, for providers whose
     /// billed prompt depends on it (Anthropic's tool-use preamble is longer
     /// for a forced call). Checked against `tools` as `router::chat` does.
     #[serde(default)]
