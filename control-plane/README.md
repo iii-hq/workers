@@ -278,9 +278,10 @@ Telegram thread (the channel worker's optional `<c>::origin::link` turns its ref
 **The briefing** (`summary::get {window}`, where `window` is `since_last_look` by default, `today`, `24h` or
 `7d`; `summary::seen` marks the person's last look, and without a mark the window is a day): per project, and for the work without one, what
 advanced (activities that reached `completed` in the window, by kind, without workflow steps, worker instances
-and listeners), what is stuck (failed in the window and not running again, `unknown`, open orphan items, queued
-leases), what waits for the person (open items by kind), what runs, the active schedules, the tickets in
-progress and those without an agent, and what was spent today with the daily budget that covers it. At the top,
+and listeners), what is stuck (open failure and orphan items, `unknown`, queued leases), what waits for the
+person (open items by kind), what runs, the agents that are open and idle (`idle`: root sessions, for a day
+after they stopped, and in no other count), the active schedules, the tickets in progress and those without an
+agent, and what was spent today with the daily budget that covers it. At the top,
 `other_machines` counts the person's other machines and how many need them, as iii cloud last sent it through
 `federation::others` (only the `iii-cloud` worker calls it; counts come in, nothing goes out). All of it is a
 count of local rows. An agent counts its own project only. The shared view carries the same counts, with what
