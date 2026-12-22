@@ -125,7 +125,8 @@
         "kind": "new",
         "text": "pnpm"
       }
-    ]
+    ],
+    "spaceBefore": [1]
   },
   {
     "name": "a word in the middle",
@@ -148,7 +149,8 @@
         "kind": "same",
         "text": " every day."
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "a word more",
@@ -205,7 +207,8 @@
         "kind": "same",
         "text": " reviews checkout."
       }
-    ]
+    ],
+    "spaceBefore": [1]
   },
   {
     "name": "at the end",
@@ -228,7 +231,8 @@
         "kind": "same",
         "text": "."
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "words after the end",
@@ -324,7 +328,8 @@
         "kind": "same",
         "text": "."
       }
-    ]
+    ],
+    "spaceBefore": [5]
   },
   {
     "name": "memory: the price",
@@ -374,7 +379,8 @@
         "kind": "same",
         "text": "."
       }
-    ]
+    ],
+    "spaceBefore": [4]
   },
   {
     "name": "memory: two sentences",
@@ -409,7 +415,8 @@
         "kind": "same",
         "text": " rewrite them."
       }
-    ]
+    ],
+    "spaceBefore": [5]
   },
   {
     "name": "nothing in common",
@@ -424,7 +431,8 @@
         "kind": "new",
         "text": "Prefers pnpm, never npm!"
       }
-    ]
+    ],
+    "spaceBefore": [1]
   },
   {
     "name": "three words to three others",
@@ -439,7 +447,8 @@
         "kind": "new",
         "text": "uno dos tres"
       }
-    ]
+    ],
+    "spaceBefore": [1]
   },
   {
     "name": "white space alone between two changes goes and comes",
@@ -512,7 +521,8 @@
         "kind": "new",
         "text": "mailer"
       }
-    ]
+    ],
+    "spaceBefore": [4]
   },
   {
     "name": "the same word many times",
@@ -546,7 +556,8 @@
         "kind": "new",
         "text": "never npm"
       }
-    ]
+    ],
+    "spaceBefore": [1]
   },
   {
     "name": "a full stop is a word by itself",
@@ -580,7 +591,8 @@
         "kind": "new",
         "text": "!"
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "marks inside a word stay in it",
@@ -603,7 +615,8 @@
         "kind": "same",
         "text": ", e.g. now."
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "quotes",
@@ -638,7 +651,8 @@
         "kind": "same",
         "text": " twice"
       }
-    ]
+    ],
+    "spaceBefore": [2, 5]
   },
   {
     "name": "quotes around another word",
@@ -673,7 +687,8 @@
         "kind": "same",
         "text": "»"
       }
-    ]
+    ],
+    "spaceBefore": [5]
   },
   {
     "name": "brackets and an ellipsis",
@@ -724,7 +739,8 @@
         "kind": "new",
         "text": "..."
       }
-    ]
+    ],
+    "spaceBefore": [1, 4, 10]
   },
   {
     "name": "a run of marks alone",
@@ -774,7 +790,8 @@
         "kind": "same",
         "text": "` first"
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "accents",
@@ -809,7 +826,8 @@
         "kind": "same",
         "text": "."
       }
-    ]
+    ],
+    "spaceBefore": [5]
   },
   {
     "name": "an accent as one character or as two is not the same text",
@@ -828,7 +846,8 @@
         "kind": "same",
         "text": " fechado"
       }
-    ]
+    ],
+    "spaceBefore": [1]
   },
   {
     "name": "emoji",
@@ -863,7 +882,8 @@
         "kind": "same",
         "text": "!"
       }
-    ]
+    ],
+    "spaceBefore": [5]
   },
   {
     "name": "the same emoji",
@@ -886,7 +906,8 @@
         "kind": "same",
         "text": " lint"
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "no spaces between the words",
@@ -901,7 +922,8 @@
         "kind": "new",
         "text": "在庫の同期は五回まで再試行します。"
       }
-    ]
+    ],
+    "spaceBefore": [1]
   },
   {
     "name": "right to left",
@@ -920,7 +942,8 @@
         "kind": "new",
         "text": "يوم الجمعة"
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "other white space",
@@ -939,7 +962,8 @@
         "kind": "new",
         "text": "less"
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "line breaks",
@@ -1268,7 +1292,8 @@
         "kind": "new",
         "text": "last?"
       }
-    ]
+    ],
+    "spaceBefore": [34]
   },
   {
     "name": "one past the limit: all that is left goes and comes",
@@ -1291,7 +1316,8 @@
         "kind": "same",
         "text": ", same end."
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "past the limit on one side only",
@@ -1314,7 +1340,8 @@
         "kind": "same",
         "text": ", same end."
       }
-    ]
+    ],
+    "spaceBefore": [2]
   },
   {
     "name": "long, with little left between its same start and end",
@@ -1349,6 +1376,7 @@
         "kind": "same",
         "text": " b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32 b33 b34 b35 b36 b37 b38 b39 b40 b41 b42 b43 b44 b45 b46 b47 b48 b49 b50 b51 b52 b53 b54 b55 b56 b57 b58 b59 b60 b61 b62 b63 b64 b65 b66 b67 b68 b69 b70 b71 b72 b73 b74 b75 b76 b77 b78 b79 b80 b81 b82 b83 b84 b85 b86 b87 b88 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32 b33 b34 b35 b36 b37 b38 b39 b40 b41 b42 b43 b44 b45 b46 b47 b48 b49 b50 b51 b52 b53 b54 b55 b56 b57 b58 b59 b60 b61 b62 b63 b64 b65 b66 b67 b68 b69 b70 b71 b72 b73 b74 b75 b76 b77 b78 b79 b80 b81 b82 b83 b84 b85 b86 b87 b88 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32 b33 b34 b35 b36 b37 b38 b39 b40 b41 b42 b43 b44 b45 b46 b47 b48 b49 b50 b51 b52 b53 b54 b55 b56 b57 b58 b59 b60 b61 b62 b63 b64 b65 b66 b67 b68 b69 b70 b71 b72 b73 b74 b75 b76 b77 b78 b79 b80 b81 b82 b83 b84 b85 b86 b87 b88 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32 b33 b34 b35 b36 b37 b38 b39 b40 b41 b42 b43 b44 b45 b46 b47 b48 b49 b50 b51 b52 b53 b54 b55 b56 b57 b58 b59 b60 b61 b62 b63 b64 b65 b66 b67 b68 b69 b70 b71 b72 b73 b74 b75 b76 b77 b78 b79 b80 b81 b82 b83 b84 b85 b86 b87 b88 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32 b33 b34 b35 b36 b37 b38 b39 b40 b41 b42 b43 b44 b45 b46 b47 b48 b49 b50 b51 b52 b53 b54 b55 b56 b57 b58 b59 b60 b61 b62 b63 b64 b65 b66 b67 b68 b69 b70 b71 b72 b73 b74 b75 b76 b77 b78 b79 b80 b81 b82 b83 b84 b85 b86 b87 b88 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32 b33 b34 b35 b36 b37 b38 b39 b40 b41 b42 b43 b44 b45 b46 b47 b48 b49 b50 b51 b52 b53 b54 b55 b56 b57 b58 b59 b60 b61 b62 b63 b64 b65 b66 b67 b68 b69 b70 b71 b72 b73 b74 b75 b76 b77 b78 b79 b80 b81 b82 b83 b84 b85 b86 b87 b88 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 b21 b22 b23 b24 b25 b26 b27 b28 b29 b30 b31 b32 b33 b34 b35 b36 b37 b38 b39 b40 b41 b42 b43 b44 b45 b46 b47 b48 b49 b50 b51 b52 b53 b54 b55 b56 b57 b58 b59 b60 b61 b62 b63 b64 b65"
       }
-    ]
+    ],
+    "spaceBefore": [5]
   }
 ]

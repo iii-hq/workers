@@ -269,10 +269,21 @@ describe('a question from a widget', () => {
     await h.emitObserved('demo::on-ask', null)
     expect(h.prop('pad', 'subtitle')).toBe(Array(6).fill('forbidden').join(', '))
     expect([h.dialogs, h.menus, h.opened, h.shared, h.saved]).toEqual([[], [], [], [], []])
-    // With a page on screen there is where to draw it.
+    // With a page open there is where to draw it, there or when the person goes back to it.
     await h.mount('root')
     await h.emitObserved('demo::on-ask', null)
     expect(h.prop('pad', 'subtitle')).toMatch(/^true, 0, Shopping, /)
     expect(h.prop('pad', 'subtitle')).not.toContain('forbidden')
+  })
+
+  it('is any question of an app with no page open, whatever is on screen', async () => {
+    const h = await createTestHost({ bundle: await fixture('home-widgets'), ui: { confirm: () => true } })
+    await h.emitObserved('demo::on-late', null)
+    const page = await h.mount('root')
+    await h.emitObserved('demo::on-late', null)
+    await h.unmount(page)
+    await h.emitObserved('demo::on-late', null)
+    expect(h.clipboard).toEqual(['forbidden', 'true', 'forbidden'])
+    expect(h.dialogs).toHaveLength(1)
   })
 })
