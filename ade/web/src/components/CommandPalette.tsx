@@ -349,6 +349,7 @@ export interface CommandPaletteProps {
   onClose: () => void
   /** Rows the console can build without the engine: pages, chats, actions. */
   localEntries: PaletteEntry[]
+  registryNotice?: ReactNode
   /** Where a worker row goes when chosen, by worker name. */
   onOpenWorker: (name: string) => void
   /** Where a function row goes when chosen (its worker's row). */
@@ -378,6 +379,7 @@ export function CommandPalette({
   open,
   onClose,
   localEntries,
+  registryNotice,
   onOpenWorker,
   onOpenFunction,
   readInventory = readEngine,
@@ -405,6 +407,7 @@ export function CommandPalette({
   const [recents, setRecents] = useState<RecentEntry[]>([])
   const [numbering, setNumbering] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const noticeRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const viewportStyle = useKeyboardInset(open)
   const platform = shortcutPlatform()
@@ -686,6 +689,13 @@ export function CommandPalette({
       onClose()
       return
     }
+    if (noticeRef.current?.contains(event.target as Node)) {
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        inputRef.current?.focus()
+      }
+      return
+    }
     const picked = matchDigitIndex('palette.pick', event, platform)
     if (picked !== null) {
       event.preventDefault()
@@ -706,6 +716,16 @@ export function CommandPalette({
       event.preventDefault()
       const step = event.shiftKey ? -1 : 1
       const index = FILTERS.findIndex((option) => option.id === filter)
+      if (
+        registryNotice &&
+        ((index === 0 && step < 0) ||
+          (index === FILTERS.length - 1 && step > 0))
+      ) {
+        setFilter(FILTERS[(index + step + FILTERS.length) % FILTERS.length].id)
+        restart()
+        noticeRef.current?.querySelector('button')?.focus()
+        return
+      }
       const next = (index + step + FILTERS.length) % FILTERS.length
       setFilter(FILTERS[next].id)
       restart()
@@ -884,6 +904,7 @@ export function CommandPalette({
           </div>
         ) : null}
 
+        {registryNotice ? <div ref={noticeRef}>{registryNotice}</div> : null}
         <div
           ref={listRef}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"

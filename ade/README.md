@@ -301,6 +301,19 @@ flowchart LR
 runtime connection settings, hosts injected worker UI assets, and transparently
 proxies `/ws` to the iii engine. The browser only ever talks to one origin.
 
+## Provider discovery
+
+The command palette, Add a provider and model setup follow **Include installable
+workers** in the Directory settings (`registry_search`, on by default). Turn it
+off to keep these views from fetching the public provider list automatically.
+If the Directory is missing, ambiguous or unreadable, discovery also waits for
+a click. Installed providers and local setup choices remain available.
+
+**Search registry once** fetches the provider list for this view without changing
+the setting. The browser contacts `api.workers.iii.dev` directly, including the
+console origin. The request uses the provider tag and pagination cursor. Search
+text stays local to the console and engine. Installing a worker is a separate action.
+
 ## Configuration
 
 The ADE worker registers a `console` entry with the central `configuration` worker.

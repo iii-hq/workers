@@ -1,5 +1,9 @@
 import { Check, Plus, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  RegistrySearch,
+  useRegistryProviders,
+} from '@/components/RegistrySearch'
 import { Button } from '@/components/shadcn/button'
 import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -14,7 +18,6 @@ import {
 import { bundledProviderMark } from '@/lib/provider-marks'
 import { cn } from '@/lib/utils'
 import {
-  fetchRegistryProviders,
   providerIdForRegistryWorker,
   type RegistryWorker,
   registryWorkerMatchesProvider,
@@ -139,10 +142,7 @@ export function AddProviderPanel({
   const ctx = useConversationsCtxOptional()
   const live = ctx?.backend.id === 'real'
   const presentProviders = providers ?? ctx?.presentProviders ?? []
-  const [registry, setRegistry] = useState<{
-    workers: RegistryWorker[] | null
-    error: boolean
-  }>({ workers: registryWorkers ?? null, error: false })
+  const registry = useRegistryProviders({ provided: registryWorkers })
   const [installed, setInstalled] = useState<ReadonlySet<string>>(
     () => new Set(installedWorkerNames ?? []),
   )
@@ -152,27 +152,6 @@ export function AddProviderPanel({
   // The worker an Add is waiting on to open its settings; null once it opens,
   // fails or the wait runs out.
   const [awaiting, setAwaiting] = useState<string | null>(null)
-
-  const loadRegistry = useCallback((signal?: AbortSignal) => {
-    setRegistry({ workers: null, error: false })
-    void fetchRegistryProviders({ signal })
-      .then((workers) => {
-        if (!signal?.aborted) setRegistry({ workers, error: false })
-      })
-      .catch(() => {
-        if (!signal?.aborted) setRegistry({ workers: [], error: true })
-      })
-  }, [])
-
-  useEffect(() => {
-    if (registryWorkers !== undefined) {
-      setRegistry({ workers: registryWorkers, error: false })
-      return
-    }
-    const controller = new AbortController()
-    loadRegistry(controller.signal)
-    return () => controller.abort()
-  }, [registryWorkers, loadRegistry])
 
   // Workers already connected, read again whenever one connects or leaves,
   // so a worker added from a terminal drops out of the list too.
@@ -464,6 +443,16 @@ export function AddProviderPanel({
     </ul>
   )
 
+  if (registry.manual) {
+    return (
+      <RegistrySearch
+        searchOnce={registry.searchOnce}
+        failed={registry.error}
+        disabled={disabled}
+      />
+    )
+  }
+
   if (searchMode && registry.error && words.length > 0) {
     return (
       <section
@@ -481,7 +470,7 @@ export function AddProviderPanel({
           <Button
             variant="ghost"
             size="xs"
-            onClick={() => loadRegistry()}
+            onClick={registry.searchOnce}
             className="shrink-0"
           >
             Retry
@@ -582,7 +571,7 @@ export function AddProviderPanel({
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => loadRegistry()}
+                onClick={registry.searchOnce}
               >
                 Retry
               </Button>

@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
+import { automaticRegistrySearch } from '@/lib/registry-search'
 import { AddProviderPanel } from './AddProviderPanel'
 
 ;(
@@ -11,12 +12,41 @@ import { AddProviderPanel } from './AddProviderPanel'
 const { fetchRegistry } = vi.hoisted(() => ({
   fetchRegistry: vi.fn<() => Promise<unknown>>(),
 }))
+vi.mock('@/lib/registry-search', () => ({
+  automaticRegistrySearch: vi.fn(async () => true),
+}))
 vi.mock('@/lib/workers-registry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/workers-registry')>()),
   fetchRegistryProviders: fetchRegistry,
 }))
 
 describe('AddProviderPanel search results', () => {
+  it('does not send a search while typing with automatic search off', async () => {
+    vi.mocked(automaticRegistrySearch).mockResolvedValueOnce(false)
+    fetchRegistry.mockClear().mockResolvedValueOnce([])
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      for (const query of ['de', 'deep']) {
+        await act(async () =>
+          root.render(
+            <AddProviderPanel
+              installedWorkerNames={[]}
+              providers={[]}
+              query={query}
+            />,
+          ),
+        )
+      }
+      expect(container.textContent).toContain('Registry search is off')
+      expect(fetchRegistry).not.toHaveBeenCalled()
+      await act(async () => container.querySelector('button')?.click())
+      expect(fetchRegistry).toHaveBeenCalledTimes(1)
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
+  })
   it('says the registry is unreachable, never that nothing matches', async () => {
     fetchRegistry.mockRejectedValueOnce(new Error('offline'))
     fetchRegistry.mockResolvedValueOnce([

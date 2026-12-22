@@ -6,6 +6,9 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { PinnedModel } from '@/lib/pinned-models'
 import { ModelLibraryDialog } from './ModelLibraryDialog'
 
+vi.mock('@/lib/registry-search', () => ({
+  automaticRegistrySearch: async () => true,
+}))
 vi.mock('@/lib/workers-registry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/workers-registry')>()),
   fetchRegistryProviders: async () => [

@@ -11,8 +11,12 @@ import type {
   OnboardingController,
 } from './use-onboarding'
 
+const fetchProviders = vi.hoisted(() => vi.fn(async () => []))
+vi.mock('@/lib/registry-search', () => ({
+  automaticRegistrySearch: async () => false,
+}))
 vi.mock('@/lib/workers-registry', () => ({
-  fetchRegistryProviders: () => Promise.resolve([]),
+  fetchRegistryProviders: fetchProviders,
 }))
 // The sign-in talks to the engine; here it only has to stand in its place.
 vi.mock('@/components/chat/DeviceSignIn', () => ({
@@ -119,6 +123,19 @@ const button = (label: RegExp) => {
 }
 
 describe('ModelsStep choices', () => {
+  it('keeps local choices while the public directory waits for a click', async () => {
+    const noop = () => undefined
+    await act(async () =>
+      root.render(
+        <ModelsStep onboarding={controller({})} onBack={noop} onNext={noop} />,
+      ),
+    )
+    expect(checkbox('Claude Code')).toBeDefined()
+    expect(container.textContent).toContain('Registry search is off')
+    expect(fetchProviders).not.toHaveBeenCalled()
+    await act(async () => button(/Search registry once/).click())
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+  })
   it('keeps every checked provider checked when another one connects from here', () => {
     const noop = () => undefined
     act(() =>
