@@ -63,7 +63,7 @@ describe('a line', () => {
     ['level', flow(2, 2), '312 wait, as many come as go'],
     ['stopped', flow(1, 0), '312 wait, none done in the last 5 min'],
     // Two readings say nothing about a minute.
-    ['moving', flow(2, 2, 2), '312 wait'],
+    ['counting', flow(2, 2, 2), '312 wait'],
   ])('that is %s', (move, more, said) => {
     const q = over(more)
     expect([moveOf(q, NOW), lineText(q, NOW)]).toEqual([move, said])
@@ -180,9 +180,12 @@ describe('one scale for the charts', () => {
     expect(cutText([q], scale, CLOCK)).toBe(text)
   })
 
-  it('takes as much for the same count in a chart that goes less deep', () => {
+  it('a chart that goes less deep ends sooner, with its line at the same height', () => {
     const scale = scaleOf([over(flow(2, 6)), over(flow(3, 1))])
     const [a, b] = [endsOf(over(flow(2, 6)), scale), endsOf(over(flow(3, 1)), scale)]
-    expect(a.up + a.down).toBe(b.up + b.down)
+    expect([a, b]).toEqual([
+      { up: 3, down: 6 },
+      { up: 3, down: 1 },
+    ])
   })
 })

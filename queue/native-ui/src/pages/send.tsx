@@ -3,6 +3,7 @@
 import {
   Column,
   createSignal,
+  Divider,
   EmptyState,
   For,
   type JsonObject,
@@ -17,7 +18,7 @@ import { SendByHand } from '../by-hand'
 import { moveText } from '../model/pace'
 import { listText } from '../model/time'
 import { hueOfQueue, now, overview, queues } from '../store'
-import { Section, Stale, Waiting } from '../ui'
+import { Inset, Section, Stale, Waiting } from '../ui'
 
 export function SendPage(props: { params: JsonObject }) {
   const [topic, setTopic] = createSignal(typeof props.params.topic === 'string' ? props.params.topic : null)
@@ -28,24 +29,27 @@ export function SendPage(props: { params: JsonObject }) {
   return (
     <Page title="Send one by hand" subtitle={topic() ?? undefined}>
       <Show when={overview()} fallback={<Waiting />}>
-        <Scroll testTag="send" gap={20} padding={[16, 16, 32, 16]}>
-          <Stale />
+        <Scroll testTag="send" gap={20} padding={[16, 0, 32, 0]}>
+          <Stale inset />
           <Show
             when={topic()}
             fallback={
               <>
-                <Section title="TO WHICH TOPIC" testTag="topics">
+                <Section title="TO WHICH TOPIC" testTag="topics" rows>
                   <Column>
                     <For each={topics()}>
                       {(q) => (
-                        <ListRow
-                          testTag={`topic-${q.name}`}
-                          hue={hueOfQueue(q.name)}
-                          title={q.name}
-                          subtitle={q.waiting === null ? undefined : moveText(q, now())}
-                          chevron
-                          onPress={() => setTopic(q.name)}
-                        />
+                        <>
+                          <ListRow
+                            testTag={`topic-${q.name}`}
+                            hue={hueOfQueue(q.name)}
+                            title={q.name}
+                            subtitle={q.waiting === null ? undefined : moveText(q, now())}
+                            chevron
+                            onPress={() => setTopic(q.name)}
+                          />
+                          <Divider />
+                        </>
                       )}
                     </For>
                   </Column>
@@ -58,20 +62,22 @@ export function SendPage(props: { params: JsonObject }) {
                     />
                   </Show>
                 </Section>
-                <TextField
-                  testTag="topic-name"
-                  label="Another topic"
-                  placeholder="orders.created"
-                  autocorrect={false}
-                  mono
-                  imeAction="next"
-                  value={typed()}
-                  onChange={setTyped}
-                  onSubmit={go}
-                />
-                <Text role="small" tone="muted" visible={named().length > 0} testTag="not-named">
-                  {`${listText(named().map((q) => q.name))} ${named().length === 1 ? 'takes' : 'take'} messages from code only: a worker calls a function through ${named().length === 1 ? 'it' : 'them'}.`}
-                </Text>
+                <Inset gap={20}>
+                  <TextField
+                    testTag="topic-name"
+                    label="Another topic"
+                    placeholder="orders.created"
+                    autocorrect={false}
+                    mono
+                    imeAction="next"
+                    value={typed()}
+                    onChange={setTyped}
+                    onSubmit={go}
+                  />
+                  <Text role="small" tone="muted" visible={named().length > 0} testTag="not-named">
+                    {`${listText(named().map((q) => q.name))} ${named().length === 1 ? 'takes' : 'take'} messages from code only: a worker calls a function through ${named().length === 1 ? 'it' : 'them'}.`}
+                  </Text>
+                </Inset>
               </>
             }
           >

@@ -32,7 +32,7 @@ import { columnsOf, SENT, sorted } from '../model/table'
 import { count, grouped, whenText } from '../model/time'
 import { usePicking } from '../picking'
 import { allRead, clock, deadCount, deadOf, lettersOf, MOST, now, overview, queueOf, readingOf } from '../store'
-import { NoQueue, Stale, Waiting } from '../ui'
+import { Inset, NoQueue, Stale, Waiting } from '../ui'
 import { Empty } from './gave-up'
 import { callsOf } from './queue'
 
@@ -249,7 +249,7 @@ export function TriagePage(props: { params: JsonObject }) {
               </Row>
             </Column>
             <Divider vertical />
-            <Scroll width={PANEL} gap={16} padding={[16, 20, 32, 20]} testTag="triage-panel">
+            <Scroll width={PANEL} gap={16} padding={[16, 0, 32, 0]} testTag="triage-panel">
               <Show
                 when={letter()}
                 fallback={
@@ -289,54 +289,58 @@ function Beside(props: { queue: string; letter: Letter; next: () => void }) {
       : go(() => tryOne(props.queue, props.letter), `${title()} is back in line`)
   return (
     <>
-      <Column gap={2}>
-        <Text role="heading" testTag="beside-title">
-          {draft.title()}
-        </Text>
-        <Text role="small" tone="muted">
-          {letterLine(props.queue, props.letter)}
-        </Text>
-      </Column>
-      <Row gap={8}>
-        <Button
-          testTag="beside-back"
-          kind="primary"
-          weight={1}
-          loading={busy()}
-          enabled={iii.env.online}
-          onPress={() => void back()}
-        >
-          {draft.changes() ? 'Put back fixed' : 'Put back'}
-        </Button>
-        <Show
-          when={!draft.changes()}
-          fallback={
-            <Button testTag="beside-discard" kind="outline" onPress={() => draft.set(draft.was())}>
-              Discard
-            </Button>
-          }
-        >
-          <IconButton
-            testTag="beside-throw"
-            icon="trash-2"
-            label="Throw away"
-            tone="danger"
-            enabled={iii.env.online && !busy()}
-            onPress={() => void go(() => throwAway(props.queue, [props.letter], title()))}
-          />
-        </Show>
-      </Row>
-      <Apart draft={draft} />
+      <Inset>
+        <Column gap={2}>
+          <Text role="heading" testTag="beside-title">
+            {draft.title()}
+          </Text>
+          <Text role="small" tone="muted">
+            {letterLine(props.queue, props.letter)}
+          </Text>
+        </Column>
+        <Row gap={8}>
+          <Button
+            testTag="beside-back"
+            kind="primary"
+            weight={1}
+            loading={busy()}
+            enabled={iii.env.online}
+            onPress={() => void back()}
+          >
+            {draft.changes() ? 'Put back fixed' : 'Put back'}
+          </Button>
+          <Show
+            when={!draft.changes()}
+            fallback={
+              <Button testTag="beside-discard" kind="outline" onPress={() => draft.set(draft.was())}>
+                Discard
+              </Button>
+            }
+          >
+            <IconButton
+              testTag="beside-throw"
+              icon="trash-2"
+              label="Throw away"
+              tone="danger"
+              enabled={iii.env.online && !busy()}
+              onPress={() => void go(() => throwAway(props.queue, [props.letter], title()))}
+            />
+          </Show>
+        </Row>
+        <Apart draft={draft} />
+      </Inset>
       <Show when={draft.changes()}>
         <Changes draft={draft} />
       </Show>
-      <Inside
-        draft={draft}
-        editable={canFix()}
-        title={canFix() ? 'WHAT IS INSIDE, TYPE TO FIX IT' : 'WHAT IS INSIDE'}
-      />
-      <Divider />
-      <Why letter={props.letter} small />
+      <Inset>
+        <Inside
+          draft={draft}
+          editable={canFix()}
+          title={canFix() ? 'WHAT IS INSIDE, TYPE TO FIX IT' : 'WHAT IS INSIDE'}
+        />
+        <Divider />
+        <Why letter={props.letter} small />
+      </Inset>
     </>
   )
 }

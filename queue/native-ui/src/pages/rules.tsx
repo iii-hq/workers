@@ -48,7 +48,7 @@ import {
 import { count, grouped, MINUTE, plural, spanText, whenText } from '../model/time'
 import { useLine } from '../parts'
 import { clock, now, overview, queueOf, readingOf } from '../store'
-import { NoQueue, Section, Stale, Waiting } from '../ui'
+import { Inset, NoQueue, Section, SIDE, Stale, Waiting } from '../ui'
 import { callsOf } from './queue'
 
 export function RulesPage(props: { params: JsonObject }) {
@@ -140,23 +140,25 @@ function Editor(props: { queue: Queue; rules: Rules }) {
         </Row>
       }
     >
-      <Scroll testTag="rules" gap={20} padding={[16, 16, 32, 16]}>
-        <Stale />
-        <Sentence
-          testTag="sentence"
-          role="title"
-          parts={sentenceOf(form())}
-          active={slot() ?? undefined}
-          onSelect={(id) => setSlot(slot() === id ? null : (id as Slot))}
-        />
-        <Show when={slot()}>{(s) => <Change queue={name()} slot={s()} form={form()} set={set} />}</Show>
+      <Scroll testTag="rules" gap={20} padding={[16, 0, 32, 0]}>
+        <Inset gap={20}>
+          <Stale />
+          <Sentence
+            testTag="sentence"
+            role="title"
+            parts={sentenceOf(form())}
+            active={slot() ?? undefined}
+            onSelect={(id) => setSlot(slot() === id ? null : (id as Slot))}
+          />
+          <Show when={slot()}>{(s) => <Change queue={name()} slot={s()} form={form()} set={set} />}</Show>
+        </Inset>
         <Show when={diff() && changes() > 0}>
           <Section title="WHAT CHANGES" testTag="changes">
             <Diff testTag="diff" kind="block" before={props.rules.all} after={configOf(props.rules, form())} />
           </Section>
         </Show>
         <Failing queue={name()} form={form()} />
-        <Divider />
+        <Divider inset={SIDE} />
         <AtThisPace queue={props.queue} changed={form().atATime !== props.rules.atATime} atATime={form().atATime} />
       </Scroll>
     </Page>
@@ -385,7 +387,7 @@ function AtThisPace(props: { queue: Queue; changed: boolean; atATime: number }) 
   return (
     <Show when={words()}>
       {(said) => (
-        <Row gap={12} testTag="at-this-pace">
+        <Row gap={12} padding={[0, SIDE]} testTag="at-this-pace">
           <Icon name="clock" size={18} tone="muted" />
           <Text weight={1} tone="secondary">
             {said()}

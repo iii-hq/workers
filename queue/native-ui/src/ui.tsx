@@ -44,11 +44,29 @@ export function Headline(props: { text: string; small?: boolean; testTag?: strin
   return <Sentence testTag={props.testTag} role={props.small ? 'heading' : 'title'} parts={inked(props.text)} />
 }
 
+/** What stands at each side of a page. Its body has none of it: rows go from edge to edge, the rest is in an `Inset`. */
+export const SIDE = 16
+
+export function Inset(props: { gap?: number; children?: JSX.Element }) {
+  return (
+    <Column gap={props.gap ?? 16} padding={[0, SIDE]}>
+      {props.children}
+    </Column>
+  )
+}
+
 /** A small heading over a part of a page, with a few words at its end. */
-export function Section(props: { title: string; aside?: string | null; testTag?: string; children?: JSX.Element }) {
+export function Section(props: {
+  title: string
+  aside?: string | null
+  testTag?: string
+  /** Its children are rows, from edge to edge. */
+  rows?: boolean
+  children?: JSX.Element
+}) {
   return (
     <Column gap={8} testTag={props.testTag}>
-      <Row gap={12} align="center">
+      <Row gap={12} align="center" padding={[0, SIDE]}>
         <Text role="micro" tone="muted" maxLines={1} testTag={props.testTag && `${props.testTag}-title`}>
           {props.title}
         </Text>
@@ -65,7 +83,9 @@ export function Section(props: { title: string; aside?: string | null; testTag?:
           {props.aside ?? ''}
         </Text>
       </Row>
-      {props.children}
+      <Column gap={8} padding={props.rows ? 0 : [0, SIDE]}>
+        {props.children}
+      </Column>
     </Column>
   )
 }
@@ -92,13 +112,15 @@ export function Waiting() {
 }
 
 /** Over a page that shows what it read before. */
-export function Stale() {
+export function Stale(props: { inset?: boolean }) {
   const said = () =>
     !overview() ? null : !iii.env.online ? 'The engine is not connected.' : loadError() ? loadError() : null
   return (
     <Show when={said()}>
       {(detail: Accessor<string>) => (
-        <StatusPanel testTag="notice" variant="warn" headline="This may be out of date" detail={detail()} />
+        <Column padding={props.inset ? [0, SIDE] : 0}>
+          <StatusPanel testTag="notice" variant="warn" headline="This may be out of date" detail={detail()} />
+        </Column>
       )}
     </Show>
   )

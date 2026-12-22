@@ -62,11 +62,11 @@ export function scaleOf(queues: readonly Queue[]): Scale {
   return { up: top(kept.map((r) => r.arrived)), down: top(kept.map((r) => r.done)) }
 }
 
-/** Where one queue's chart ends on a scale: what a stretch of it takes is the same in every chart as tall. */
-export function endsOf(q: Queue, scale: Scale): Scale {
-  const down = Math.min(scale.down, Math.max(0, ...(q.recent?.done ?? [])))
-  return { up: Math.max(1, scale.up + scale.down - down), down }
-}
+/** Where one queue's bars end on a scale. */
+export const endsOf = (q: Queue, scale: Scale): Scale => ({
+  up: Math.max(1, scale.up),
+  down: Math.min(scale.down, Math.max(0, ...(q.recent?.done ?? []))),
+})
 
 /** The biggest burst a scale cuts, in words: `32 arrived at 02:46:20`. */
 export function cutText(queues: readonly Queue[], scale: Scale, clock: Clock): string | null {
@@ -115,14 +115,14 @@ export function clearAt(q: Queue, now: number): number | null {
   return net > 0 && net >= pace.leave * 0.02 ? now + (q.waiting / net) * MINUTE : null
 }
 
-export type Move = 'unknown' | 'quiet' | 'moving' | 'shorter' | 'longer' | 'level' | 'stopped'
+export type Move = 'unknown' | 'counting' | 'quiet' | 'moving' | 'shorter' | 'longer' | 'level' | 'stopped'
 
 /** What the line does: a short one that keeps up is only `moving`. */
 export function moveOf(q: Queue, now: number): Move {
   if (q.waiting === null) return 'unknown'
   const pace = paceOf(q)
-  if (!q.waiting) return !pace || pace.done + pace.arrived === 0 ? 'quiet' : 'moving'
-  if (!pace) return 'moving'
+  if (!pace) return q.recent ? 'counting' : q.waiting ? 'moving' : 'quiet'
+  if (!q.waiting) return pace.done + pace.arrived === 0 ? 'quiet' : 'moving'
   if (pace.leave === 0) return 'stopped'
   if ((waitOf(q) ?? 0) < 30 * SECOND) return 'moving'
   if (clearAt(q, now) !== null) return 'shorter'
@@ -132,6 +132,7 @@ export function moveOf(q: Queue, now: number): Move {
 /** Whether its line is one to know about: it takes a while, grows or stands. */
 export const waits = (q: Queue, now: number): boolean => {
   const move = moveOf(q, now)
+  if (move === 'counting') return (q.waiting ?? 0) > 0
   return move === 'shorter' || move === 'longer' || move === 'level' || move === 'stopped'
 }
 

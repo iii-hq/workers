@@ -40,7 +40,7 @@ import {
   sinceLastVisit,
   trialOf,
 } from '../store'
-import { type Ask, Headline, PutBackSheet, Section, Stale, untold, Waiting } from '../ui'
+import { type Ask, Headline, Inset, PutBackSheet, Section, SIDE, Stale, untold, Waiting } from '../ui'
 import { NoQueues } from './needs'
 import { queueHeadline } from './queue'
 
@@ -160,16 +160,16 @@ export function DeskPage() {
                   >
                     {moment() === null ? 'A minute' : clockTime(clock(), moment() as number, true)}
                   </Text>
-                  <Text
-                    role="small"
-                    tone="muted"
-                    width={chart()}
-                    align="end"
-                    visible={rates() && chart() > 0}
-                    testTag="desk-since"
-                  >
-                    {since()}
-                  </Text>
+                  <Row gap={6} align="center" width={chart()} visible={rates() && chart() > 0}>
+                    <Show when={chart() > 260}>
+                      <Text role="small" tone="muted" maxLines={1}>
+                        arrive above, done below
+                      </Text>
+                    </Show>
+                    <Text role="small" tone="muted" align="end" weight={1} maxLines={1} testTag="desk-since">
+                      {since()}
+                    </Text>
+                  </Row>
                 </Row>
                 <Divider />
                 <For each={shown().map((s) => s.name)}>
@@ -208,7 +208,7 @@ export function DeskPage() {
                 </Text>
               </Scroll>
               <Divider vertical />
-              <Scroll width={PANEL} gap={20} padding={[16, 20, 32, 20]} testTag="desk-panel">
+              <Scroll width={PANEL} gap={20} padding={[16, 0, 32, 0]} testTag="desk-panel">
                 <Panel queue={q()} ask={setAsk} />
               </Scroll>
             </Row>
@@ -280,15 +280,17 @@ function DeskRow(props: {
               </Text>
             </Column>
             <Show when={props.chart > 0}>
-              <PaceChart
-                queue={q()}
-                width={props.chart}
-                height={72}
-                scale={props.scale}
-                quiet
-                moment={props.moment}
-                onMoment={props.onMoment}
-              />
+              <Column width={props.chart} height={72}>
+                <PaceChart
+                  queue={q()}
+                  width={props.chart}
+                  height={72}
+                  scale={props.scale}
+                  quiet
+                  moment={props.moment}
+                  onMoment={props.onMoment}
+                />
+              </Column>
             </Show>
           </Row>
         }
@@ -307,50 +309,57 @@ function Panel(props: { queue: Queue; ask: (ask: Ask) => void }) {
   const FIRST = 6
   return (
     <>
-      <Row gap={8} align="center">
-        <Icon name="layers" size={16} hue={hueOfQueue(name())} />
-        <Text role="large" weight={1} maxLines={1} testTag="panel-name">
-          {name()}
+      <Inset gap={20}>
+        <Row gap={8} align="center">
+          <Icon name="layers" size={16} hue={hueOfQueue(name())} />
+          <Text role="large" weight={1} maxLines={1} testTag="panel-name">
+            {name()}
+          </Text>
+          <IconButton
+            testTag="panel-open"
+            icon="arrow-right"
+            label="Open its page"
+            size={18}
+            onPress={() => void iii.nav.push('queue', { queue: name() })}
+          />
+        </Row>
+        <Headline small testTag="panel-headline" text={queueHeadline(q())} />
+        <Text tone="muted" visible={!!untold(q())}>
+          {untold(q()) ?? ''}
         </Text>
-        <IconButton
-          testTag="panel-open"
-          icon="arrow-right"
-          label="Open its page"
-          size={18}
-          onPress={() => void iii.nav.push('queue', { queue: name() })}
-        />
-      </Row>
-      <Headline small testTag="panel-headline" text={queueHeadline(q())} />
-      <Text tone="muted" visible={!!untold(q())}>
-        {untold(q()) ?? ''}
-      </Text>
+      </Inset>
       <Show when={dead() > 0 || trialOf(name())}>
         <Show
           when={isFew(q())}
           fallback={
             <>
               <WhenSent queue={q()} title={`${grouped(dead())} GAVE UP`} />
-              <Kinds queue={name()} />
-              <Text tone="secondary" testTag="panel-text">
-                {manyText(q())}
-              </Text>
-              <MostSaid queue={name()} />
-              <ManyButtons queue={q()} ask={props.ask} look="Go through them" />
-              <Section title="FIRST TO GIVE UP" aside={`all ${grouped(dead())}`} testTag="panel-first">
+              <Inset gap={20}>
+                <Kinds queue={name()} />
+                <Text tone="secondary" testTag="panel-text">
+                  {manyText(q())}
+                </Text>
+                <MostSaid queue={name()} />
+                <ManyButtons queue={q()} ask={props.ask} look="Go through them" />
+              </Inset>
+              <Section title="FIRST TO GIVE UP" aside={`all ${grouped(dead())}`} testTag="panel-first" rows>
                 <Column>
                   <For each={letters().slice(0, FIRST)}>
                     {(l) => (
-                      <ListRow
-                        testTag={`first-${l.id}`}
-                        time={l.sentAt ?? undefined}
-                        title={titleText(l, readingOf(name()))}
-                        trailing={
-                          <Text role="small" tone="muted" maxLines={1}>
-                            {kindText(l, readingOf(name())) ?? ''}
-                          </Text>
-                        }
-                        onPress={() => void iii.nav.push('gave-up', { queue: name(), id: l.id })}
-                      />
+                      <>
+                        <ListRow
+                          testTag={`first-${l.id}`}
+                          time={l.sentAt ?? undefined}
+                          title={titleText(l, readingOf(name()))}
+                          trailing={
+                            <Text role="small" tone="muted" maxLines={1}>
+                              {kindText(l, readingOf(name())) ?? ''}
+                            </Text>
+                          }
+                          onPress={() => void iii.nav.push('gave-up', { queue: name(), id: l.id })}
+                        />
+                        <Divider />
+                      </>
                     )}
                   </For>
                 </Column>
@@ -358,29 +367,31 @@ function Panel(props: { queue: Queue; ask: (ask: Ask) => void }) {
             </>
           }
         >
-          <Names queue={q()} />
-          <Text tone="secondary" testTag="panel-text">
-            {(() => {
-              const trial = trialOf(name())
-              if (trial) return trialText(q(), trial)
-              return [sentText(letters(), clock(), now()), waits(q(), now()) ? worksText(q()) : null]
-                .filter(Boolean)
-                .join(' ')
-            })()}
-          </Text>
-          <Text role="small" tone="muted" visible={letters().length > 0}>
-            {listText(
-              [...new Set(letters().map((l) => underText(l, readingOf(name()), clock(), now())))]
-                .filter(Boolean)
-                .slice(0, 2),
-            )}
-          </Text>
-          <MostSaid queue={name()} />
-          <FewButtons queue={q()} look={() => void iii.nav.push('gave-up', { queue: name() })} />
+          <Inset gap={20}>
+            <Names queue={q()} />
+            <Text tone="secondary" testTag="panel-text">
+              {(() => {
+                const trial = trialOf(name())
+                if (trial) return trialText(q(), trial)
+                return [sentText(letters(), clock(), now()), waits(q(), now()) ? worksText(q()) : null]
+                  .filter(Boolean)
+                  .join(' ')
+              })()}
+            </Text>
+            <Text role="small" tone="muted" visible={letters().length > 0}>
+              {listText(
+                [...new Set(letters().map((l) => underText(l, readingOf(name()), clock(), now())))]
+                  .filter(Boolean)
+                  .slice(0, 2),
+              )}
+            </Text>
+            <MostSaid queue={name()} />
+            <FewButtons queue={q()} look={() => void iii.nav.push('gave-up', { queue: name() })} />
+          </Inset>
         </Show>
       </Show>
       <RulesRow queue={q()} />
-      <Text role="small" tone="muted" visible={dead() === 0} testTag="panel-quiet">
+      <Text role="small" tone="muted" padding={[0, SIDE]} visible={dead() === 0} testTag="panel-quiet">
         {q().delivered === null ? '' : `Nothing gave up. ${count(q().delivered as number, 'message')} handled in all.`}
       </Text>
     </>

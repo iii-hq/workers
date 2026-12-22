@@ -45,6 +45,17 @@ describe('what needs you', () => {
     expect(host.deck.at(-1)).toMatchObject({ name: 'queue', params: { queue: 'thumbnails' } })
   })
 
+  it('in a worker’s first half minute what waits is said, and the pace is not made up', async () => {
+    const w = world()
+    for (const q of w.queues) {
+      const r = q.recent as { arrived: number[]; done: number[]; gave_up: number[] }
+      for (const key of ['arrived', 'done', 'gave_up'] as const) r[key] = r[key].slice(-2)
+    }
+    host = await app(w)
+    expect(read(host, 'line-emails')).toBe('emails has a line\n312 wait')
+    expect(host.prop('others', 'title')).toBe('5 queues have no wait')
+  })
+
   it('says that nothing needs you', async () => {
     host = await app(only(['thumbnails', 'search.index']))
     expect(read(host, 'headline')).toBe('Nothing needs you. All 2 queues are moving.')

@@ -26,7 +26,7 @@ import { countedFrom, cutText, endsOf, paceOf, rateText, type Scale, scaleOf, si
 import { shortSentence } from './model/rules'
 import { aboutText, clockTime, count, grouped, MINUTE, plural, spanText, whenText } from './model/time'
 import { base, clock, deadCount, FN, hueOfQueue, lettersOf, now, overview, useOnScreen } from './store'
-import { inked, Section } from './ui'
+import { inked, Section, SIDE } from './ui'
 
 /** Five minutes of ten seconds each. */
 const BARS = 30
@@ -54,6 +54,8 @@ export function PaceChart(props: {
   const pace = () => paceOf(props.queue)
   const scale = () => props.scale ?? scaleOf([props.queue])
   const ends = () => endsOf(props.queue, scale())
+  /** What goes down takes the room it needs: a bar is as long in every chart of a scale, and their lines are level. */
+  const tall = () => Math.round((props.height * (ends().up + ends().down)) / (Math.max(1, scale().up) + scale().down))
   const bars = () => Math.max(FEW, Math.min(BARS, r()?.done.length ?? 0))
   const side = (counts: readonly number[] | undefined): (number | null)[] => {
     const kept = (counts ?? []).slice(-BARS)
@@ -86,7 +88,7 @@ export function PaceChart(props: {
         testTag={props.testTag ?? `pace-${props.queue.name}`}
         kind="bar"
         stack="opposed"
-        height={props.height}
+        height={tall()}
         width={props.width}
         // The host cuts what goes up at max; what goes down it draws whole.
         series={[up(), down().map((n) => (n === null ? null : Math.min(n, ends().down)))]}
@@ -321,16 +323,20 @@ export function Retrying(props: { queue: Queue; line: Line | null }) {
         title="WAITING FOR THEIR NEXT TRY"
         aside={count(props.line?.retrying ?? 0, 'message')}
         testTag="retrying"
+        rows
       >
         <Column>
           <For each={all().slice(0, SHOWN)}>
             {(m, i) => (
-              <ListRow
-                testTag={`retry-${m.id}`}
-                title={names()[i()]}
-                subtitle={`try ${m.tries + 1}${total() ? ` of ${total()}` : ''}, sent at ${whenText(clock(), m.sentAt, now())}`}
-                trailing={<Countdown until={m.nextAt} role="code" tone="muted" />}
-              />
+              <>
+                <ListRow
+                  testTag={`retry-${m.id}`}
+                  title={names()[i()]}
+                  subtitle={`try ${m.tries + 1}${total() ? ` of ${total()}` : ''}, sent at ${whenText(clock(), m.sentAt, now())}`}
+                  trailing={<Countdown until={m.nextAt} role="code" tone="muted" />}
+                />
+                <Divider />
+              </>
             )}
           </For>
         </Column>
@@ -342,11 +348,11 @@ export function Retrying(props: { queue: Queue; line: Line | null }) {
 /** The rules of a named queue in a line that opens them, or where a topic's are. */
 export function RulesRow(props: { queue: Queue }) {
   return (
-    <Section title="RULES" testTag="rules">
+    <Section title="RULES" testTag="rules" rows>
       <Show
         when={props.queue.rules}
         fallback={
-          <Text role="small" tone="muted" testTag="no-rules">
+          <Text role="small" tone="muted" padding={[0, SIDE]} testTag="no-rules">
             They are in the code of whoever listens to this topic: how often it is tried and how long it waits.
           </Text>
         }

@@ -7,6 +7,7 @@ import {
   Card,
   Column,
   createSignal,
+  Divider,
   EmptyState,
   For,
   Icon,
@@ -38,7 +39,7 @@ import {
   sinceLastVisit,
   trialOf,
 } from '../store'
-import { type Ask, Headline, isWide, PutBackSheet, Section, Stale, transportName, Waiting } from '../ui'
+import { type Ask, Headline, Inset, isWide, PutBackSheet, Section, Stale, transportName, Waiting } from '../ui'
 import { DeskPage } from './desk'
 
 function QueueCard(props: { queue: Queue; ask: (ask: Ask) => void }) {
@@ -113,35 +114,47 @@ function Rest() {
   const others = () => queues().filter((q) => !waits(q, now()) && deadCount(q) === 0)
   const title = () => {
     const all = others()
+    // The worker's first half minute: what waits is known, the pace is not.
+    if (all.some((q) => moveOf(q, now()) === 'counting')) {
+      return `${count(all.length, 'queue')} ${plural(all.length, 'has', 'have')} no wait`
+    }
     const quiet = all.filter((q) => moveOf(q, now()) === 'quiet').length
     const moving = all.length - quiet
     if (!quiet) return `${count(moving, 'queue')} ${plural(moving, 'moves', 'move')}, no wait`
     if (!moving) return `${count(quiet, 'queue')} ${plural(quiet, 'is', 'are')} quiet`
     return `${count(moving, 'queue')} ${plural(moving, 'moves', 'move')}, ${quiet} ${plural(quiet, 'is', 'are')} quiet`
   }
-  const LINES = { shorter: 'is catching up', longer: 'is falling behind', stopped: 'stands still' }
+  const LINES = {
+    shorter: 'is catching up',
+    longer: 'is falling behind',
+    stopped: 'stands still',
+    counting: 'has a line',
+  }
   const lineTitle = (q: Queue) => `${q.name} ${LINES[moveOf(q, now()) as keyof typeof LINES] ?? 'keeps up'}`
   const done = () => {
     const since = sinceLastVisit()
     return since?.done ? `${grouped(since.done)} done since ${whenText(clock(), since.since, now())}` : null
   }
   return (
-    <Section title={troubled().length ? 'NOTHING TO DO HERE' : 'THE QUEUES'} aside={done()} testTag="rest">
+    <Section title={troubled().length ? 'NOTHING TO DO HERE' : 'THE QUEUES'} aside={done()} testTag="rest" rows>
       <Column>
         <For each={lines()}>
           {(q) => (
-            <ListRow
-              testTag={`line-${q.name}`}
-              hue={hueOfQueue(q.name)}
-              title={lineTitle(q)}
-              subtitle={lineText(q, now())}
-              trailing={
-                <Text role="codeSmall" tone="muted" maxLines={1}>
-                  {clearText(q, clock(), now()) ?? ''}
-                </Text>
-              }
-              onPress={() => void iii.nav.push('queue', { queue: q.name })}
-            />
+            <>
+              <ListRow
+                testTag={`line-${q.name}`}
+                hue={hueOfQueue(q.name)}
+                title={lineTitle(q)}
+                subtitle={lineText(q, now())}
+                trailing={
+                  <Text role="codeSmall" tone="muted" maxLines={1}>
+                    {clearText(q, clock(), now()) ?? ''}
+                  </Text>
+                }
+                onPress={() => void iii.nav.push('queue', { queue: q.name })}
+              />
+              <Divider />
+            </>
           )}
         </For>
         <Show when={others().length > 1}>
@@ -153,17 +166,21 @@ function Rest() {
             trailing={<Icon name="chevrons-up-down" size={16} tone="muted" />}
             onPress={() => setOpen(!open())}
           />
+          <Divider />
         </Show>
         <For each={open() || others().length === 1 ? others() : []}>
           {(q) => (
-            <ListRow
-              testTag={`other-${q.name}`}
-              hue={hueOfQueue(q.name)}
-              title={q.name}
-              subtitle={q.waiting === null ? `${transportName()} doesn’t say more` : moveText(q, now())}
-              chevron
-              onPress={() => void iii.nav.push('queue', { queue: q.name })}
-            />
+            <>
+              <ListRow
+                testTag={`other-${q.name}`}
+                hue={hueOfQueue(q.name)}
+                title={q.name}
+                subtitle={q.waiting === null ? `${transportName()} doesn’t say more` : moveText(q, now())}
+                chevron
+                onPress={() => void iii.nav.push('queue', { queue: q.name })}
+              />
+              <Divider />
+            </>
           )}
         </For>
       </Column>
@@ -221,14 +238,16 @@ function NeedsPage() {
     >
       <Show when={overview()} fallback={<Waiting />}>
         <Show when={queues().length} fallback={<NoQueues />}>
-          <Scroll testTag="needs" gap={16} padding={[16, 16, 32, 16]}>
-            <Stale />
-            <Headline testTag="headline" text={headline()} />
-            <For each={troubled().map((q) => q.name)}>
-              {(name) => (
-                <Show when={queueOf(name)}>{(q: Accessor<Queue>) => <QueueCard queue={q()} ask={setAsk} />}</Show>
-              )}
-            </For>
+          <Scroll testTag="needs" gap={24} padding={[16, 0, 32, 0]}>
+            <Inset>
+              <Stale />
+              <Headline testTag="headline" text={headline()} />
+              <For each={troubled().map((q) => q.name)}>
+                {(name) => (
+                  <Show when={queueOf(name)}>{(q: Accessor<Queue>) => <QueueCard queue={q()} ask={setAsk} />}</Show>
+                )}
+              </For>
+            </Inset>
             <Rest />
           </Scroll>
         </Show>

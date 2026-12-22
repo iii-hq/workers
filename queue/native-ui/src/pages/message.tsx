@@ -27,7 +27,7 @@ import type { Letter } from '../model/api'
 import { waitOf } from '../model/pace'
 import { aboutText, count, grouped, whenText } from '../model/time'
 import { clock, deadCount, deadOf, lettersOf, loadDead, now, overview, queueOf, type Trial, trialOf } from '../store'
-import { Headline, Stale, Waiting } from '../ui'
+import { Headline, Inset, Stale, Waiting } from '../ui'
 
 type End = 'back' | 'fixed' | 'thrown'
 
@@ -167,13 +167,15 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
       <Show
         when={end()}
         fallback={
-          <Scroll testTag="message" gap={20} padding={[16, 16, 32, 16]}>
-            <Stale />
-            <Show when={!fixing()}>
-              <Why letter={props.letter()} />
-            </Show>
-            <Apart draft={draft} />
-            <Inside draft={draft} editable={fixing()} title={fixing() ? 'CHANGE WHAT IS WRONG' : 'WHAT IS INSIDE'} />
+          <Scroll testTag="message" gap={20} padding={[16, 0, 32, 0]}>
+            <Inset gap={20}>
+              <Stale />
+              <Show when={!fixing()}>
+                <Why letter={props.letter()} />
+              </Show>
+              <Apart draft={draft} />
+              <Inside draft={draft} editable={fixing()} title={fixing() ? 'CHANGE WHAT IS WRONG' : 'WHAT IS INSIDE'} />
+            </Inset>
             <Show when={fixing() && diff() && draft.changes()}>
               <Changes draft={draft} />
             </Show>
@@ -252,15 +254,19 @@ function Ended(props: { queue: string; draft: Draft; end: End }) {
   }
   const title = { back: 'Back in line', fixed: 'Fixed, and back in line', thrown: 'Thrown away' }
   return (
-    <Scroll testTag="ended" gap={20} padding={[16, 16, 32, 16]}>
-      <Headline testTag="ended-title" text={`*${title[props.end]}*`} />
-      <Steps testTag="ended-steps" items={items()} />
+    <Scroll testTag="ended" gap={20} padding={[16, 0, 32, 0]}>
+      <Inset gap={20}>
+        <Headline testTag="ended-title" text={`*${title[props.end]}*`} />
+        <Steps testTag="ended-steps" items={items()} />
+      </Inset>
       <Show when={props.end === 'fixed'}>
         <Changes draft={props.draft} done />
       </Show>
-      <Button testTag="ended-back" kind="outline" onPress={() => iii.nav.pop(page)}>
-        {left() ? `Back to the other ${left() === 1 ? 'one' : grouped(left())}` : 'Back'}
-      </Button>
+      <Inset>
+        <Button testTag="ended-back" kind="outline" onPress={() => iii.nav.pop(page)}>
+          {left() ? `Back to the other ${left() === 1 ? 'one' : grouped(left())}` : 'Back'}
+        </Button>
+      </Inset>
     </Scroll>
   )
 }

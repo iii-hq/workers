@@ -80,7 +80,6 @@ describe('needs you', () => {
     expect(frame('needs')).toEqual({
       title: 'inventory.sync',
       badge: '3 gave up',
-      tone: 'danger',
       open: 'queue',
       openParams: { queue: 'inventory.sync' },
     })

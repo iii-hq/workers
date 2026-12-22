@@ -9,6 +9,7 @@ import {
   createEffect,
   createList,
   createSignal,
+  Divider,
   EmptyState,
   For,
   type Hue,
@@ -33,7 +34,7 @@ import { waits } from '../model/pace'
 import { count, grouped, plural } from '../model/time'
 import { type Picking, usePicking } from '../picking'
 import { allRead, clock, deadCount, deadOf, lettersOf, MOST, now, overview, queueOf, readingOf } from '../store'
-import { type Ask, isWide, NoQueue, PutBackSheet, Stale, Waiting } from '../ui'
+import { type Ask, Inset, isWide, NoQueue, PutBackSheet, SIDE, Stale, Waiting } from '../ui'
 import { TriagePage } from './triage'
 
 export function GaveUpPage(props: { params: JsonObject }) {
@@ -168,20 +169,24 @@ function Letters(props: { params: JsonObject }) {
               ),
             ]}
             header={
-              <Column gap={12} padding={[12, 16, 8, 16]}>
-                <Stale />
+              <Column gap={12} padding={[12, 0, 8, 0]}>
+                <Stale inset />
                 <Kinds picking={p} />
                 <Reasons queue={name} picking={p} />
                 <Show when={p.kind() === null && p.reason() === null && !p.text() && odd().length > 0}>
-                  <OddCard queue={name} odd={odd()} count={p.reading().count} open={open} />
+                  <Inset>
+                    <OddCard queue={name} odd={odd()} count={p.reading().count} open={open} />
+                  </Inset>
                 </Show>
                 <Show when={expiredKind()}>
-                  <Card gap={4} tone="attention" testTag="all-expired">
-                    <Text role="strong">{`All ${p.shown().length} have expired`}</Text>
-                    <Text tone="secondary">{`Their ${p.reading().expires} is past: what they say may not work any more.`}</Text>
-                  </Card>
+                  <Inset>
+                    <Card gap={4} tone="attention" testTag="all-expired">
+                      <Text role="strong">{`All ${p.shown().length} have expired`}</Text>
+                      <Text tone="secondary">{`Their ${p.reading().expires} is past: what they say may not work any more.`}</Text>
+                    </Card>
+                  </Inset>
                 </Show>
-                <Row gap={12} align="center" visible={p.shown().length > 0}>
+                <Row gap={12} align="center" padding={[0, 4, 0, SIDE]} visible={p.shown().length > 0}>
                   <Text role="micro" tone="muted" weight={1} testTag="order">
                     {p.chosen().length ? `${p.chosen().length} PICKED` : 'SENT, OLDEST FIRST'}
                   </Text>
@@ -235,7 +240,7 @@ function Kinds(props: { picking: Picking }) {
   const p = () => props.picking
   const kinds = () => p().reading().kinds
   return (
-    <Scroll axis="horizontal" gap={8} visible={kinds().length > 1} testTag="kinds">
+    <Scroll axis="horizontal" gap={8} padding={[0, SIDE]} visible={kinds().length > 1} testTag="kinds">
       <Chip testTag="kind-all" selected={p().kind() === null} onPress={() => p().setKind(null)}>
         {`All ${p().reading().count}`}
       </Chip>
@@ -272,9 +277,9 @@ export function Reasons(props: { queue: string; picking: Picking }) {
       .reasons.filter((r) => r.count > 1 || !alone.has(r.key))
   }
   return (
-    <Show when={reasons().length > 1} fallback={<MostSaid queue={props.queue} />}>
+    <Show when={reasons().length > 1} fallback={<MostSaid queue={props.queue} inset />}>
       <Column testTag="reasons">
-        <Row gap={12}>
+        <Row gap={12} padding={[0, SIDE, 4, SIDE]}>
           <Text role="micro" tone="muted" weight={1}>
             WHY
           </Text>
@@ -290,20 +295,23 @@ export function Reasons(props: { queue: string; picking: Picking }) {
         </Row>
         <For each={reasons().slice(0, SHOWN)}>
           {(r, i) => (
-            <ListRow
-              testTag={`reason-${i()}`}
-              title={r.text}
-              selected={p().reason() === r.key}
-              onPress={() => p().setReason(p().reason() === r.key ? null : r.key)}
-              trailing={
-                <Text role="code" tone="muted">
-                  {grouped(r.count)}
-                </Text>
-              }
-            />
+            <>
+              <ListRow
+                testTag={`reason-${i()}`}
+                title={r.text}
+                selected={p().reason() === r.key}
+                onPress={() => p().setReason(p().reason() === r.key ? null : r.key)}
+                trailing={
+                  <Text role="code" tone="muted">
+                    {grouped(r.count)}
+                  </Text>
+                }
+              />
+              <Divider />
+            </>
           )}
         </For>
-        <Text role="small" tone="muted" visible={reasons().length > SHOWN}>
+        <Text role="small" tone="muted" padding={[8, SIDE, 0, SIDE]} visible={reasons().length > SHOWN}>
           {`and ${count(reasons().length - SHOWN, 'other answer')}`}
         </Text>
       </Column>

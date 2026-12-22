@@ -7,6 +7,7 @@ import {
   Chart,
   Column,
   createSignal,
+  Divider,
   EmptyState,
   For,
   Icon,
@@ -26,7 +27,7 @@ import { clearText, lineText, moveText, paceOf, scaleOf, waitOf, waits } from '.
 import { count, grouped, MINUTE, spanText } from '../model/time'
 import { momentText, PaceChart } from '../parts'
 import { clock, deadCount, hueOfQueue, now, overview, pinned, queueOf, queues } from '../store'
-import { Stale, untold, Waiting } from '../ui'
+import { Inset, SIDE, Stale, untold, Waiting } from '../ui'
 import { NoQueues } from './needs'
 
 /** The queue where one sent now waits longest; the first of them when none does. */
@@ -85,42 +86,46 @@ export function AllPage() {
       <Show when={overview()} fallback={<Waiting />}>
         <Show when={top()} fallback={<NoQueues />}>
           {(q) => (
-            <Scroll testTag="all" gap={16} padding={[16, 16, 32, 16]}>
-              <Stale />
-              <Show when={finding()}>
-                <TextField
-                  testTag="search-field"
-                  autofocus
-                  clearable
-                  autocorrect={false}
-                  leadingIcon="search"
-                  placeholder="Find a queue"
-                  value={text()}
-                  onChange={setText}
-                />
-              </Show>
-              <Show when={dead() > 0 && !words()}>
-                <Card
-                  tone="danger"
-                  testTag="alert"
-                  onPress={() =>
-                    troubled().length === 1 ? void iii.nav.push('gave-up', { queue: most().name }) : iii.nav.popToRoot()
-                  }
-                >
-                  <Row gap={12} align="center">
-                    <Icon name="circle-alert" size={18} tone="danger" />
-                    <Text weight={1} maxLines={2}>
-                      {`${count(dead(), 'message')} gave up, ${troubled().length === 1 ? `in ${most().name}` : `${grouped(deadCount(most()))} in ${most().name}`}`}
-                    </Text>
-                    <Icon name="chevron-right" size={16} tone="muted" />
-                  </Row>
-                </Card>
-              </Show>
-              <Show when={!words()}>
-                <Top queue={q()} longest={longest()?.name === q().name} moment={moment()} onMoment={setMoment} />
-              </Show>
-              <Column gap={4}>
-                <Row gap={12}>
+            <Scroll testTag="all" gap={16} padding={[16, 0, 32, 0]}>
+              <Inset>
+                <Stale />
+                <Show when={finding()}>
+                  <TextField
+                    testTag="search-field"
+                    autofocus
+                    clearable
+                    autocorrect={false}
+                    leadingIcon="search"
+                    placeholder="Find a queue"
+                    value={text()}
+                    onChange={setText}
+                  />
+                </Show>
+                <Show when={dead() > 0 && !words()}>
+                  <Card
+                    tone="danger"
+                    testTag="alert"
+                    onPress={() =>
+                      troubled().length === 1
+                        ? void iii.nav.push('gave-up', { queue: most().name })
+                        : iii.nav.popToRoot()
+                    }
+                  >
+                    <Row gap={12} align="center">
+                      <Icon name="circle-alert" size={18} tone="danger" />
+                      <Text weight={1} maxLines={2}>
+                        {`${count(dead(), 'message')} gave up, ${troubled().length === 1 ? `in ${most().name}` : `${grouped(deadCount(most()))} in ${most().name}`}`}
+                      </Text>
+                      <Icon name="chevron-right" size={16} tone="muted" />
+                    </Row>
+                  </Card>
+                </Show>
+                <Show when={!words()}>
+                  <Top queue={q()} longest={longest()?.name === q().name} moment={moment()} onMoment={setMoment} />
+                </Show>
+              </Inset>
+              <Column>
+                <Row gap={12} padding={[4, SIDE]}>
                   <Text role="micro" tone="muted" weight={1} testTag="others-title">
                     {words() ? `${others().length} FOUND` : others().length ? `THE OTHER ${others().length}` : ''}
                   </Text>
@@ -130,18 +135,21 @@ export function AllPage() {
                 </Row>
                 <For each={others()}>
                   {(o) => (
-                    <ListRow
-                      testTag={`queue-${o.name}`}
-                      hue={hueOfQueue(o.name)}
-                      title={o.name}
-                      subtitle={o.waiting === null ? (untold(o) ?? '') : moveText(o, now())}
-                      onPress={() => (words() ? void iii.nav.push('queue', { queue: o.name }) : pick(o.name))}
-                      trailing={
-                        <Show when={deadCount(o) > 0} fallback={<Spark queue={o} />}>
-                          <Badge variant="alert">{`${grouped(deadCount(o))} gave up`}</Badge>
-                        </Show>
-                      }
-                    />
+                    <>
+                      <ListRow
+                        testTag={`queue-${o.name}`}
+                        hue={hueOfQueue(o.name)}
+                        title={o.name}
+                        subtitle={o.waiting === null ? (untold(o) ?? '') : moveText(o, now())}
+                        onPress={() => (words() ? void iii.nav.push('queue', { queue: o.name }) : pick(o.name))}
+                        trailing={
+                          <Show when={deadCount(o) > 0} fallback={<Spark queue={o} />}>
+                            <Badge variant="alert">{`${grouped(deadCount(o))} gave up`}</Badge>
+                          </Show>
+                        }
+                      />
+                      <Divider />
+                    </>
                   )}
                 </For>
                 <Show when={words() && !others().length}>
@@ -225,10 +233,10 @@ function Top(props: { queue: Queue; longest: boolean; moment: number | null; onM
 }
 
 /** What it did in the last minutes, small. */
-export function Spark(props: { queue: Queue; width?: number; bars?: number; series?: number[] }) {
+export function Spark(props: { queue: Queue; width?: number; bars?: number; series?: number[]; top?: number }) {
   const done = () => props.series ?? props.queue.recent?.done.slice(-(props.bars ?? 18)) ?? []
   // A burst is cut here too, in amber.
-  const top = () => (props.series ? Math.max(0, ...props.series) : scaleOf([props.queue]).down)
+  const top = () => props.top ?? (props.series ? Math.max(0, ...props.series) : scaleOf([props.queue]).down)
   return (
     <Chart
       kind="bar"

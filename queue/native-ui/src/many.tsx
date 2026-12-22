@@ -7,7 +7,7 @@ import { expiredKind, isExpired } from './model/letters'
 import { moveOf, sentText } from './model/pace'
 import { count, grouped, listText, plural } from './model/time'
 import { allRead, clock, deadCount, isPart, lettersOf, MOST, now, overview, queues, readingOf } from './store'
-import type { Ask } from './ui'
+import { type Ask, SIDE } from './ui'
 
 /** The queues where some gave up, the quickest to settle first. */
 export const troubled = (): Queue[] =>
@@ -78,11 +78,11 @@ export function mostSaid(queue: string): { who: string; said: string } | null {
 }
 
 /** Why they gave up, in the words of what they call. */
-export function MostSaid(props: { queue: string; lines?: number }) {
+export function MostSaid(props: { queue: string; lines?: number; inset?: boolean }) {
   return (
     <Show when={mostSaid(props.queue)}>
       {(m) => (
-        <Column gap={2} testTag={`said-${props.queue}`}>
+        <Column gap={2} padding={props.inset ? [0, SIDE] : 0} testTag={`said-${props.queue}`}>
           <Text role="small" tone="muted">
             {`${m().who}`}
           </Text>

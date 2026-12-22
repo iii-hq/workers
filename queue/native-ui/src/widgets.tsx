@@ -31,7 +31,7 @@ import { FewButtons, isFew, Names, trialText, worksText } from './few'
 import { Kinds, ManyButtons, manyText, troubled, usable } from './many'
 import type { Queue } from './model/api'
 import { isExpired, kindText } from './model/letters'
-import { clearText, lineText, paceOf, sentText, sinceBase, waitOf } from './model/pace'
+import { clearText, lineText, paceOf, scaleOf, sentText, sinceBase, waitOf } from './model/pace'
 import { clockTime, count, grouped, spanText, whenText } from './model/time'
 import { bigWait, longest, Spark } from './pages/all'
 import { PaceChart, WhenSent } from './parts'
@@ -116,7 +116,6 @@ function NeedsView() {
       title={q()?.name ?? 'Needs you'}
       subtitle={others() > 0 ? `and ${count(others(), 'more queue')}` : undefined}
       badge={q() ? `${grouped(deadCount(q() as Queue))} gave up` : undefined}
-      tone={q() ? 'danger' : 'default'}
       open={q() && !isFew(q() as Queue) ? 'gave-up' : q() ? 'queue' : 'root'}
       openParams={q() ? { queue: (q() as Queue).name } : {}}
     >
@@ -456,7 +455,12 @@ function AllView() {
                     <Badge variant="alert" visible={deadCount(q) > 0}>
                       {grouped(deadCount(q))}
                     </Badge>
-                    <Spark queue={q} width={w.size() === 'XL' ? 240 : 84} bars={w.size() === 'XL' ? 30 : 15} />
+                    <Spark
+                      queue={q}
+                      width={w.size() === 'XL' ? 240 : 84}
+                      bars={w.size() === 'XL' ? 30 : 15}
+                      top={scaleOf(queues()).down}
+                    />
                   </Row>
                 </>
               )}
@@ -517,10 +521,10 @@ function DayView() {
             <Show when={queue().delivered !== null} fallback={<NoTotals queue={queue()} />}>
               <Column weight={1} gap={8}>
                 <Row gap={8} align="end">
-                  <Text role="title" testTag="day-done">
+                  <Text role="display" testTag="day-done">
                     {grouped(since()?.done ?? paceOf(queue())?.done ?? 0)}
                   </Text>
-                  <Text tone="muted" weight={1} maxLines={1} padding={[0, 0, 4, 0]}>
+                  <Text tone="muted" weight={1} maxLines={1} padding={[0, 0, 6, 0]}>
                     {since()
                       ? 'handled'
                       : `handled since ${clockTime(clock(), (queue().recent?.until ?? now()) - (paceOf(queue())?.span ?? 0))}`}

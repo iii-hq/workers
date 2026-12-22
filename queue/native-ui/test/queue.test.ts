@@ -278,13 +278,15 @@ describe('all of them', () => {
     host = await app(world(), { env: { windowClass: 'wide', width: 1360, height: 840 } })
     expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('7 queues · live · 8,419 done and 41 gave up since 12:38')
     expect(host.prop('panel-name', 'text')).toBe('emails')
-    // As tall as each other, so on one scale when what goes up and what goes down add up to the same.
-    const ends = host.findAll({ type: 'Chart' }).map((c) => {
+    // One scale: they end at the same height above their line, and one message is as tall in each.
+    const charts = host.findAll({ type: 'Chart' })
+    expect(charts).toHaveLength(7)
+    expect(new Set(charts.map((c) => c.props?.max)).size).toBe(1)
+    const one = charts.map((c) => {
       const [, down] = c.props?.series as number[][]
-      return Number(c.props?.max) + Math.max(...down)
+      return (c.props?.height as number) / (Number(c.props?.max) + Math.max(...down))
     })
-    expect(ends).toHaveLength(7)
-    expect(new Set(ends).size).toBe(1)
+    expect(Math.max(...one) - Math.min(...one)).toBeLessThan(0.1)
     expect(host.prop('desk-since', 'text')).toBe('last 5 min')
     expect(has(host, 'cut')).toBe(false)
     await host.select('pace-emails', 7)
