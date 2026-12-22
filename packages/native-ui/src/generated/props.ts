@@ -218,11 +218,11 @@ export interface ImageProps extends CommonProps {
   src?: Prop<string>
   fit?: Prop<ImageFit>
   radius?: Prop<number>
-  /** Catalogue 6: a picture the worker has, fetched by the host (media.file): PNG, JPEG, WebP or GIF (its first frame), at most limits.maxPictureBytes and 8,192 px a side, decoded no larger than what is on screen needs. With src too, src is drawn until the file is there (a small one first, then the sharp one). While it loads with no src: a faint still box. */
+  /** Catalogue 6: a picture the worker has, fetched by the host (media.file): PNG, JPEG, WebP or GIF (its first frame), at most limits.maxPictureBytes and 8,192 px a side, decoded no larger than what is on screen needs. With src too, src is drawn until the file is there (a small one first, then the sharp one). While it loads with no src: a faint still box, only for an Image that never had a picture. When file changes, the picture it has stays until the new one is there (a src that came with it is drawn meanwhile); if the new one fails, the old one goes and the failure shows. So when it is to show something else's picture (another order's), draw a new Image (<Show keyed>): the old one would stand for it meanwhile. */
   file?: Prop<HostFile>
-  /** Catalogue 6: width over height, for the room the Image takes before its picture is there. null = none until then, the picture's own after. The picture's own always wins once known. */
+  /** Catalogue 6: width over height of the whole picture, also when region shows a part of it, for the room the Image takes before its picture is there. null = none until then, the picture's own after. The picture's own always wins once known. */
   aspect?: Prop<number>
-  /** Catalogue 6: the part of the picture to show (media.region). With no height given nor from the parent, the Image is as tall as the region's shape asks for its width; with zoom, as the whole picture's. */
+  /** Catalogue 6: the part of the picture to show (media.region). Without zoom, the Image's own shape is the region's, aspect × w / h (w and h as cut to the picture); with zoom, the whole picture's, aspect. With no height, given nor from the parent, it is as tall as that shape asks for its width, and with only a height as wide. To go back to the same region after the person moved the picture, subscribe to region and set the signal that holds it again. */
   region?: Prop<PictureRegion>
   /** Catalogue 6: a pointer on the picture (media.point). */
   point?: Prop<PicturePoint>
@@ -614,7 +614,7 @@ export interface ChartProps extends CommonProps {
   stack?: Prop<BarStack>
   /** Catalogue 5, bars only: {at, every}: the points are counts per stretch of time, and time goes on without the script. at: when the last point's stretch began, epoch ms; every: how long each stretch is, ms (both > 0, else ignored). With n points and k = floor((now - at) / every) when that is above 0: the host drops the first k points and puts as many empty ones (0) after the last, so there are always n slots and the last one is the stretch now is in. With one series that last bar is drawn in the ink (unless it has a tone). The bars slide one slot in 250 ms when a stretch begins, and as many when a new series comes with a later at; with reduced motion they jump. So the script sends series and at only when something happened, and no timer. tones and selected stay with their points. select gives the index in series as it was sent: a stretch the host added has n, n + 1, …; the stretch of index i began at at + (i - n + 1) * every. labels are ignored: the readout's title is the time the stretch began, and axes writes that time under the first slot and now (the word) under the last. */
   live?: Prop<ChartLive>
-  /** Catalogue 6, bars only: the points still to come, as series (number[] with one series, number[][] with one array per series, all the same length), at most limits.maxChartPoints with series'. Their slots follow the last point's, on the same scale: the bars hollow, a 1.5 dp outline in the series' hue (a bar under 4 dp wide: the hue at 35 %), and between the last point and the first of them a line down the whole plot, 1.5 dp, in the ink: now. With live, time takes them too: with n points, m ahead and k as in live, the bars are points k to k + n + m of series followed by ahead, the ones up to n - 1 + k solid and the others hollow (empty past the end), so one turns solid by itself when its stretch begins, and the line stays where it is. select gives their index after series' (n, n + 1, …); labels go on through them; tones do not reach them. */
+  /** Catalogue 6, bars only: the points still to come, as series (number[] with one series, number[][] with one array per series, all the same length), at most limits.maxChartPoints with series'. Their slots follow the last point's, on the same scale: the bars hollow, a 1.5 dp outline in the series' hue (a bar under 4 dp wide: the hue at 35 %), and between the last point and the first of them a line down the whole plot, 1.5 dp, in the ink: now. With live, time takes them too: with n points, m ahead and k as in live, the bars are points k to k + n + m - 1 of series followed by ahead, the ones up to n - 1 + k solid and the others hollow (empty past the end), so one turns solid by itself when its stretch begins, and the line stays where it is. select gives their index after series' (n, n + 1, …); labels go on through them; tones do not reach them. */
   ahead?: Prop<ChartSeries>
   onSelect?: (index: number) => void
 }
@@ -879,6 +879,7 @@ export interface RemoteScreenProps extends CommonProps {
   session?: Prop<string>
   wire?: Prop<JsonValue>
   enabled?: Prop<boolean>
+  /** interact: what the person does goes to the remote. view: it is only shown. Catalogue 6: with view and no zoom it takes no touch at all: a drag scrolls what holds it, and a tap is its Card's press. */
   mode?: Prop<RemoteMode>
   mobile?: Prop<boolean>
   keyboard?: Prop<boolean>
@@ -886,7 +887,7 @@ export interface RemoteScreenProps extends CommonProps {
   maxScale?: Prop<number>
   /** Catalogue 6: the person can enlarge the picture and move it on the device (media.zoom); the remote notices nothing. A tap still goes to the place it touches. While enlarged, one finger's drag moves the picture instead of scrolling the remote, and two fingers' drag scrolls the remote, at the place between them; with a mouse the drag moves the picture and the wheel scrolls the remote. At the whole picture one finger scrolls, as before. A double tap is two taps, never a zoom. */
   zoom?: Prop<boolean>
-  /** Catalogue 6: the part of the picture to show (media.region), with or without zoom. */
+  /** Catalogue 6: the part of the picture to show (media.region), with or without zoom. The same one again: as Image.region. */
   region?: Prop<PictureRegion>
   /** Catalogue 6: a pointer on the picture (media.point): where the last press was. */
   point?: Prop<PicturePoint>
@@ -898,7 +899,7 @@ export interface RemoteScreenProps extends CommonProps {
   onRegion?: (x: number, y: number, w: number, h: number) => void
 }
 
-/** Video (65). Catalogue 6: a recording the worker has, played in the page. Nothing is fetched until the person taps it: before that it is poster (or a dark box), a round play button in the middle and, at the bottom end, how long it is when seconds says so. A tap plays it in place, with the app's own player: play and pause, a bar to move along with the time played and the whole, the sound on or off when it has any, full screen (where the bar, the marks and Back work too). While it loads, a ring on the play button with how much has come. It plays as soon as enough is there. One Video plays at a time in the app. It pauses when it leaves the screen or the app goes to the background, and never plays in the background or in picture in picture. The device's silent switch counts. As wide as its box, tall as the recording's shape (then black bars never show unless the height is given). In a widget: the poster and the play mark, nothing plays. Not for a List template. A screen reader: label, how long, then the player's own controls; the marks as a list of buttons. */
+/** Video (65). Catalogue 6: a recording the worker has, played in the page. Nothing is fetched until the person taps it or at asks for a moment: before that it is poster (or a dark box), a round play button in the middle and, at the bottom end, how long it is when seconds says so. A tap plays it in place, with the app's own player: play and pause, a bar to move along with the time played and the whole, the sound on or off when it has any, full screen (where the bar, the marks and Back work too). While it loads, a ring on the play button with how much has come. It plays as soon as enough is there. One Video plays at a time in the app. It pauses when it leaves the screen or the app goes to the background, and never plays in the background or in picture in picture. The device's silent switch counts. As wide as its box, tall as the recording's shape (then black bars never show unless the height is given). In a widget: the poster and the play mark, whatever at says; nothing is fetched. Not for a List template. A screen reader: label, how long, then the player's own controls; the marks as a list of buttons. */
 export interface VideoProps extends CommonProps {
   /** The recording (media.file): MP4 with H.264, or WebM where the device plays it; what the device can't play is an error (media.failure). */
   src?: Prop<HostFile>
@@ -912,7 +913,7 @@ export interface VideoProps extends CommonProps {
   aspect?: Prop<number>
   /** Moments worth going to: [{at, label?, tone?}], at in seconds, at most limits.maxVideoMarks: a 3 dp tick on the bar in the tone (missing = the ink). The label shows over the bar for the 1.5 s after the moment passes and while the bar is held near it. A press of the bar within 12 dp of a mark goes to the mark. */
   marks?: Prop<readonly VideoMark[]>
-  /** A moment to go to, in seconds: a new value goes there, playing on if it plays; if it never played, it loads and stays at that frame. The same value again, or null, does nothing. */
+  /** A moment to go to, in seconds. Every set is a request, also one with the value it had: it goes there, playing on if it plays. If it never played, it loads and stays at that frame, also when at comes with the node. null asks for nothing. To go back to the same moment, subscribe to time and set the signal that holds it again. */
   at?: Prop<number>
   /** Starts again at its end. */
   loop?: Prop<boolean>
@@ -923,9 +924,9 @@ export interface VideoProps extends CommonProps {
 
 /** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed). It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. */
 export interface HtmlViewProps extends CommonProps {
-  /** The page, whole, at most limits.maxHtmlChars. A new value loads it again. */
+  /** The page, whole, at most limits.maxHtmlChars, counted as JavaScript's length; more is too_big. A new value loads it again. */
   html?: Prop<string>
-  /** The same as a file (media.file), UTF-8, instead of html: for a page the script doesn't read. html wins when both are set. */
+  /** The same as a file (media.file), UTF-8, instead of html: for a page the script doesn't read. At most limits.maxHtmlChars too, once decoded; more is too_big. html wins when both are set. */
   src?: Prop<HostFile>
   /** Required: what it is, for a screen reader. */
   label?: Prop<string>

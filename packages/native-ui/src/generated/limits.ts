@@ -49,6 +49,7 @@ export const maxGridCellChars = 300
 export const maxFileBytes = 104857600
 export const fileChunkBytes = 786432
 export const maxFileCacheBytes = 209715200
+export const fileKeepDays = 7
 export const maxPictureBytes = 8388608
 export const maxZoom = 8
 export const maxMarkdownImages = 64
