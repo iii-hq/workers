@@ -76,12 +76,13 @@ same caller-supplied `request_id`.
 | `router::models::list` | List catalog models, filterable by `provider` / `capability` / `modality` (`chat` by default, `stt`, `tts`, `any`). |
 | `router::models::get` | Fetch one model record (`null` when unknown). |
 | `router::models::supports` | Check one capability flag for one model. |
-| `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[]}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. |
+| `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[], local_only?}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. `local_only` keeps the call on this machine (see [Where a provider runs](#where-a-provider-runs)). |
+| `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
 | `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?}` → `{voices[{provider, model?, id, name, languages, gender?, description?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
-| `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). |
+| `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). `locality` says [where it runs](#where-a-provider-runs). |
 
 Only the read surface is agent-callable (`router::models::list` / `get` /
 `supports`, `router::provider::list`); everything else is denied to in-run
@@ -173,6 +174,39 @@ answered embed, or the first 3 minutes after the router starts), whatever else o
 (restarting, partly re-registered, or the router just restarted). After that
 window it no longer blocks: the registry keeps every record, so a removed
 provider must not hold the fallback for good.
+
+### Where a provider runs
+
+`router::provider::list` and `router::embed::providers` report a `locality`
+for each provider:
+
+- `local`: its effective `api_url` is a loopback address, or it has none and
+  declares `locality: "local"` (llama.cpp, which then looks for a server on
+  this machine).
+- `remote`: any other `api_url`, a server on the local network included, or a
+  provider that declares `locality: "remote"` because it always uses an account
+  service (Claude Code, Codex, Copilot, Antigravity).
+- `unknown`: neither says. Treat it as remote.
+
+An embed-only worker says it in the metadata of `provider::<id>::embed`
+(`"locality": "local"`), as `minilm` does. A `router::embed` call with
+`local_only: true` reaches only `local` providers: a named one that is not is
+refused with `router/not_local`, and an automatic pick skips the rest. A router
+without `router::embed::providers` ignores the field, so check for that
+function first.
+
+Provider workers build their HTTP client with
+`provider_scaffold::http::client_builder`, so a request to a loopback endpoint
+skips the environment's proxies and fails if the endpoint redirects it to
+another host.
+
+A provider caches its `api_url` for up to 30 seconds. After an edit from a
+remote endpoint to a loopback one it is still reported as `remote` for 45
+seconds, so a `local_only` call never reaches the old endpoint.
+
+Limit: a proxy on loopback that forwards to a cloud API reads as `local`.
+
+### Structured prompts
 
 `router::chat` accepts an optional structured prompt next to the flat
 `system_prompt`: `system_sections` (ordered `{text, cache_boundary}` blocks)

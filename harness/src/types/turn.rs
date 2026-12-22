@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::filesystem_scope::FilesystemBoundary;
+use crate::types::content::ContentBlock;
+use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::output::OutputContract;
 
@@ -576,13 +578,31 @@ pub struct TurnRecord {
     pub message_preview: Option<String>,
     #[serde(default)]
     pub abort: bool,
+    /// When the latest `harness::stop` that reached this turn was asked for.
+    /// This stamp and the next two are [`crate::locks::TurnCancels::tick`]s,
+    /// taken when the stop or the message came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<i64>,
+    /// When the last message of a person that this turn took in came. See
+    /// [`Self::written_after_stop`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_at: Option<i64>,
+    /// The `written_at` this turn started with. See [`Self::began_after`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<i64>,
+    /// The sends with an idempotency key that this turn took in, written with
+    /// the turn itself: the harness can die before it notes them under
+    /// `harness_idem`. Read them through [`Self::taken`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<IdemRecord>,
     /// A stopped turn already has its `terminal: true` completion. It can come from
     /// the turn's finalizer or from any of its observers going, and those who wait on it
     /// act on each one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exchange_finished: bool,
-    /// A finished turn whose finalize drained a queued message and reseeds the
-    /// session: `harness::status` reports `observing` on it until the
+    /// A finished turn whose finalize drained a queued message (a stopped one:
+    /// what a person wrote after the stop) and reseeds the session:
+    /// `harness::status` reports `observing` on it until the
     /// reseeded turn replaces this record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continues: bool,
@@ -746,6 +766,39 @@ pub struct TurnRecord {
 }
 
 impl TurnRecord {
+    /// Whether a person's message came after this turn was stopped: the stop
+    /// was not about it, so it gets a turn of its own. One that came before is
+    /// dropped with the turn.
+    pub fn written_after_stop(&self) -> bool {
+        self.stopped_at.is_some_and(|at| self.written_since(at))
+    }
+
+    /// The sends this turn answers. None when it was stopped and nothing
+    /// follows it: a client that never heard of its send makes it again, and
+    /// that is what gets the message an answer.
+    pub fn taken(&self) -> &[IdemRecord] {
+        let stopped = self.abort || self.status == TurnStatus::Cancelled;
+        if stopped && !self.written_after_stop() {
+            return &[];
+        }
+        &self.sends
+    }
+
+    /// The send with transcript entry `entry_id`, when this turn took it in.
+    pub fn took(&self, entry_id: &str) -> Option<&IdemRecord> {
+        self.taken().iter().find(|send| send.entry_id == entry_id)
+    }
+
+    pub fn written_since(&self, at: i64) -> bool {
+        self.written_at >= Some(at)
+    }
+
+    /// Whether this turn answers a message a person sent after the stop asked
+    /// for at `at`, which then came for the turn before this one.
+    pub fn began_after(&self, at: i64) -> bool {
+        self.opened_at >= Some(at)
+    }
+
     /// Whether a `harness::turn` step must still run for this record: a
     /// finished turn that still promises a reseed, or still owes its exchange's
     /// completion, needs its step delivered again, like a running one.
@@ -821,6 +874,28 @@ pub struct IdemRecord {
     /// text, as the answer to the iii model's card it follows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+}
+
+impl IdemRecord {
+    /// The record of `message`, that turn `turn_id` takes in. `person`: a
+    /// person sent it.
+    pub(crate) fn of(
+        session_id: &str,
+        turn_id: &str,
+        entry_id: &str,
+        message: &AgentMessage,
+        person: bool,
+    ) -> Self {
+        let has_text = matches!(message, AgentMessage::User(user)
+            if !ContentBlock::join_text(&user.content).trim().is_empty());
+        Self {
+            session_id: session_id.to_string(),
+            turn_id: turn_id.to_string(),
+            entry_id: entry_id.to_string(),
+            ts: AgentMessage::now_ms(),
+            person: person && has_text,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -920,6 +995,10 @@ pub(crate) mod tests {
             autocompact: None,
             compacting: None,
             compaction_stopped: false,
+            stopped_at: None,
+            written_at: None,
+            opened_at: None,
+            sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,
@@ -994,6 +1073,20 @@ pub(crate) mod tests {
         };
         assert!(owing(TurnStatus::Completed).awaits_step());
         assert!(!owing(TurnStatus::AwaitingFunctions).awaits_step());
+    }
+
+    /// Only what waited in the queue before the stop is dropped with the turn.
+    #[test]
+    fn a_stop_covers_only_what_a_person_wrote_before_it() {
+        let after = |stopped_at: Option<i64>, written_at: Option<i64>| {
+            let mut turn = record();
+            (turn.stopped_at, turn.written_at) = (stopped_at, written_at);
+            turn.written_after_stop()
+        };
+        assert!(!after(Some(5), Some(4)));
+        assert!(after(Some(5), Some(6)));
+        assert!(!after(Some(5), None));
+        assert!(!after(None, Some(4)));
     }
 
     #[test]

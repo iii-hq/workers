@@ -24,6 +24,7 @@ use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use serde_json::Value;
 
+use crate::functions::titled;
 use crate::structs::{StateEventData, StateEventType};
 
 pub const ON_CHANGED_FN: &str = "state::on-changed";
@@ -90,6 +91,7 @@ pub fn register(iii: &IIIClient) -> FunctionRef {
         ON_CHANGED_FN,
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
             .description(ON_CHANGED_DESCRIPTION)
+            .metadata(titled("A value was added, changed or deleted"))
             .request_format(event_format())
             .response_format(event_format())
             .private(),

@@ -46,6 +46,7 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: Some(ThinkingLevel::Minimal),
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         // No static slice: refresh_models discovers the catalog right after
         // registration (see declare_and_refresh), gated on a configured
         // credential — no key → empty slice, so the picker never shows
@@ -138,7 +139,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // past its idle guard until the engine kills the call at stream_timeout.
     // DeepSeek's keepalive comments count as reads, so upstream.rs also
     // enforces this budget until generation actually starts.
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(upstream_timeout())
         .build()

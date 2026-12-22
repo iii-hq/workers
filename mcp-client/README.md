@@ -99,6 +99,126 @@ A server that leaves `ready` keeps its functions registered. Until it is back, a
 
 **Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta`, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
 
+## Selecting a console account
+
+Each row of `mcp-client::servers::list` has a `manual` flag. For a manual
+HTTP entry, `login::start`, `login::sign-out` and `servers::reconnect`
+also accept `{manual_server, manual_fingerprint}` instead of `{server}`.
+Use the name and fingerprint from that row. The worker checks the current
+configuration, ownership, approval and enabled state before acting.
+Do not include `server` or retry without the fingerprint on an older worker.
+A server that requested OAuth can sign in without changing its configuration.
+
+## Managed OAuth accounts
+
+To let another worker add an account without replacing the console's
+`mcpServers` map, set `III_MCP_CLIENT_MANAGERS` on mcp-client and restart.
+For example, this permits the worker named `accounts` to manage entries
+such as `books-personal` at one fixed service.
+
+```json
+{"accounts":{"books-":"https://books.example.com/mcp"}}
+```
+
+Use distinct, non-overlapping prefixes ending in a hyphen. The suffix must
+begin with a lower-case letter or digit and the complete name must fit in
+24 characters. Use HTTPS without user information, query or fragment.
+Loopback HTTP on 127.0.0.1 is available for local testing. The default
+permits no managers. Enable this only on an engine where registered worker
+names are trusted. The engine must identify the direct calling worker.
+Observer activations cannot manage accounts.
+
+The URL form uses discovery for scope selection. To limit a service to
+specific scopes, use a template in place of the URL.
+
+```json
+{"accounts":{"books-":{"url":"https://books.example.com/mcp","auth":{"scopes":["books:read"]}}}}
+```
+
+Use a nonempty list of distinct OAuth scope tokens. Include `offline_access`
+only when intended. To require a client metadata document, also set
+`auth.client_metadata_url` to its HTTPS URL. An issuer without document
+support cannot use this template. Registration and sign-in use the named
+scopes in order. A token that reports additional scopes is refused, including
+on refresh. An omitted scope follows the OAuth rule that the requested
+scopes were granted.
+
+1. Validate the entry with `mcp-client::config::validate`. For a URL the
+   entry is `{"type":"http","url":"https://books.example.com/mcp","auth":{"type":"oauth"}}`
+   with the configured URL. For a template, include its exact options in
+   `auth`. Keep the fingerprint for this name.
+2. Call `mcp-client::managed::put` with `{server, entry, fingerprint}`. It
+   returns `{server, fingerprint, created}`. Repeating the same request
+   returns `created: false`. It never approves a new account. Check that the
+   deployment's agent policy covers the new tools before approving.
+3. The same worker calls `mcp-client::servers::approve` with both `server`
+   and `fingerprint`, then `mcp-client::login::start` with `{server}`.
+   Use the HTTP callback. Pasting the callback into `login::complete`
+   is supported only for manual accounts.
+4. Join `mcp-client::managed::list` (`{}`) to `mcp-client::servers::list` by
+   name. The first returns only the calling worker's entries as
+   `{servers: [{server, fingerprint, conflict, stale}], templates: [{prefix, entry}]}`.
+   Each template contains the complete entry to validate. A console entry of the
+   same name blocks both entries. Resolve the collision in the console
+   before continuing. Manual settings are never adopted or edited.
+5. Call `mcp-client::managed::remove` with `{server, fingerprint}`. It
+   signs out and forgets approval before removing the record. A failed
+   write can leave the account signed out. Retry with the same fingerprint.
+   An unused name returns `{removed: false}`. A name
+   occupied by a manual account always returns `MANUAL_CONFLICT`.
+
+Changing a template suspends affected accounts. They remain listed as
+`stale`. To reconnect at the same URL with explicit scopes, repeat the
+steps above. Replacing the entry clears its old sign-in and approval.
+To change the URL or return to discovery, remove the old entry by its
+saved fingerprint first. A failed replacement may require a new sign-in.
+
+The three managed operations return `{error: {code}}` on refusal.
+`MANUAL_CONFLICT` indicates a console entry, `NOT_OWNER` a missing grant,
+`FINGERPRINT_MISMATCH` a different entry, `INVALID_ENTRY` an unsupported
+shape or name and `UNAVAILABLE` an unreadable or concurrently changed
+store. Never fall back to replacing the console configuration.
+
+The worker stores its versioned registry in `MCP_CLIENT_MANAGED` using
+the vault's compare-and-set. Managed sessions use a separate
+`MCP_CLIENT__<SERVER>_OAUTH` slot (two underscores before the server)
+and a separate approval key. Sign-out clears the stored credentials and
+retains the empty record. A build without this feature ignores the registry.
+Remove accounts before retiring a manager. Otherwise its records remain
+dormant. The console can use those names with separate credentials. To clear
+the old records, restore the original manager and prefix first.
+
+### Read a tool on one sign-in
+
+Set `III_MCP_CLIENT_BINDING_READERS` to a JSON array of trusted broker
+worker names. It defaults to `[]`. Every listed broker can read bindings
+and invoke marked tools across **all** managed entries. A manager can read
+bindings for its own entries. Being a manager alone grants no invoke access.
+
+The broker enforces the person's grant, account scope and reviewed list of
+tools. A server's read-only annotation is only a hint. Keep the underlying
+`mcp::<server>::*` functions and these internal calls inaccessible to agents.
+The existing direct tools do not consult this broker.
+
+1. At grant time, call `mcp-client::managed::binding` with `{server}`.
+   Keep `{server, fingerprint, signed_in, generation, identity}`. Grant only
+   when signed in with a generation. A generation is 32 lowercase hexadecimal
+   characters attached to the stored session. It survives token refresh
+   and restart. A new sign-in always needs a fresh grant, even for the same
+   person. Identity is null. An older managed session gets a new generation
+   on restore. Grant access separately.
+2. The broker calls `mcp-client::managed::invoke` with
+   `{server, tool, arguments, expect: {fingerprint, generation, identity: null}}`.
+   Take the server and expectations from the grant. Only a currently listed
+   model-visible tool marked `readOnlyHint: true` can run. View metadata stays
+   out of the result. The worker
+   compares the exact session at dispatch, calls that peer once and returns
+   `{result}`. No retry on another connection. A slow tool does not hold the account registry lock.
+3. A refusal is `{error: {code}}`. Stop on `BINDING_MISMATCH` (sign-in or
+   entry changed), `TOOL_REFUSED` (tool unavailable, unmarked or reported
+   an error), `NOT_OWNER`, `INVALID_ENTRY` or `UNAVAILABLE`. Recheck the
+   original grant before retrying.
+
 ## Authentication
 
 An http entry authenticates in one of four ways.

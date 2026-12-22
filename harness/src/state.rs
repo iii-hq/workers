@@ -1125,6 +1125,11 @@ pub struct QueuedMessage {
     /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
+    /// When a person's own message was queued, in ms; absent on any other row.
+    /// Unlike `queued_at` it stays when the queue is reordered, and it tells a
+    /// message that came with or after a stop from one that waited before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_at: Option<i64>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
@@ -1256,6 +1261,23 @@ pub async fn put_idem(
     let value = serde_json::to_value(record)
         .map_err(|e| HarnessError::State(format!("idem record serialize: {e}")))?;
     state_set(iii, IDEM_SCOPE, key, value, timeout_ms).await
+}
+
+/// Note the keys of `sends` before what holds them goes: a turn record that
+/// another replaces, a queue row. The send itself does it when it returns, so
+/// only one the harness died in is missing. Best effort, as there.
+pub(crate) async fn note_sends(iii: &IIIClient, sends: &[IdemRecord], timeout_ms: u64) {
+    for send in sends {
+        let Some(key) = crate::ids::idem_key_of(&send.entry_id) else {
+            continue;
+        };
+        if matches!(get_idem(iii, &key, timeout_ms).await, Ok(Some(_))) {
+            continue;
+        }
+        if let Err(error) = put_idem(iii, &key, send, timeout_ms).await {
+            tracing::warn!(session_id = %send.session_id, %error, "could not note a send's idempotency key");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1832,6 +1854,7 @@ mod tests {
                 entry_id: format!("e_{id}"),
                 origin: None,
                 channel: None,
+                written_at: None,
                 turn_opts: None,
                 queued_at: at,
             }

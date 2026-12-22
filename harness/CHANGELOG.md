@@ -223,6 +223,27 @@
 
 ### Fixed
 
+- **A message sent right after a Stop is answered.** While the stopped turn still ended, the
+  message joined its queue and the turn's end dropped it: the person saw it in the chat with
+  nothing after it. A person's message that comes after `harness::stop` now gets the next turn; so
+  does one that joins a stopped turn while a function of another worker runs. As before, what
+  already waited in the queue is dropped with the turn (the ADE takes it back to the composer
+  first), an agent's or an observer's message starts nothing, and a second Stop ends the new turn.
+  The turn record keeps `stopped_at`, `written_at` and `opened_at`: stamps taken when the stop or
+  the message came. They only go up, so their order holds when the system's clock is set back.
+- **A Stop pressed right after a message stops it.** A send takes a moment to start its turn; a stop
+  that came in that moment found nothing to stop, and the reply was written all the same. Now the
+  turn starts stopped: the message is in the chat, marked as stopped, and the model is not asked.
+- A client that sends a queued message again, because the harness died before it answered the first
+  time, gets `deduplicated` and no second answer. The key was noted only when the send returned; now
+  it is also noted before the message leaves the queue.
+- **A message sent again after the harness died is answered once.** The turn started first and the
+  send's `idempotency_key` was noted after it, so a harness that died in between answered the retry
+  with a second turn. The turn record now keeps the keyed sends it took in (`sends`), written with
+  the turn itself, and a retry that finds its key there gets `deduplicated` with the first turn's id.
+  The keys are noted as before when a next turn replaces the record. The same goes for a turn that
+  another harness runs. A stopped turn that nothing follows gives its keys up: the retry is what
+  gets that message an answer.
 - A whole-stack kill no longer breaks a session for good. The state worker saves the turn
   record on a timer, so a kill could roll it back a step while the transcript kept the step's
   reply and the results of its calls. The redelivered step then generated again over that reply
