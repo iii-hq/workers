@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
+use crate::allow::{ChatFolder, Named};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
@@ -383,6 +384,9 @@ pub(crate) struct Live {
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,
     pub(crate) cwd: String,
+    /// The folder `cwd` led to when the process started. What the level
+    /// `edits` allows is in it, wherever `cwd` leads later.
+    pub(crate) folder: Option<ChatFolder>,
     /// The session was opened new, or an adopted one was resumed, with the
     /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,
@@ -393,6 +397,9 @@ pub(crate) struct Live {
     pub(crate) subagents: Subagents,
     /// What the agent says with no prompt open.
     pub(crate) between: Between,
+    /// What its running tool calls named, which a permission request may
+    /// leave out.
+    pub(crate) named: Named,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
