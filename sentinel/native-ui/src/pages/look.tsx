@@ -81,8 +81,8 @@ export function Look(props: { subject: Subject }) {
         : {
             title: l?.readsCode ? 'An agent is reading both' : 'An agent is reading it',
             detail: l?.readsCode
-              ? 'It reads your code and your GitHub, and changes neither.'
-              : 'It reads your GitHub too, and changes nothing.',
+              ? 'It reads your code and searches GitHub, and changes neither.'
+              : 'It searches GitHub too, and changes nothing.',
             state: 'active',
           },
       {
