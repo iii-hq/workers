@@ -200,7 +200,7 @@ impl TurnCancels {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionLocks, TurnCancels};
+    use super::{STOP_KEPT_MS, SessionLocks, TurnCancels};
     use crate::types::turn::SkillContext;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -221,6 +221,22 @@ mod tests {
         let asked_at = clock.tick(None);
         assert!(clock.later_than(asked_at, Some(ahead)) > ahead);
         assert_eq!(clock.later_than(asked_at, None), asked_at);
+    }
+
+    #[test]
+    fn a_stop_is_about_what_came_before_it() {
+        let cancels = TurnCancels::default();
+        cancels.note_stop("s", 10);
+        assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
+        assert_eq!(cancels.stopped_since("s", Some(11)), None);
+        assert_eq!(cancels.stopped_since("s", None), None);
+        assert_eq!(cancels.stopped_since("other", Some(9)), None);
+        // Two can be noted out of order.
+        cancels.note_stop("s", 8);
+        assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
+        // One of another session long after lets it go.
+        cancels.note_stop("other", 10 + STOP_KEPT_MS);
+        assert_eq!(cancels.stopped_since("s", Some(9)), None);
     }
 
     /// The property the abort-write fix relies on: two holders of the SAME

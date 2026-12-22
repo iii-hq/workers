@@ -356,8 +356,8 @@ pub(crate) async fn send_and_settle(
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
     let person = is_person(iii_sdk::current_invocation().as_ref(), &req);
-    // Before anything is awaited: a stop pressed after this one was sent comes
-    // later, however long the send takes to start its turn.
+    // Before anything is awaited: a stop pressed after it comes later, however
+    // long the send takes to start its turn.
     let written_at = person.then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
     // Boxed: a send's future is deep, and this one wraps it.

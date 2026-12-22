@@ -5053,6 +5053,7 @@ mod after_a_stop {
             let at = stack.deps.cancels.tick(None);
             assert!(!stop(&stack).await);
             let sent = arrives_late(&stack, "What is left?", at).await;
+            assert!(turn(&stack).await.abort);
             assert_stopped(&stack, &sent.turn_id).await;
             assert_eq!(transcript(&stack), ["What is left?", "(stopped)"]);
             // What comes after the stop runs.
@@ -5093,6 +5094,23 @@ mod after_a_stop {
         step(&stack, FIRST).await;
         let sent = arrives_late(&stack, "What is left?", at).await;
         assert_stopped(&stack, &sent.turn_id).await;
+    }
+
+    /// So is a message to a sub-agent, when its parent is stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_reaches_a_message_on_its_way_to_a_sub_agent() {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let children = [("parent".into(), vec!["s".into()])];
+        stack.data.lock().unwrap().children = children.into();
+        let at = stack.deps.cancels.tick(None);
+        let req = StopRequest {
+            session_id: "parent".into(),
+            ..Default::default()
+        };
+        stop::handle(&stack.deps, req).await.unwrap();
+        arrives_late(&stack, "What is left?", at).await;
+        assert!(turn(&stack).await.abort);
     }
 
     /// It comes when the turn is being written, and finds the one before.

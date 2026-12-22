@@ -4952,8 +4952,8 @@ pub(crate) async fn finalize_cancelled(
     // Deliver any parked rows to the transcript but do NOT reseed for what
     // was there at the stop: the user stopped this turn, so it waits for the
     // next explicit send rather than auto-starting a turn they just cancelled.
-    // So does a notification, whenever it came. A message of a person that
-    // the stop crossed IS that next send, and gets the turn.
+    // So does a notification, whenever it came. A person's message that came
+    // after the stop IS that next send, and gets the turn.
     let stopped_at = deps.cancels.stopped_at(&record.turn_id);
     record.stopped_at = record.stopped_at.max(stopped_at);
     if record.stopped_at.is_none() {
