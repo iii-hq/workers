@@ -26,3 +26,16 @@ pub fn worker_name() -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| WORKER_NAME.to_string())
 }
+
+/// Turns off the payloads iii-sdk records on every handler's span
+/// (`iii.invocation.input` and `iii.invocation.output`): they would keep the
+/// code, the comments and the artifacts of private repositories in the
+/// engine's trace store, once more each time a page opens. Always, whatever
+/// the environment says.
+///
+/// # Safety
+/// The entire process must be single-threaded.
+pub unsafe fn disable_trace_payloads() {
+    // SAFETY: the caller guarantees the process is single-threaded.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+}

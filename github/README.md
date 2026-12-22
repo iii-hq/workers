@@ -332,6 +332,13 @@ alone and never follows a redirect. The type is taken from the bytes: SVG and
 HTML are never a picture. What it fetched stays in `media.path`, files 0600,
 under a name that holds who was signed in, so another login never reads it.
 
+What these functions answer, the code, the comments and the artifacts of
+private repositories, is not written into iii's traces: the worker turns off
+the payloads the SDK records with every call, whatever
+`III_DISABLE_TRACE_PAYLOADS` says. A span keeps the function's name, how long
+it took and an error's message. Who calls them, an agent or another worker,
+may still record what it asked and got in a trace of its own.
+
 The writes that came with them need approval, as the others do:
 `github::issue::reopen { repo, number, comment? }`,
 `github::pr::dismiss-review { repo, number, review_id, message }`,
