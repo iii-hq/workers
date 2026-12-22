@@ -943,12 +943,18 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     link.told(&w, true).await;
     // A message whose brief says `live` of it: the brief as the screens read it.
     let mut turn = 0;
-    let mut asked = async |text: &str, live: Value| {
+    let replies = json!({ "live": "Yes, it is up.", "moving": "It is on its way.",
+        "not_live": "Not yet." });
+    let mut asked = async |text: &str, mut live: Value| {
         turn += 1;
+        if live.is_object() {
+            live["replies"] = replies.clone();
+        }
         let id = w.receive(inbound(&format!("T:Q:{turn}"), "m1", text)).await;
         let send = w.sends(turn).await[turn - 1].clone();
         w.briefing(&id).await;
-        let result = json!({ "project_id": "p1", "wants": "Carla asks.", "live": live });
+        let result = json!({ "project_id": "p1", "wants": "Carla asks.", "whether_live": live,
+            "reply": "What the agent believed." });
         let session = send["session_id"].as_str().unwrap();
         w.turn_done(session, &format!("turn-{turn}"), result).await;
         let brief = w.brief_state(&id, "ready").await["brief"].clone();
@@ -963,13 +969,14 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     assert_eq!(never["live"]["about"], about);
     assert_eq!(never["live"]["commit"], Value::Null);
     assert_eq!(never["live"]["deployment"], Value::Null);
+    assert_eq!(never["reply"], Value::Null, "nothing to say yet: {never}");
     let request = send["message"].as_str().unwrap();
     assert!(
         request.contains(r#"{"commit":"aaa","title":"Fix login"}"#),
         "{request}"
     );
     let schema = &send["options"]["output"]["schema"];
-    assert!(schema["properties"]["live"].is_object(), "{schema}");
+    assert!(schema["properties"]["whether_live"].is_object(), "{schema}");
     // One the agent made up is not a commit.
     let (_, _, invented) = asked(question, json!({ "about": about, "commit": "fff" })).await;
     assert_eq!(invented["live"]["answer"], "unknown", "{invented}");
@@ -978,6 +985,7 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     // Up since a deployment of before, with another commit still to send.
     let login = json!({ "about": "the login fix", "commit": "aaa" });
     let (_, _, up) = asked("Is the login fix of my-app live?", login).await;
+    assert_eq!(up["reply"], "Yes, it is up.");
     let mut live = up["live"].clone();
     assert!(live["read_at"].is_string(), "{live}");
     live.as_object_mut().unwrap().remove("read_at");
@@ -993,22 +1001,26 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     // A message that asks something else has no answer to give.
     let (_, _, other) = asked("Can you call me at 4 about my-app?", Value::Null).await;
     assert!(other.get("live").is_none(), "{other}");
+    assert_eq!(other["reply"], "What the agent believed.");
 
     // Not up yet; then on its way, and up, with no brief made again.
     let coupons = json!({ "about": "the coupons", "commit": "bbb" });
     let (id, _, waiting) = asked("Are the coupons of my-app live?", coupons).await;
     assert_eq!(waiting["live"]["answer"], "not_live", "{waiting}");
     assert_eq!(waiting["live"]["commit"]["title"], "Add coupons");
+    assert_eq!(waiting["reply"], "Not yet.");
     let now_says = |answer: &'static str| {
         let id = id.clone();
         async move |w: &World| {
-            let live = w.thread(&id).await["brief"]["live"].clone();
-            (live["answer"] == answer).then_some(live)
+            let brief = w.thread(&id).await["brief"].clone();
+            (brief["live"]["answer"] == answer).then_some(brief)
         }
     };
     link.said.lock().unwrap().1["latest"] = json!({ "id": "d3", "number": 43, "sha": "bbb",
         "status": "in_progress", "stage": "build" });
     let moving = link.change(&w, now_says("moving")).await;
+    assert_eq!(moving["reply"], "It is on its way.");
+    let moving = &moving["live"];
     assert_eq!(
         (&moving["deployment"], &moving["stage"], &moving["url"]),
         (&json!(43), &json!("build"), &Value::Null)
@@ -1033,7 +1045,8 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
         production["not_live"] = json!({ "served": "bbb", "count": 0, "commits": [] });
     }
     let live = link.change(&w, now_says("live")).await;
-    assert_eq!(live["deployment"], 43);
+    assert_eq!(live["reply"], "Yes, it is up.");
+    assert_eq!(live["live"]["deployment"], 43);
     assert_eq!(w.sends(6).await.len(), 6, "nobody asked the agent again");
 }
 
@@ -1086,7 +1099,8 @@ async fn is_it_live_is_answered_from_the_project_the_message_names() {
     );
     w.briefing(&id).await;
     let live = json!({ "about": "the notice", "commit": "eee" });
-    let result = json!({ "project_id": "p2", "wants": "Bob asks two things.", "live": live });
+    let result =
+        json!({ "project_id": "p2", "wants": "Bob asks two things.", "whether_live": live });
     let session = send["session_id"].as_str().unwrap();
     w.turn_done(session, "turn-3", result).await;
     let brief = w.brief_state(&id, "ready").await["brief"].clone();

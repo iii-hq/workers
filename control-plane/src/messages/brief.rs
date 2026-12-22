@@ -85,16 +85,25 @@ fn brief_schema(cloud: bool) -> Value {
         "required": ["project_id", "lang", "wants", "matters", "reply", "facts", "risk"]
     });
     if cloud {
-        schema["properties"]["live"] = json!({
+        schema["properties"]["whether_live"] = json!({
             "type": ["object", "null"],
             "properties": {
                 "about": { "type": "string" },
-                "commit": { "type": ["string", "null"] }
+                "commit": { "type": ["string", "null"] },
+                "replies": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "live": { "type": ["string", "null"] },
+                        "moving": { "type": ["string", "null"] },
+                        "not_live": { "type": ["string", "null"] }
+                    },
+                    "required": ["live", "moving", "not_live"]
+                }
             },
-            "required": ["about", "commit"]
+            "required": ["about", "commit", "replies"]
         });
         if let Some(required) = schema["required"].as_array_mut() {
-            required.push(json!("live"));
+            required.push(json!("whether_live"));
         }
     }
     schema
@@ -206,12 +215,6 @@ fn lang_of(value: &Value) -> Option<String> {
 /// other people sent: a quote that is in none of it is not a quote. `sent` is
 /// what was answered: a reply that repeats it is none.
 fn brief_of(result: &Value, received: &[String], sent: &[String]) -> Option<Value> {
-    let text = |value: &Value, max: usize| {
-        value
-            .as_str()
-            .map(|t| cut_words(t, max).to_owned())
-            .filter(|t| !t.is_empty())
-    };
     let wants = text(&result["wants"], SENTENCE_MAX)?;
     let risk = result["risk"]["kind"]
         .as_str()
@@ -245,10 +248,23 @@ fn brief_of(result: &Value, received: &[String], sent: &[String]) -> Option<Valu
         "lang": lang_of(&result["lang"]),
         "wants": wants,
         "matters": text(&result["matters"], SENTENCE_MAX),
-        "reply": text(&result["reply"], REPLY_MAX).filter(|reply| !repeats(reply, sent)),
+        "reply": reply_of(&result["reply"], sent),
         "facts": facts,
         "risk": risk,
     }))
+}
+
+/// What the agent wrote, no longer than `max`; `None` when it wrote nothing.
+fn text(value: &Value, max: usize) -> Option<String> {
+    value
+        .as_str()
+        .map(|t| cut_words(t, max).to_owned())
+        .filter(|t| !t.is_empty())
+}
+
+/// A reply to suggest: one that repeats what was already answered is none.
+fn reply_of(value: &Value, sent: &[String]) -> Option<String> {
+    text(value, REPLY_MAX).filter(|reply| !repeats(reply, sent))
 }
 
 /// How much of a commit's name the agent reads: enough to be the only one.
@@ -294,9 +310,9 @@ fn pointable(ctx: &Ctx, thread: &Thread) -> Vec<Pointable> {
 
 /// Which change the message asks about, when it asks whether one is live: in words, and the
 /// commit the agent pointed at, if it is one of those it was given. Whether it is live is not
-/// here: [`live::answer`] says it, each time the brief is read.
-fn asked_of(result: &Value, commits: &[Pointable]) -> Option<Value> {
-    let live = result["live"].as_object()?;
+/// here: [`live::answer`] says it, each time the brief is read, and that chooses among `replies`.
+fn asked_of(result: &Value, commits: &[Pointable], sent: &[String]) -> Option<Value> {
+    let live = result["whether_live"].as_object()?;
     let about = live.get("about").and_then(Value::as_str).unwrap_or("");
     let pointed = live.get("commit").and_then(Value::as_str).unwrap_or("");
     let mut found = commits
@@ -306,10 +322,18 @@ fn asked_of(result: &Value, commits: &[Pointable]) -> Option<Value> {
         (Some(commit), None) => json!({ "sha": commit.sha, "title": commit.title }),
         _ => Value::Null,
     };
-    Some(json!({ "about": cut_words(about, ABOUT_MAX), "commit": commit }))
+    let replies: serde_json::Map<String, Value> = ["live", "moving", "not_live"]
+        .into_iter()
+        .filter_map(|answer| {
+            let reply = reply_of(live.get("replies")?.get(answer)?, sent)?;
+            Some((answer.to_owned(), json!(reply)))
+        })
+        .collect();
+    Some(json!({ "about": cut_words(about, ABOUT_MAX), "commit": commit, "replies": replies }))
 }
 
-/// The brief as the screens read it: what is live is checked now, against what production runs.
+/// The brief as the screens read it: what is live is checked now, against what production runs,
+/// and the reply is the one that says it. When nobody can tell, no reply is suggested.
 pub fn said(ctx: &Ctx, thread: &Thread) -> Option<Value> {
     let mut brief = thread.brief.clone()?;
     if brief["live"].is_object() {
@@ -318,7 +342,12 @@ pub fn said(ctx: &Ctx, thread: &Thread) -> Option<Value> {
             .iter()
             .filter_map(|(id, _)| cloud::of(ctx, id))
             .collect();
-        brief["live"] = live::answer(&statuses, &brief["live"]);
+        let live = live::answer(&statuses, &brief["live"]);
+        brief["reply"] = live["answer"]
+            .as_str()
+            .and_then(|answer| brief["live"]["replies"].get(answer).cloned())
+            .unwrap_or_default();
+        brief["live"] = live;
     }
     Some(brief)
 }
@@ -427,7 +456,7 @@ async fn apply_brief(ctx: &Arc<Ctx>, thread: &Thread, result: Option<Value>) {
     brief["facts"] = json!(facts);
     let context = thread.context.as_ref().unwrap_or(&Value::Null);
     if speaks_of_cloud(context)
-        && let Some(asked) = asked_of(&result, &pointable(ctx, thread))
+        && let Some(asked) = asked_of(&result, &pointable(ctx, thread), &sent(ctx, thread))
     {
         brief["live"] = asked;
     }
@@ -798,12 +827,18 @@ has \"cloud\", or none of them speaks of what was asked, you do not know it: nev
 reply say that it will be checked. Do not say why a deployment failed.\n\n";
 
 /// Which change a message asks about: the agent points, and the code says whether it is live.
-const LIVE_RULE: &str = "live: set it only when the message asks whether something is live, \
-published or already up; otherwise null. about names the change they ask about with the \
-message's own words, in its language, without the question. commit is the commit of that change, \
-copied from the list of commits: the one whose title says that change. It is null when no title \
-says it, and when they ask about more than one change: never the nearest one, and never the last \
-one that went up. With commit null, reply says that it will be checked.\n\n";
+/// `whether_live` and not `live`, as the brief has it: an agent writes its keys in alphabetical
+/// order, and this one is decided after `wants`, once it has said what they ask.
+const LIVE_RULE: &str = "whether_live: set it whenever one of the things they want is to know \
+whether something is live, published or already up, also when you find no commit for it; null only \
+when nobody asks that. about names the change they ask about with the message's own words, in its \
+language, without the question. commit is the commit of that change, copied from the list of \
+commits: the one whose title says that change. It is null when no title says it, and when they ask \
+about more than one change: never the nearest one, and never the last one that went up. You do not \
+say whether it is live: that is checked after you, and what is found chooses among your words. So, \
+with a commit, replies has three whole replies to use in place of reply, each under its rules and \
+answering all they ask: live, when that change is live; moving, when it is on its way; not_live, \
+when it is not up yet. Write the three, whatever you believe. Without a commit, replies is null.\n\n";
 
 /// Whether a context speaks of iii cloud: it is linked, or it could not be read. Without the
 /// `iii-cloud` worker it does not.
@@ -1546,15 +1581,19 @@ mod tests {
             title: title.to_owned(),
             of: None,
         });
-        let asked = |live: Value| asked_of(&json!({ "live": live }), &commits);
+        let sent = ["Ainda não subiu, te aviso.".to_owned()];
+        let asked = |live: Value| asked_of(&json!({ "whether_live": live }), &commits, &sent);
         assert_eq!(asked(Value::Null), None, "it does not ask");
-        assert_eq!(asked_of(&json!({}), &commits), None);
-        let coupons =
-            json!({ "about": " the coupons ", "commit": "a".repeat(SHA_READ), "answer": "live" });
+        assert_eq!(asked_of(&json!({}), &commits, &sent), None);
+        let coupons = json!({ "about": " the coupons ", "commit": "a".repeat(SHA_READ),
+            "answer": "live", "replies": { "live": " Já está no ar. ", "moving": null,
+                "not_live": "Ainda não subiu, te aviso.", "unknown": "Vou ver." } });
         assert_eq!(
             asked(coupons),
             Some(json!({ "about": "the coupons",
-                "commit": { "sha": sha("a"), "title": "Add coupons" } }))
+                "commit": { "sha": sha("a"), "title": "Add coupons" },
+                "replies": { "live": "Já está no ar." } })),
+            "one already sent is not suggested again"
         );
         for commit in [
             json!(null),
@@ -1568,7 +1607,11 @@ mod tests {
                 Value::Null
             );
         }
-        let asks = |cloud| brief_schema(cloud)["properties"].get("live").is_some();
+        let asks = |cloud| {
+            brief_schema(cloud)["properties"]
+                .get("whether_live")
+                .is_some()
+        };
         assert!(asks(true) && !asks(false), "only where iii cloud is known");
     }
 

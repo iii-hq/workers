@@ -452,6 +452,8 @@ recent work. It never says whether that is live. The code does, each time the br
 then, so the same brief goes from `not_live` to `moving` to `live`; `deployment` is the one that runs the commit, or
 carries it. Without a commit, with one that was not in the list, or when git can't tell, `answer` is `unknown`. A draft is
 told the same answer.
+The brief's `reply` says the same: the agent writes one for each answer, in the language of the message, and the one that
+is read is the one of the answer found. With `unknown` there is none.
 
 **Answering** goes through `attention::respond` on the item: `reply {text}`, `draft`, `agent_reply` (the
 agent writes and the control plane sends it, with a last line "— sent by your agent", `SIGN_AGENT_REPLIES`),
