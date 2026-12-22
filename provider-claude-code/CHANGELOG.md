@@ -86,7 +86,8 @@
   this one. A `/name` alone that is no command ran the one most like it
   (`/ex` closed Claude Code, `/cl` cleared the conversation); Claude Code
   says now that it doesn't know it. A `/` with no name after it is sent as
-  text.
+  text, and so is a `!` alone: nothing was sent for it, and the next message
+  ran in the shell.
 
 - **A message that is only `exit`, `quit`, `:q` or `:wq` no longer closes
   Claude Code.** It is typed with a full stop, and the model answers it.

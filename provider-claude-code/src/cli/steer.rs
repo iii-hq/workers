@@ -450,13 +450,27 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
     if let Some(taken) = readings.iter().find_map(|said| take_whole(steers, said)) {
         return (taken, String::new());
     }
-    // Without them first here: a tag of Claude Code's is no line typed in the
-    // terminal.
-    readings
+    // Some of its lines theirs: as it is read with more of them, and without
+    // the tags (the last) when that is the same, for a tag of Claude Code's is
+    // no line typed in the terminal.
+    let (mut found, rest) = readings
+        .iter()
+        .map(|said| find_lines(steers, said))
+        .max_by_key(|(found, _)| found.len())
+        .unwrap_or_default();
+    if found.is_empty() {
+        return (Vec::new(), text.to_string());
+    }
+    found.sort_unstable();
+    let taken = found
         .iter()
         .rev()
-        .find_map(|said| take_lines(steers, said))
-        .unwrap_or_else(|| (Vec::new(), text.to_string()))
+        .map(|&index| steers.remove(index))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    (taken, rest)
 }
 
 /// What was typed for `steer`, as it is compared. None before it is, and for
@@ -490,9 +504,9 @@ fn take_whole(steers: &mut Vec<Steer>, said: &str) -> Option<Vec<Steer>> {
     (count > 1 && left.is_empty()).then(|| steers.drain(..count).collect())
 }
 
-/// The messages that some lines of `said` are, and the other lines, typed in
+/// Which of `steers` some lines of `said` are, and the other lines, typed in
 /// the terminal.
-fn take_lines(steers: &mut Vec<Steer>, said: &str) -> Option<(Vec<Steer>, String)> {
+fn find_lines(steers: &[Steer], said: &str) -> (Vec<usize>, String) {
     let lines: Vec<&str> = said.lines().collect();
     let mut found = Vec::new();
     let mut rest = Vec::new();
@@ -526,19 +540,7 @@ fn take_lines(steers: &mut Vec<Steer>, said: &str) -> Option<(Vec<Steer>, String
         rest.push(lines[at]);
         at += 1;
     }
-    if found.is_empty() {
-        return None;
-    }
-    found.sort_unstable();
-    let taken = found
-        .iter()
-        .rev()
-        .map(|&index| steers.remove(index))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    Some((taken, rest.join("\n").trim().to_string()))
+    (found, rest.join("\n").trim().to_string())
 }
 
 /// What a `turn_duration` (Claude Code's turn ended) means for the Chat.
@@ -853,6 +855,11 @@ mod tests {
             assert_eq!(taken[0].entry_id, "e1", "{written:?}");
             assert_eq!(rest, left, "{written:?}");
         }
+        // Another message after the line typed in the terminal.
+        let mut steers = vec![typed("e1", own), typed("e2", "ok then")];
+        let (taken, rest) = take_matching(&mut steers, &format!("{own}\ntyped here\nok then"));
+        assert_eq!(entries(&taken), ["e1", "e2"]);
+        assert_eq!(rest, "typed here");
         // One that is only a tag.
         let mut steers = vec![typed("e1", "<pasted_content id=\"d1ac\">")];
         let (taken, _) = take_matching(&mut steers, "<pasted_content id=\"d1ac\">");
