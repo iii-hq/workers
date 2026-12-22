@@ -82,6 +82,11 @@ export interface TimelineTrack {
   band?: { every: number; from?: number; to?: number }
   /** A few words in the lane when nothing is in view (`Next Mon 08:00`). */
   note?: string
+  /**
+   * Catalogue 6: all of it in the muted ink, whatever its hue: something silenced or switched off. Say so in `detail`
+   * too, as a screen reader doesn't.
+   */
+  muted?: boolean
 }
 
 /** A stretch marked down every lane of a Timeline (two starts together). */

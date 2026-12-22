@@ -546,7 +546,7 @@ describe('examples/catalog6', () => {
     const root = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
     await root.mount('root')
     const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
-    expect(pages).toHaveLength(21)
+    expect(pages).toHaveLength(22)
     for (const page of pages) {
       for (const windowClass of ['compact', 'wide'] as const) {
         const h = await open(page, { env: { windowClass } })
@@ -693,6 +693,16 @@ describe('examples/catalog6', () => {
     expect(last(h, 'pt')).toBe('11 shows nothing')
     await expect(h.select('pt-own', 1039)).rejects.toThrow(/1039 is not a line of CodeView/)
     expect(h.prop('pt-counted', 'numbers')).toBeUndefined()
+  })
+
+  it('has a clock that counts up at a size, and tracks that are muted', async () => {
+    const h = await open('time')
+    expect(h.prop('tm-clock', 'size')).toBe(72)
+    expect(h.prop('tm-role', 'size')).toBeUndefined()
+    const tracks = h.prop('tm-lanes', 'tracks') as { id: string; muted?: boolean }[]
+    expect(tracks.filter((t) => t.muted).map((t) => t.id)).toEqual(['digest', 'sync'])
+    await h.select('tm-lanes', 'digest', 'failed')
+    expect(last(h, 'tm')).toBe('digest failed')
   })
 
   it('says why under each name, in its tone, also from an item of a List', async () => {

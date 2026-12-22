@@ -112,8 +112,8 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
 `Divider` and `Meter`), `catalog: 6` for catalogue 6 (`Video`, `HtmlView`,
 `Image.file`, `region`, `point` and `zoom`, `Scroll.snap`,
-`Markdown.images`, `ListRow.subtitleTone`, `CodeView.numbers`, `DataGrid.checked`,
-`Diff kind="words"`, `Chart.ahead`,
+`Markdown.images`, `ListRow.subtitleTone`, `CodeView.numbers`,
+`Timestamp.size`, `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`,
 `Waveform.source`, `onHold`, `Page.shortcuts`, `iii.chat` and `iii.mic`),
 and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
@@ -297,6 +297,9 @@ sends `true`); `strike` crosses a checked label out (a to-do).
 <Timestamp at={run.started_at} style="elapsed" role="code" />
 ```
 
+With `elapsed`, `size` (catalogue 6) makes it a clock: the size of its
+digits, 16 to 120, shrunk to fit, as `Countdown`'s.
+
 **`CodeView`** shows code (the children or `text`) in the app's code theme:
 `language` colours what the host knows, `diff` colours added and removed
 lines; `lineNumbers` from `startLine`, `highlight` marks lines or ranges
@@ -437,7 +440,9 @@ their marks, a `now` line and `highlights` (a span across the lanes). A mark
 turns by itself; `state` says `failed`, `running` or `missed`. A lane too
 frequent to draw takes a `band: { every }` with only its exceptions as
 marks. `onSelect(track, mark)`; `mark` is null off a mark. `labelWidth` is
-the width of the names, so a Chart can line up under the hours.
+the width of the names, so a Chart can line up under the hours. A track that
+is silenced or switched off is `muted` (catalogue 6), in grey whatever its
+`hue`: say it in its `detail` too.
 
 ```tsx
 <Timeline from={day.start} to={day.end} now zone={zone()} selected={job()} onSelect={setJob}
@@ -656,6 +661,8 @@ What catalogue 6 adds to older pieces:
 - **`ListRow`**: `subtitleTone`, for the reason under a name ("1 check
   failed" in `danger`). The words say it too, never the colour alone.
 - **`CodeView`**: `numbers`, the lines' own instead of counted ones (above).
+- **`Timestamp`**: `size`, a large clock that counts up. **`Timeline`**:
+  `muted` on a track, for one that is silenced or switched off.
 - **`DataGrid`**: `checked`, the keys of the rows marked (an array; without
   it there are no boxes), and `onCheck(keys)` with all of them, those of rows
   a filter hides too. Marking shows at once; set `checked` to what you keep.
