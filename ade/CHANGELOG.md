@@ -53,6 +53,20 @@
 
 ### Fixed
 
+- **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
+  ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
+  page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
+  to that site. The picture is now the file chip with its host beside it and a "Show picture" button;
+  nothing is asked of the host before the tap, on hover neither, and the tap loads that picture only.
+  A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
+  browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
+  storage link is one too.
+- **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
+  and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
+  finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
+  its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- The ADE's pages tell the browser not to look up the hosts of their links before a click
+  (`X-DNS-Prefetch-Control: off`).
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after

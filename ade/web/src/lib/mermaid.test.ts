@@ -7,7 +7,9 @@ const { initialize, render } = vi.hoisted(() => ({
   initialize: vi.fn(),
   render: vi.fn(),
 }))
-vi.mock('mermaid', () => ({ default: { initialize, render } }))
+vi.mock('@/lib/mermaid-frame', () => ({
+  mermaidFrame: async () => ({ mermaid: { initialize, render }, document }),
+}))
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 60" />'
 

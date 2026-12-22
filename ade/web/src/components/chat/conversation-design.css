@@ -450,6 +450,12 @@
   white-space: nowrap;
 }
 
+/* Never cut short: the end of a host is the part that says whose it is. */
+.chat-prose-image-chip__host {
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+}
+
 .chat-prose-image-chip-trigger {
   display: inline-block;
   max-width: 100%;
