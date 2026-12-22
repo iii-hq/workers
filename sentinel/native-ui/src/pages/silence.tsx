@@ -35,7 +35,7 @@ import { dailyOf, isGoing, paceText, waitOf } from '../model/hours'
 import type { Card as ProblemCard } from '../model/problems'
 import { clockTime, DAY, daysAway, HOUR } from '../model/time'
 import { aboutText, dayName, sameRule } from '../model/words'
-import { clock, done, hueOf, now } from '../store'
+import { clock, done, hueOf, now, sameClock } from '../store'
 import { Section } from '../ui'
 import { Missing, useSubject } from './problem'
 
@@ -287,7 +287,8 @@ function Ahead(props: {
         testTag="ahead"
         from={range().from}
         to={range().to}
-        now
+        now={sameClock()}
+        nowLabel="now"
         zone={clock().timezone}
         labelWidth={0}
         tracks={[{ id: 'it', label: props.card.problem.worker, hue: hueOf(props.card.problem.worker), marks: marks() }]}

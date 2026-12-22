@@ -70,6 +70,8 @@ describe('a phone whose clock is wrong', () => {
   it('draws no line at a now that is not there', async () => {
     const off = await on('day', {}, world({ ahead: HOUR }), { now: NOW - HOUR })
     expect(off.prop('lanes', 'now')).toBeFalsy()
+    const ahead = await on('silence', { id: 'grp_reset' }, world({ ahead: HOUR }), { now: NOW - HOUR })
+    expect(ahead.prop('ahead', 'now')).toBeFalsy()
     const close = await on('day', {}, world({ ahead: 20_000 }), { now: NOW - 20_000 })
     expect(close.prop('lanes', 'now')).toBe(true)
   })

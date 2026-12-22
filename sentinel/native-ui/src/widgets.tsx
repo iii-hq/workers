@@ -664,6 +664,8 @@ function HoursView() {
               weight={1}
               kind="bar"
               min={0}
+              // Room above the tallest for the outline of the one picked.
+              max={Math.max(1, ...bars().map((b) => b.n)) * 1.08}
               zeros
               series={barsOf(bars())}
               tones={bars().map((b) => b.tone)}
