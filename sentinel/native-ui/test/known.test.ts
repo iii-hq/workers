@@ -236,6 +236,14 @@ describe('a worker that reads nothing', () => {
     const said = await words('problem', wh)
     expect(said).toContain('The last one at 11:30, its worker is ignored now.')
     expect(said).toContain('inventory, ignored now · came back today')
+    const desk = await on('root', {}, w, WIDE)
+    expect(read(desk, 'pick:grp_wh')).toContain('inventory, ignored now · came back')
+    desk.dispose()
+    const widget = await home('need', 'L', {}, w)
+    expect(read(widget, 'need-row:grp_wh')).toContainEqual(
+      expect.stringMatching(/^inventory, ignored now · came back, /),
+    )
+    widget.dispose()
     expect(said).not.toMatch(/quiet since|stopped/i)
     const first = await words('root')
     expect(first).toContain('inventory · the last one at 11:30, as last Friday, its worker is ignored now')
