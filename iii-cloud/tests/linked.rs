@@ -235,6 +235,7 @@ async fn every_project_of_the_repository_is_linked_and_the_work_is_compared_with
     assert_eq!(subjects, ["Three", "Two", "One"]);
     let live = env.current.as_ref().unwrap();
     assert_eq!((live.number, live.sha.as_deref()), (41, Some(&*served)));
+    assert!(!live.rollback);
     assert_eq!(live.commits.len(), 1);
     // What was made here, newest first. The clone's own first commit arrived: it is not in it.
     let made: Vec<&str> = folder.commits.iter().map(|c| c.sha.as_str()).collect();
@@ -249,6 +250,7 @@ async fn every_project_of_the_repository_is_linked_and_the_work_is_compared_with
         Some("main"),
         deployment(43, Some(&tip), "ready"),
     );
+    shop["current"]["rollback_of"] = json!("d41");
     shop["latest"] = deployment(44, Some(&tip), "failed");
     shop["needs"] = json!([{"kind": "deployment_failed", "count": 1}]);
     let server = cloud(vec![project(
@@ -262,6 +264,7 @@ async fn every_project_of_the_repository_is_linked_and_the_work_is_compared_with
     let got = ask(&h.ctx, &[checkout], &[]).await;
     let env = &got.folders[0].projects[0].environments[0];
     assert_eq!(env.not_live.as_ref().unwrap().count, 0);
+    assert!(env.current.as_ref().unwrap().rollback);
     let latest = env.latest.as_ref().unwrap();
     assert_eq!(
         (latest.number, &*latest.status, latest.stage.as_deref()),

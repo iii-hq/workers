@@ -543,7 +543,7 @@ pub(super) fn shown(
 
 /// Puts the fix of a conversation live (§6.2.6): only what the worker says is ready now, and one
 /// deploy however many times it is asked for. `Ok`: it is on its way, or was before.
-pub(super) async fn deploy(
+pub(crate) async fn deploy(
     ctx: &Arc<Ctx>,
     activity: &str,
     environment: Option<&str>,

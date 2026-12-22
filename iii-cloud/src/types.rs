@@ -278,6 +278,9 @@ pub struct EnvironmentNeed {
 pub struct LiveDeployment {
     pub id: String,
     pub number: u32,
+    /// It put an earlier deployment back, so it brought no new code.
+    #[serde(default)]
+    pub rollback: bool,
     /// Null for code a CI sent without saying its commit.
     pub sha: Option<String>,
     pub finished_at: Option<String>,

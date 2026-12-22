@@ -313,6 +313,7 @@ fn environment(e: &Value) -> Option<LinkedEnvironment> {
             Some(LiveDeployment {
                 id: text(d, "id")?,
                 number,
+                rollback: d["rollback_of"].is_string(),
                 sha: text(&d["commit"], "sha"),
                 finished_at: text(d, "finished_at"),
                 pull_head: None,

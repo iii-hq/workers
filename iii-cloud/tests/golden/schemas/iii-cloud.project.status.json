@@ -535,6 +535,11 @@
               "null"
             ]
           },
+          "rollback": {
+            "default": false,
+            "description": "It put an earlier deployment back, so it brought no new code.",
+            "type": "boolean"
+          },
           "sha": {
             "description": "Null for code a CI sent without saying its commit.",
             "type": [

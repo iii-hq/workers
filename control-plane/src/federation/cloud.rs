@@ -129,6 +129,8 @@ pub struct Need {
 pub struct Live {
     pub id: String,
     pub number: u32,
+    /// It brought no new code. A worker from before this field says nothing: `false`.
+    pub rollback: bool,
     pub sha: Option<String>,
     pub finished_at: Option<String>,
     /// The head of the pull request that brought `sha`, when GitHub made that commit.
