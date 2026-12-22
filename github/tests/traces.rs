@@ -7,7 +7,7 @@
 #![cfg(unix)]
 
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -166,6 +166,34 @@ impl Engine {
     }
 }
 
+/// The worker's process. It ends with the test, however the test ends.
+struct Worker(Child);
+
+impl Worker {
+    /// Asks it to stop, and waits until it did: its last spans go out then.
+    async fn stop(&mut self) {
+        let asked = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(asked.success());
+        for _ in 0..600 {
+            if self.0.try_wait().unwrap().is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the worker did not stop");
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn holds(bytes: &[u8], words: &str) -> bool {
     bytes.windows(words.len()).any(|w| w == words.as_bytes())
 }
@@ -185,7 +213,7 @@ async fn what_a_repository_holds_is_in_the_answers_and_nowhere_else() {
     });
     std::fs::write(path("config.yaml"), config.to_string()).unwrap();
     let log = std::fs::File::create(path("log")).unwrap();
-    let mut worker = Command::new(env!("CARGO_BIN_EXE_github"))
+    let child = Command::new(env!("CARGO_BIN_EXE_github"))
         .arg("--config")
         .arg(path("config.yaml"))
         .env("III_URL", format!("ws://127.0.0.1:{}", engine.port))
@@ -197,6 +225,7 @@ async fn what_a_repository_holds_is_in_the_answers_and_nowhere_else() {
         .stderr(Stdio::from(log))
         .spawn()
         .expect("spawn github");
+    let mut worker = Worker(child);
 
     let shop = |more: Value| {
         let mut data = json!({ "repo": "acme/shop", "number": 482 });
@@ -231,15 +260,7 @@ async fn what_a_repository_holds_is_in_the_answers_and_nowhere_else() {
         assert!(answer.contains(words), "{function}: {answer}");
     }
 
-    let stopped = Command::new("kill")
-        .args(["-TERM", &worker.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(stopped.success());
-    tokio::task::spawn_blocking(move || worker.wait())
-        .await
-        .unwrap()
-        .unwrap();
+    worker.stop().await;
     let wire = std::mem::take(&mut *engine.wire.lock().unwrap());
     for function in ["github::item", "github::pr::files"] {
         let span = format!("execute {function}");
