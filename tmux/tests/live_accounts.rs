@@ -2816,7 +2816,11 @@ struct Harness {
     silent: Arc<Mutex<usize>>,
     /// The folders asked for.
     asked: Arc<Mutex<Vec<String>>>,
+    /// Done once, as the next question comes, before it is answered.
+    meanwhile: Arc<Mutex<Option<Meanwhile>>>,
 }
+
+type Meanwhile = Box<dyn FnOnce() + Send>;
 
 impl Harness {
     fn pin(&self, folder: impl Into<PathBuf>, account: &str, id: &str) {
@@ -2839,6 +2843,9 @@ impl Harness {
         Projects::with(Arc::new(move |payload, _| {
             let folder = payload["folder"].as_str().unwrap().to_string();
             assert_eq!(payload["harness"], "claude-code");
+            if let Some(meanwhile) = harness.meanwhile.lock().unwrap().take() {
+                meanwhile();
+            }
             let answer = harness.answer(&folder);
             harness.asked.lock().unwrap().push(folder);
             Box::pin(async move {
@@ -3356,6 +3363,91 @@ async fn a_window_started_again_elsewhere_goes_by_that_folder() {
     .await
     .unwrap();
     assert_eq!(w.option(&shell, "@iii_folder"), "");
+}
+
+/// A pane started again elsewhere while the harness is asked about the
+/// folder it was in: the answer isn't that pane's, and changes nothing.
+#[tokio::test]
+async fn a_pane_moved_while_its_project_is_asked_for_changes_nothing() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("meanwhile");
+    w.with_accounts(&["Client", "Team"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, web) = (w.folder("acme"), w.folder("web"));
+    harness.pin(&acme, "client", "acme");
+    harness.pin(&web, "team", "web");
+    let pane = windows::create(&w.ctx, window_in("meanwhile", &acme))
+        .await
+        .unwrap()
+        .pane_id;
+    assert_eq!(w.claude(&pane).await.project_id.as_deref(), Some("acme"));
+    // As a respawn into `web` would leave it.
+    let scope = w.ctx.tmux().await.unwrap().pane_scope();
+    let (socket, target) = (w.sandbox.socket.clone(), pane.clone());
+    let elsewhere = web.to_string_lossy().into_owned();
+    *harness.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let set = ["-L", &socket, "set-option", scope, "-t", &target];
+        std::process::Command::new("tmux")
+            .args(set)
+            .args(["@iii_folder", &elsewhere])
+            .env_remove("TMUX")
+            .output()
+            .unwrap();
+    }));
+    let error = to_project(&w, &pane).await.unwrap_err();
+    let error: serde_json::Value = serde_json::from_str(&error).unwrap();
+    assert_eq!(error["code"], "folder_changed", "{error}");
+    assert_eq!(error["retry"], true);
+    let kept = w.settled_on(&pane, "client").await;
+    assert_eq!(kept.project_id.as_deref(), Some("acme"));
+    // Asked again, it goes by the folder it is in.
+    assert_eq!(to_project(&w, &pane).await.unwrap().account, "team");
+}
+
+/// tmux before 3.0 keeps a pane's folder per window: another pane there,
+/// started again elsewhere, leaves the Claude Code pane's.
+#[tokio::test]
+async fn a_sibling_started_again_leaves_the_claude_panes_folder() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("sibling");
+    w.with_accounts(&["Client"], None).await;
+    let harness = Harness::default();
+    w.ctx.projects = harness.projects();
+    let (acme, web) = (w.folder("acme"), w.folder("web"));
+    harness.pin(&acme, "client", "acme");
+    let pane = windows::create(&w.ctx, window_in("sibling", &acme))
+        .await
+        .unwrap()
+        .pane_id;
+    w.claude(&pane).await;
+    let split = std::process::Command::new(w.sandbox.dir.join("tmux"))
+        .args(["-L", &w.sandbox.socket, "split-window", "-d", "-P"])
+        .args(["-F", "#{pane_id}", "-t", &pane])
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .output()
+        .unwrap();
+    let sibling = String::from_utf8_lossy(&split.stdout).trim().to_string();
+    assert!(sibling.starts_with('%'), "{split:?}");
+    panes::respawn(
+        &w.ctx,
+        panes::RespawnPaneInput {
+            pane: sibling,
+            cwd: Some(web.to_string_lossy().into_owned()),
+            command: None,
+            kill: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.option(&pane, "@iii_folder"), acme.to_string_lossy());
 }
 
 /// "Move the idle ones" is someone's choice of account: a window its

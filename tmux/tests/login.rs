@@ -667,6 +667,49 @@ async fn an_entry_names_the_account_it_landed_on() {
     std::fs::remove_file(&journal).unwrap();
 }
 
+/// A sign-in one look saw on ~/.claude and later looks can't read (the
+/// store went unreadable) is still somewhere nobody can tell, not nowhere.
+#[tokio::test]
+async fn a_sign_in_seen_once_stays_unreadable() {
+    let w = world("seen-once", &["personal", "studio"]).await;
+    account_fns::global(
+        &w.ctx,
+        account_fns::GlobalInput {
+            account: "studio".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let started = w.start("studio", None).await;
+    let journal = w.paths.root.join(tmux::accounts::slot::JOURNAL);
+    std::fs::write(
+        &journal,
+        r#"{"from": "studio", "to": "personal", "step": 4}"#,
+    )
+    .unwrap();
+    let held = w.ctx.collector.accounts().stores().unwrap().hold_swap();
+    let slot = w.paths.claude_home.join(".credentials.json");
+    let before = std::fs::read_to_string(&slot).ok();
+    // A moment after the new sign-in is there, before the next look.
+    let spoil = tokio::spawn(async move {
+        while std::fs::read_to_string(&slot).ok() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        std::fs::write(&slot, "{").unwrap();
+    });
+    let error = w
+        .code(&started.login_id, "demo-ok:personal#demo-state")
+        .await
+        .unwrap_err();
+    spoil.await.unwrap();
+    assert_eq!(error["code"], "failed", "{error}");
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!((entry.landed_on, entry.unreadable), (None, true));
+    drop(held);
+    std::fs::remove_file(&journal).unwrap();
+}
+
 /// A sign-in in an account's own folder is that account's only while it is
 /// where the account signs in: another worker may have changed the list.
 #[tokio::test]

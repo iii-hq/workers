@@ -232,18 +232,27 @@ async fn locate(
 }
 
 /// The folder a window opened in `session_id` without one of its own starts
-/// in: the session's, as it was given. The home folder on tmux older than
-/// 3.2, which can't tell.
-async fn session_folder(tmux: &crate::tmux_cli::Tmux, session_id: &str) -> Result<String, String> {
+/// in: the session's, as it was given. `None` on tmux older than 3.2, which
+/// can't tell.
+async fn session_folder(
+    tmux: &crate::tmux_cli::Tmux,
+    session_id: &str,
+) -> Result<Option<String>, String> {
     let target = format!("{session_id}:");
     let output = tmux
         .run(["display-message", "-p", "-t", &target, "#{session_path}"])
         .await
         .map_err(|error| error.sentence())?;
-    match output.strip_suffix('\n').unwrap_or(&output) {
-        "" => resolve_cwd("~"),
-        folder => Ok(folder.to_string()),
-    }
+    let folder = output.strip_suffix('\n').unwrap_or(&output);
+    Ok(Some(folder.to_string()).filter(|folder| !folder.is_empty()))
+}
+
+/// `new-window`'s `-c`: the folder asked for, else the session's as it was
+/// read for the project's account (another client may change the session's
+/// meanwhile), else the session's when the window starts.
+pub fn start_in(cwd: Option<&str>, session: Option<&str>) -> String {
+    cwd.or(session)
+        .map_or_else(|| "#{session_path}".to_string(), format_literal)
 }
 
 pub async fn create(ctx: &Ctx, input: CreateWindowInput) -> Result<CreatedWindow, String> {
@@ -269,13 +278,14 @@ pub async fn create(ctx: &Ctx, input: CreateWindowInput) -> Result<CreatedWindow
     // Without -c, tmux would use the cwd of the process asking (this
     // worker's); the session's own directory is what a caller expects.
     let cwd = input.cwd.as_deref().map(resolve_cwd).transpose()?;
-    args.extend([
-        "-c".into(),
-        cwd.as_deref()
-            .map_or_else(|| "#{session_path}".to_string(), format_literal),
-    ]);
+    let session = match &cwd {
+        None if input.claude.is_some() => session_folder(&tmux, &session_id).await?,
+        _ => None,
+    };
+    args.extend(["-c".into(), start_in(cwd.as_deref(), session.as_deref())]);
+    // tmux before 3.2 can't tell the session's: the home folder's project.
     let folder = match cwd {
-        None if input.claude.is_some() => Some(session_folder(&tmux, &session_id).await?),
+        None if input.claude.is_some() => Some(session.map_or_else(|| resolve_cwd("~"), Ok)?),
         cwd => cwd,
     };
     let launch =
@@ -483,6 +493,17 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a Claude Code window started in a folder other than the one
+    // its project's account was looked up for.
+    #[test]
+    fn a_window_starts_where_its_project_was_looked_for() {
+        assert_eq!(start_in(Some("/srv/acme"), None), "/srv/acme");
+        assert_eq!(start_in(None, Some("/srv/acme")), "/srv/acme");
+        assert_eq!(start_in(Some("/srv/web"), Some("/srv/acme")), "/srv/web");
+        assert_eq!(start_in(None, None), "#{session_path}");
+        assert_eq!(start_in(None, Some("/srv/#{x}")), "/srv/##{x}");
+    }
 
     #[test]
     fn created_output_parses() {

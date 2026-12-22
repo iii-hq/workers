@@ -22,7 +22,7 @@ const SELECT_DESC: &str = "Make a pane the active pane of its window. zoom sets 
 const SPLIT_DESC: &str = "Split a pane in two: the new pane goes to its right or below it, starts in that pane's current directory (or cwd) and runs the default shell (or command). It becomes the window's active pane unless select is false. Like tmux, splitting a zoomed window unzooms it. With remain_on_exit, the new pane stays once its program ends, dead, for tmux::panes::respawn to restart it.";
 const KILL_DESC: &str = "Kill a pane and the program running in it. Killing a window's last pane closes the window, and its session's last window closes the session; the answer says which closed.";
 const RESPAWN_DESC: &str = "Start a pane's program again in the same pane: the command it was started with (or command), in its starting directory (or cwd). A pane whose program is still running is refused unless kill is true, which ends that program first.";
-const ACCOUNT_DESC: &str = "Choose the Claude Code account of a pane: `global` follows the global account (it runs on ~/.claude and switches with it, with no restart), an account id pins the pane there (on ~/.claude while that account is global, on its folder otherwise). `global` with `over_project: false` gives the pane back to the project of its folder (the one the pane was opened for): pinned to the project's account, or following the global one when no project there pins one. When the harness, which keeps the projects, does not say, nothing changes and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`. When Claude Code has to run elsewhere for that (the account must be signed in), it moves: it stops and starts again there, resuming its conversation (copied there if the account doesn't share conversations). Pinning a pane on ~/.claude to the account that is global now restarts nothing. An idle pane moves now (looked at again right before it stops); one that is working or waiting moves once its turn ends (`after_turn`). Choosing what it already is changes no process, and cancels a move that waits (`cancelled`).";
+const ACCOUNT_DESC: &str = "Choose the Claude Code account of a pane: `global` follows the global account (it runs on ~/.claude and switches with it, with no restart), an account id pins the pane there (on ~/.claude while that account is global, on its folder otherwise). `global` with `over_project: false` gives the pane back to the project of its folder (the one the pane was opened for): pinned to the project's account, or following the global one when no project there pins one. When the harness, which keeps the projects, does not say, nothing changes and the error is one JSON object `{code: \"accounts_unavailable\", message, retry: true}`; nor when the pane was started again in another folder meanwhile: `{code: \"folder_changed\", message, retry: true}`. When Claude Code has to run elsewhere for that (the account must be signed in), it moves: it stops and starts again there, resuming its conversation (copied there if the account doesn't share conversations). Pinning a pane on ~/.claude to the account that is global now restarts nothing. An idle pane moves now (looked at again right before it stops); one that is working or waiting moves once its turn ends (`after_turn`). Choosing what it already is changes no process, and cancels a move that waits (`cancelled`).";
 const CAPTURE_DESC: &str = "The visible screen of one pane as text with its colour and style escapes (capture-pane -e), plus the pane's size, cursor position and whether a full-screen program has the alternate screen. Read-only.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -414,7 +414,7 @@ pub async fn respawn(ctx: &Ctx, input: RespawnPaneInput) -> Result<RespawnedPane
     let kill = input.kill.unwrap_or(false);
     let tmux = ctx.tmux().await?;
     let now = tmux
-        .pane_fields(pane, &["#{pane_dead}", "#{@iii_folder}"])
+        .pane_fields(pane, &["#{pane_dead}", "#{@iii_folder}", "#{window_panes}"])
         .await?;
     if !kill && now[0].trim() != "1" {
         return Err(STILL_RUNNING.to_string());
@@ -431,7 +431,10 @@ pub async fn respawn(ctx: &Ctx, input: RespawnPaneInput) -> Result<RespawnedPane
         args.extend(["--".into(), command.to_string()]);
     }
     // The folder a project may pin the pane by goes with it ([`folder_of`]).
-    if let Some(cwd) = cwd.filter(|_| !now[1].is_empty()) {
+    // tmux before 3.0 keeps it per window: there it is this pane's only when
+    // the pane is alone in its window, else it is a sibling's to keep.
+    let own_mark = tmux.pane_scope() == "-p" || now.get(2).is_some_and(|panes| panes.trim() == "1");
+    if let Some(cwd) = cwd.filter(|_| !now[1].is_empty() && own_mark) {
         args.extend([";", "set-option", tmux.pane_scope()].map(String::from));
         let folder = folder_mark(&cwd);
         if folder.is_none() {
@@ -498,10 +501,7 @@ pub struct PaneAccountOutput {
 /// by hand, or by an older worker) the one its Claude Code runs in.
 async fn folder_of(ctx: &Ctx, pane: &str) -> Result<String, String> {
     let tmux = ctx.tmux().await?;
-    let kept = tmux.pane_fields(pane, &["#{@iii_folder}"]).await;
-    if let Some(folder) = kept.ok().and_then(|fields| fields.into_iter().next())
-        && !folder.is_empty()
-    {
+    if let Some(folder) = folder_mark_of(&tmux, pane).await {
         return Ok(folder);
     }
     let panes = ctx
@@ -510,8 +510,32 @@ async fn folder_of(ctx: &Ctx, pane: &str) -> Result<String, String> {
         .await
         .map_err(|error| super::accounts::not_listed(&error, "nothing was moved."))?;
     let state = panes.get(pane).ok_or_else(|| no_claude_in(pane))?;
+    Ok(started_in(state))
+}
+
+/// The pane's [`MARK_FOLDER`](crate::accounts::launch::MARK_FOLDER), when it
+/// has one.
+async fn folder_mark_of(tmux: &crate::tmux_cli::Tmux, pane: &str) -> Option<String> {
+    let kept = tmux.pane_fields(pane, &["#{@iii_folder}"]).await;
+    let folder = kept.ok().and_then(|fields| fields.into_iter().next());
+    folder.filter(|folder| !folder.is_empty())
+}
+
+/// The folder the pane's Claude Code was started in, else the pane's own.
+fn started_in(state: &crate::accounts::panes::PaneState) -> String {
     let started_in = state.record.as_ref().and_then(|record| record.cwd.clone());
-    Ok(started_in.unwrap_or_else(|| state.cwd.clone()))
+    started_in.unwrap_or_else(|| state.cwd.clone())
+}
+
+/// The pane started again in another folder while the harness was asked
+/// for the one before: what it answered is no longer this pane's.
+fn folder_changed() -> String {
+    serde_json::json!({
+        "code": "folder_changed",
+        "message": "The pane started again in another folder meanwhile, so nothing was changed. Try again.",
+        "retry": true,
+    })
+    .to_string()
 }
 
 fn no_claude_in(pane: &str) -> String {
@@ -550,6 +574,14 @@ pub async fn account(ctx: &Ctx, input: PaneAccountInput) -> Result<PaneAccountOu
             .await
             .map_err(|error| super::accounts::not_listed(&error, "nothing was moved."))?;
         let state = panes.get(&pane).ok_or_else(|| no_claude_in(&pane))?;
+        // The folder the harness was asked about is still the pane's: a
+        // respawn doesn't wait for the gate.
+        if !folder.is_empty() {
+            let now = folder_mark_of(&tmux, &pane).await;
+            if now.unwrap_or_else(|| started_in(state)) != folder {
+                return Err(folder_changed());
+            }
+        }
         let accounts = collector.accounts();
         let registry = accounts.registry();
         let (account, from) = chosen.settle(&registry);

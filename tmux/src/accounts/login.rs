@@ -1657,7 +1657,9 @@ async fn signed_in_as(
     } else {
         Place::Folder(login.account.clone())
     };
-    let mut landed = false;
+    // Whether any look saw a new sign-in: one a later read can't see is
+    // still there, somewhere nobody can tell.
+    let mut seen = false;
     for attempt in 1..=TAKE_IN_TRIES {
         let mark = {
             let accounts = accounts.clone();
@@ -1666,7 +1668,8 @@ async fn signed_in_as(
                 .await
                 .unwrap_or(None)
         };
-        landed = mark.is_some() && mark != login.before;
+        let landed = mark.is_some() && mark != login.before;
+        seen |= landed;
         if landed && !login.on_slot {
             // Another worker, or someone, may have changed the accounts.
             let still_its = {
@@ -1712,7 +1715,7 @@ async fn signed_in_as(
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
-    if landed {
+    if seen {
         let error = login_error(
             "failed",
             "Signed in on ~/.claude, but the worker could not take that sign-in in yet (a switch left half-way is being settled); the accounts show it within seconds.",

@@ -13,14 +13,18 @@
   and no window is made. An account the worker doesn't have is the global one. A folder no
   project has is asked for once more by its real path (a link into a project). A pin that
   changes later moves no open window. `over_project: true` beside `account: global` takes the
-  global account, whatever the project says.
+  global account, whatever the project says. Without a `cwd`, the window starts in the
+  session's folder as it was read for the question (tmux 3.2 on), not as it may be by then.
 - `over_project: false` beside `account: global` on `tmux::panes::account` gives an open pane
-  back to its folder's project. Without it, `global` follows the global account as before.
+  back to its folder's project. Without it, `global` follows the global account as before. A
+  pane started again in another folder while the harness was asked changes nothing:
+  `{code: "folder_changed", message, retry: true}`.
 - The feed's `claude` object of a pinned pane says who pinned it: `pinned_by` (`window` or
   `project`) and `project_id`, and so does `tmux::panes::account`'s answer. `follow` stays
   `pinned`. tmux keeps both, and the folder the
   pane was opened for (or was started again in, by `tmux::panes::respawn` with a `cwd`), as
-  `@iii_account_from` and `@iii_folder`.
+  `@iii_account_from` and `@iii_folder`. tmux before 3.0 keeps those per window: there a
+  respawn changes the folder only of a pane alone in its window.
 - `sign_in_refused` on an account whose sign-in Anthropic refused to renew. A new sign-in
   clears it; it is kept in memory, so a restarted worker says it again once the renewal is
   refused again.
@@ -32,7 +36,8 @@
   know counts as one.
 - An entry of `logins` that is `done` has `landed_on`, the account that has the sign-in. One
   that `failed` though someone signed in, as the worker can't tell on which account (a switch
-  left half-way holds `~/.claude`, or the account changed meanwhile), has `unreadable: true`.
+  left half-way holds `~/.claude`, the account changed meanwhile, or the sign-in can't be read
+  again after it was seen), has `unreadable: true`.
 
 ### Changed
 
