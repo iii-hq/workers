@@ -201,7 +201,9 @@ The `filesystem_boundary` config picks it: `auto` (the default) is
 `configured_roots` pins it. A send may ask for `workspace` for its own session
 with `options.metadata.fs_scope.boundary: "workspace"`, whatever the
 configuration is. That only narrows: any other value is ignored, and the
-session, its later turns and its sub-agents keep it. Such a session also keeps
+session, its later turns, its sub-agents and its side chats keep it. It holds
+the scoped calls named above; what a process started by `shell::exec` reaches is
+not among them, so allow no shell where that matters. Such a session also keeps
 the functions it was opened with: a later message's `options.functions` can
 take some away, never add one, so a client that sends `allow: ["*"]` with
 every message does not undo it. What it may not call is refused with "Open a

@@ -193,9 +193,25 @@ impl Data {
                 json!({ "entry_id": id })
             }
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
+            READ => read_as_the_ide(p)?,
             _ => Value::Null,
         })
     }
+}
+
+const READ: &str = "coder::read-file";
+
+/// What the ide answers: links are followed first, and under `workspace`
+/// nothing outside `root` is read.
+fn read_as_the_ide(p: &Value) -> Result<Value, (String, String)> {
+    let scope = &p["fs_scope"];
+    let root = std::path::Path::new(scope["root"].as_str().unwrap_or("/"));
+    let path = root.join(p["path"].as_str().unwrap()).canonicalize();
+    let path = path.map_err(|error| ("C211".to_string(), error.to_string()))?;
+    if scope["boundary"] == "workspace" && !path.starts_with(root.canonicalize().unwrap()) {
+        return Err(("C220".into(), "outside the session's folder".into()));
+    }
+    Ok(json!({ "content": std::fs::read_to_string(path).unwrap() }))
 }
 
 struct Fake {
@@ -1017,6 +1033,114 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap_err();
     assert_eq!(code(&again).as_deref(), Some("not_side_chat"));
+}
+
+/// The text a session gets from one read.
+async fn read(fake: &Fake, session_id: &str, path: &str) -> String {
+    let request = serde_json::from_value(json!({ "session_id": session_id,
+        "call": { "id": "c", "function_id": READ, "arguments": { "path": path } } }))
+    .unwrap();
+    let answer = crate::functions::function_call::handle(&fake.deps, request)
+        .await
+        .unwrap();
+    serde_json::to_string(&answer).unwrap()
+}
+
+async fn keep_and_finish(fake: &Fake, session_id: &str) {
+    keep(
+        &fake.deps,
+        SideChatRequest {
+            session_id: session_id.into(),
+        },
+    )
+    .await
+    .unwrap();
+    fake.send(
+        session_id,
+        json!({ "message": "hi", "options": { "functions": { "allow": ["*"] } } }),
+    )
+    .await
+    .unwrap();
+}
+
+/// A side chat of an investigation read `~/.ssh`: its first turn had the
+/// conversation's folder without what held the conversation to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_of_a_held_conversation_is_held_and_stays_so_when_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("pay.ts"), "charge()").unwrap();
+    std::fs::write(home.path().join("key"), "PRIVATE").unwrap();
+    std::os::unix::fs::symlink(home.path().join("key"), repo.join("link")).unwrap();
+    let outside = home.path().join("key").to_string_lossy().into_owned();
+
+    for boundary in [Some("workspace"), None] {
+        let held = boundary.is_some();
+        let fake = Fake::with_conversation().await;
+        let mut record = main_record();
+        let mut scope = json!({ "root": repo });
+        if let Some(boundary) = boundary {
+            scope["boundary"] = json!(boundary);
+        }
+        record.options.metadata = Some(json!({ "fs_scope": scope, "trace": "x" }));
+        record.options.functions = Some(FunctionPolicy {
+            allow: vec![if held { READ } else { "*" }.into()],
+            ..FunctionPolicy::default()
+        });
+        fake.put_turn(&record).await;
+        // What the ADE reads to say that a chat only reads.
+        let says = MetaPatch::set(HELD_TO_READS, json!(MAIN));
+        let session = fake.deps.session().await;
+        session.patch_meta(MAIN, &says).await.unwrap();
+
+        let opened = fake.open().await;
+        let side = opened.session_id;
+        assert_eq!(
+            opened.meta["metadata"][HELD_TO_READS],
+            json!(if held { side.as_str() } else { MAIN })
+        );
+        let seeded = fake.turn(&side).await.unwrap();
+        assert_eq!(
+            seeded.options.metadata,
+            Some(json!({ "fs_scope": scope })),
+            "the folder, what holds the chat to it, and nothing else"
+        );
+        for kept in [false, true] {
+            if kept {
+                keep_and_finish(&fake, &side).await;
+            }
+            assert!(read(&fake, &side, "pay.ts").await.contains("charge()"));
+            for path in [outside.as_str(), "../key", "link"] {
+                let answer = read(&fake, &side, path).await;
+                assert_eq!(!answer.contains("PRIVATE"), held, "{path}: {answer}");
+                assert_eq!(answer.contains("C220"), held, "{path}: {answer}");
+            }
+            let turn = fake.turn(&side).await.unwrap();
+            let policy = crate::policy::CompiledPolicy::from(turn.options.functions.as_ref());
+            assert_eq!(!policy.allows("shell::exec"), held, "kept: {kept}");
+        }
+    }
+}
+
+/// A side chat the ADE forked by itself has no turn: its first message gives
+/// it the conversation's, with what holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_locked_at_its_first_message_is_held_as_well() {
+    let fake = Fake::with_conversation().await;
+    let mut record = main_record();
+    let scope = json!({ "root": "/w/web", "boundary": "workspace" });
+    record.options.metadata = Some(json!({ "fs_scope": scope }));
+    fake.put_turn(&record).await;
+    fake.data.lock().unwrap().sessions.insert(
+        "s_old".into(),
+        meta("s_old", TITLE, json!({ SIDE_CHAT_OF: MAIN }), 4),
+    );
+    fake.send("s_old", json!({ "message": "why?" }))
+        .await
+        .unwrap();
+    let turn = fake.turn("s_old").await.unwrap();
+    assert_eq!(turn.options.metadata.unwrap()["fs_scope"], scope);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
