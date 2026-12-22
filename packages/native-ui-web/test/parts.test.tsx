@@ -4,18 +4,8 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  Avatar,
-  Chart,
-  Gauge,
-  Meter,
-  type Step,
-  StepMarker,
-  Steps,
-  StepTile,
-  Timestamp,
-  type ToneName,
-} from '../src/parts'
+import { Avatar, Chart, Meter, type Step, StepMarker, Steps, StepTile, Timestamp, type ToneName } from '../src/parts'
+import { Gauge } from '../src/render/parts'
 import { renderApp } from './render-helpers'
 
 let root: Root | null = null

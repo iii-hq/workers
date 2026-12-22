@@ -739,7 +739,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       />
       <PageBody side={pane.panelSide}>
         <PageMain>
-          <div className={`cp-ui-pane ${small ? 'is-narrow' : ''}`} ref={paneRef}>
+          <div className={`nui-root cp-ui-pane ${small ? 'is-narrow' : ''}`} ref={paneRef}>
             <div className="cp-fs-col">
               {!message && (
                 <div className="cp-fs-tabs">

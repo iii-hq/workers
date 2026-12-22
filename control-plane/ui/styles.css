@@ -34,9 +34,7 @@
 [data-iii-ui='control-plane'] .cp-ui-spark svg { display: block; overflow: visible; }
 [data-iii-ui='control-plane'] .cp-ui-spark polyline { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 [data-iii-ui='control-plane'] .cp-ui-spark.is-empty { border-bottom: 1px dashed var(--color-ink-ghost); height: 1px; align-self: center; }
-[data-iii-ui='control-plane'] .cp-ui-mbar { display: inline-block; width: 64px; height: 6px; border-radius: var(--radius-full); background: var(--color-surface-active); overflow: hidden; }
-[data-iii-ui='control-plane'] .cp-ui-mbar i { display: block; height: 100%; background: var(--color-ink-faint); border-radius: var(--radius-full); }
-[data-iii-ui='control-plane'] .cp-ui-mbar.is-warn i { background: var(--color-warn); }
+[data-iii-ui='control-plane'] .cp-ui-mbar { display: inline-block; width: 64px; }
 [data-iii-ui='control-plane'] .cp-ui-slots { display: inline-flex; gap: 3px; }
 [data-iii-ui='control-plane'] .cp-ui-slots i { display: block; box-sizing: border-box; width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--color-accent); }
 [data-iii-ui='control-plane'] .cp-ui-slots i.is-off { background: transparent; border: 1.5px solid var(--color-ink-disabled); }
@@ -802,12 +800,8 @@
 [data-iii-ui='control-plane'] .cp-ui-split { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; align-items: start; }
 
 /* ---- received messages (design/mensagens.md §1) ---- */
-[data-iii-ui='control-plane'] .cp-ms-av { position: relative; display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-full); background: var(--color-surface); color: var(--color-ink); font-size: 12px; font-weight: var(--font-weight-semibold); }
-[data-iii-ui='control-plane'] .cp-ms-av.is-22 { width: 22px; height: 22px; font-size: 11px; }
-[data-iii-ui='control-plane'] .cp-ms-av.is-28 { width: 28px; height: 28px; }
-[data-iii-ui='control-plane'] .cp-ms-av.is-32 { width: 32px; height: 32px; }
-[data-iii-ui='control-plane'] .cp-ms-av.is-36 { width: 36px; height: 36px; font-size: 14px; }
-[data-iii-ui='control-plane'] .cp-ms-av-ch { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 16px; height: 16px; border-radius: var(--radius-full); background: var(--color-panel-raised); box-shadow: 0 0 0 1px var(--color-edge); color: var(--color-ink-faint); }
+[data-iii-ui='control-plane'] .cp-ms-av { position: relative; display: inline-flex; flex: none; font-weight: var(--font-weight-semibold); line-height: 1; }
+[data-iii-ui='control-plane'] .cp-ms-av-ch { display: grid; margin: 0 -4px -4px 0; place-items: center; width: 16px; height: 16px; border-radius: var(--radius-full); background: var(--color-panel-raised); box-shadow: 0 0 0 1px var(--color-edge); color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-ms-av-ch svg { width: 10px; height: 10px; }
 [data-iii-ui='control-plane'] .cp-ms-av-dot { position: absolute; right: -3px; top: -3px; display: inline-flex; }
 [data-iii-ui='control-plane'] .cp-ms-row { display: flex; flex-direction: column; border-radius: var(--radius-sm); padding: 0 2px 0 8px; transition: opacity var(--motion-duration-panel) var(--motion-ease-standard); }
@@ -891,11 +885,7 @@
 [data-iii-ui='control-plane'] .cp-ms-sa.is-warn { box-shadow: inset 0 0 0 1px var(--color-warn); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
 [data-iii-ui='control-plane'] .cp-ms-sa.is-down { color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-ms-ta { width: 100%; border: 0; outline: 0; resize: none; background: transparent; box-shadow: none; padding: 10px 12px; min-height: 72px; font: inherit; font-size: 13px; line-height: 20px; color: var(--color-ink); }
-[data-iii-ui='control-plane'] .cp-ms-steps { list-style: none; margin: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
-[data-iii-ui='control-plane'] .cp-ms-steps li { display: flex; align-items: center; gap: 8px; }
-[data-iii-ui='control-plane'] .cp-ms-steps .is-done svg { color: var(--color-ok); }
-[data-iii-ui='control-plane'] .cp-ms-steps .is-now svg { color: var(--color-accent-ink); }
-[data-iii-ui='control-plane'] .cp-ms-steps .is-next { color: var(--color-ink-ghost); }
+[data-iii-ui='control-plane'] .cp-ms-steps { padding: 12px 12px 4px; color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-ms-bf { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 8px 8px; }
 [data-iii-ui='control-plane'] .cp-ms-bf-r { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 [data-iii-ui='control-plane'] .cp-ms-draftchip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: var(--radius-sm); background: var(--color-accent-muted); color: var(--color-accent-ink); font-size: 12px; }

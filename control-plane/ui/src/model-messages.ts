@@ -7,6 +7,7 @@
 
 import { channelState, channelWord } from './company'
 import { resolverText } from './model'
+import { minutesWord } from './model-work'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
 /**
@@ -474,7 +475,7 @@ export function nowRows(context: MessageContext, now: number): NowRow[] {
     ...(context.tickets ?? []).map((k): NowRow => ({ key: `ticket:${k.key}`, kind: 'ticket', label: k.title || k.key, tone: 'ghost', word: ticketColumnWord(k.status) })),
     ...(context.changes ?? []).map((c): NowRow => {
       const at = toMs(c.at)
-      return { key: `change:${c.kind}:${c.ref}`, kind: c.kind === 'pr' || c.kind === 'worktree' ? c.kind : 'ended', label: c.label, tone: 'ok', word: at == null ? '' : `${waitWord(at, now)} ago` }
+      return { key: `change:${c.kind}:${c.ref}`, kind: c.kind === 'pr' || c.kind === 'worktree' ? c.kind : 'ended', label: c.label, tone: 'ok', word: at == null ? '' : `${minutesWord(at, now)} ago` }
     }),
   ]
 }
@@ -505,13 +506,6 @@ export function channelDown(rows: readonly ChannelRow[] | null, channel: string 
   if (!rows || !channel) return false
   const row = rows.find((r) => r.channel === channel)
   return row != null && channelState(row) === 'disconnected'
-}
-
-/** How long a message has waited, for "WAITS FOR YOUR ANSWER · n min". */
-export function waitWord(at: number | null, now: number): string {
-  if (at == null) return ''
-  const m = Math.max(0, Math.round((now - at) / 60000))
-  return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`
 }
 
 /** The first letter of a name, past what leads it ("@bob" is B); a phone number gives its first digit. */

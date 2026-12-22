@@ -22,7 +22,8 @@ import {
 } from '@iii-dev/console-ui'
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Activity, ArrowLeft, Ban, Bot, Check, ChevronDown, ExternalLink, GitBranch, GitPullRequest, History, LoaderCircle, PenLine, RefreshCw, Reply, Send, ShieldAlert, Sparkles, Square, Ticket, Unplug } from '@iii-workers/icons'
+import { StepMarker, Steps } from '@iii-dev/native-ui-web/parts'
+import { Activity, ArrowLeft, Ban, Bot, Check, ChevronDown, ExternalLink, GitBranch, GitPullRequest, History, LoaderCircle, RefreshCw, Reply, Send, ShieldAlert, Sparkles, Square, Ticket, Unplug } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchThread, respond, sendToThread } from './api'
 import { fetchChannels } from './api-company'
@@ -56,13 +57,13 @@ import {
   refusalWords,
   sendsAsLine,
   sentFoot,
-  waitWord,
   whereWords,
 } from './model-messages'
 import { LIVE_EVENTS } from './api'
 import { KIND_ICON } from './kinds'
 import { rowKindOf } from './model-work'
 import type { ActivitySummary, ProjectRow, RefusalCode, ThreadAnswer } from './types'
+import { Age } from './ui'
 
 export interface MessageScreenProps {
   host: Host
@@ -133,11 +134,11 @@ function Thread({ t, now, pendingAgent }: { t: ThreadAnswer; now: number; pendin
       <span className="cp-ms-day">Today</span>
       {list.map((b) => (
         <div key={b.id} className={`cp-ms-b ${b.mine ? 'is-mine' : ''} ${b.earlier ? 'is-earlier' : ''}`}>
-          {b === waitsFrom && <span className="iii-ui-eyebrow cp-ms-waits">Waits for your answer · {waitWord(b.at, now)}</span>}
+          {b === waitsFrom && <span className="iii-ui-eyebrow cp-ms-waits">Waits for your answer · <Age at={b.at} /></span>}
           <span className="cp-ms-b-h cp-ui-meta">
             {!b.mine && <PersonAvatar name={b.who} channel={null} size={22} />}
             <b className="cp-ui-weight">{b.who}</b>
-            {b.at != null && <span>{waitWord(b.at, now)}</span>}
+            <Age at={b.at} />
           </span>
           <span className={`cp-ms-bub ${b.mine ? 'is-mine' : ''} ${b.agent ? 'is-agent' : ''} ${b.waiting ? 'is-waiting' : ''}`}>
             {b.mine || quotes.length === 0 ? b.text : marked(b.text, quotes).map((part, i) => (part.hit ? <mark key={i}>{part.text}</mark> : part.text))}
@@ -302,20 +303,16 @@ function AnswerBox({
           </div>
         )}
         {state === 'drafting' ? (
-          <ul className="cp-ms-steps" aria-label="What the agent is doing">
-            <li className="is-done">
-              <Check size={16} aria-hidden="true" />
-              Read the thread with {who}
-            </li>
-            <li className="is-now" aria-current="step">
-              <LoaderCircle size={16} className="iii-ui-spin" aria-hidden="true" />
-              Reading {t.project?.name ?? 'the project'}: its work, tickets and recent changes
-            </li>
-            <li className="is-next">
-              <PenLine size={16} aria-hidden="true" />
-              Write a draft for you to edit
-            </li>
-          </ul>
+          <Steps
+            className="cp-ms-steps"
+            aria-label="What the agent is doing"
+            steps={[
+              { title: `Read the thread with ${who}`, state: 'done' },
+              { title: `Reading ${t.project?.name ?? 'the project'}: its work, tickets and recent changes`, state: 'active' },
+              { title: 'Write a draft for you to edit', state: 'pending' },
+            ]}
+            marker={(step) => (step.state === 'active' ? <LoaderCircle size={20} className="iii-ui-spin" aria-hidden="true" /> : <StepMarker state={step.state} />)}
+          />
         ) : (
           <ShadcnTextarea
             className="cp-ms-ta"

@@ -4,9 +4,11 @@
  * node chip and a fact list.
  */
 
+import { Meter, Timestamp } from '@iii-dev/native-ui-web/parts'
 import type { ReactNode } from 'react'
 import { glyphIcon, TILE_GLYPH } from './glyphs'
 import { type GlyphName, type Tone } from './model'
+import { minutesWord } from './model-work'
 
 /** The colour of a state, as the scoped class the stylesheet maps to a token. */
 export function toneClass(tone: Tone): string {
@@ -32,10 +34,15 @@ export function Sparkline({ values, label, width = 64, height = 18 }: { values: 
 
 export function MemBar({ fraction, warn }: { fraction: number | null; warn?: boolean }) {
   return (
-    <span className={`cp-ui-mbar ${warn ? 'is-warn' : ''}`} aria-hidden="true">
-      {fraction != null && <i style={{ width: `${Math.round(fraction * 100)}%` }} />}
+    <span className="nui-root cp-ui-mbar" aria-hidden="true">
+      <Meter segments={[{ value: fraction ?? 0, color: warn ? 'var(--color-warn)' : 'var(--color-ink-faint)' }]} max={1} thickness={6} />
     </span>
   )
+}
+
+/** How long ago, in the page's words ("3 min"), kept current by itself. The full moment shows on hover. */
+export function Age({ at }: { at: number | null | undefined }) {
+  return <Timestamp at={at ?? null} format={(from, now) => minutesWord(from, now) ?? ''} />
 }
 
 /** A dot per agent: filled while it works, hollow while it waits or idles. */

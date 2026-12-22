@@ -94,9 +94,10 @@ A `.nui-root` without a `data-theme` of its own follows the page's `[data-theme]
 
 ## Parts
 
-`@iii-dev/native-ui-web/parts` is `Chart`, `Gauge`, `Meter`, `Steps` (with its `StepMarker`,
-and `StepTile`, 44 px with an icon), `Avatar` and `Timestamp` as plain React components with typed props: the same ones the node renderers draw with, without the
-host, the catalogue or the icons table. It is for a surface with its own look, such as a Console page.
+`@iii-dev/native-ui-web/parts` is `Chart`, `Meter`, `Steps` (with its `StepMarker`, and `StepTile`, 44 px with
+an icon), `Avatar` and `Timestamp` as plain React components with typed props: the same ones the node renderers draw
+with, without the host, the catalogue or the icons table. It is for a surface with its own look, such as a Console
+page. The rest of `src/render/parts.tsx` joins the entry when a surface needs it.
 
 ```tsx
 import { Chart, Meter } from '@iii-dev/native-ui-web/parts'
