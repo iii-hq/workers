@@ -6,7 +6,9 @@
 //! and when it changed.
 //!
 //! Never in a set: the title of an item, a command, a path, or the text of a
-//! question, an approval or a message. Those stay in the chat's `item`.
+//! question, an approval or a message. Those stay in the chat's `item`. New work
+//! is the one exception: until it has a title, it is called by the start of what
+//! was asked.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
