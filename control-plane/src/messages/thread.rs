@@ -486,8 +486,12 @@ pub async fn receive(
     if message.from.me {
         // Answered in the channel itself.
         let by = super::in_channel(&channel, &message.from.label);
+        super::brief::spend_draft(ctx, &id);
         close_item(ctx, &id, &by, "resolved").await;
     } else {
+        if let Some(thread) = get(ctx, &id) {
+            super::brief::message_came(ctx, thread);
+        }
         raise_or_touch(ctx, &id).await;
     }
     publish(ctx, &id).await;

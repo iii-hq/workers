@@ -27,6 +27,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_7.sql"),
     include_str!("schema_8.sql"),
     include_str!("schema_9.sql"),
+    include_str!("schema_10.sql"),
 ];
 
 /// The columns [`summary_row`] reads.
@@ -438,7 +439,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 9);
+        assert_eq!(first.schema_version().unwrap(), 10);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);
@@ -453,6 +454,38 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn a_draft_kept_from_before_stays_only_when_it_is_of_the_open_question() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "PRAGMA user_version = 9;
+             INSERT INTO message_threads (id, channel, channel_label, thread_ref, sender_label,
+                                          draft, draft_state, opened_at, last_at)
+             VALUES ('one', 'slack', 'Slack', 'a', 'Bob', 'Not yet.', 'ready', 1, 1),
+                    ('sent', 'slack', 'Slack', 'b', 'Bob', 'Not yet.', 'ready', 1, 1);
+             INSERT INTO messages (thread_id, seq, from_id, from_label, role, text, at)
+             VALUES ('one', 1, 'u', 'Bob', 'contact', 'Is it live?', 1),
+                    ('sent', 1, 'u', 'Bob', 'contact', 'Is it live?', 1),
+                    ('sent', 2, '', '', 'person', 'Not yet.', 2),
+                    ('sent', 3, 'u', 'Bob', 'contact', 'Can you call me at 4?', 3);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        let left: Vec<String> = conn
+            .prepare(
+                "SELECT id FROM message_threads WHERE draft IS NOT NULL OR draft_state IS NOT NULL",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, ["one"]);
     }
 
     #[test]

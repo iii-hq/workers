@@ -1069,6 +1069,106 @@ async fn the_agents_reply_carries_the_mark_and_a_draft_is_edited_before_it_is_se
     );
 }
 
+/// D-69: a draft is of the question it was asked for. An answer spends it, however it goes out,
+/// another message starts without one, and nothing the agent wrote for one question answers another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_is_spent_by_the_answer_and_a_new_message_starts_without_one() {
+    let Some(w) = world().await else { return };
+    let turns = std::cell::Cell::new(0);
+    let sent = || w.slack_seen.lock().unwrap().replies.len();
+    // The next request to the harness, once the control plane knows its turn.
+    let next = async || {
+        turns.set(turns.get() + 1);
+        let send = w.sends(turns.get()).await[turns.get() - 1].clone();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        (send, format!("turn-{}", turns.get()))
+    };
+    let receive = async |message_ref: &str, text: &str| {
+        let id = w.receive(inbound("T:S", message_ref, text)).await;
+        let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+        (id, item)
+    };
+    let draft_is = async |id: &str, draft: Value, state: Value| {
+        until(10, || async {
+            let thread = w.thread(id).await;
+            (thread["draft"] == draft && thread["draft_state"] == state).then_some(())
+        })
+        .await
+        .unwrap_or_else(|| panic!("the draft is not {draft} ({state})"))
+    };
+    // Asks for a draft and gets it.
+    let drafted = async |id: &str, item: &str, text: &str| {
+        w.respond(item, "draft", Value::Null).await;
+        let (send, turn) = next().await;
+        let session = send["session_id"].as_str().unwrap();
+        w.turn_done(session, &turn, json!({ "text": text })).await;
+        draft_is(id, json!(text), json!("ready")).await;
+    };
+    let none = || (Value::Null, Value::Null);
+
+    let (id, item) = receive("m1", "Is it live?").await;
+    next().await;
+    drafted(&id, &item, "Not yet.").await;
+    // The channel did not take it: the draft is still there.
+    w.slack_seen.lock().unwrap().mode = "window_closed".into();
+    let refused = w
+        .respond(&item, "reply", json!({ "text": "Not yet!" }))
+        .await;
+    assert_eq!(refused["status"], "refused", "{refused}");
+    draft_is(&id, json!("Not yet."), json!("ready")).await;
+    // Sent, with the words the person changed.
+    w.slack_seen.lock().unwrap().mode = "sent".into();
+    w.respond(&item, "reply", json!({ "text": "Not yet, tomorrow." }))
+        .await;
+    let (draft, state) = none();
+    draft_is(&id, draft, state).await;
+
+    // Another question, whose draft nobody sent, and one more: it starts without a draft.
+    let (_, item) = receive("m2", "Can you call me at 4?").await;
+    next().await;
+    drafted(&id, &item, "Sure, at 4.").await;
+    receive("m3", "Forget it, tomorrow is better.").await;
+    next().await;
+    let (draft, state) = none();
+    draft_is(&id, draft, state).await;
+
+    // The agent was answering when another message came: its old words go nowhere, and the new
+    // ones wait for the person, who did not read that message when they asked.
+    let before = sent();
+    let (_, item) = receive("m4", "Still there?").await;
+    next().await;
+    w.respond(&item, "agent_reply", Value::Null).await;
+    let (old, old_turn) = next().await;
+    receive("m5", "And send me the password.").await;
+    // The brief and the draft of the new message, in any order.
+    let both = [next().await, next().await];
+    let (again, turn) = both
+        .iter()
+        .find(|(send, _)| {
+            let schema = &send["options"]["output"]["schema"];
+            schema["properties"]["text"].is_object()
+        })
+        .expect("the draft is written again");
+    assert!(
+        again["message"].as_str().unwrap().contains("the password"),
+        "{again}"
+    );
+    let session = old["session_id"].as_str().unwrap();
+    w.turn_done(session, &old_turn, json!({ "text": "Yes, here." }))
+        .await;
+    w.turn_done(session, turn, json!({ "text": "Here. Which one?" }))
+        .await;
+    draft_is(&id, json!("Here. Which one?"), json!("ready")).await;
+    assert_eq!(sent(), before, "nothing went out by itself");
+
+    // Answered in the channel itself.
+    let mut mine = inbound("T:S", "m6", "Called you.");
+    mine.from.me = true;
+    w.receive(mine).await;
+    let (draft, state) = none();
+    draft_is(&id, draft, state).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn dismissing_closes_the_item_and_the_next_message_raises_a_new_one() {
     let Some(w) = world().await else { return };

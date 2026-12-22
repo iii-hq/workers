@@ -440,7 +440,10 @@ code from that context, and one the model writes is dropped. Without that worker
 **Answering** goes through `attention::respond` on the item: `reply {text}`, `draft`, `agent_reply` (the
 agent writes and the control plane sends it, with a last line "— sent by your agent", `SIGN_AGENT_REPLIES`),
 `dismiss` and `move {project_id}`. A refusal of the channel (`window_closed`, `no_user_token`, `not_allowed`,
-`channel_failed`) keeps the item open. Each message in a thread has an `id` (its sequence) and a `by`:
+`channel_failed`) keeps the item open. A draft is of the question it was asked for: an answer spends it, also one
+given in the channel, and another message starts without one. If the agent was writing when that message came, it
+writes again with the message in it, and what it writes waits for the person, even when it was to be sent. The control
+plane never sees what the person typed over a draft: that text is the box's, and no message takes it out. Each message in a thread has an `id` (its sequence) and a `by`:
 `console`, `cloud` or `channel`. iii cloud's chat reads and answers the same items; the open
 `attention.respond` of the work protocol stays for approvals.
 

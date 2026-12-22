@@ -327,11 +327,7 @@ async fn apply_draft(ctx: &Arc<Ctx>, thread: &Thread, result: Option<Value>) {
         refresh(ctx, &thread.id).await;
         return;
     };
-    let by: Authority = thread
-        .draft_by
-        .as_deref()
-        .and_then(|b| serde_json::from_str(b).ok())
-        .unwrap_or_else(Authority::local_user);
+    let by = asked_by(thread);
     let mode = thread.draft_mode.as_deref().unwrap_or_default();
     let repeated = repeats(&text, &sent(ctx, thread));
     if repeated && !mode.ends_with(AGAIN) {
@@ -717,6 +713,48 @@ async fn brief_message(ctx: &Arc<Ctx>, thread: &Thread) -> String {
     )
 }
 
+/// Takes the draft out of a thread, or the one being written: it answered what was there when it
+/// was asked for, so an answer spends it and another message starts without one. What the person
+/// typed is in their box, never here.
+pub fn spend_draft(ctx: &Ctx, thread_id: &str) {
+    set(
+        ctx,
+        thread_id,
+        "draft = NULL, draft_state = NULL, draft_turn = NULL, draft_mode = NULL, draft_by = NULL",
+        params![],
+    );
+}
+
+/// Another message came. A draft that was ready is spent; one being written is written again with
+/// the new message in it. It waits for the person even when the agent was to send it: nobody asked
+/// it to answer what the person did not read.
+pub fn message_came(ctx: &Arc<Ctx>, thread: Thread) {
+    if thread.draft_state.as_deref() != Some("preparing") {
+        return spend_draft(ctx, &thread.id);
+    }
+    // At once: what the old turn answers is not taken any more.
+    set(
+        ctx,
+        &thread.id,
+        "draft_turn = NULL, draft_mode = 'draft'",
+        params![],
+    );
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        let by = asked_by(&thread);
+        start_draft(&ctx, &thread, "draft", &by).await;
+    });
+}
+
+/// Who asked for the draft.
+fn asked_by(thread: &Thread) -> Authority {
+    thread
+        .draft_by
+        .as_deref()
+        .and_then(|b| serde_json::from_str(b).ok())
+        .unwrap_or_else(Authority::local_user)
+}
+
 /// The draft turn the person asked for: shown to edit, or sent as the agent's answer.
 pub async fn start_draft(ctx: &Arc<Ctx>, thread: &Thread, mode: &str, by: &Authority) {
     set(
@@ -752,11 +790,12 @@ pub async fn start_draft(ctx: &Arc<Ctx>, thread: &Thread, mode: &str, by: &Autho
     let key = format!("cp-draft:{}:{}:{}", thread.id, thread.last_at, now_ms());
     let current = thread::get(ctx, &thread.id).unwrap_or_else(|| thread.clone());
     match start_turn(ctx, &current, message, draft_schema(), &key).await {
+        // A message that came meanwhile has a draft of its own on the way.
         Ok((session, turn)) => set(
             ctx,
             &thread.id,
-            "brief_session = ?2, draft_turn = ?3",
-            params![session, turn],
+            "brief_session = ?2, draft_turn = CASE WHEN last_at = ?4 THEN ?3 ELSE draft_turn END",
+            params![session, turn, thread.last_at],
         ),
         Err(_) => set(ctx, &thread.id, "draft_state = 'failed'", params![]),
     }

@@ -107,6 +107,7 @@ pub async fn send_text(
                 at,
                 &where_of(by),
             );
+            super::brief::spend_draft(ctx, &thread.id);
             // What the agent wrote was answered by the agent, at the request
             // of whoever `by` is: the origin and the channel stay theirs.
             let mut closed_by = by.clone();
