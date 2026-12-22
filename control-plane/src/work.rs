@@ -199,25 +199,40 @@ fn person_only(ctx: &Ctx) -> Result<(), Error> {
     }
 }
 
+/// The person's conversation starts work as the person; the work says it came
+/// from that conversation.
+fn started_from(by: &Authority) -> (&'static str, Option<String>) {
+    match &by.actor.session_id {
+        Some(session) => ("chat", Some(session.clone())),
+        None => ("console", None),
+    }
+}
+
 /// `control-plane::work::start`.
 pub async fn start(ctx: &Arc<Ctx>, request: WorkStartRequest) -> Result<WorkStartResponse, Error> {
     person_only(ctx)?;
-    if request.when.is_some() {
-        return Err(remote(
-            "not_available",
-            "Scheduling a work is not available on this machine yet.",
-        ));
+    match (request.ticket_id, request.when) {
+        (Some(_), Some(_)) => {
+            return Err(remote(
+                "invalid_request",
+                "A ticket is delegated now, not on a schedule: leave out `when` or `ticket_id`.",
+            ));
+        }
+        (Some(ticket), None) => return delegate(ctx, &ticket, &request.input).await,
+        (None, Some(when)) => {
+            return schedule(
+                ctx,
+                &request.project_id,
+                &request.kind,
+                &request.input,
+                when,
+            )
+            .await;
+        }
+        (None, None) => {}
     }
-    if let Some(ticket) = request.ticket_id {
-        return delegate(ctx, &ticket, &request.input).await;
-    }
-    // The person's conversation starts work as the person; the work says it
-    // came from that conversation.
     let by = crate::authority::current_in(ctx);
-    let (started_from, started_from_ref) = match &by.actor.session_id {
-        Some(session) => ("chat", Some(session.clone())),
-        None => ("console", None),
-    };
+    let (started_from, started_from_ref) = started_from(&by);
     let person = Authority {
         origin: Origin::Local,
         actor: by.actor,
@@ -245,6 +260,118 @@ pub async fn start(ctx: &Arc<Ctx>, request: WorkStartRequest) -> Result<WorkStar
         command_id: None,
         status: None,
     })
+}
+
+const SCHEDULE_FN: &str = "cron::schedules::create";
+/// The longest name a schedule takes from its instruction, in characters.
+const SCHEDULE_NAME_MAX: usize = 120;
+
+/// The work as a schedule of the cron worker, which runs the agent itself and
+/// waits for it, so a run says how the work went (5.3.4).
+async fn schedule(
+    ctx: &Arc<Ctx>,
+    project: &str,
+    kind: &str,
+    input: &Value,
+    when: When,
+) -> Result<WorkStartResponse, Error> {
+    let invalid = |why: &str| Err(remote("invalid_request", why));
+    if kind != "agent.session" {
+        return invalid("Only an agent can work on a schedule.");
+    }
+    let Some(message) = input["message"].as_str().filter(|m| !m.trim().is_empty()) else {
+        return invalid("Say what the agent should do each time.");
+    };
+    let mut agent = json!({ "prompt": message });
+    let profile = input["agent"].as_str().filter(|a| !a.is_empty());
+    if let Some(profile) = profile {
+        agent["profile"] = json!(profile);
+    }
+    // A run sends the model it was given, so one is given only when the
+    // profile has none of its own.
+    if !profile_has_model(ctx, profile).await {
+        let Some(model) = default_model(ctx).await else {
+            return Err(remote(
+                "no_default_model",
+                "This machine has no default model: pick one in the chat settings.",
+            ));
+        };
+        agent["model"] = json!(model);
+    }
+    if let Some(folder) = crate::federation::folders_of(ctx, project).await.first() {
+        agent["folder"] = json!(folder);
+    }
+    let first_line = message.trim().lines().next().unwrap_or_default();
+    let name: String = first_line.chars().take(SCHEDULE_NAME_MAX).collect();
+    let (from, reference) = started_from(&crate::authority::current_in(ctx));
+    let context = ExecutionContext {
+        project_id: Some(project.to_owned()),
+        ..ExecutionContext::default()
+    }
+    .started_from(from, reference.as_deref());
+    let made = with_context(
+        &context,
+        ctx.iii.call(CallRequest {
+            function_id: SCHEDULE_FN.into(),
+            payload: json!({
+                "name": name.trim_end(),
+                "expression": when.expression,
+                "timezone": when.timezone,
+                "target": { "agent": agent },
+            }),
+            action: None,
+            timeout_ms: Some(30_000),
+        }),
+    )
+    .await;
+    let answer = made.map_err(|error| match error {
+        Error::Remote { code, .. } if code == "function_not_found" => remote(
+            "provider_unavailable",
+            "Schedules need the cron worker, which is not running on this machine.",
+        ),
+        // The cron says what is wrong with the time, in words for the person.
+        Error::Remote { code, message, .. } => remote(&code, message),
+        other => LaunchError::Failed(other.to_string()).into_error(),
+    })?;
+    let Some(id) = answer["schedule"]["id"].as_str() else {
+        return Err(LaunchError::Failed("the cron's answer has no schedule".into()).into_error());
+    };
+    let namespace = ctx
+        .store
+        .providers()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p.provider == "cron" && p.status == "connected")
+        .map_or_else(|| "default".to_owned(), |p| p.namespace);
+    Ok(WorkStartResponse {
+        activity_id: Some(activity_id(&namespace, "cron", "schedule", id)),
+        session_id: None,
+        command_id: None,
+        status: None,
+    })
+}
+
+/// The machine's default model, as the chat settings write it (`<provider>::<id>`).
+pub async fn default_model(ctx: &Ctx) -> Option<String> {
+    let answer = crate::messages::link::ask(ctx, "harness::chat-settings::get", json!({})).await?;
+    let settings = answer.get("settings").unwrap_or(&answer);
+    settings["default_model"]["model"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Whether the profile names a model. One the directory does not know, or
+/// does not answer about, is taken as it is: the cron and the harness say.
+async fn profile_has_model(ctx: &Ctx, profile: Option<&str>) -> bool {
+    let Some(profile) = profile else {
+        return false;
+    };
+    let listed = crate::messages::link::ask(ctx, "directory::agents::list", json!({})).await;
+    listed
+        .as_ref()
+        .and_then(|l| l["agents"].as_array())
+        .and_then(|agents| agents.iter().find(|a| a["id"] == profile))
+        .is_none_or(|a| a["model"].as_str().is_some_and(|m| !m.trim().is_empty()))
 }
 
 /// A ticket's `delegate` (§1.6), through the gateway as the person: previewed,

@@ -435,6 +435,11 @@ fn plan_start(
     {
         return Err(PlanError::Invalid("Name the kind of work to start.".into()));
     }
+    if serde_json::from_value::<Option<crate::work::When>>(args["when"].clone()).is_err() {
+        return Err(PlanError::Invalid(
+            "`when` is `{expression, timezone}`.".into(),
+        ));
+    }
     if let Some(scope) = scope
         && !scope.allows(Some(project), args["kind"].as_str().unwrap_or_default())
     {
@@ -896,7 +901,7 @@ async fn start(ctx: &Arc<Ctx>, plan: &Plan) -> Value {
         kind: plan.args["kind"].as_str().unwrap_or_default().to_owned(),
         input: plan.args.get("input").cloned().unwrap_or_else(|| json!({})),
         ticket_id: plan.args["ticket_id"].as_str().map(str::to_owned),
-        when: None,
+        when: serde_json::from_value(plan.args["when"].clone()).unwrap_or_default(),
     };
     match crate::work::start(ctx, request).await {
         Ok(started) => json!({

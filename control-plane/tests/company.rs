@@ -439,6 +439,116 @@ async fn what_the_person_started_is_listed_until_they_open_it() {
     assert_eq!(left[0]["activity_id"], asked.as_str());
 }
 
+/// 5.3.4: with `when`, the work is a schedule of the cron, with the project,
+/// the folder, the model and a name; nothing starts now.
+#[tokio::test]
+async fn work_with_a_time_is_a_schedule_of_the_cron() {
+    let Some(w) = world().await else { return };
+    let start = |input: Value, extra: Value| {
+        let mut body = json!({ "project_id": "p1", "kind": "agent.session", "input": input,
+                               "when": { "expression": "0 0 9 * * *", "timezone": "America/Sao_Paulo" } });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call(&w.person, "control-plane::work::start", body)
+    };
+    let morning = json!({ "message": "Read the logs\nand say what broke" });
+    let refused = |answer: Result<Value, Error>| answer.unwrap_err().to_string();
+
+    // Without the cron, and without a default model, it says which is missing.
+    let err = refused(start(morning.clone(), json!({})).await);
+    assert!(err.contains("no_default_model"), "{err}");
+    let other = connect(&w._engine.url, "settings-fake").await;
+    other.register_function(
+        "harness::chat-settings::get",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "settings": { "default_model": { "model": "acme::small" } } }))
+        }),
+    );
+    other.register_function(
+        "directory::agents::list",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(json!({ "agents": [
+                { "id": "own-model", "model": "acme::big" }, { "id": "no-model" },
+            ]}))
+        }),
+    );
+    let err = until(5, || async {
+        let err = refused(start(morning.clone(), json!({})).await);
+        err.contains("provider_unavailable").then_some(err)
+    })
+    .await
+    .expect("the settings answer");
+    assert!(err.contains("cron"), "{err}");
+
+    let created: Arc<Mutex<Vec<(Value, ExecutionContext)>>> = Arc::default();
+    let seen = created.clone();
+    other.register_function(
+        "cron::schedules::create",
+        RegisterFunction::new_async(move |mut request: Value| {
+            let seen = seen.clone();
+            // The engine's own mark of who called.
+            request.as_object_mut().unwrap().remove("_caller_worker_id");
+            async move {
+                if request["expression"] == "never" {
+                    return Err(Error::Remote {
+                        code: "INVALID_SCHEDULE".into(),
+                        message: "`never` is not a schedule".into(),
+                        stacktrace: None,
+                    });
+                }
+                seen.lock()
+                    .unwrap()
+                    .push((request, ExecutionContext::current()));
+                Ok::<_, Error>(json!({ "schedule": { "id": "s-1" }, "durable": true }))
+            }
+        }),
+    );
+    let made = until(5, || async { start(morning.clone(), json!({})).await.ok() })
+        .await
+        .expect("scheduled");
+    assert_eq!(
+        made,
+        json!({ "activity_id": common::schedules::schedule_id("s-1") })
+    );
+    let (request, context) = created.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        request,
+        json!({
+            "name": "Read the logs", "expression": "0 0 9 * * *", "timezone": "America/Sao_Paulo",
+            "target": { "agent": { "prompt": "Read the logs\nand say what broke",
+                                   "model": "acme::small", "folder": "/work/app" } },
+        })
+    );
+    assert_eq!(context.project_id.as_deref(), Some("p1"));
+    assert_eq!(context.started_from.as_deref(), Some("console"));
+
+    // A profile's own model is the profile's to say; one without takes the default.
+    for (profile, model) in [
+        ("own-model", Value::Null),
+        ("no-model", json!("acme::small")),
+    ] {
+        let input = json!({ "message": "x".repeat(200), "agent": profile });
+        start(input, json!({})).await.unwrap();
+        let (request, _) = created.lock().unwrap().pop().unwrap();
+        assert_eq!(request["target"]["agent"]["profile"], profile);
+        assert_eq!(request["target"]["agent"]["model"], model);
+        assert_eq!(request["name"].as_str().unwrap().len(), 120);
+    }
+
+    // What cannot be scheduled is refused, in the cron's words when they are its.
+    let err = refused(start(morning.clone(), json!({ "ticket_id": "t" })).await);
+    assert!(err.contains("invalid_request"), "{err}");
+    let never = json!({ "when": { "expression": "never", "timezone": "UTC" } });
+    let err = refused(start(morning, never).await);
+    assert!(err.contains("`never` is not a schedule"), "{err}");
+    let nothing_now = call(&w.person, "control-plane::work::started", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(nothing_now["items"], json!([]));
+    assert!(w.starts.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_conversation_has_its_scope_before_its_session_starts() {
     let Some(w) = world().await else { return };

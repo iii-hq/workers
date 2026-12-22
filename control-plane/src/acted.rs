@@ -239,7 +239,14 @@ fn response_said(name: &str, action_id: &str, out: &Result<Value, Error>) -> Sai
 }
 
 /// `work::start`: the activity it started, or the ticket's delegation.
-pub fn started(ctx: &Ctx, by: &Authority, activity_id: Option<&str>, out: Result<(), &Error>) {
+pub fn started(
+    ctx: &Ctx,
+    by: &Authority,
+    scheduled: bool,
+    activity_id: Option<&str>,
+    out: Result<(), &Error>,
+) {
+    let verb = if scheduled { "Scheduled" } else { "Started" };
     match (out, activity_id) {
         (Ok(()), Some(id)) => {
             let (name, target) = activity(&ctx.store, id);
@@ -252,7 +259,7 @@ pub fn started(ctx: &Ctx, by: &Authority, activity_id: Option<&str>, out: Result
                 ctx,
                 by,
                 "work::start",
-                Said::new(true, format!("Started {name}.")),
+                Said::new(true, format!("{verb} {name}.")),
                 target,
             );
         }
@@ -260,7 +267,7 @@ pub fn started(ctx: &Ctx, by: &Authority, activity_id: Option<&str>, out: Result
             ctx,
             by,
             "work::start",
-            Said::new(true, "Started the work."),
+            Said::new(true, format!("{verb} the work.")),
             json!({ "type": "machine" }),
         ),
         (Err(error), _) => record(

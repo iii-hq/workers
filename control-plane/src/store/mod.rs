@@ -518,6 +518,23 @@ mod tests {
             None,
         );
         assert_eq!(by_text.len(), 1, "% and _ in the text are literal");
+        store
+            .conn()
+            .execute(
+                "UPDATE activities SET started_from_ref = 'sched' WHERE id = 'bb'",
+                [],
+            )
+            .unwrap();
+        let (by_schedule, _) = list(
+            ActivityFilter {
+                state: Some(ActivityStateFilter::All),
+                started_from_ref: Some("sched".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        let ids: Vec<&str> = by_schedule.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["bb"], "the runs of one schedule");
         let (first, cursor) = list(
             ActivityFilter {
                 state: Some(ActivityStateFilter::All),

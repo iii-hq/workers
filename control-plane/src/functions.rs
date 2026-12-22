@@ -128,12 +128,13 @@ fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "work::start",
-        "Starts new work in a project, or delegates a ticket. The person and their conversations.",
+        "Starts new work in a project, now or on a schedule (`when`), or delegates a ticket. The person and their conversations.",
         |ctx, req: crate::work::WorkStartRequest| async move {
             let by = authority::current_in(&ctx);
+            let scheduled = req.when.is_some();
             let out = crate::work::start(&ctx, req).await;
             let started = out.as_ref().ok().and_then(|o| o.activity_id.as_deref());
-            crate::acted::started(&ctx, &by, started, out.as_ref().map(|_| ()));
+            crate::acted::started(&ctx, &by, scheduled, started, out.as_ref().map(|_| ()));
             out
         },
     );

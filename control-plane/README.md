@@ -283,8 +283,20 @@ each project spent today, for the shared projects.
 
 **New work** (`work::start`, the person and their conversations): starts an agent session in a project with the origin `console`, or,
 with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command). The gateway also
-takes `start` (target `{project_id}`, args `{kind, input, ticket_id?}`, the path of `work::start`) and `message`
-(target `{activity_id}`, args `{text}`, the provider's `message` function).
+takes `start` (target `{project_id}`, args `{kind, input, ticket_id?, when?}`, the path of `work::start`) and `message`
+(target `{activity_id}`, args `{text}`, the provider's `message` function). With `when: {expression, timezone}`
+nothing starts now: the work becomes a saved schedule of the `cron` worker (`cron::schedules::create`) with the
+instruction as the agent's prompt, its first line as the name, the profile's model or the machine's default, and
+the project's first folder. The answer is the schedule's `activity_id`; a ticket cannot be scheduled.
+
+**Just started** (`work::started`): what the person or their conversation started with `work::start` and has not
+opened yet, newest first, at most 20, with the agent's last sentence while it runs, the first line of its answer
+when it ended, and what its tree spent. The list is a table (`started_work`), so a reload keeps it;
+`work::opened {activity_id}` takes a row off. `activities::result {activity_id}` gives the whole answer (Markdown,
+up to 60 KiB; `null` while it runs), how long it took, and the cost and tokens of the tree (`null` when nothing was
+measured). What the agent said comes from the provider's `transcript` with `last: true` on each read; only the first
+line of an answer that ended stays in memory. `activities::list` takes `filter.started_from_ref`: the runs of a
+schedule are the activities whose origin is its activity id.
 
 **Conversations with a scope** (`chat::open`): `company`, a `project` or an `activity`. The scope is written
 before the session starts and says what the conversation is about; it limits nothing. The conversation acts as
