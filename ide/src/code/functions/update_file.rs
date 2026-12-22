@@ -403,7 +403,9 @@ pub struct UpdateFileResult {
     pub error: Option<WireError>,
     /// Set when ops were sent without `op` and it was inferred from their
     /// keys, or sent under their op name instead of in `ops`; send each op in
-    /// `ops` with its `op`.
+    /// `ops` with its `op`. Also set when the file is a `worker-compose.yaml`
+    /// whose format `compose::validate` refuses after the edit: what the
+    /// validator said. The edit is applied as given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
 }

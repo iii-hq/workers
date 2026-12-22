@@ -112,6 +112,11 @@ pub struct CreateFileResult {
     /// needs to make a successful second call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<WireError>,
+    /// Set when the file is a `worker-compose.yaml` whose format
+    /// `compose::validate` refuses: what the validator said. The file is
+    /// written as given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[allow(dead_code)] // Public compatibility path used by integration callers without UI journaling.
@@ -186,6 +191,7 @@ fn create_one(
                 change_id: None,
                 revision: None,
                 error: Some((&e).into()),
+                notice: None,
             };
         }
     };
@@ -198,6 +204,7 @@ fn create_one(
             change_id: written.change_id,
             revision: Some(written.revision),
             error: None,
+            notice: None,
         },
         Err(e) => CreateFileResult {
             path: wire_path,
@@ -206,6 +213,7 @@ fn create_one(
             change_id: None,
             revision: None,
             error: Some((&e).into()),
+            notice: None,
         },
     }
 }
