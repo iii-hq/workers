@@ -63,7 +63,7 @@ import type { ActivitySummary, CloudConnection, Federation, FederationChange, Re
 type Sub = 'main' | 'accept' | 'budgets' | 'history'
 type Apply = (change: FederationChange) => Promise<string | null>
 
-const NEVER_LEAVES = ['Names and titles', 'Commands and arguments', 'URLs', 'Paths', 'Prompts', 'Code', 'Logs', "Senders' addresses and numbers"]
+const NEVER_LEAVES = ['Commands and arguments', 'URLs', 'Paths', 'Prompts', 'Code', 'Logs', "Senders' addresses and numbers"]
 const REQUEST_POLL_MS = 3000
 
 function Retry({ onClick }: { onClick: () => void }) {
@@ -255,6 +255,8 @@ function ReadableView({ view, f }: { view: SharedViewAnswer; f: Federation }) {
       </dd>
       <dt>Needs you</dt>
       <dd>{view.attention.length === 0 ? 'Nothing' : `${view.attention.length} ${view.attention.length === 1 ? 'item' : 'items'}`}</dd>
+      <dt>Names of the work</dt>
+      <dd>Sealed for your browsers</dd>
       <dt>Messages</dt>
       <dd>Who, text, context and brief, sealed for your browsers</dd>
       <dt>Grants</dt>
@@ -271,7 +273,7 @@ function LeavesDialog({ host, f, onClose }: { host: Host; f: Federation; onClose
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="cp-sh-dialog">
         <DialogTitle>What leaves this machine</DialogTitle>
-        <DialogDescription>Exactly what iii cloud receives, with names, titles, commands and arguments left out.</DialogDescription>
+        <DialogDescription>Exactly what iii cloud receives. Names of the work go sealed; commands and arguments stay here.</DialogDescription>
         <SegmentedControl<'readable' | 'json'>
           aria-label="Format"
           variant="tabs"
@@ -607,7 +609,7 @@ function SyncHistory({ f, apply, onBack }: { f: Federation; apply: Apply; onBack
         <div>
           <h3 className="cp-sh-h3">Synced</h3>
           <ul className="cp-sh-chips">
-            {['Types', 'States', 'Who did what'].map((w) => (
+            {['Types', 'States', 'Who did what', 'Names, sealed'].map((w) => (
               <li key={w} className="cp-ui-token">
                 <Check size={16} />
                 {w}
@@ -618,7 +620,7 @@ function SyncHistory({ f, apply, onBack }: { f: Federation; apply: Apply; onBack
         <div>
           <h3 className="cp-sh-h3">Never synced</h3>
           <ul className="cp-sh-chips">
-            {['Names and titles', 'Commands', 'Any text', 'Before the flag'].map((w) => (
+            {['Commands', 'Any text', 'Before the flag'].map((w) => (
               <li key={w} className="cp-ui-token">
                 <Lock size={16} />
                 {w}

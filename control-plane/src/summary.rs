@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use iii_sdk::Error;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, named_params, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,17 @@ fn running() -> String {
     )
 }
 
+/// The one rule of "idle", over a row `a` of `activities`: an agent that is
+/// open and does nothing, a root session idle since `:since` at the earliest.
+/// The view of iii cloud marks each one by the same rule, so the number and the
+/// list never differ.
+pub fn idle() -> String {
+    format!(
+        "a.parent_id IS NULL AND a.kind IN ('agent.session','terminal.agent')
+         AND a.reason = 'idle' AND a.updated_at >= :since AND NOT {ORPHAN}"
+    )
+}
+
 /// Whether an open activity of `kind` is work, running or not (what `active`
 /// counts in the view of iii cloud).
 pub fn is_work(kind: &str) -> bool {
@@ -42,6 +53,8 @@ pub fn is_work(kind: &str) -> bool {
     !NOT_WORK.contains(&quoted) && !HOLDS_WORK.contains(&quoted)
 }
 const DAY_MS: i64 = 86_400_000;
+/// How long an agent that does nothing is worth showing.
+pub const IDLE_WINDOW_MS: i64 = DAY_MS;
 
 /// The setting where the person's last look at the briefing is kept.
 pub const SEEN_AT: &str = "summary_seen_at";
@@ -141,6 +154,8 @@ pub struct Counts {
     pub waiting_on_you: WaitingOnYou,
     /// Work in progress now.
     pub running: u64,
+    /// Agents open and idle, for a day at most; they are in no other count.
+    pub idle: u64,
     pub spend: Spend,
     /// Active schedules.
     pub scheduled: u64,
@@ -230,10 +245,12 @@ pub fn counts(
                 })?
                 .collect()
         };
-    // Advanced: distinct activities that reached `completed` in the window.
+    // Advanced: distinct activities that reached `completed` in the window. A
+    // conversation nobody asked anything yet is `completed` too, and idle.
     for (project, kind) in pairs(
         &format!(
-            "SELECT a.project_id, a.kind FROM activities a WHERE a.kind NOT IN {NOT_WORK} AND EXISTS (
+            "SELECT a.project_id, a.kind FROM activities a WHERE a.kind NOT IN {NOT_WORK}
+               AND COALESCE(a.reason, '') <> 'idle' AND EXISTS (
                SELECT 1 FROM history h WHERE h.activity_id = a.id AND h.type IN ('state','created')
                  AND h.to_value = 'completed' AND h.at >= ?1 AND h.at <= ?2)"
         ),
@@ -276,6 +293,20 @@ pub fn counts(
     )? {
         if let Some(c) = bump(&mut out, scope, project, &kind) {
             c.running += 1;
+        }
+    }
+    let mut statement = conn.prepare(&format!(
+        "SELECT a.project_id, a.kind FROM activities a WHERE {}",
+        idle()
+    ))?;
+    let idling = statement
+        .query_map(named_params! { ":since": to - IDLE_WINDOW_MS }, |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (project, kind) in idling {
+        if let Some(c) = bump(&mut out, scope, project, &kind) {
+            c.idle += 1;
         }
     }
     for (project, kind) in pairs(
@@ -696,6 +727,51 @@ mod tests {
                 .map_or(0, |c| c.running);
             assert_eq!(running, u64::from(case.running), "{}", case.name);
         }
+    }
+
+    /// 5.2.4: an idle agent is in `idle` and in no other count.
+    #[test]
+    fn an_idle_agent_counts_once_and_for_a_day() {
+        let store = Store::open_in_memory().unwrap();
+        let now = 2 * DAY_MS;
+        let counted = store
+            .with_conn(|c| {
+                for (id, kind, state, since) in [
+                    ("terminal", "terminal.agent", "running", now - 1_000),
+                    // A session nobody asked anything yet, as the harness says it.
+                    ("session", "agent.session", "completed", now - 1_000),
+                    ("yesterday", "terminal.agent", "running", now - DAY_MS - 1),
+                    ("child", "agent.session", "completed", now - 1_000),
+                    ("orphan", "terminal.agent", "running", now - 1_000),
+                ] {
+                    activity(c, id, Some("p"), kind, state, None);
+                    if state == "completed" {
+                        completed_at(c, id, now - 1_000);
+                    }
+                    c.execute(
+                        "UPDATE activities SET reason = 'idle', updated_at = ?2 WHERE id = ?1",
+                        params![id, since],
+                    )?;
+                }
+                c.execute(
+                    "UPDATE activities SET parent_id = 'terminal' WHERE id = 'child'",
+                    [],
+                )?;
+                item(c, "o", Some("orphan"), "orphan", "open");
+                counts(c, None, 0, now, 0)
+            })
+            .unwrap();
+        assert_eq!(
+            counted[&Some("p".to_owned())],
+            Counts {
+                idle: 2,
+                stuck: Stuck {
+                    orphan: 1,
+                    ..Stuck::default()
+                },
+                ..Counts::default()
+            }
+        );
     }
 
     #[test]

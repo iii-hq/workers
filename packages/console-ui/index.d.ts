@@ -291,6 +291,21 @@ export interface PaletteOpenOptions {
   query?: string
 }
 
+/** One row the console keeps of a page: a name, its state and a word about it. */
+export interface RememberedRow {
+  name: string
+  state: 'waits' | 'stuck' | 'running' | 'idle' | 'done'
+  detail?: string
+}
+
+export interface RememberedPage {
+  /** What is starting, for "Starting …": the machine's name. */
+  title: string
+  /** When the rows were true, in ms. */
+  at: number
+  rows: readonly RememberedRow[]
+}
+
 export interface PageRegistration {
   /** kebab-case, unique per tab; convention `<worker>-<name>`. Opened as the `ext:<id>` screen; alone at `#/worker/<scope>/<id>`. */
   id: string
@@ -812,7 +827,16 @@ export interface Host {
    * Absent on older consoles; feature-detect.
    */
   importModule?<T = unknown>(path: string): Promise<T>
-  pages: { register(page: PageRegistration): () => void }
+  pages: {
+    register(page: PageRegistration): () => void
+    /**
+     * What the console shows, greyed, in the place of this page while its worker
+     * is away: the last rows it knew, up to 50. Kept in this browser only; null
+     * clears it. Leave out the text of messages, commands and paths. Absent on
+     * older consoles; feature-detect.
+     */
+    remember?(pageId: string, page: RememberedPage | null): void
+  }
   /**
    * The console's remembered working directories, most recent first — the
    * same list its chat composer offers. A page with its own root picker
@@ -1934,6 +1958,8 @@ export declare const StatusDot: React.ComponentType<StatusDotProps>
 export interface LiveBadgeProps extends Omit<React.HTMLAttributes<HTMLSpanElement>, 'children'> {
   live: boolean
   error?: boolean
+  /** Connecting again: a spinner in place of the dot. */
+  busy?: boolean
   label?: React.ReactNode
 }
 export declare const LiveBadge: React.ComponentType<LiveBadgeProps>

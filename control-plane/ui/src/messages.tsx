@@ -13,7 +13,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Eyebrow,
   IconButton,
   Popover,
   PopoverContent,
@@ -23,7 +22,8 @@ import {
   StatusDot,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Ban, Bot, Check, ChevronDown, ChevronRight, Ellipsis, ExternalLink, Folder, Hash, LoaderCircle, Mail, Reply, Send, Smartphone, Sparkles, X } from '@iii-workers/icons'
+import { Avatar } from '@iii-dev/native-ui-web/parts'
+import { Ban, Bot, Check, ChevronDown, ChevronRight, Ellipsis, ExternalLink, Folder, Hash, LoaderCircle, Mail, Reply, Send, ShieldAlert, Smartphone, Sparkles, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { Host } from '@iii-dev/console-ui'
 import { fetchThread, respond } from './api'
@@ -39,7 +39,6 @@ import {
   isAccepted,
   isMessageItem,
   isRefusal,
-  type MessageChannelId,
   type MessageGroup,
   type MessageRowModel,
   messageRow,
@@ -49,8 +48,8 @@ import {
   refusalWords,
   threadIdOf,
 } from './model-messages'
-import { minutesWord } from './model-work'
 import type { ActivitySummary, AttentionItem, ProjectRow, ThreadAnswer } from './types'
+import { Age } from './ui'
 
 export const CHANNEL_ICON = { slack: Hash, email: Mail, whatsapp: Smartphone, telegram: Send } as const
 
@@ -63,15 +62,22 @@ export function ChannelGlyph({ channel }: { channel: string | null }) {
 export function PersonAvatar({ name, channel, waiting = false, pulse = false, size = 28 }: { name: string; channel: string | null; waiting?: boolean; pulse?: boolean; size?: 22 | 28 | 32 | 36 }) {
   const Icon = isMessageChannel(channel) ? CHANNEL_ICON[channel] : null
   return (
-    <span className={`cp-ms-av is-${size}`} role="img" aria-label={`${name}${channel ? ` on ${channelWord(channel)}` : ''}${waiting ? ', waits for you' : ''}`}>
-      <span className="cp-ms-av-i" aria-hidden="true">
-        {initialOf(name)}
-      </span>
-      {Icon && size > 22 && (
-        <span className="cp-ms-av-ch" aria-hidden="true">
-          <Icon size={16} />
-        </span>
-      )}
+    <span className="cp-ms-av">
+      <Avatar
+        name={name}
+        size={size}
+        aria-label={`${name}${channel ? ` on ${channelWord(channel)}` : ''}${waiting ? ', waits for you' : ''}`}
+        icon={<span style={{ fontSize: Math.max(11, Math.round(size * 0.38)) }}>{initialOf(name)}</span>}
+        color="var(--color-ink-ghost)"
+        textColor="var(--color-ink)"
+        badge={
+          Icon && size > 22 ? (
+            <span className="cp-ms-av-ch">
+              <Icon size={16} />
+            </span>
+          ) : null
+        }
+      />
       {waiting && (
         <span className="cp-ms-av-dot" aria-hidden="true">
           <StatusDot tone="warn" pulse={pulse} />
@@ -247,7 +253,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
       setProblem(errorMessage(cause))
     }
   }
-  const age = minutesWord(row.at, now)
+  const age = <Age at={row.at} />
   const channelName = row.channel ? channelWord(row.channel) : 'the channel'
   // An unlinked message does not count as waiting (Q13 a), so it carries no waits dot.
   const waitingNow = (phase === 'rest' || phase === 'busy') && (UNLINKED_NEEDS_YOU || row.project != null)
@@ -310,11 +316,19 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
     </DropdownMenu>
   )
   const answered = phase === 'done' || phase === 'leaving'
+  const open = () => handlers.onOpenMessage(row, 'reply')
   const buttons = answered ? (
     <Badge variant="ok">Done</Badge>
+  ) : row.risk ? (
+    <>
+      <Button size="sm" variant="secondary" disabled={phase === 'busy'} onClick={open}>
+        Read
+      </Button>
+      {menu}
+    </>
   ) : (
     <>
-      <Button size="sm" variant="secondary" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'reply')}>
+      <Button size="sm" variant="secondary" disabled={phase === 'busy' || down} onClick={open}>
         {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Reply size={16} />}
         Reply
       </Button>
@@ -349,18 +363,27 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
       <div {...props} className={`cp-ms-row is-narrow ${phase === 'leaving' ? 'is-leaving' : ''}`}>
         <div className="cp-wk-need-ph">
           <PersonAvatar name={row.who} channel={row.channel} waiting={waitingNow} size={36} />
-          <button type="button" className="cp-wk-need-x" onClick={() => handlers.onOpenMessage(row, 'reply')}>
+          <button type="button" className="cp-wk-need-x" onClick={open}>
             <span className="cp-wk-need-x1">
-              <b>{names}</b> <span>{[row.project?.name ?? row.where, age].filter(Boolean).join(' · ')}</span>
+              <b>{names}</b> <span>
+                {row.project?.name ?? row.where} · {age}
+              </span>
             </span>
-            <span className="cp-wk-need-x2">“{row.firstLine}”</span>
+            {row.risk ? (
+              <span className="cp-ms-risk">
+                <ShieldAlert size={16} aria-hidden="true" />
+                {row.risk.short}
+              </span>
+            ) : (
+              <span className="cp-wk-need-x2">{row.firstLine ? `“${row.firstLine}”` : row.where}</span>
+            )}
           </button>
           <span className="cp-wk-need-a">
             {answered ? (
               <Badge variant="ok">Done</Badge>
             ) : row.project ? (
-              <Button size="lg" className="cp-wk-t44" variant="secondary" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'reply')}>
-                Reply
+              <Button size="lg" className="cp-wk-t44" variant="secondary" disabled={phase === 'busy' || (down && !row.risk)} onClick={open}>
+                {row.risk ? 'Read' : 'Reply'}
               </Button>
             ) : (
               projectChip
@@ -379,9 +402,17 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
           <b>{names}</b>
           <span className="cp-ui-faint cp-ms-where">{row.where}</span>
         </span>
-        <button type="button" className="cp-ms-quote" onClick={() => handlers.onOpenMessage(row, 'reply')} title={row.firstLine}>
-          <span className="cp-ui-trunc">“{row.firstLine}”</span>
-        </button>
+        {row.firstLine && (
+          <button type="button" className="cp-ms-quote" onClick={open} title={row.firstLine}>
+            <span className="cp-ui-trunc">“{row.firstLine}”</span>
+          </button>
+        )}
+        {row.risk && (
+          <button type="button" className="cp-ms-risk" onClick={open}>
+            <ShieldAlert size={16} aria-hidden="true" />
+            {row.risk.long}
+          </button>
+        )}
         <span className="cp-ms-r">
           {projectChip}
           <span className="cp-wk-age">{age}</span>

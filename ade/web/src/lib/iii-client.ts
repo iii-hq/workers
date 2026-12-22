@@ -526,7 +526,13 @@ const SHARE_LIST_MS = 100
  * is what makes it connect, register and observe again.
  */
 export function dropSocket(sdk: ISdk): void {
-  ;(sdk as unknown as { ws?: Pick<WebSocket, 'close'> }).ws?.close()
+  const { ws } = sdk as unknown as { ws?: Pick<WebSocket, 'close' | 'onclose'> }
+  if (!ws) return
+  ws.close()
+  // On a dead connection the browser holds `onclose` back until its closing
+  // handshake times out, about ten seconds with the page saying it is live. The
+  // SDK takes its handlers off when it hears it, so the late one is ignored.
+  ws.onclose?.call(ws as WebSocket, new CloseEvent('close'))
 }
 
 /**

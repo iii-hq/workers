@@ -67,7 +67,7 @@ afterEach(() => {
 })
 
 describe('useLiveState (contract 5.8.3, A16)', () => {
-  const page = (host: Host) => useLiveState(useWork(host), useMachine(host))
+  const page = (host: Host) => useLiveState(host, useWork(host), useMachine(host))
 
   it('is live only after something arrived, and says when', async () => {
     const { host, answer } = engine()
@@ -75,9 +75,9 @@ describe('useLiveState (contract 5.8.3, A16)', () => {
     answer.mockImplementation(() => new Promise((resolve) => answers.push(() => resolve({ activities: [], state: 'ready' }))))
     const hook = render(page, host)
     await hook.ready
-    expect(hook.now).toEqual({ state: 'reconnecting', at: null })
+    expect(hook.now).toMatchObject({ state: 'reconnecting', at: null })
     await act(async () => answers.forEach((a) => void a()))
-    expect(hook.now).toEqual({ state: 'live', at: Date.now() })
+    expect(hook.now).toMatchObject({ state: 'live', at: Date.now() })
   })
 
   it('reads again by itself after three samples of silence, and not while samples come', async () => {
@@ -117,6 +117,18 @@ describe('useLiveState (contract 5.8.3, A16)', () => {
     await connection('connected')
     expect(hook.now.state).toBe('live')
     expect(reads('control-plane::status')).toBe(2)
+  })
+})
+
+describe('a client that gave up', () => {
+  it('is paused, and says that only the page can come back', async () => {
+    const { host, connection } = engine()
+    const hook = render((h: Host) => useLiveState(h, useWork(h), useMachine(h)), host)
+    await hook.ready
+    await connection('failed')
+    expect(hook.now).toMatchObject({ state: 'paused', gaveUp: true })
+    await connection('connected')
+    expect(hook.now).toMatchObject({ state: 'live', gaveUp: false })
   })
 })
 

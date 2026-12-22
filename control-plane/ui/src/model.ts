@@ -382,25 +382,14 @@ export interface WorkLoad {
   error: string | null
   activeCount: number
   completedCount: number
-  status: RunState | null
 }
 
 /** Loading until the first answer; an error only when there is nothing to show; empty when nothing runs. */
 export function workViewState(load: WorkLoad): ViewState {
   if (load.error && !load.loaded) return 'error'
   if (!load.loaded) return 'loading'
-  if (load.status === 'starting' && load.activeCount === 0) return 'loading'
   if (load.activeCount === 0 && load.completedCount === 0) return 'empty'
   return 'ready'
-}
-
-/** The control plane is not answering: the last answer stays visible behind the error. */
-export function isUnresponsive(load: Pick<WorkLoad, 'loaded' | 'error'>): boolean {
-  return load.error != null
-}
-
-export function isCatchingUp(status: RunState | null): boolean {
-  return status === 'reconciling'
 }
 
 // --- the machine strip ------------------------------------------------------------
@@ -419,10 +408,13 @@ export interface StripView {
   pressure: boolean
   needsSystemWorker: boolean
   /** The agent sessions, a subagent inside another apart, and how many of them work now. */
-  agents: number
+  agents: number | null
   agentsWorking: number
   cost: string | null
 }
+
+/** The strip while the machine starts: every number is still to be measured. */
+export const STARTING_STRIP: StripView = { tone: 'ghost', label: 'Starting', cores: null, cpuCount: null, memoryUsed: null, memoryTotal: null, memoryFraction: null, pressure: false, needsSystemWorker: false, agents: null, agentsWorking: 0, cost: '—' }
 
 export function costLabel(cost: ResourcesSummary['cost_today'] | undefined): string | null {
   if (!cost) return null
@@ -434,9 +426,8 @@ export function costLabel(cost: ResourcesSummary['cost_today'] | undefined): str
 export function stripView(
   summary: Pick<ResourcesSummary, 'machine' | 'cost_today' | 'system_worker'> | null,
   active: ActivitySummary[],
-  unresponsive = false,
 ): StripView {
-  const machine: MachineNumbers | null = unresponsive ? null : (summary?.machine ?? null)
+  const machine: MachineNumbers | null = summary?.machine ?? null
   const pressureLevel = machine?.pressure ?? null
   const pressure = pressureLevel === 'warning' || pressureLevel === 'critical'
   const known = machine != null && (machine.cpu_percent != null || machine.memory_used != null)
@@ -452,10 +443,10 @@ export function stripView(
     memoryTotal: total,
     memoryFraction: used != null && total ? Math.min(1, used / total) : null,
     pressure,
-    needsSystemWorker: !unresponsive && summary?.system_worker === 'missing',
+    needsSystemWorker: summary?.system_worker === 'missing',
     agents: agents.length,
     agentsWorking: agents.filter((a) => a.observed_state === 'running' && a.reason !== 'idle').length,
-    cost: unresponsive ? null : costLabel(summary?.cost_today),
+    cost: costLabel(summary?.cost_today),
   }
 }
 

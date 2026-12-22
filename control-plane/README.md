@@ -278,9 +278,10 @@ Telegram thread (the channel worker's optional `<c>::origin::link` turns its ref
 **The briefing** (`summary::get {window}`, where `window` is `since_last_look` by default, `today`, `24h` or
 `7d`; `summary::seen` marks the person's last look, and without a mark the window is a day): per project, and for the work without one, what
 advanced (activities that reached `completed` in the window, by kind, without workflow steps, worker instances
-and listeners), what is stuck (failed in the window and not running again, `unknown`, open orphan items, queued
-leases), what waits for the person (open items by kind), what runs, the active schedules, the tickets in
-progress and those without an agent, and what was spent today with the daily budget that covers it. At the top,
+and listeners), what is stuck (open failure and orphan items, `unknown`, queued leases), what waits for the
+person (open items by kind), what runs, the agents that are open and idle (`idle`: root sessions, for a day
+after they stopped, and in no other count), the active schedules, the tickets in progress and those without an
+agent, and what was spent today with the daily budget that covers it. At the top,
 `other_machines` counts the person's other machines and how many need them, as iii cloud last sent it through
 `federation::others` (only the `iii-cloud` worker calls it; counts come in, nothing goes out). All of it is a
 count of local rows. An agent counts its own project only. The shared view carries the same counts, with what
@@ -388,3 +389,27 @@ agent writes and the control plane sends it, with a last line "— sent by your 
 `channel_failed`) keeps the item open. Each message in a thread has an `id` (its sequence) and a `by`:
 `console`, `cloud` or `channel`. iii cloud's chat reads and answers the same items; the open
 `attention.respond` of the work protocol stays for approvals.
+
+## The page
+
+`ui/` is the page the Console shows as Activity, at `#/worker/control-plane`. One order of states holds everywhere:
+what waits for the person (amber), what is stuck (red), what runs (blue), what is idle (grey).
+
+- **Work** opens on the projects, each with a ring of its states, then Needs you, what happened since the last look
+  in one line, the counts and the tree. A column with nothing in it is not drawn. One text box per screen: the bar at
+  the bottom asks the chat, and a message or an open piece of work has its own.
+- **Schedules** is a lens of Work: the day in one lane per schedule, and in the detail the hours of a schedule and its
+  last runs. The words, the times and the sentence of "Every…" are the cron app's own code
+  (`@iii-workers/cron-native-ui`).
+- **Stopping** asks in the row when nothing else depends on it, and in a panel with how far it reaches when something
+  does. While the preview is still being read, the panel shows what it found so far.
+- **Something heavy** takes the machine's line at the top, with Stop beside it, and sorts the work by it.
+- **New work** opens on the instruction. What it starts stays at the top of Work, with the agent's last sentence and
+  then its answer, until the person opens it.
+- **A message** has its brief in three lines, the project now, and a warning when it looks like prompt injection, asks
+  for a secret or asks to delete something. The warning blocks nothing.
+- **Starting, Reconnecting and Paused** keep the last picture on screen, greyed, with its time. The browser keeps that
+  picture (`control-plane:last`) without the text of a message, a command or a path, and leaves the Console the rows it
+  shows while this worker is away (`host.pages.remember`).
+
+Bars, steps, charts, people and ages come from `@iii-dev/native-ui-web/parts`.

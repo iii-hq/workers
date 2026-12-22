@@ -56,6 +56,7 @@ import { isOutside } from './model-outside'
 import type { NeedsHandlers } from './needsyou'
 import type { TreeNode } from './model'
 import type { ActivitySummary, AttentionItem, PreviewRequest } from './types'
+import { Age } from './ui'
 
 /** What the tree asks of the page. */
 export interface WorkHandlers extends NeedsHandlers {
@@ -533,7 +534,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
           ) : c === 'mem' ? (
             memSum != null && formatBytes(memSum)
           ) : c === 'age' ? (
-            minutesWord(a.started_at, ctx.now)
+            <Age at={a.started_at} />
           ) : (
             actions
           )}

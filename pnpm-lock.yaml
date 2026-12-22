@@ -169,6 +169,9 @@ importers:
       '@fontsource/inter':
         specifier: ^5.2.8
         version: 5.3.0
+      '@iii-dev/native-ui-web':
+        specifier: workspace:*
+        version: link:../../packages/native-ui-web
       '@iii-dev/traces-ui':
         specifier: workspace:*
         version: link:../../packages/traces-ui

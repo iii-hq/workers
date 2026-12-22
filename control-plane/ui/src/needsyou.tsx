@@ -14,6 +14,7 @@ import { isMessageItem, type MessageRowModel } from './model-messages'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
 import type { ActivitySummary, AttentionAction, AttentionItem, PreviewRequest } from './types'
+import { Age } from './ui'
 
 /** What the Needs you panel asks of the page, on top of what the Attention cards ask. */
 export interface NeedsHandlers extends QueueHandlers {
@@ -59,7 +60,7 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
     case 'approval':
       return { who, what: item.subject?.value ? <>wants to call <code>{item.subject.value}</code></> : (item.title ?? 'wants your OK') }
     case 'question':
-      return { who, what: <>asks <q>{questionText(item)}</q></> }
+      return { who, what: item.title || item.description ? <>asks <q>{questionText(item)}</q></> : 'has a question for you' }
     case 'orphan':
       return { who, what: 'kept running after its session ended, and nothing uses it' }
     case 'failure':
@@ -90,12 +91,6 @@ function Tile({ item, activity, done }: { item: AttentionItem; activity: Activit
       {done ? <Check size={16} /> : <Icon size={16} />}
     </span>
   )
-}
-
-function ageWord(at: number | null, now: number): string {
-  if (at == null) return ''
-  const m = Math.max(0, Math.round((now - at) / 60000))
-  return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`
 }
 
 /** Question expanded in place: the question, a context line, the choices or a field. */
@@ -252,7 +247,7 @@ export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: Que
   const press = (b: RowButton) => void act(b.action, b.input)
   const open = () => item.activity_id && handlers.onInspect(item.activity_id)
   const what = done ? doneText.text : words.what
-  const age = ageWord(item.created_at, now)
+  const age = <Age at={item.created_at} />
   const wide = (
     <div className="cp-wk-need-l1">
       <Tile item={item} activity={activity} done={done} />
@@ -375,7 +370,6 @@ export function NeedsYouPanel({
   narrow,
   now,
   onOpenAttention,
-  dim,
 }: {
   items: AttentionItem[]
   /** The messages that wait (Q13: the ones with a project). */
@@ -388,7 +382,6 @@ export function NeedsYouPanel({
   narrow: boolean
   now: number
   onOpenAttention: () => void
-  dim?: boolean
 }) {
   const reduced = useReducedMotion()
   const visible = items.filter((i) => i.kind !== 'resource_warning' && !isMessageItem(i))
@@ -421,7 +414,7 @@ export function NeedsYouPanel({
   }, [items])
   if (shown.length === 0 && closed.length === 0 && people.length === 0) return null
   return (
-    <section className={`cp-wk-needs is-waiting ${dim ? 'is-dim' : ''}`} aria-label="Needs you">
+    <section className="cp-wk-needs is-waiting" aria-label="Needs you">
       <div className="cp-wk-needs-h">
         <span>Needs you</span>
         <span className="cp-wk-needs-n">{total}</span>

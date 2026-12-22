@@ -25,6 +25,7 @@
       "default": "./src/parts.ts"
     },
     "./parts.css": "./src/parts.css",
+    "./console.css": "./src/console.css",
     "./styles.css": "./src/styles.css"
   },
   "scripts": {
