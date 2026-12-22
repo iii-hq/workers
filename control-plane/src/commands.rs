@@ -896,6 +896,7 @@ async fn start(ctx: &Arc<Ctx>, plan: &Plan) -> Value {
         kind: plan.args["kind"].as_str().unwrap_or_default().to_owned(),
         input: plan.args.get("input").cloned().unwrap_or_else(|| json!({})),
         ticket_id: plan.args["ticket_id"].as_str().map(str::to_owned),
+        when: None,
     };
     match crate::work::start(ctx, request).await {
         Ok(started) => json!({

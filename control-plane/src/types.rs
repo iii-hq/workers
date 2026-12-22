@@ -41,6 +41,9 @@ pub struct ActivityFilter {
     /// Default `active`.
     pub state: Option<ActivityStateFilter>,
     pub text: Option<String>,
+    /// What started it, as its origin says: the activity id of a schedule
+    /// finds the runs of that schedule.
+    pub started_from_ref: Option<String>,
     /// What the caller may read; set by the control plane, never by the caller.
     #[serde(skip)]
     #[schemars(skip)]
@@ -251,11 +254,28 @@ pub struct ResourcesSummary {
     pub machine: Option<Value>,
     pub by_project: Vec<Value>,
     pub top: Vec<ActivitySummary>,
+    /// What is heavy now, in iii or outside it, heaviest first.
+    pub heavy: Vec<Heavy>,
     pub ports: Vec<Value>,
     pub cost_today: Option<Value>,
     pub capabilities: ResourceCapabilities,
     /// `present` or `missing`.
     pub system_worker: String,
+}
+
+/// A work that takes much of the machine: a tree counts as one, at its root.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Heavy {
+    pub activity_id: String,
+    pub name: String,
+    pub kind: String,
+    pub project_id: Option<String>,
+    /// `cpu` or `memory`: what passed its limit.
+    pub why: String,
+    /// Percent of one core.
+    pub cpu_percent: f64,
+    pub rss_bytes: u64,
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

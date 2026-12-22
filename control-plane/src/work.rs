@@ -30,9 +30,23 @@ pub struct WorkStartRequest {
     /// The ticket's activity: the work becomes the `delegate` of that ticket.
     #[serde(default)]
     pub ticket_id: Option<String>,
+    /// Makes a schedule of this work instead of starting it now. Not with a
+    /// ticket.
+    #[serde(default)]
+    pub when: Option<When>,
 }
 
-/// Without a ticket `{activity_id, session_id}`; with one `{command_id, status}`.
+/// When a scheduled work runs, as the cron worker reads it.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct When {
+    /// Six fields: `0 0 9 * * *` is every day at 09:00.
+    pub expression: String,
+    /// An IANA timezone.
+    pub timezone: String,
+}
+
+/// Without a ticket `{activity_id, session_id}`; with one `{command_id, status}`;
+/// with `when`, `{activity_id}` of the schedule.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct WorkStartResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,6 +202,12 @@ fn person_only(ctx: &Ctx) -> Result<(), Error> {
 /// `control-plane::work::start`.
 pub async fn start(ctx: &Arc<Ctx>, request: WorkStartRequest) -> Result<WorkStartResponse, Error> {
     person_only(ctx)?;
+    if request.when.is_some() {
+        return Err(remote(
+            "not_available",
+            "Scheduling a work is not available on this machine yet.",
+        ));
+    }
     if let Some(ticket) = request.ticket_id {
         return delegate(ctx, &ticket, &request.input).await;
     }

@@ -31,7 +31,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
 | Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
-| Company view | `summary::get`, `summary::seen`, `work::start`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::unpair`, `::pair`, `::reply`, `federation::others` |
+| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::unpair`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 

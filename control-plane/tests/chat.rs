@@ -622,6 +622,7 @@ fn message(id: &str, role: &str, text: &str, at: i64) -> TranscriptMessage {
         text: text.into(),
         at,
         calls: vec![],
+        failed: vec![],
     }
 }
 

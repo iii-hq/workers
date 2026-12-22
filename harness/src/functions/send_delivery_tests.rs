@@ -4942,6 +4942,7 @@ async fn a_transcript_reads_the_session_without_arguments_or_results() {
             external_id: "s".into(),
             after: None,
             limit: Some(50),
+            last: false,
         },
     )
     .await
@@ -4968,6 +4969,7 @@ async fn a_transcript_reads_the_session_without_arguments_or_results() {
                 external_id: "s".into(),
                 after: None,
                 limit: Some(limit),
+                last: false,
             },
         )
         .await

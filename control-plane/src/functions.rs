@@ -137,6 +137,27 @@ fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
             out
         },
     );
+    register(
+        iii,
+        ctx,
+        "work::started",
+        "What the person started and has not opened yet, newest first.",
+        |_, _: Empty| Ok(crate::started::StartedResponse::default()),
+    );
+    register(
+        iii,
+        ctx,
+        "work::opened",
+        "Takes a work off the list of what the person just started. The person and their conversations.",
+        |_, _: ActivityIdRequest| Ok(crate::started::OpenedResponse { ok: true }),
+    );
+    register(
+        iii,
+        ctx,
+        "activities::result",
+        "The final answer of an activity, with how long it took and what it spent.",
+        |_, _: ActivityIdRequest| Ok(crate::started::ResultResponse::default()),
+    );
     register_async(
         iii,
         ctx,

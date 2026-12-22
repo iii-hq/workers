@@ -989,6 +989,7 @@ async fn transcript(
                 external_id: conversation.external_id.clone(),
                 after: after.map(str::to_owned),
                 limit: Some(limit),
+                last: false,
             }),
             action: None,
             timeout_ms: Some(30_000),

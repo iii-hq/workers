@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_5.sql"),
     include_str!("schema_6.sql"),
     include_str!("schema_7.sql"),
+    include_str!("schema_8.sql"),
 ];
 
 /// The columns [`summary_row`] reads.
@@ -340,6 +341,7 @@ impl Store {
         eq("owner_type", &filter.owner_type);
         eq("root_id", &filter.root_id);
         eq("management", &filter.management);
+        eq("started_from_ref", &filter.started_from_ref);
         if let Some(kinds) = filter.kinds.as_ref().filter(|k| !k.is_empty()) {
             let marks: Vec<String> = kinds
                 .iter()
@@ -459,7 +461,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 7);
+        assert_eq!(first.schema_version().unwrap(), 8);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);

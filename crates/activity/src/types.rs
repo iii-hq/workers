@@ -866,6 +866,11 @@ pub struct TranscriptRequest {
     /// 1 to 200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Only the agent's last message with text, the one still being written
+    /// included; `after` and `limit` are ignored. An older provider ignores
+    /// it and answers from the beginning.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub last: bool,
 }
 
 /// One message of a transcript: the text the person or the agent wrote, and
@@ -879,6 +884,10 @@ pub struct TranscriptMessage {
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<String>,
+    /// The positions in `calls` of the ones that failed. Absent when none did,
+    /// and when the provider does not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -191,6 +191,7 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
                 text,
                 at: user.timestamp,
                 calls: Vec::new(),
+                failed: Vec::new(),
             })
         }
         AgentMessage::Assistant(reply) => {
@@ -213,6 +214,7 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
                 text,
                 at: reply.timestamp,
                 calls,
+                failed: Vec::new(),
             })
         }
         AgentMessage::FunctionResult(_) | AgentMessage::Custom(_) => None,
