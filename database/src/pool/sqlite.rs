@@ -51,6 +51,23 @@ fn authorize(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authoriz
     }
 }
 
+/// A held connection from the pool. Closures run synchronously; callers wrap
+/// in `tokio::task::spawn_blocking`.
+#[derive(Debug)]
+pub struct SqliteConn {
+    conn: PooledConnection<SqliteConnectionManager>,
+}
+
+impl SqliteConn {
+    pub fn with<R>(&self, f: impl FnOnce(&rusqlite::Connection) -> R) -> R {
+        f(&self.conn)
+    }
+
+    pub fn with_mut<R>(&mut self, f: impl FnOnce(&mut rusqlite::Connection) -> R) -> R {
+        f(&mut self.conn)
+    }
+}
+
 /// Makes `c` keep its rollback journal: at the end of each transaction sqlite
 /// clears the file instead of removing it. For an entry with a `journal`,
 /// where a sealed run gives the file by its name: such a file can be written
@@ -79,23 +96,6 @@ pub(crate) fn keep_journal(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     }
     // The locks of the exclusive mode go with the next read.
     c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-}
-
-/// A held connection from the pool. Closures run synchronously; callers wrap
-/// in `tokio::task::spawn_blocking`.
-#[derive(Debug)]
-pub struct SqliteConn {
-    conn: PooledConnection<SqliteConnectionManager>,
-}
-
-impl SqliteConn {
-    pub fn with<R>(&self, f: impl FnOnce(&rusqlite::Connection) -> R) -> R {
-        f(&self.conn)
-    }
-
-    pub fn with_mut<R>(&mut self, f: impl FnOnce(&mut rusqlite::Connection) -> R) -> R {
-        f(&mut self.conn)
-    }
 }
 
 impl SqlitePool {
@@ -614,11 +614,10 @@ mod tests {
         assert!(kept.journal.exists());
     }
 
-    /// A writer that stopped inside a transaction left a journal with the old
-    /// pages: the next start puts them back, and the pool writes again.
+    /// The files that a writer stopped inside a transaction leaves: 500 rows,
+    /// and a journal with the ones it changed.
     #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_hot_journal_is_rolled_back_and_kept() {
+    fn hot() -> Kept {
         let kept = Kept::new(|db| {
             let live = db.with_file_name("live.db");
             let c = rusqlite::Connection::open(&live).unwrap();
@@ -640,6 +639,15 @@ mod tests {
             std::fs::copy(journal(&live), journal(db)).unwrap();
         });
         assert_ne!(std::fs::read(&kept.journal).unwrap()[..8], [0; 8], "hot");
+        kept
+    }
+
+    /// A writer that stopped inside a transaction left a journal with the old
+    /// pages: the next start puts them back, and the pool writes again.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hot_journal_is_rolled_back_and_kept() {
+        let kept = hot();
         let pool = kept.pool(true).unwrap();
         assert_eq!(count(&pool).await, 500);
         sql(&pool, "INSERT INTO t (b) VALUES ('new')")
@@ -654,6 +662,39 @@ mod tests {
             .pragma_update(None, "journal_mode", "PERSIST")
             .unwrap();
         other.execute_batch("DELETE FROM t WHERE a = 1").unwrap();
+    }
+
+    /// The connection that rolls back does not keep the database for itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_rollback_gives_the_database_back() {
+        let kept = hot();
+        let first = rusqlite::Connection::open(&kept.db).unwrap();
+        keep_journal(&first).unwrap();
+        let other = rusqlite::Connection::open(&kept.db).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        keep_journal(&other).unwrap();
+        other.execute_batch("DELETE FROM t WHERE a = 1").unwrap();
+    }
+
+    /// The pool tries a connection for many seconds: a file that no try can
+    /// open is an error before that.
+    #[cfg(unix)]
+    #[test]
+    fn a_database_that_cannot_open_is_an_error_at_once() {
+        let kept = Kept::new(|db| {
+            rusqlite::Connection::open(db)
+                .unwrap()
+                .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (a INT)")
+                .unwrap();
+        });
+        if !kept.is_enforced() {
+            return;
+        }
+        let start = std::time::Instant::now();
+        let err = kept.pool(true).err().unwrap().to_string();
+        assert!(err.contains("could not keep the journal file"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(3), "{err}");
     }
 
     /// The journal key is for the rollback journal: a database in WAL mode

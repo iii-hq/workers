@@ -494,6 +494,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// [`install_sql`] for `table` in one transaction that takes
     /// [`INSTALL_LOCK_SQL`] first, as the worker's install does. Every
@@ -655,6 +656,29 @@ mod tests {
         assert_eq!(listeners.task_count(), 1);
         listeners.sync(&crate::config::WorkerConfig::default());
         assert_eq!(listeners.task_count(), 0);
+    }
+
+    /// The watcher writes its changelog: with the `journal` of its entry it
+    /// keeps that file, without the key sqlite removes it.
+    #[tokio::test]
+    async fn a_watcher_keeps_the_journal_of_its_entry() {
+        let bus = Arc::new(RowChangeBus::new(
+            Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
+            100,
+        ));
+        let listeners = NativeListeners::new(bus);
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).display().to_string();
+        let entry =
+            |db: &str| json!({ "url": format!("sqlite:{}", path(db)), "capture": "native" });
+        let mut kept = entry("kept.db");
+        kept["journal"] = json!(path("kept.db-journal"));
+        let config = json!({ "databases": { "plain": entry("plain.db"), "kept": kept } });
+        listeners.sync(&crate::config::WorkerConfig::from_json(&config).unwrap());
+        assert_eq!(listeners.task_count(), 2);
+        assert!(dir.path().join("kept.db-journal").exists());
+        assert!(!dir.path().join("plain.db-journal").exists());
+        listeners.sync(&crate::config::WorkerConfig::default());
     }
 
     /// The claim this feature exists for: a write from a *different
