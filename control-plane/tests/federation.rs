@@ -120,6 +120,8 @@ async fn world() -> Option<World> {
         let answer = match request.external_id.as_str() {
             "busy" => CommandResponse::refused("agent_busy", SECRET_TEXT),
             "over" => CommandResponse::refused("not_running", SECRET_TEXT),
+            // An agent in the middle of a turn: told, and it ends later.
+            "agent" => CommandResponse::accepted(),
             // A provider that says why in words, where a code goes.
             "wordy" => CommandResponse::refused(SECRET_TEXT, SECRET_TEXT),
             _ => CommandResponse::completed(),
@@ -1280,12 +1282,12 @@ async fn a_remote_stop_that_left_something_running_is_not_done() {
         child.parent_id = Some(format!("default:shell:shell.job:{parent}"));
         child
     };
-    for root in ["a", "c", "wordy"] {
+    for root in ["a", "c", "wordy", "agent"] {
         w.put(job(root, "p1", Running)).await;
     }
     w.put(under("busy", "a")).await;
     w.put(under("over", "c")).await;
-    w.arrived("shell.job", 5).await;
+    w.arrived("shell.job", 6).await;
     // One of the two goes on, and the only one, whose provider says why in words.
     for (target, reason) in [("a", "agent_busy"), ("wordy", "failed")] {
         let ran = w.run(&w.preview_stop(target).await).await;
@@ -1297,6 +1299,11 @@ async fn a_remote_stop_that_left_something_running_is_not_done() {
     // One that had ended by the time it was told is stopped all the same.
     let ran = w.run(&w.preview_stop("c").await).await;
     assert_eq!(ran["status"], "completed", "{ran}");
+    assert_eq!(ran["reason"], Value::Null, "{ran}");
+    // One that was told and ends later says so.
+    let ran = w.run(&w.preview_stop("agent").await).await;
+    assert_eq!(ran["status"], "completed", "{ran}");
+    assert_eq!(ran["reason"], "accepted", "{ran}");
 }
 
 impl World {

@@ -504,12 +504,16 @@ async fn run(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
         Ok(done) => match undone(&done) {
             // Never "done" with something still running: another preview says what is left.
             Some(code) => failed(code),
-            // The results by status and reason: the messages may name things.
-            None => completed(json!({
-                "status": done["status"],
-                "results": done["results"].as_array().into_iter().flatten()
-                    .map(|r| json!({ "status": r["status"], "reason": r["reason"] })).collect::<Vec<_>>(),
-            })),
+            // The results by status and reason: the messages may name things. `accepted` is a provider that was told and
+            // hasn't ended yet, as an agent in the middle of a turn: iii cloud keeps the reason, not the results.
+            None => Outcome {
+                reason: (done["status"] == "accepted").then(|| "accepted".into()),
+                ..completed(json!({
+                    "status": done["status"],
+                    "results": done["results"].as_array().into_iter().flatten()
+                        .map(|r| json!({ "status": r["status"], "reason": r["reason"] })).collect::<Vec<_>>(),
+                }))
+            },
         },
         Err(Error::Remote { code, .. }) => failed(&code),
         Err(_) => failed("failed"),

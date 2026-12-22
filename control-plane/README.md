@@ -361,7 +361,8 @@ browser opens the name by the id. What is in a project that isn't shared is coun
 to 15 KiB, what had already ended (`why: terminal`) last. `impacted` stays empty: what other work uses is kept
 (`kept_shared`), and iii cloud can't ask for `include_shared`. `commands.execute` runs only the preview the person
 saw: `failed` with `preview_expired` or `preview_stale` means nothing ran and another preview is due. `completed`
-means that everything stopped; when something goes on, the answer is `failed` with the reason of the first one.
+means that everything stopped, or was told to and ends soon (`reason: accepted`, an agent in the middle of a turn);
+when something goes on, the answer is `failed` with the reason of the first one.
 
 **A fix asked for from iii cloud.** A machine whose `iii-cloud` worker can fix says `machine.fixes: true`. The sealed
 input of a work offer of `agent.session` then takes a `fix` beside the message: the iii cloud project, its
