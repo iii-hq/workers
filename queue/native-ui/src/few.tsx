@@ -4,7 +4,7 @@ import { Button, createSignal, For, Icon, iii, Row, Show, Spinner, Text } from '
 import { putBack, tryOne } from './actions'
 import type { Letter, Queue } from './model/api'
 import { titleText } from './model/letters'
-import { waits, worksAgain } from './model/pace'
+import { unheardText, waits, worksAgain } from './model/pace'
 import { grouped, SECOND, whenText } from './model/time'
 import { allRead, base, clock, deadCount, lettersOf, now, readingOf, setTrial, type Trial, trialOf } from './store'
 
@@ -14,7 +14,10 @@ export const FEW = 5
 export const isFew = (q: Queue): boolean => deadCount(q) <= FEW && allRead(q)
 
 export const isTrying = (t: Trial | undefined): boolean => t?.state === 'line' || t?.state === 'running'
-export const worked = (t: Trial | undefined): boolean => t?.state === 'done' || t?.state === 'gone'
+/** It was handled: the worker counted it. */
+export const worked = (t: Trial | undefined): boolean => t?.state === 'done'
+/** There is nothing more to know of it: handled, or gone without a word. */
+export const settled = (t: Trial | undefined): boolean => worked(t) || t?.state === 'gone'
 
 /** The last failure among what gave up, or null when one does not say. */
 function lastFailure(letters: readonly Letter[]): number | null {
@@ -41,7 +44,9 @@ export const tookText = (ms: number): string => `under ${Math.max(1, Math.ceil(m
 /** What became of the one that was tried. */
 export function trialText(q: Queue, t: Trial): string {
   const left = deadCount(q)
+  if (q.unheard && t.state !== 'failed') return `${t.name} went back. ${unheardText(q)}`
   const others = left === 0 ? '' : left === 1 ? ' The other one can go.' : ` The other ${left} can go.`
+  const here = left === 0 ? '' : left === 1 ? ' The other one is still here.' : ` The other ${left} are still here.`
   switch (t.state) {
     case 'line':
       return `${t.name} is in line again.`
@@ -54,7 +59,7 @@ export function trialText(q: Queue, t: Trial): string {
     case 'failed':
       return `${t.name} gave up again.`
     default:
-      return `${t.name} went back, and is not on this list any more.${others}`
+      return `${t.name} went back, and nothing here says what became of it.${here}`
   }
 }
 
@@ -66,8 +71,8 @@ export function Names(props: { queue: Queue }) {
     <Row gap={20} wrap testTag={`names-${q()}`}>
       <Show when={trial() && trial()?.state !== 'failed'}>
         <Row gap={8} align="center">
-          <Show when={worked(trial())} fallback={<Spinner width={18} height={18} testTag={`trying-${q()}`} />}>
-            <Icon name="circle-check" size={20} />
+          <Show when={settled(trial())} fallback={<Spinner width={18} height={18} testTag={`trying-${q()}`} />}>
+            <Icon name={worked(trial()) ? 'circle-check' : 'corner-down-left'} size={20} />
           </Show>
           <Text maxLines={1}>{trial()?.name ?? ''}</Text>
         </Row>
@@ -91,7 +96,7 @@ export function FewButtons(props: { queue: Queue; small?: boolean; look?: () => 
   const trial = () => trialOf(name())
   const [busy, setBusy] = createSignal(false)
   /** One goes ahead of the others only where it is handled soon. */
-  const canTry = () => letters().length > 1 && !waits(props.queue, now()) && !worked(trial())
+  const canTry = () => letters().length > 1 && !props.queue.unheard && !waits(props.queue, now()) && !settled(trial())
   const trying = () => busy() || isTrying(trial())
   const first = async () => {
     const letter = letters()[0]
@@ -129,10 +134,10 @@ export function FewButtons(props: { queue: Queue; small?: boolean; look?: () => 
         onPress={rest}
       >
         {letters().length === 1
-          ? worked(trial())
+          ? settled(trial())
             ? 'Put back the other one'
             : 'Put it back'
-          : worked(trial())
+          : settled(trial())
             ? `Put back the other ${letters().length}`
             : `Put back ${letters().length}`}
       </Button>

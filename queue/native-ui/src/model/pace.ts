@@ -99,10 +99,18 @@ export function rateText(n: number, span: number): string {
   return rate < 1 ? `${n} in the last ${spanText(span)}` : `${grouped(rate)} a minute`
 }
 
+/** Some run since before the last minute, and none was done in all of the time counted. */
+export function isHeld(q: Queue): boolean {
+  const [r, pace] = [q.recent, paceOf(q)]
+  if (!r || !pace || pace.leave > 0 || !q.running) return false
+  // One that came in the last minute is only on its way.
+  return q.running > sum(r.arrived.slice(-Math.ceil(MINUTE / r.every)))
+}
+
 /** How long until one sent now is handled: null when the pace doesn't tell. */
 export function waitOf(q: Queue): number | null {
-  if (q.waiting === null) return null
-  if (q.waiting === 0) return 0
+  if (q.waiting === null || q.unheard) return null
+  if (q.waiting === 0) return isHeld(q) ? null : 0
   const pace = paceOf(q)
   return pace && pace.leave > 0 ? (q.waiting / pace.leave) * MINUTE : null
 }
@@ -115,14 +123,33 @@ export function clearAt(q: Queue, now: number): number | null {
   return net > 0 && net >= pace.leave * 0.02 ? now + (q.waiting / net) * MINUTE : null
 }
 
-export type Move = 'unknown' | 'counting' | 'quiet' | 'moving' | 'shorter' | 'longer' | 'level' | 'stopped'
+/**
+ * `unknown`: the transport doesn't say what waits. `untimed`: it does, but not how fast it goes. `counting`: the
+ * worker's first half minute. `unheard`: nobody listens. `held`: some run and none is done.
+ */
+export type Move =
+  | 'unknown'
+  | 'untimed'
+  | 'counting'
+  | 'unheard'
+  | 'quiet'
+  | 'held'
+  | 'moving'
+  | 'shorter'
+  | 'longer'
+  | 'level'
+  | 'stopped'
 
 /** What the line does: a short one that keeps up is only `moving`. */
 export function moveOf(q: Queue, now: number): Move {
+  if (q.unheard) return 'unheard'
   if (q.waiting === null) return 'unknown'
   const pace = paceOf(q)
-  if (!pace) return q.recent ? 'counting' : q.waiting ? 'moving' : 'quiet'
-  if (!q.waiting) return pace.done + pace.arrived === 0 ? 'quiet' : 'moving'
+  if (!pace) return q.delivered === null ? 'untimed' : 'counting'
+  if (!q.waiting) {
+    if (isHeld(q)) return 'held'
+    return pace.done + pace.arrived === 0 ? 'quiet' : 'moving'
+  }
   if (pace.leave === 0) return 'stopped'
   if ((waitOf(q) ?? 0) < 30 * SECOND) return 'moving'
   if (clearAt(q, now) !== null) return 'shorter'
@@ -132,8 +159,8 @@ export function moveOf(q: Queue, now: number): Move {
 /** Whether its line is one to know about: it takes a while, grows or stands. */
 export const waits = (q: Queue, now: number): boolean => {
   const move = moveOf(q, now)
-  if (move === 'counting') return (q.waiting ?? 0) > 0
-  return move === 'shorter' || move === 'longer' || move === 'level' || move === 'stopped'
+  if (move === 'counting' || move === 'untimed' || move === 'unheard') return (q.waiting ?? 0) > 0
+  return move !== 'unknown' && move !== 'quiet' && move !== 'moving'
 }
 
 /** `312 wait, 27 fewer each minute`. */
@@ -141,6 +168,8 @@ export function lineText(q: Queue, now: number): string {
   if (q.waiting === null) return 'This transport doesn’t say how many wait'
   const wait = q.waiting ? `${grouped(q.waiting)} ${plural(q.waiting, 'waits', 'wait')}` : 'No wait'
   const pace = paceOf(q)
+  const run = q.running ? `${grouped(q.running)} ${plural(q.running, 'runs', 'run')}` : null
+  const none = `none done in the last ${spanText(pace?.span ?? 0)}`
   // From the two rates as they are written, so the sum on the screen is right.
   const net = pace ? Math.round(pace.leave) - Math.round(pace.arrive) : 0
   switch (moveOf(q, now)) {
@@ -151,11 +180,19 @@ export function lineText(q: Queue, now: number): string {
     case 'level':
       return `${wait}, as many come as go`
     case 'stopped':
-      return `${wait}, none done in the last ${spanText(pace?.span ?? 0)}`
+      return [wait, run, none].filter(Boolean).join(', ')
+    case 'held':
+      return `${run}, ${none}`
+    case 'unheard':
+      return q.waiting ? `${wait}, and nobody listens` : 'Nobody listens now'
     default:
       return wait
   }
 }
+
+/** Of a topic nobody listens to: what a message put back there does. */
+export const unheardText = (q: Queue): string =>
+  `Nobody listens to ${q.name} now: what goes back waits until a worker does.`
 
 /** `Clear at 14:38`: when the line is gone, or null. */
 export function clearText(q: Queue, clock: Clock, now: number): string | null {
@@ -170,7 +207,9 @@ export function clearText(q: Queue, clock: Clock, now: number): string | null {
 /** How a queue that needs nobody is said in a line: `No wait · 22 a minute`. */
 export function moveText(q: Queue, now: number): string {
   const pace = paceOf(q)
-  const rate = pace ? rateText(pace.done, pace.span) : null
+  const said = moveOf(q, now)
+  // These two say already that none was done.
+  const rate = pace && said !== 'held' && said !== 'stopped' ? rateText(pace.done, pace.span) : null
   return [lineText(q, now), rate].filter(Boolean).join(' · ')
 }
 

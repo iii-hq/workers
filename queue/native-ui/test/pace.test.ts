@@ -20,7 +20,7 @@ import {
 } from '../src/model/pace'
 import { changesOf, configOf, formOf, lastsFor, sentenceOf, triesAt, triesToOutlast } from '../src/model/rules'
 import { aboutText, clockTime, MINUTE, onText, spanText, whenText } from '../src/model/time'
-import { at, CLOCK, LETTERS, NOW, queues, RULES, STOCK, TOTALS_THEN, VISIT } from './data'
+import { at, CLOCK, LETTERS, NAMED, NOW, queues, RULES, STOCK, TOPIC, TOTALS_THEN, VISIT } from './data'
 
 const overview = (rows: unknown[] = queues()) =>
   readOverview({
@@ -61,7 +61,7 @@ describe('a line', () => {
   it.each([
     ['longer', flow(3, 1), '312 wait, 12 more each minute'],
     ['level', flow(2, 2), '312 wait, as many come as go'],
-    ['stopped', flow(1, 0), '312 wait, none done in the last 5 min'],
+    ['stopped', flow(1, 0), '312 wait, 5 run, none done in the last 5 min'],
     // Two readings say nothing about a minute.
     ['counting', flow(2, 2, 2), '312 wait'],
   ])('that is %s', (move, more, said) => {
@@ -75,6 +75,33 @@ describe('a line', () => {
     expect(moveOf(q, NOW)).toBe('unknown')
     expect(lineText(q, NOW)).toBe('This transport doesn’t say how many wait')
     expect([waitOf(q), putBackAt(q, 3, NOW), sinceBase(q, base)]).toEqual([null, null, null])
+  })
+
+  it('that nothing times is known only by what waits', () => {
+    const q = over({ delivered: null, failed: null, recent: undefined })
+    expect(moveOf(q, NOW)).toBe('untimed')
+    expect(lineText(q, NOW)).toBe('312 wait')
+    expect(moveOf(over({ recent: undefined }), NOW)).toBe('counting')
+  })
+
+  it('where some run and none is done is not quiet', () => {
+    const q = over({ ...flow(0, 0), depth: 0, running: 5 })
+    expect(moveOf(q, NOW)).toBe('held')
+    expect(lineText(q, NOW)).toBe('5 run, none done in the last 5 min')
+    expect(waitOf(q)).toBeNull()
+    // Two that came in the last minute are only on their way.
+    const now = { until: NOW, every_ms: 10_000, arrived: [0, 0, 0, 0, 0, 0, 0, 0, 1, 1], done: Array(10).fill(0) }
+    expect(moveOf(over({ recent: { ...now, gave_up: now.done }, depth: 0, running: 2 }), NOW)).toBe('moving')
+  })
+
+  it('nobody listens to does not move, whatever it holds', () => {
+    const left = { depth: 12, dlq_depth: 3 }
+    const gone = over({ no_listener: true, left_behind: left, ...left, delivered: null, recent: undefined })
+    expect(lineText(gone, NOW)).toBe('12 wait, and nobody listens')
+    expect([waitOf(gone), gone.dead]).toEqual([null, 3])
+    // With someone else listening, only what is for them moves.
+    const some = over({ left_behind: left })
+    expect([some.waiting, some.left]).toEqual([300, { waiting: 12, dead: 3 }])
   })
 
   it('slower than one a minute is counted, not divided', () => {
@@ -109,12 +136,12 @@ describe('since the last visit', () => {
 
 describe('when they were sent', () => {
   it('is one moment, or from one to another', () => {
-    expect(sentText(readLetters(STOCK), CLOCK, NOW)).toBe('Sent at 11:30, 3 tries each.')
-    expect(sentText(readLetters(LETTERS), CLOCK, NOW)).toBe('Sent from 13:11 to 13:41, 5 tries each.')
-    expect(sentText(readLetters([STOCK[0], { ...STOCK[1], retries: 1 }]), CLOCK, NOW)).toBe(
+    expect(sentText(readLetters(STOCK, TOPIC), CLOCK, NOW)).toBe('Sent at 11:30, 3 tries each.')
+    expect(sentText(readLetters(LETTERS, NAMED), CLOCK, NOW)).toBe('Sent from 13:11 to 13:41, 5 tries each.')
+    expect(sentText(readLetters([STOCK[0], { ...STOCK[1], retries: 1 }], TOPIC), CLOCK, NOW)).toBe(
       'Sent at 11:30, up to 3 tries each.',
     )
-    expect(sentText(readLetters([{ id: 'a', payload: 1, retries: 2 }]), CLOCK, NOW)).toBe('2 tries.')
+    expect(sentText(readLetters([{ id: 'a', payload: 1, retries: 2 }], TOPIC), CLOCK, NOW)).toBe('2 tries.')
   })
 
   it('has its day when it was not today', () => {

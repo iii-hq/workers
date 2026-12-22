@@ -1,26 +1,24 @@
 /** What a person does to messages and rules. Each says how it went; the next reading shows it on every view. */
 
 import { createSignal, iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
-import type { Letter, Rules } from './model/api'
+import { type Letter, type Moved, type Rules, readMoved } from './model/api'
 import { configOf, type Form } from './model/rules'
-import { count, grouped } from './model/time'
+import { count, grouped, plural } from './model/time'
 import {
   away,
   beginTrial,
+  deadOf,
   FN,
   hide,
   lettersOf,
   load,
-  loadDead,
   queueOf,
   reread,
   sentTrial,
   setTrial,
+  settle,
   why,
 } from './store'
-
-/** How many calls at once when there is one for each message. */
-const AT_ONCE = 4
 
 /** What this visit did to each queue's dead letters. */
 export interface Went {
@@ -39,47 +37,58 @@ function online(): boolean {
   return iii.env.online
 }
 
-/** One call for each id, a few at a time. What failed, and why the first of them did. */
-async function each(ids: readonly string[], one: (id: string) => Promise<unknown>) {
-  const failed: string[] = []
-  let error = ''
-  let next = 0
-  const lane = async () => {
-    while (next < ids.length) {
-      const id = ids[next++]
-      try {
-        await one(id)
-      } catch (e) {
-        failed.push(id)
-        error ||= why(e)
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(AT_ONCE, ids.length) }, lane))
-  return { failed, error }
+/** What was asked of messages: done, not done as they were gone before, or null: nothing happened. */
+export type Outcome = 'done' | 'gone' | null
+
+/** One call for all of them, in the order they gave up in: some queues keep an order. */
+async function move(fn: string, queue: string, ids: readonly string[]): Promise<Moved> {
+  const place = new Map(deadOf(queue)?.letters.map((l, i) => [l.id, i]))
+  const message_ids = [...ids].sort((a, b) => (place.get(a) ?? 0) - (place.get(b) ?? 0))
+  return readMoved(await iii.call(fn, { queue, message_ids }, { timeoutMs: 120_000 }))
+}
+
+/** `33 went back, 2 were already gone`; null when all did what was asked. */
+function shortBy(asked: number, { moved, gone }: Moved, did: string): string | null {
+  if (!gone.length) return null
+  if (moved.length)
+    return `${grouped(moved.length)} ${did}, ${grouped(gone.length)} ${plural(gone.length, 'was', 'were')} already gone`
+  return asked === 1 ? 'It was not there any more' : `None of the ${grouped(asked)} was there any more`
+}
+
+/** No answer: the call may have done its work all the same. What is on the list now tells. */
+async function afterError(queue: string, ids: readonly string[], didnt: [one: string, many: string], error: string) {
+  hide(queue, ids, false)
+  await reread(queue)
+  const there = new Set(lettersOf(queue).map((l) => l.id))
+  const left = ids.filter((id) => there.has(id)).length
+  const said =
+    left === ids.length
+      ? didnt[ids.length === 1 ? 0 : 1]
+      : ids.length === 1
+        ? 'It left the list, but the queue didn’t say it went'
+        : `${grouped(ids.length - left)} of ${grouped(ids.length)} left the list, but the queue didn’t say they went`
+  iii.ui.toast(`${said}: ${error}`, 'error')
 }
 
 /** Puts messages back in line, now. Resolves with how many went. */
 async function putBackNow(queue: string, ids: readonly string[]): Promise<number> {
-  const { failed, error } = await each(ids, (message_id) => iii.call(FN.redriveMessage, { queue, message_id }))
-  const back = ids.length - failed.length
-  if (back) went(queue, back, 0)
-  if (failed.length) {
-    hide(queue, failed, false)
-    iii.ui.toast(
-      ids.length === 1
-        ? `It didn’t go back: ${error}`
-        : `${back} of ${ids.length} went back, the others are still here: ${error}`,
-      'error',
-    )
+  try {
+    const answer = await move(FN.redriveMessages, queue, ids)
+    settle(queue, ids)
+    if (answer.moved.length) went(queue, answer.moved.length, 0)
+    const said = shortBy(ids.length, answer, 'went back')
+    if (said) iii.ui.toast(said)
+    void load()
+    return answer.moved.length
+  } catch (e) {
+    await afterError(queue, ids, ['It didn’t go back', 'They didn’t go back'], why(e))
+    return 0
   }
-  void reread(queue, ids)
-  return back
 }
 
 /**
  * Puts messages back in line, with a way out for as long as the toast stays:
- * the calls go when it leaves, or when the app does.
+ * the call goes when it leaves, or when the app does.
  */
 export async function putBack(queue: string, letters: readonly Letter[]): Promise<number> {
   if (!letters.length || !online()) return 0
@@ -115,13 +124,12 @@ export async function putBackAll(queue: string, total: number): Promise<void> {
   } catch (e) {
     iii.ui.toast(`Couldn’t put them back: ${why(e)}`, 'error')
   }
-  await load()
-  await loadDead(queue)
+  await reread(queue)
 }
 
-/** Deletes messages for good, after asking. True when they are gone. */
-export async function throwAway(queue: string, letters: readonly Letter[], name?: string): Promise<boolean> {
-  if (!letters.length || !online()) return false
+/** Deletes messages for good, after asking. */
+export async function throwAway(queue: string, letters: readonly Letter[], name?: string): Promise<Outcome> {
+  if (!letters.length || !online()) return null
   const n = letters.length
   const sure = await iii.ui.confirm({
     title: n === 1 ? `Throw away ${name ?? 'this message'}?` : `Throw away ${count(n, 'message')}?`,
@@ -130,65 +138,88 @@ export async function throwAway(queue: string, letters: readonly Letter[], name?
     confirm: n === 1 ? 'Throw away' : `Throw away ${grouped(n)}`,
     destructive: true,
   })
-  if (!sure) return false
+  if (!sure) return null
   const ids = letters.map((l) => l.id)
   hide(queue, ids, true)
-  const { failed, error } = await each(ids, (message_id) => iii.call(FN.discard, { queue, message_id }))
-  if (failed.length < n) went(queue, 0, n - failed.length)
-  if (failed.length) {
-    hide(queue, failed, false)
-    iii.ui.toast(
-      n === 1
-        ? `It is still here: ${error}`
-        : `${n - failed.length} of ${n} thrown away, the others are still here: ${error}`,
-      'error',
-    )
-  } else iii.ui.toast(n === 1 ? 'Thrown away' : `${grouped(n)} thrown away`)
-  void reread(queue, ids)
-  return failed.length < n
+  try {
+    const answer = await move(FN.discardMessages, queue, ids)
+    settle(queue, ids)
+    if (answer.moved.length) went(queue, 0, answer.moved.length)
+    iii.ui.toast(shortBy(n, answer, 'thrown away') ?? (n === 1 ? 'Thrown away' : `${grouped(n)} thrown away`))
+    void load()
+    return answer.moved.length ? 'done' : 'gone'
+  } catch (e) {
+    await afterError(queue, ids, ['It is still here', 'They are still here'], why(e))
+    return null
+  }
+}
+
+/** Puts one back with `call` and follows it. `call` says whether it was there. */
+async function follow(
+  queue: string,
+  letter: Letter,
+  data: JsonValue,
+  call: () => Promise<boolean>,
+  hideFirst: boolean,
+): Promise<Outcome> {
+  if (!online()) return null
+  // Before it hides: its name comes from the others.
+  const trial = beginTrial(queue, { ...letter, data })
+  if (hideFirst) hide(queue, [letter.id], true)
+  try {
+    const there = await call()
+    settle(queue, [letter.id])
+    if (there) {
+      went(queue, 1, 0)
+      sentTrial(queue, trial)
+    } else {
+      setTrial(queue, undefined)
+      iii.ui.toast(`${trial.name} was not there any more`)
+    }
+    void load()
+    return there ? 'done' : 'gone'
+  } catch (e) {
+    setTrial(queue, undefined)
+    await afterError(queue, [letter.id], [`${trial.name} didn’t go back`, ''], why(e))
+    return null
+  }
 }
 
 /** Puts one back alone and follows it. */
-export async function tryOne(queue: string, letter: Letter): Promise<boolean> {
-  if (!online()) return false
-  // Before it hides: its name comes from the others.
-  const trial = beginTrial(queue, letter)
-  hide(queue, [letter.id], true)
-  try {
-    const answer = await iii.call<{ redriven: number }>(FN.redriveMessage, { queue, message_id: letter.id })
-    if (answer.redriven === 0) throw new Error('it was not there any more')
-    went(queue, 1, 0)
-    sentTrial(queue, trial)
-    void load()
-    return true
-  } catch (e) {
-    hide(queue, [letter.id], false)
-    setTrial(queue, undefined)
-    iii.ui.toast(`Couldn’t put ${trial.name} back: ${why(e)}`, 'error')
-    void load()
-    return false
-  }
+export const tryOne = (queue: string, letter: Letter): Promise<Outcome> =>
+  follow(
+    queue,
+    letter,
+    letter.data,
+    async () => (await move(FN.redriveMessages, queue, [letter.id])).moved.length > 0,
+    true,
+  )
+
+/** A value put in a message, by where it is in what the function gets. */
+export interface Change {
+  path: readonly (string | number)[]
+  value: JsonValue
 }
 
-/** Swaps a message's data and puts it back, in one step of the worker. */
-export async function replace(queue: string, letter: Letter, data: JsonValue): Promise<boolean> {
-  if (!online()) return false
-  const trial = beginTrial(queue, { ...letter, data })
-  try {
-    const answer = await iii.call<{ replaced: boolean }>(FN.replace, { queue, message_id: letter.id, data })
-    if (!answer.replaced) throw new Error('it was not there any more')
-    hide(queue, [letter.id], true)
-    went(queue, 1, 0)
-    sentTrial(queue, trial)
-    void load()
-    return true
-  } catch (e) {
-    setTrial(queue, undefined)
-    iii.ui.toast(`Couldn’t put ${trial.name} back: ${why(e)}`, 'error')
-    void load()
-    return false
-  }
-}
+/**
+ * Makes changes in a message and puts it back, in one step of the worker.
+ * Only the changes go: the rest stays as it is stored, to the last digit.
+ */
+export const replace = (queue: string, letter: Letter, data: JsonValue, changes: readonly Change[]): Promise<Outcome> =>
+  follow(
+    queue,
+    letter,
+    data,
+    async () =>
+      (
+        await iii.call<{ replaced: boolean }>(FN.replace, {
+          queue,
+          message_id: letter.id,
+          changes: changes as unknown as JsonValue,
+        })
+      ).replaced,
+    false,
+  )
 
 /** Sends one message to a topic. */
 export async function publish(topic: string, data: JsonValue): Promise<boolean> {

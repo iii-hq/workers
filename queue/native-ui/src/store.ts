@@ -3,6 +3,10 @@
  * again every few seconds while something of it is on screen, and the
  * messages that gave up, read when their number changes. One VM runs them
  * all, so a Home with three widgets asks once.
+ *
+ * The engine keeps what every call answers in its traces, for weeks: what is
+ * asked for again and again must not carry what the messages hold. They are
+ * read where they are shown, and only the new ones after that.
  */
 
 import {
@@ -20,7 +24,7 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type Letter, type Overview, type Queue, readLetters, readLine, readOverview } from './model/api'
+import { type From, type Letter, type Overview, type Queue, readLetters, readLine, readOverview } from './model/api'
 import { type Reading, readTogether, titleText } from './model/letters'
 import { queueHues, readTotals, sinceBase, type Totals, totalsOf } from './model/pace'
 import { type Clock, MINUTE, SECOND, UTC } from './model/time'
@@ -30,9 +34,9 @@ export const FN = {
   dead: 'queue::dead',
   waiting: 'queue::waiting',
   redrive: 'queue::redrive',
-  redriveMessage: 'queue::redrive-message',
+  redriveMessages: 'queue::redrive-messages',
   replace: 'queue::replace',
-  discard: 'queue::discard',
+  discardMessages: 'queue::discard-messages',
   publish: 'queue::publish',
   define: 'queue::define',
 } as const
@@ -52,7 +56,14 @@ export function usePlace(): Accessor<boolean> {
 
 const [overview, setOverview] = createSignal<Overview | null>(null)
 const [loadError, setLoadError] = createSignal('')
+
+/** How far the worker's clock is ahead of this device's: every time a queue tells is the worker's. */
+let ahead = 0
+/** The worker's clock now, and at the last reading for what is on the screen. */
+export const clockNow = (): number => Date.now() + ahead
 const [now, setNow] = createSignal(Date.now())
+/** One of the worker's times for a part the device counts by its own clock. */
+export const onDevice = (at: number): number => Math.round(at - ahead)
 
 export { loadError, now, overview }
 
@@ -74,19 +85,29 @@ export const hueOfQueue = (name: string): Hue => hues().get(name) ?? 'blue'
 
 // ── What gave up ────────────────────────────────────────────────────────────
 
-/** A page of dead letters, and the most this app reads of one queue. */
+/** A page of dead letters, and the most this app reads of one queue: so many, and about so many bytes. */
 const PAGE = 100
-export const MOST = 300
-/** A transport that does not count its dead letters is asked for them again after this. */
-const UNCOUNTED = 30 * SECOND
+const MOST = 300
+const PAGE_BYTES = 1_000_000
+const BYTES = 3_000_000
+/** A transport that does not count its dead letters is asked for them again after this, and so is one that failed. */
+const AGAIN = 30 * SECOND
+const turnNow = (): number => Math.floor(Date.now() / AGAIN)
 
 export interface Dead {
+  /** The ones that were read, oldest first. */
   letters: readonly Letter[]
-  /** All there are; more than `letters` past `MOST`. */
+  /** All there are. */
   total: number
+  /** There are more than this app reads. */
+  more: boolean
+  /** With what each one holds: where only their times and reasons show, that is not asked for. */
+  whole: boolean
   error: string
-  /** The counts this was read at. */
-  mark: string
+  /** The queue's counts these letters stand for. */
+  dead: number | null
+  failed: number | null
+  turn: number
 }
 
 const NONE: readonly Letter[] = []
@@ -149,84 +170,243 @@ export function readingOf(queue: string): Reading {
 /** How many gave up and are still there. */
 export function deadCount(q: Queue): number {
   const dead = deads().get(q.name)
+  if (!dead) return q.dead ?? 0
+  if (dead.error) return Math.max(0, (q.dead ?? dead.total) - hidden(q.name, dead))
   // All of them were read: that reading is the count, and the one of the queue follows.
-  if (dead && !dead.error && !cut(dead)) return lettersOf(q.name).length
-  const total = q.dead ?? dead?.total ?? 0
-  return Math.max(0, total - ((dead?.letters.length ?? 0) - lettersOf(q.name).length))
+  return dead.more ? Math.max(0, dead.total - hidden(q.name, dead)) : lettersOf(q.name).length
 }
-const cut = (dead: Dead): boolean => dead.letters.length >= MOST
+const hidden = (queue: string, dead: Dead): number => dead.letters.length - lettersOf(queue).length
 /** Whether there are more than this app reads. */
 export function isPart(q: Queue): boolean {
-  const dead = deads().get(q.name)
-  return !!dead && cut(dead) && !allRead(q)
+  return !!deads().get(q.name)?.more && !allRead(q)
 }
 export const deadOf = (queue: string): Dead | undefined => deads().get(queue)
 /** Whether every one that gave up was read. */
 export const allRead = (q: Queue): boolean => lettersOf(q.name).length >= deadCount(q)
+/** Whether anything says how many gave up: on some transports nothing does. */
+export const deadKnown = (q: Queue): boolean => q.dead !== null || lettersOf(q.name).length > 0
 
+/** Which messages these are: a named queue's are read out of their envelope. */
+export const fromOf = (queue: string): From => untrack(() => queueOf(queue))
+
+/** One reading of a queue at a time. */
 const reading = new Map<string, Promise<void>>()
+/** Grows when something is taken out: a reading that began before is of no use. */
+const takes = new Map<string, number>()
 
-/** Reads what gave up in `queue`, once at a time; asked again meanwhile, it reads once more after. */
-export function loadDead(queue: string, mark = untrack(() => markOf(queueOf(queue)))): Promise<void> {
+/** How many views on the screen show the messages of a queue: with what is in them, and without. */
+const views = new Map<string, { whole: number; bare: number }>()
+const wantsWhole = (queue: string): boolean => {
+  const all = views.get(queue)
+  return !all || all.whole > 0
+}
+
+/** Whether a view on the screen has asked for what is in them, and it isn't here yet. */
+export const onTheirWay = (queue: string): boolean => (views.get(queue)?.whole ?? 0) > 0 && !deads().has(queue)
+
+/** In a view: it shows the messages that gave up in these queues, `whole`: with what is in them. */
+export function useLetters(names: Accessor<readonly string[]>, whole: Accessor<boolean> = () => true): void {
+  const onScreen = useOnScreen()
+  const mine = createMemo(names, [], { equals: (a, b) => a.length === b.length && a.every((n, i) => n === b[i]) })
+  createEffect(() => {
+    if (!iii.env.visible || !onScreen()) return
+    const [queues, how] = [mine(), whole() ? 'whole' : 'bare'] as const
+    const add = (by: number) => {
+      for (const queue of queues) {
+        const all = views.get(queue) ?? { whole: 0, bare: 0 }
+        all[how] += by
+        if (all.whole + all.bare) views.set(queue, all)
+        else views.delete(queue)
+      }
+    }
+    add(1)
+    onCleanup(() => add(-1))
+    const o = untrack(overview)
+    if (o) untrack(() => followDead(o))
+  })
+}
+
+function once(queue: string, read: () => Promise<void>): Promise<void> {
   const running = reading.get(queue)
   if (running) return running
-  const mine = readDead(queue, mark).finally(() => reading.delete(queue))
+  const mine = read()
+    .catch((e) => {
+      const q = untrack(() => queueOf(queue))
+      setDeads((all) => {
+        const before = all.get(queue)
+        return put(all, queue, {
+          letters: before?.letters ?? NONE,
+          total: before?.total ?? 0,
+          more: before?.more ?? false,
+          whole: before?.whole ?? true,
+          error: why(e),
+          dead: q?.dead ?? null,
+          failed: q?.failed ?? null,
+          turn: turnNow(),
+        })
+      })
+    })
+    .finally(() => {
+      reading.delete(queue)
+      // A view that shows what is in them came meanwhile.
+      const d = untrack(deads).get(queue)
+      if (d && !d.whole && !d.error && wantsWhole(queue)) void loadDead(queue)
+    })
   reading.set(queue, mine)
   return mine
 }
 
-/** After something was done to messages: reads what is there now, and hides nothing that is. */
-export async function reread(queue: string, ids: readonly string[]): Promise<void> {
+/** Reads what gave up in `queue`, from the first. */
+export const loadDead = (queue: string): Promise<void> => once(queue, () => readAll(queue))
+
+/** Reads it again, after what may run already: that one may have begun before. */
+export async function reread(queue: string): Promise<void> {
   await load()
-  // One that already runs may have begun before.
   await reading.get(queue)
   await loadDead(queue)
-  hide(queue, ids, false)
 }
 
-async function readDead(queue: string, mark: string): Promise<void> {
-  try {
-    const letters: Letter[] = []
-    for (let offset = 0; offset < MOST; offset += PAGE) {
-      const page = readLetters(await iii.call(FN.dead, { topic: queue, offset, limit: PAGE }, { timeoutMs: 15_000 }))
-      letters.push(...page)
-      if (page.length < PAGE) break
+/**
+ * Reads on after `letters`, up to what this app reads. Null when one of them comes again: the list moved.
+ * A page may be shorter than it was asked for: only an empty one is the end where nothing counts them.
+ */
+async function readOn(
+  queue: string,
+  letters: Letter[],
+  count: number | null,
+  whole: boolean,
+): Promise<{ more: boolean } | null> {
+  const known = new Set(letters.map((l) => l.id))
+  let bytes = letters.reduce((n, l) => n + l.bytes, 0)
+  while (letters.length < MOST && bytes < BYTES) {
+    if (count !== null && letters.length >= count && letters.length > 0) return { more: false }
+    const [offset, limit] = [letters.length, Math.min(PAGE, MOST - letters.length)]
+    const raw = await iii.call(
+      FN.dead,
+      {
+        topic: queue,
+        offset,
+        limit,
+        ...(whole ? { max_bytes: Math.min(PAGE_BYTES, BYTES - bytes) } : { payloads: false }),
+      },
+      { timeoutMs: 15_000 },
+    )
+    const page = readLetters(raw, fromOf(queue))
+    if (!page.length) return { more: false }
+    for (const letter of page) {
+      if (known.has(letter.id)) return null
+      known.add(letter.id)
+      letters.push(letter)
+      if (whole) bytes += letter.bytes
     }
-    letters.sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0))
-    const total = Math.max(untrack(() => queueOf(queue)?.dead) ?? 0, letters.length)
-    const there = new Set(letters.map((l) => key(queue, l.id)))
-    batch(() => {
-      setDeads((all) =>
-        put(all, queue, { letters, total: letters.length < MOST ? letters.length : total, error: '', mark }),
-      )
-      // One that left is not hidden any more: it can give up again.
-      setGone((all) => {
-        const left = [...all].filter((k) => !k.startsWith(`${queue}\n`) || there.has(k))
-        return left.length === all.size ? all : new Set(left)
-      })
-    })
-  } catch (e) {
-    setDeads((all) => {
-      const before = all.get(queue)
-      return put(all, queue, { letters: before?.letters ?? NONE, total: before?.total ?? 0, error: why(e), mark })
-    })
+  }
+  return { more: count === null || count > letters.length }
+}
+
+async function readAll(queue: string): Promise<void> {
+  for (let round = 0; ; round++) {
+    const take = takes.get(queue)
+    const q = untrack(() => queueOf(queue))
+    const whole = wantsWhole(queue)
+    const letters: Letter[] = []
+    const read = await readOn(queue, letters, q?.dead ?? null, whole)
+    // It moved under the reading: once more, and then what was read is what there is.
+    if ((takes.get(queue) !== take || !read) && round < 2) continue
+    return keep(queue, letters, read?.more ?? true, whole, q)
   }
 }
 
-const markOf = (q: Queue | undefined): string =>
-  q?.dead == null ? `every ${Math.floor(Date.now() / UNCOUNTED)}` : `${q.dead} ${q.failed}`
+/** Only the ones that came since `d`, at the end of the list. All again when that doesn't add up. */
+async function readNew(queue: string, d: Dead): Promise<void> {
+  const take = takes.get(queue)
+  const q = untrack(() => queueOf(queue))
+  const letters = [...d.letters]
+  const read = await readOn(queue, letters, q?.dead ?? null, d.whole)
+  if (!read || takes.get(queue) !== take || (!read.more && letters.length < (q?.dead ?? 0))) return readAll(queue)
+  keep(queue, letters, read.more, d.whole, q)
+}
 
-/** Reads again the dead letters of the queues whose counts changed. */
+/** Where nothing counts them: a look at which ones there are, and at what they hold only when that changed. */
+async function readIfMoved(queue: string, d: Dead): Promise<void> {
+  const there: Letter[] = []
+  const read = await readOn(queue, there, null, false)
+  const ids = new Set(d.letters.map((l) => `${l.id} ${l.failedAt}`))
+  // A long list may have been cut by its size: what was read of it is compared.
+  const same = there.slice(0, d.letters.length).every((l) => ids.has(`${l.id} ${l.failedAt}`))
+  if (!read || !same || there.length < d.letters.length || (!d.more && there.length > d.letters.length))
+    return readAll(queue)
+  setDeads((all) => (all.get(queue) === d ? put(all, queue, { ...d, turn: turnNow() }) : all))
+}
+
+function keep(queue: string, letters: Letter[], more: boolean, whole: boolean, q: Queue | undefined): void {
+  letters.sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0))
+  const total = more ? Math.max(q?.dead ?? 0, letters.length) : letters.length
+  const there = new Set(letters.map((l) => key(queue, l.id)))
+  batch(() => {
+    setDeads((all) =>
+      put(all, queue, {
+        letters,
+        total,
+        more,
+        whole,
+        error: '',
+        dead: q?.dead === null ? null : total,
+        failed: q?.failed ?? null,
+        turn: turnNow(),
+      }),
+    )
+    // One that left is not hidden any more: it can give up again.
+    setGone((all) => {
+      const left = [...all].filter((k) => !k.startsWith(`${queue}\n`) || there.has(k))
+      return left.length === all.size ? all : new Set(left)
+    })
+  })
+}
+
+/** These left the list, as the worker said: there is no need to read it all again to know. */
+export function settle(queue: string, ids: readonly string[]): void {
+  const out = new Set(ids)
+  takes.set(queue, (takes.get(queue) ?? 0) + 1)
+  batch(() => {
+    setDeads((all) => {
+      const d = all.get(queue)
+      if (!d) return all
+      const letters = d.letters.filter((l) => !out.has(l.id))
+      const n = d.letters.length - letters.length
+      return put(all, queue, { ...d, letters, total: d.total - n, dead: d.dead === null ? null : d.dead - n })
+    })
+    hide(queue, ids, false)
+  })
+}
+
+/**
+ * Reads what gave up in the queues whose counts changed: only the new ones
+ * when some gave up and none left. A long list is not read again because one
+ * more came at its end.
+ */
 function followDead(o: Overview): void {
   if (!o.can.dead) return
   const known = untrack(deads)
   for (const q of o.queues) {
-    const mark = markOf(q)
-    if (q.dead === 0) {
-      if (known.has(q.name)) setDeads((all) => put(all, q.name, undefined))
-    } else if (known.get(q.name)?.mark !== mark) void loadDead(q.name, mark)
+    const d = known.get(q.name)
+    const shown = views.has(q.name)
+    if (q.dead === 0 || (!shown && d && (d.dead !== q.dead || d.failed !== q.failed))) {
+      // Nobody sees them: their count is the queue's until someone does.
+      if (d) setDeads((all) => put(all, q.name, undefined))
+    } else if (!shown) continue
+    else if (!d || (!d.whole && !d.error && wantsWhole(q.name))) void loadDead(q.name)
+    else if (d.error || q.dead === null) {
+      if (d.turn !== turnNow() || (q.dead !== null && d.dead !== q.dead))
+        void (d.whole && !d.error ? once(q.name, () => readIfMoved(q.name, d)) : loadDead(q.name))
+    } else if (d.dead !== q.dead || d.failed !== q.failed) {
+      const came = q.failed === null || d.failed === null ? -1 : q.failed - d.failed
+      const onlyCame = came > 0 && q.dead - (d.dead ?? 0) === came
+      void (onlyCame ? once(q.name, () => readNew(q.name, d)) : loadDead(q.name))
+    } else if (d.more && roomIn(d)) void once(q.name, () => readNew(q.name, d))
   }
 }
+const roomIn = (d: Dead): boolean =>
+  d.letters.length < MOST && (!d.whole || d.letters.reduce((n, l) => n + l.bytes, 0) < BYTES)
 
 // ── Since the last visit ────────────────────────────────────────────────────
 
@@ -240,21 +420,19 @@ export { base }
 
 let last: Totals | null = null
 let kept = 0
-let visits: Promise<void> | null = null
+let visits: Promise<{ last: Totals | null; base: Totals | null }> | null = null
 
-function readVisits(): Promise<void> {
+function readVisits() {
   visits ??= iii.storage.get<JsonObject>(VISITS).then(
-    (stored) => {
-      const [then, before] = [readTotals(stored?.last), readTotals(stored?.base)]
-      setBase(then && Date.now() - then.at > AWAY ? then : before)
-    },
-    () => undefined,
+    (stored) => ({ last: readTotals(stored?.last), base: readTotals(stored?.base) }),
+    () => ({ last: null, base: null }),
   )
   return visits
 }
 
-function keepVisit(o: Overview, at: number): void {
-  if (last && at - last.at > AWAY) setBase(last)
+function keepVisit(o: Overview, at: number, stored: { last: Totals | null; base: Totals | null }): void {
+  if (!last) setBase(stored.last && at - stored.last.at > AWAY ? stored.last : stored.base)
+  else if (at - last.at > AWAY) setBase(last)
   last = totalsOf(o.queues, at)
   // The first time there is no last visit: this one begins the count.
   if (!untrack(base)) setBase(last)
@@ -285,11 +463,16 @@ export interface Trial {
   state: 'line' | 'running' | 'again' | 'done' | 'failed' | 'gone'
   /** The worker said it went. */
   sent: boolean
+  /** By this device's clock: only how long ago it is counts. */
   at: number
+  /** The queue's total when it went: `done` is said only when it grew. */
+  delivered: number | null
   /** Known to be done after so long, at most. */
   took: number | null
   /** When it is tried again. */
   nextAt: number | null
+  /** Why it gave up again. */
+  error: string | null
 }
 
 const [trials, setTrials] = createSignal<ReadonlyMap<string, Trial>>(new Map())
@@ -306,24 +489,26 @@ async function followTrial(queue: string, trial: Trial): Promise<void> {
   const set = (next: Partial<Trial>) => {
     if (untrack(() => trialOf(queue))?.id === trial.id) setTrial(queue, { ...trial, nextAt: null, ...next })
   }
+  // It waits for whoever listens, and nobody does.
+  if (untrack(() => queueOf(queue))?.unheard) return set({ state: 'gone' })
+  // By its id: it may be far back in the line, and past the end of the list on the screen.
+  const its = { queue, message_ids: [trial.id] }
   if (can?.waiting) {
-    const line = readLine(await iii.call(FN.waiting, { queue, limit: 200 }, { timeoutMs: 10_000 }))
+    const line = readLine(await iii.call(FN.waiting, its, { timeoutMs: 10_000 }), fromOf(queue))
     if (line.running.includes(trial.id)) return set({ state: 'running' })
     const waits = line.messages.find((m) => m.id === trial.id)
     if (waits) return set(waits.tries > 0 ? { state: 'again', nextAt: waits.nextAt } : { state: 'line' })
-    // Not among the ones it told of: it may be further back.
-    if (line.waiting > line.messages.length) return
   }
-  await reading.get(queue)
-  await loadDead(queue)
-  const dead = untrack(() => deadOf(queue))
-  if (dead?.error) return
-  if (dead?.letters.some((l) => l.id === trial.id)) {
-    hide(queue, [trial.id], false)
-    return set({ state: 'failed' })
+  const answer = await iii.call(FN.dead, { ...its, payloads: false }, { timeoutMs: 15_000 })
+  const [back] = readLetters(answer, fromOf(queue))
+  if (back) {
+    set({ state: 'failed', error: back.error })
+    return load()
   }
-  // Where nothing tells what runs, not being among the dead says little.
-  set(can?.waiting ? { state: 'done', took: asked - trial.at } : { state: 'gone' })
+  // In no list: handled, or taken away by someone else. Only a total that grew since says which.
+  const q = can?.waiting && (await askOverview()).queues.find((other) => other.name === queue)
+  const grew = !!q && q.delivered !== null && trial.delivered !== null && q.delivered > trial.delivered
+  set(grew ? { state: 'done', took: asked - trial.at } : { state: 'gone' })
 }
 
 let looking = false
@@ -341,8 +526,17 @@ async function followTrials(): Promise<void> {
 
 /** Begins to follow a message that was just put back. */
 export function beginTrial(queue: string, letter: Letter): Trial {
-  const name = untrack(() => titleText(letter, readingOf(queue)))
-  const trial: Trial = { id: letter.id, name, state: 'line', sent: false, at: Date.now(), took: null, nextAt: null }
+  const trial: Trial = {
+    id: letter.id,
+    name: untrack(() => titleText(letter, readingOf(queue))),
+    state: 'line',
+    sent: false,
+    at: Date.now(),
+    delivered: untrack(() => queueOf(queue))?.delivered ?? null,
+    took: null,
+    nextAt: null,
+    error: null,
+  }
   setTrial(queue, trial)
   return trial
 }
@@ -366,23 +560,23 @@ export function pin(name: string | null): void {
 }
 let pinRead = false
 
+const askOverview = async (): Promise<Overview> =>
+  readOverview(await iii.call(FN.overview, { time_zone: iii.env.timeZone }, { timeoutMs: 15_000 }))
+
 let generation = 0
 
 export async function load(): Promise<void> {
   const mine = ++generation
   try {
-    const [raw] = await Promise.all([
-      iii.call(FN.overview, { time_zone: iii.env.timeZone }, { timeoutMs: 15_000 }),
-      readVisits(),
-    ])
+    const [answer, stored] = await Promise.all([askOverview(), readVisits()])
     if (mine !== generation) return
-    const answer = readOverview(raw)
     batch(() => {
-      const at = Date.now()
+      if (answer.clock.now) ahead = answer.clock.now - Date.now()
+      const at = clockNow()
       setNow(at)
       setOverview(answer)
       setLoadError('')
-      keepVisit(answer, at)
+      keepVisit(answer, at, stored)
       followDead(answer)
     })
   } catch (e) {

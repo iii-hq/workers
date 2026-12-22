@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BUSY, LETTERS, ODD, old, REFUSED } from './data'
-import { app, called, has, only, read, type World, world } from './fake'
+import { app, called, has, idsOf, only, read, settle, takeAway, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -10,7 +10,7 @@ afterEach(() => {
   expect(host.violations).toEqual([])
 })
 const rows = () => host.find('letters').items as { id: string; title: string; under: string; picked: boolean }[]
-const ids = (fn: string) => called(host, fn).map((p) => p.message_id)
+const ids = (fn: string) => idsOf(host, fn)
 const open = async (page: string, params: object, w: World = world(), options = {}) => {
   host = await app(w, { stay: true, ...options })
   await host.mount(page, params as never)
@@ -75,7 +75,7 @@ describe('what gave up', () => {
     expect(host.prop('put-back', 'text')).toBe('Put back 2')
     await host.press('throw')
     await host.tick(100)
-    expect(ids('queue::discard')).toEqual([LETTERS[0].id, LETTERS[1].id])
+    expect(ids('queue::discard-messages')).toEqual([LETTERS[0].id, LETTERS[1].id])
     expect(rows()).toHaveLength(39)
   })
 
@@ -150,15 +150,14 @@ describe('a message', () => {
     await page(LETTERS[0].id as string, w)
     await host.press('put-back')
     await host.settle()
-    expect(ids('queue::redrive-message')).toEqual([LETTERS[0].id])
+    expect(ids('queue::redrive-messages')).toEqual([LETTERS[0].id])
     expect(read(host, 'ended')).toContain('Taken from the ones that gave up: As it was, with its 5 tries again.')
     expect(read(host, 'ended')).toContain('Waits with 312 others: Handled in about 9 min.')
     expect(host.prop('ended-back', 'text')).toBe('Back to the other 40')
     w.line.emails[0].running = true
     await host.tick(1000)
     expect(read(host, 'ended')).toContain('It is being handled')
-    w.line.emails = []
-    w.queues[0].depth = 0
+    settle(w, 'emails', LETTERS[0].id, 'done')
     await host.tick(1000)
     expect(read(host, 'ended')).toMatch(/Handled \| under [23] s/)
   })
@@ -168,12 +167,67 @@ describe('a message', () => {
     await page(LETTERS[0].id as string, w)
     await host.press('put-back')
     await host.settle()
-    w.line.emails = []
-    w.queues[0].depth = 0
-    w.dead.emails.push(LETTERS[0])
+    settle(w, 'emails', LETTERS[0].id, 'dead')
     await host.tick(1500)
     expect(read(host, 'ended')).toContain(`It gave up again: ${BUSY}`)
     expect(host.prop('ended-back', 'text')).toBe('Back to the other 41')
+  })
+
+  it('is handled only when the queue counted it', async () => {
+    const w = world({ fate: 'line' })
+    await page(LETTERS[0].id as string, w)
+    await host.press('put-back')
+    await host.settle()
+    // Someone took it out of the line: nothing says it was handled.
+    w.line.emails = []
+    w.queues[0].depth = 0
+    await host.tick(1500)
+    expect(read(host, 'ended')).toContain('It left the list: Nothing here says what became of it.')
+    expect(read(host, 'ended')).not.toContain('Handled')
+  })
+
+  it('is not handled because its queue is not there any more', async () => {
+    const w = world({ fate: 'line' })
+    await page(LETTERS[0].id as string, w)
+    await host.press('put-back')
+    await host.settle()
+    w.queues = w.queues.filter((q) => q.name !== 'emails')
+    w.line.emails = []
+    await host.tick(1500)
+    expect(read(host, 'ended')).not.toContain('Handled')
+  })
+
+  it('that gives up again is found also past the ones that are read', async () => {
+    const w = only(['emails'], { fate: 'line' })
+    w.dead.emails = Array.from({ length: 420 }, (_, i) => (i < 41 ? LETTERS[i] : { ...LETTERS[i % 41], id: `x${i}` }))
+    w.queues[0].dlq_depth = 420
+    await page(LETTERS[0].id as string, w)
+    await host.press('put-back')
+    await host.settle()
+    settle(w, 'emails', LETTERS[0].id, 'dead')
+    await host.tick(1500)
+    expect(read(host, 'ended')).toContain(`It gave up again: ${BUSY}`)
+    expect(host.prop('ended-back', 'text')).toBe('Back to the other 420')
+  })
+
+  it('that someone took before is not said to go back, nor to be thrown away', async () => {
+    const w = world()
+    await page(LETTERS[0].id as string, w)
+    takeAway(w, 'emails', [LETTERS[0].id])
+    await host.press('put-back')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('lia@moreira.example was not there any more')
+    expect(read(host, 'ended-title')).toBe('It was not there any more')
+    expect(read(host, 'ended')).not.toMatch(/Back in line|again/)
+    host.dispose()
+    const other = world()
+    await open('message', { queue: 'emails', id: LETTERS[0].id }, other, { ui: { confirm: () => true } })
+    takeAway(other, 'emails', [LETTERS[0].id])
+    await host.press('throw')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('It was not there any more')
+    expect(read(host, 'ended')).not.toContain('nobody gets it')
+    expect(read(host, 'ended')).toContain('Nothing was done to it now.')
   })
 
   it('is thrown away only after asking', async () => {
@@ -183,11 +237,11 @@ describe('a message', () => {
     await host.settle()
     await host.press('throw')
     await host.settle()
-    expect(ids('queue::discard')).toEqual([])
+    expect(ids('queue::discard-messages')).toEqual([])
     yes = true
     await host.press('throw')
     await host.settle()
-    expect(ids('queue::discard')).toEqual([ODD])
+    expect(ids('queue::discard-messages')).toEqual([ODD])
     expect(read(host, 'ended')).toContain('Thrown away')
   })
 
@@ -218,11 +272,49 @@ describe('one put right', () => {
       {
         queue: 'emails',
         message_id: ODD,
-        data: expect.objectContaining({ to: 'compras@casa-lume.example', items: expect.any(Array) }),
+        changes: [{ path: ['to'], value: 'compras@casa-lume.example' }],
       },
     ])
     expect(read(host, 'ended')).toContain('Fixed, and back in line')
     expect(read(host, 'ended')).toContain('Changed, and put back in one step')
+  })
+
+  it('sends what was changed, and nothing of what this app cannot write to the last digit', async () => {
+    const w = world()
+    const letter = { ...LETTERS[7], payload: { ...(LETTERS[7].payload as object) } } as { payload: { data: object } }
+    letter.payload.data = JSON.parse(
+      `{"account_id":1234567890123456789,${JSON.stringify(letter.payload.data).slice(1)}`,
+    )
+    w.dead.emails = w.dead.emails.map((l) => (l.id === ODD ? (letter as never) : l))
+    await fix(w)
+    expect(host.prop('digits', 'text')).toBe(
+      'account_id is a number with more digits than this app can show: the last ones here may be wrong. Left alone, it goes back as it is stored.',
+    )
+    await host.edit('inside-fields', ['to'], 'compras@casa-lume.example')
+    expect(host.prop('changes-count', 'text')).toBe('1 change')
+    // Typed over with one that is as long, it could only go wrong.
+    await host.edit('inside-fields', ['account_id'], 2 ** 60)
+    expect(host.prop('digits', 'text')).toContain('more digits than this app can send')
+    expect(host.prop('put-back', 'enabled')).toBe(false)
+    await host.edit('inside-fields', ['account_id'], 12)
+    await host.press('put-back')
+    await host.settle()
+    expect(called(host, 'queue::replace')).toMatchObject([
+      {
+        changes: [
+          { path: ['to'], value: 'compras@casa-lume.example' },
+          { path: ['account_id'], value: 12 },
+        ],
+      },
+    ])
+  })
+
+  it('back as it was is no change', async () => {
+    await fix()
+    await host.edit('inside-fields', ['to'], 'compras@lume')
+    expect(host.prop('changes-count', 'text')).toBe('1 change')
+    await host.edit('inside-fields', ['to'], 'compras@casa-lume')
+    expect(host.prop('changes-count', 'text')).toBe('No change yet')
   })
 
   it('still wrong, it is still said to be odd', async () => {
@@ -236,7 +328,7 @@ describe('one put right', () => {
     await host.press('put-back')
     await host.settle()
     expect(called(host, 'queue::replace')).toEqual([])
-    expect(ids('queue::redrive-message')).toEqual([ODD])
+    expect(ids('queue::redrive-messages')).toEqual([ODD])
   })
 
   it('that the worker refuses keeps what was typed', async () => {
@@ -244,7 +336,7 @@ describe('one put right', () => {
     await host.edit('inside-fields', ['to'], 'compras@casa-lume.example')
     await host.press('put-back')
     await host.settle()
-    expect(host.toasts.at(-1)?.text).toBe('Couldn’t put compras@casa-lume.example back: too large')
+    expect(host.toasts.at(-1)?.text).toBe('compras@casa-lume.example didn’t go back: too large')
     expect(host.prop('changes-count', 'text')).toBe('1 change')
   })
 
@@ -298,7 +390,7 @@ describe('on a computer', () => {
     await host.press('pick-good')
     await host.press('put-back')
     await host.tick(100)
-    expect(ids('queue::redrive-message')).toHaveLength(35)
+    expect(ids('queue::redrive-messages')).toHaveLength(35)
     expect(grid()).toHaveLength(6)
     expect(host.prop('footer-count', 'text')).toBe('6 messages')
   })

@@ -20,16 +20,28 @@ import {
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { replace, throwAway, tryOne } from '../actions'
+import { type Outcome, replace, throwAway, tryOne } from '../actions'
 import { tookText } from '../few'
-import { Apart, Changes, createDraft, type Draft, Inside, letterLine, Why } from '../letter'
+import { Apart, Changes, createDraft, type Draft, Inside, letterLine, typedTooLong, Why } from '../letter'
 import type { Letter } from '../model/api'
-import { waitOf } from '../model/pace'
+import { unheardText, waitOf } from '../model/pace'
 import { aboutText, clockTime, count, grouped, MINUTE, whenText } from '../model/time'
-import { clock, deadCount, deadOf, lettersOf, loadDead, now, overview, queueOf, type Trial, trialOf } from '../store'
+import {
+  clock,
+  clockNow,
+  deadCount,
+  deadOf,
+  lettersOf,
+  now,
+  overview,
+  queueOf,
+  type Trial,
+  trialOf,
+  useLetters,
+} from '../store'
 import { Headline, Inset, Stale, Waiting } from '../ui'
 
-type End = 'back' | 'fixed' | 'thrown'
+type End = 'back' | 'fixed' | 'thrown' | 'gone'
 
 export function MessagePage(props: { params: JsonObject }) {
   const queue = String(props.params.queue ?? '')
@@ -41,9 +53,7 @@ export function MessagePage(props: { params: JsonObject }) {
     const l = found()
     if (l) setLetter(l)
   })
-  createEffect(() => {
-    if (overview() && !untrack(() => deadOf(queue))) void loadDead(queue)
-  })
+  useLetters(() => [queue])
   return (
     <Show when={letter()} fallback={<NotThere queue={queue} />}>
       {(l: Accessor<Letter>) => <Message queue={queue} letter={l} fix={props.params.fix === true} />}
@@ -68,7 +78,8 @@ function NotThere(props: { queue: string }) {
 
 function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean }) {
   const draft = createDraft(props.queue, props.letter)
-  const canFix = () => overview()?.can.replace === true
+  // One of a named queue that is not set up now is refused by the worker: nothing says what its envelope means.
+  const canFix = () => overview()?.can.replace === true && !(props.letter().calls && !queueOf(props.queue)?.rules)
   const [fixing, setFixing] = createSignal(props.fix && untrack(canFix))
   const [diff, setDiff] = createSignal(true)
   const [busy, setBusy] = createSignal(false)
@@ -77,18 +88,19 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
     await iii.clipboard.writeText(JSON.stringify(draft.data(), null, 2))
     iii.ui.toast('Copied what is inside')
   }
-  const act = async (what: End, go: () => Promise<boolean>) => {
+  const act = async (what: End, go: () => Promise<Outcome>) => {
     if (busy()) return
     setBusy(true)
-    if (await go()) setEnd(what)
+    const outcome = await go()
+    if (outcome) setEnd(outcome === 'gone' ? 'gone' : what)
     setBusy(false)
   }
   const putBack = () =>
-    draft.changes()
-      ? act('fixed', () => replace(props.queue, props.letter(), draft.data()))
+    draft.changes().length
+      ? act('fixed', () => replace(props.queue, props.letter(), draft.data(), draft.changes()))
       : act('back', () => tryOne(props.queue, props.letter()))
   const discard = () => {
-    draft.set(draft.was())
+    draft.reset()
     setFixing(false)
   }
   return (
@@ -136,7 +148,7 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
             <Row gap={8} padding={[8, 16]} align="center">
               <Column weight={1}>
                 <Text role="strong" testTag="changes-count">
-                  {draft.changes() ? count(draft.changes(), 'change') : 'No change yet'}
+                  {draft.changes().length ? count(draft.changes().length, 'change') : 'No change yet'}
                 </Text>
                 <Text
                   role="small"
@@ -148,13 +160,13 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
                 </Text>
               </Column>
               <Button testTag="discard" kind="ghost" enabled={!busy()} onPress={discard}>
-                {draft.changes() ? 'Discard' : 'Cancel'}
+                {draft.changes().length ? 'Discard' : 'Cancel'}
               </Button>
               <Button
                 testTag="put-back"
                 kind="primary"
                 loading={busy()}
-                enabled={iii.env.online}
+                enabled={iii.env.online && !typedTooLong(draft).length}
                 onPress={() => void putBack()}
               >
                 Put back
@@ -176,7 +188,7 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
               <Apart draft={draft} />
               <Inside draft={draft} editable={fixing()} title={fixing() ? 'CHANGE WHAT IS WRONG' : 'WHAT IS INSIDE'} />
             </Inset>
-            <Show when={fixing() && diff() && draft.changes()}>
+            <Show when={fixing() && diff() && draft.changes().length}>
               <Changes draft={draft} />
             </Show>
           </Scroll>
@@ -208,12 +220,12 @@ export function whereabouts(queue: string, trial: Trial | undefined): StepItem {
         end: trial.took === null ? undefined : tookText(trial.took),
         state: 'done',
       }
-    case 'failed': {
-      const said = lettersOf(queue).find((l) => l.id === trial.id)?.error
-      return { title: 'It gave up again', detail: said ?? 'It is back on the list.', state: 'failed' }
-    }
+    case 'failed':
+      return { title: 'It gave up again', detail: trial.error ?? 'It is among the ones that gave up.', state: 'failed' }
     case 'gone':
-      return { title: 'It is not on the list any more', detail: again, state: 'done' }
+      return q?.unheard
+        ? { title: 'It waits', detail: unheardText(q), state: 'active' }
+        : { title: 'It left the list', detail: `Nothing here says what became of it. ${again}`, state: 'done' }
     default: {
       const wait = q ? waitOf(q) : null
       return {
@@ -237,12 +249,22 @@ function Ended(props: { queue: string; draft: Draft; end: End }) {
     return t?.id === props.draft.letter().id ? t : undefined
   }
   // When it was done: the page is drawn with it.
-  const at = clockTime(clock(), Date.now())
+  const at = clockTime(clock(), clockNow())
   const tries = () => queueOf(props.queue)?.rules?.tries ?? props.draft.letter().attempts
   const items = (): StepItem[] => {
     if (props.end === 'thrown') {
       return [
         { title: `Taken out of ${props.queue}`, detail: 'It is deleted, and nobody gets it.', state: 'done', end: at },
+      ]
+    }
+    if (props.end === 'gone') {
+      return [
+        {
+          title: 'It had left the list',
+          detail: 'It went back in line before, or someone threw it away. Nothing was done to it now.',
+          state: 'pending',
+          end: at,
+        },
       ]
     }
     const own = `its ${count(tries(), 'try', 'tries')} again`
@@ -258,7 +280,12 @@ function Ended(props: { queue: string; draft: Draft; end: End }) {
       whereabouts(props.queue, trial()),
     ]
   }
-  const title = { back: 'Back in line', fixed: 'Fixed, and back in line', thrown: 'Thrown away' }
+  const title = {
+    back: 'Back in line',
+    fixed: 'Fixed, and back in line',
+    thrown: 'Thrown away',
+    gone: 'It was not there any more',
+  }
   return (
     <Scroll testTag="ended" gap={20} padding={[16, 0, 32, 0]}>
       <Inset gap={20}>

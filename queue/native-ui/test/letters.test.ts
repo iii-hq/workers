@@ -11,18 +11,22 @@ import {
   reasonKey,
   searchText,
   titleText,
+  tooLong,
   underText,
   withData,
 } from '../src/model/letters'
 import { columnsOf, sorted } from '../src/model/table'
 import { changesIn, stepsOf } from '../src/model/tries'
-import { CLOCK, LETTERS, NOW, ODD, old, STOCK } from './data'
+import { CLOCK, LETTERS, NAMED, NOW, ODD, old, STOCK, TOPIC } from './data'
 
-const emails = readLetters(LETTERS)
-const stock = readLetters(STOCK)
+const emails = readLetters(LETTERS, NAMED)
+const stock = readLetters(STOCK, TOPIC)
 const odd = emails.find((l) => l.id === ODD) as Letter
 const plain = (data: unknown[]): Letter[] =>
-  readLetters(data.map((payload, i) => ({ id: `m${i}`, payload, retries: 1 })))
+  readLetters(
+    data.map((payload, i) => ({ id: `m${i}`, payload, retries: 1 })),
+    TOPIC,
+  )
 
 describe('a named queue’s message', () => {
   it('comes out of its envelope', () => {
@@ -38,7 +42,7 @@ describe('a named queue’s message', () => {
   })
 
   it('from before the tries were kept has no error and no time of failure', () => {
-    const [l] = readLetters([old(LETTERS[0])])
+    const [l] = readLetters([old(LETTERS[0])], NAMED)
     expect(l.error).toBeNull()
     expect(l.failedAt).toBeNull()
     expect(l.sentAt).toBe(emails[0].sentAt)
@@ -47,10 +51,13 @@ describe('a named queue’s message', () => {
   })
 
   it('on RabbitMQ has a real error, and a moment in seconds', () => {
-    const [topic, named] = readLetters([
-      { id: 'a', payload: 1, error: 'no reply', failed_at: 1_797_610_000, retries: 3 },
-      { id: 'b', payload: 1, error: 'Function mailer::send exhausted retries', failed_at: 0, retries: 3 },
-    ])
+    const [topic, named] = readLetters(
+      [
+        { id: 'a', payload: 1, error: 'no reply', failed_at: 1_797_610_000, retries: 3 },
+        { id: 'b', payload: 1, error: 'Function mailer::send exhausted retries', failed_at: 0, retries: 3 },
+      ],
+      TOPIC,
+    )
     expect(topic).toMatchObject({ error: 'no reply', failedAt: 1_797_610_000_000 })
     expect(named).toMatchObject({ error: null, failedAt: null })
   })
@@ -157,6 +164,75 @@ describe('one that is not like the others', () => {
   })
 })
 
+/** `n` messages with nothing in common but their shape, as a busy service sends them. */
+const apart = (n: number, more: (i: number) => Record<string, unknown> = () => ({})) =>
+  plain(
+    Array.from({ length: n }, (_, i) => ({
+      to: `person${i}@acme.example`,
+      event: ['order.paid', 'order.sent', 'order.back'][i % 3],
+      url: `https://acme.example/hooks/${(i * 7919).toString(16)}`,
+      ...more(i),
+    })),
+  )
+
+describe('many that are all different', () => {
+  it('still have the odd one among them', () => {
+    const r = readTogether(apart(300, (i) => (i === 211 ? { to: 'person211@acme' } : {})))
+    expect([...r.odd]).toEqual([['m211', expect.objectContaining({ field: 'to', says: 'has no dot after the @' })]])
+  })
+
+  it('and long still have the odd one, found in the short fields', () => {
+    const html = 'thanks for your order '.repeat(1000)
+    const r = readTogether(apart(41, (i) => ({ html: `${i} ${html}`, ...(i === 7 ? { to: '' } : {}) })))
+    expect([...r.odd]).toEqual([['m7', expect.objectContaining({ field: 'to', says: 'is empty' })]])
+  })
+
+  it('past what is looked at show without the odd one, and never without the rest', () => {
+    const fields = (i: number) =>
+      Object.fromEntries(Array.from({ length: 30 }, (_, k) => [`cc${k}`, `${'x'.repeat(250)}${i}@${k}.example`]))
+    const all = apart(300, (i) => ({ ...fields(i), ...(i === 9 ? { to: 'nobody' } : {}), zip: `${i}` }))
+    // `to` comes first and is cheap; the thirty after it run out of what may be read.
+    const r = readTogether(all)
+    expect(r.odd.size).toBe(0)
+    expect(r).toMatchObject({ title: 'to', kind: 'event', count: 300 })
+    expect(r.kinds.map((k) => k.count)).toEqual([100, 100, 100])
+  })
+
+  it('put their errors together by how they begin, however long', () => {
+    const long = (i: number) => ({ ...emails[0], error: `status 503 ${'ab12'.repeat(5000)} ${i}` })
+    expect(reasonKey(long(1))).toBe(reasonKey(long(2)))
+    expect((reasonKey(long(1)) ?? '').length).toBeLessThan(400)
+  })
+})
+
+describe('what a message is', () => {
+  const envelope = (LETTERS[0] as { payload: Record<string, unknown> }).payload
+  const from = (payload: unknown, where: typeof TOPIC) => readLetters([{ id: 'a', payload, retries: 1 }], where)[0]
+
+  it('is all of it on a topic, also when it looks like an envelope', () => {
+    const l = from({ ...envelope, tenant: 'acme' }, TOPIC)
+    expect(l.data).toMatchObject({ tenant: 'acme', function_id: 'mailer::send' })
+    expect(l.calls).toBeNull()
+  })
+
+  it('is what is in the envelope on a named queue, and on one that is not set up now', () => {
+    expect(from(envelope, NAMED).calls).toBe('mailer::send')
+    const left = { rules: null, unheard: true }
+    expect(from(envelope, left).calls).toBe('mailer::send')
+    expect(from({ ...envelope, tenant: 'acme' }, left).calls).toBeNull()
+  })
+})
+
+describe('a number this app cannot write to the last digit', () => {
+  it('is found wherever it is, and only it', () => {
+    const data = JSON.parse(
+      '{"to":"a","account_id":1234567890123456789,"lines":[{"ref":9007199254740993}],"n":9007199254740991,"x":0.1}',
+    )
+    expect(tooLong(data)).toEqual(['account_id', 'lines'])
+    expect(tooLong(12)).toEqual([])
+  })
+})
+
 describe('the fields', () => {
   it('say what the others have in them', () => {
     const r = readTogether(emails)
@@ -222,11 +298,11 @@ describe('the tries', () => {
   })
 
   it('of a topic that kept none say nothing', () => {
-    expect(stepsOf(readLetters([old(STOCK[0])])[0])).toBeNull()
+    expect(stepsOf(readLetters([old(STOCK[0])], TOPIC)[0])).toBeNull()
   })
 
   it('past the ones that are kept do not call the first kept one the first', () => {
-    const [l] = readLetters([{ ...LETTERS[0], retries: 40 }])
+    const [l] = readLetters([{ ...LETTERS[0], retries: 40 }], NAMED)
     expect(stepsOf(l)?.[0].title).toBe('before')
   })
 })

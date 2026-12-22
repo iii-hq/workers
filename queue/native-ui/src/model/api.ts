@@ -4,6 +4,13 @@ import type { JsonObject, JsonValue } from '@iii-dev/native-ui'
 import { type Clock, UTC } from './time'
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+/** What `queue::redrive-messages` and `queue::discard-messages` did with the ids they got. */
+export interface Moved {
+  moved: string[]
+  /** Not there any more. */
+  gone: string[]
+}
+
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
@@ -33,16 +40,28 @@ export interface Recent {
   gaveUp: number[]
 }
 
+/** What a topic holds for listeners that are gone. */
+export interface Left {
+  waiting: number
+  dead: number
+}
+
 export interface Queue {
   name: string
+  /** What waits for someone who listens: `left` is not in it, as nothing takes that. */
   waiting: number | null
   running: number | null
+  /** All that gave up, also what is left. */
   dead: number | null
   /** Totals that only grow. */
   delivered: number | null
   failed: number | null
   rules: Rules | null
   recent: Recent | null
+  /** Nobody listens to it now (or the named queue is not set up): it is here for what it still holds. */
+  unheard: boolean
+  /** With someone who listens, what others left; null when there is none. */
+  left: Left | null
 }
 
 /** What the transport can tell and do. */
@@ -105,16 +124,22 @@ export function readOverview(raw: unknown): Overview {
       const name = isObject(q) && str(q.name)
       // The engine's own topics: seen only when something in them needs a person.
       if (!name || (q.internal === true && !num(q.depth) && !num(q.dlq_depth))) return []
+      const unheard = q.no_listener === true
+      const behind = isObject(q.left_behind) && !unheard ? q.left_behind : null
+      const left = { waiting: num(behind?.depth) ?? 0, dead: num(behind?.dlq_depth) ?? 0 }
+      const depth = num(q.depth)
       return [
         {
           name,
-          waiting: num(q.depth),
+          waiting: depth === null ? null : Math.max(0, depth - left.waiting),
           running: num(q.running),
           dead: num(q.dlq_depth),
           delivered: num(q.delivered),
           failed: num(q.failed),
           rules: readRules(q.config),
           recent: readRecent(q.recent),
+          unheard,
+          left: left.waiting || left.dead ? left : null,
         },
       ]
     }),
@@ -146,6 +171,8 @@ export interface Letter {
   tries: Try[]
   /** Why the last one failed; null when it was not kept. */
   error: string | null
+  /** How long it is, as the worker counts it. */
+  bytes: number
 }
 
 /** What the worker writes in place of an error it did not keep. */
@@ -164,13 +191,28 @@ const traceOf = (parent: unknown): string | null => {
   return trace && trace.length === 32 ? trace : null
 }
 
-export function readLetters(raw: unknown): Letter[] {
+/** Which queue messages are from: a named one's are in an envelope, a topic's are what was sent, whatever it looks like. */
+export type From = Pick<Queue, 'rules' | 'unheard'> | undefined
+
+const ALWAYS = ['function_id', 'data', 'message_id', 'max_retries', 'backoff_ms']
+const MAYBE = ['traceparent', 'baggage', 'namespace', 'priority']
+
+/** The envelope of a named queue's message: the function, the trace and the data. */
+function envelopeOf(payload: unknown, from: From): Record<string, unknown> | null {
+  if (!isObject(payload) || !ALWAYS.every((name) => name in payload) || !str(payload.function_id)) return null
+  if (from?.rules) return payload
+  // Nobody says what this one was: only what can't be anything else.
+  const only = Object.keys(payload).every((name) => ALWAYS.includes(name) || MAYBE.includes(name))
+  return from?.unheard && only ? payload : null
+}
+
+export function readLetters(raw: unknown, from: From): Letter[] {
   return list(raw).flatMap((m): Letter[] => {
     const id = isObject(m) && str(m.id)
     if (!id) return []
-    // A named queue's message is in its envelope: the function, the trace and the data.
-    const inside = isObject(m.payload) ? m.payload : null
-    const wrapped = !!inside && 'data' in inside && !!str(inside.function_id) && !!str(inside.message_id)
+    const inside = envelopeOf(m.payload, from)
+    // Read without what it holds: the worker says which function it calls.
+    const called = m.payload === undefined && (from?.rules || from?.unheard) ? str(m.function_id) : null
     const tries = list(m.tries).flatMap((t) => {
       const at = isObject(t) ? num(t.at) : null
       return isObject(t) && at !== null ? [{ at, tookMs: num(t.took_ms) ?? 0, error: str(t.error) ?? '' }] : []
@@ -181,16 +223,17 @@ export function readLetters(raw: unknown): Letter[] {
     return [
       {
         id,
-        data: (wrapped ? inside.data : (m.payload ?? null)) as JsonValue,
-        calls: wrapped ? str(inside.function_id) : null,
-        traceId: wrapped ? traceOf(inside.traceparent) : null,
-        waitMs: wrapped ? num(inside.backoff_ms) : null,
+        data: (inside ? inside.data : (m.payload ?? null)) as JsonValue,
+        calls: inside ? str(inside.function_id) : called,
+        traceId: inside ? traceOf(inside.traceparent) : null,
+        waitMs: inside ? num(inside.backoff_ms) : null,
         attempts: num(m.retries) ?? tries.length,
         sentAt,
         // Without its tries the worker says when it was sent instead.
         failedAt: tries.length || failedAt !== sentAt ? failedAt : null,
         tries,
         error: tries.length ? tries[tries.length - 1].error : error && !NO_ERROR.test(error) ? error : null,
+        bytes: num(m.size_bytes) ?? 0,
       },
     ]
   })
@@ -214,7 +257,7 @@ export interface Line {
   messages: Waiter[]
 }
 
-export function readLine(raw: unknown): Line {
+export function readLine(raw: unknown, from: From): Line {
   const answer = isObject(raw) ? raw : {}
   return {
     running: list(answer.running).filter((id): id is string => typeof id === 'string'),
@@ -223,17 +266,22 @@ export function readLine(raw: unknown): Line {
     messages: list(answer.messages).flatMap((m): Waiter[] => {
       const id = isObject(m) && str(m.id)
       if (!id) return []
-      const payload = m.payload as JsonValue | undefined
-      const data = isObject(payload) && 'data' in payload && str(payload.function_id) ? payload.data : payload
+      const inside = envelopeOf(m.payload, from)
       return [
         {
           id,
           sentAt: num(m.sent_at) ?? 0,
           tries: num(m.tries) ?? 0,
           nextAt: num(m.next_at) ?? 0,
-          data: data as JsonValue | undefined,
+          data: (inside ? inside.data : m.payload) as JsonValue | undefined,
         },
       ]
     }),
   }
+}
+
+export function readMoved(raw: unknown): Moved {
+  const answer = isObject(raw) ? raw : {}
+  const ids = (v: unknown) => list(v).filter((id): id is string => typeof id === 'string')
+  return { moved: ids(answer.redriven ?? answer.discarded), gone: ids(answer.gone) }
 }

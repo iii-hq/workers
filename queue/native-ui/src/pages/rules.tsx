@@ -46,7 +46,7 @@ import {
   WAITS,
 } from '../model/rules'
 import { count, grouped, MINUTE, plural, spanText, whenText } from '../model/time'
-import { useLine } from '../parts'
+import { useExample } from '../parts'
 import { clock, now, overview, queueOf, readingOf } from '../store'
 import { Inset, NoQueue, Section, SIDE, Stale, Waiting, whole } from '../ui'
 import { callsOf } from './queue'
@@ -267,17 +267,19 @@ const Heading = (props: { title: string; value: string }) => (
 
 /** Any order, or in order for each value of a field: the fields are the ones seen in its messages. */
 function OrderChoice(props: { queue: string; form: Form; set: (part: Partial<Form>) => void }) {
-  const line = useLine(() => queueOf(props.queue), 5)
+  // One of its messages is enough to know their fields.
+  const like = useExample(
+    () => queueOf(props.queue),
+    () => true,
+  )
   const fields = createMemo(() => {
     const seen = new Set<string>()
     if (props.form.inOrderBy) seen.add(props.form.inOrderBy)
     for (const [name, field] of readingOf(props.queue).fields) {
       if (field.types.has('string') || field.types.has('number')) seen.add(name)
     }
-    for (const m of line()?.messages ?? []) {
-      for (const [name, v] of Object.entries(fieldsOf(m.data) ?? {})) {
-        if (typeof v === 'string' || typeof v === 'number') seen.add(name)
-      }
+    for (const [name, v] of Object.entries(fieldsOf(like()) ?? {})) {
+      if (typeof v === 'string' || typeof v === 'number') seen.add(name)
     }
     return [...seen].slice(0, 12)
   })
@@ -300,7 +302,7 @@ function OrderChoice(props: { queue: string; form: Form; set: (part: Partial<For
       </Row>
       <Text role="small" tone="muted">
         {props.form.inOrderBy
-          ? `One at a time for each ${props.form.inOrderBy}: one that fails holds the ones after it. A message without ${props.form.inOrderBy} gives up at once.`
+          ? `One at a time for each ${props.form.inOrderBy}: one that fails holds the ones after it. One without ${props.form.inOrderBy} is never called: it gives up when its tries run out.`
           : fields().length
             ? 'One that fails lets the others pass.'
             : 'The fields to keep an order by show here once a message was seen.'}

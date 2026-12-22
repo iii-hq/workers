@@ -1,15 +1,15 @@
 /** The first page: what gave up, what to do about it, and the rest in a few lines. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LETTERS, LETTERS_OF, old, queues, STOCK } from './data'
-import { app, called, has, only, read, world } from './fake'
+import { LETTERS, LETTERS_OF, NOW, old, queues, STOCK } from './data'
+import { app, called, has, idsOf, only, read, takeAway, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
   expect(host.exceptions).toEqual([])
   expect(host.violations).toEqual([])
 })
-const ids = (fn: string) => called(host, fn).map((p) => p.message_id)
+const ids = (fn: string) => idsOf(host, fn)
 
 describe('what needs you', () => {
   it('names each queue where some gave up, the quickest to settle first', async () => {
@@ -71,7 +71,7 @@ describe('what needs you', () => {
     }
     host = await app(w)
     expect(read(host, 'headline')).toBe('emails stands still. Nothing gave up.')
-    expect(read(host, 'line-emails')).toContain('312 wait, none done in the last 5 min')
+    expect(read(host, 'line-emails')).toContain('312 wait, 5 run, none done in the last 5 min')
   })
 
   it('from a worker that kept no error says nothing of it', async () => {
@@ -86,7 +86,7 @@ describe('a queue with few', () => {
     host = await app(world({ fate: 'running' }))
     await host.press('try-inventory.sync')
     await host.settle()
-    expect(ids('queue::redrive-message')).toEqual(['s-1'])
+    expect(ids('queue::redrive-messages')).toEqual(['s-1'])
     await host.tick(800)
     expect(host.prop('card-inventory.sync-text', 'text')).toBe('guarulhos is on its way.')
     expect(host.prop('try-inventory.sync', 'loading')).toBe(true)
@@ -103,7 +103,7 @@ describe('a queue with few', () => {
     expect(host.prop('back-inventory.sync', 'text')).toBe('Put back the other 2')
     await host.press('back-inventory.sync')
     await host.settle()
-    expect(ids('queue::redrive-message')).toEqual(['s-1', 's-2', 's-3'])
+    expect(ids('queue::redrive-messages')).toEqual(['s-1', 's-2', 's-3'])
     await host.tick(100)
     expect(has(host, 'card-inventory.sync')).toBe(false)
     expect(read(host, 'headline')).toContain('41 messages gave up in 1 queue')
@@ -119,12 +119,12 @@ describe('a queue with few', () => {
   })
 
   it('says why one could not go back, and keeps it', async () => {
-    const w = world({ broken: { 'queue::redrive-message': new HostError('queue_error', 'the store is read-only') } })
+    const w = world({ broken: { 'queue::redrive-messages': new HostError('queue_error', 'the store is read-only') } })
     host = await app(w)
     await host.press('try-inventory.sync')
     await host.settle()
     expect(host.toasts.at(-1)).toMatchObject({
-      text: 'Couldn’t put guarulhos back: the store is read-only',
+      text: 'guarulhos didn’t go back: the store is read-only',
       kind: 'error',
     })
     expect(read(host, 'names-inventory.sync')).toBe('guarulhos\ncampinas\nrecife')
@@ -147,11 +147,11 @@ describe('a queue with many', () => {
     await host.settle()
     expect(host.toasts.at(-1)).toMatchObject({ text: '35 messages go back in line', action: 'Undo' })
     // They leave the screen at once, and the engine when nobody took it back.
-    expect(ids('queue::redrive-message')).toEqual([])
+    expect(ids('queue::redrive-messages')).toEqual([])
     expect(read(host, 'headline')).toContain('9 messages gave up in 2 queues')
     undo(false)
     await host.tick(100)
-    expect(ids('queue::redrive-message')).toHaveLength(35)
+    expect(ids('queue::redrive-messages')).toHaveLength(35)
     expect(host.prop('card-emails-text', 'text')).toBe('35 went back. Only the 6 that expired are left.')
     expect(host.prop('throw-emails', 'text')).toBe('Throw away 6')
   })
@@ -161,7 +161,7 @@ describe('a queue with many', () => {
     await host.press('back-emails')
     await host.press('put-back-go')
     await host.settle()
-    expect(ids('queue::redrive-message')).toEqual([])
+    expect(ids('queue::redrive-messages')).toEqual([])
     expect(read(host, 'headline')).toContain('44 messages')
   })
 
@@ -172,7 +172,9 @@ describe('a queue with many', () => {
     await host.settle()
     await host.env({ visible: false })
     await host.settle()
-    expect(ids('queue::redrive-message')).toHaveLength(35)
+    // All of them in the one call: the system may stop the app before a second one.
+    expect(called(host, 'queue::redrive-messages')).toHaveLength(1)
+    expect(ids('queue::redrive-messages')).toHaveLength(35)
   })
 
   it('takes the expired ones too when asked', async () => {
@@ -182,19 +184,55 @@ describe('a queue with many', () => {
     expect(host.prop('put-back-go', 'text')).toBe('Put back 41')
     await host.press('put-back-go')
     await host.tick(100)
-    expect(ids('queue::redrive-message')).toHaveLength(41)
+    expect(ids('queue::redrive-messages')).toHaveLength(41)
   })
 
-  it('says how many went when some did not', async () => {
-    const broken = Object.fromEntries(
-      LETTERS.slice(0, 2).map((l) => [`queue::redrive-message ${l.id}`, new HostError('queue_error', 'busy')]),
-    )
-    host = await app(world({ broken }))
+  it('says that they did not go when the worker refuses, and keeps them', async () => {
+    host = await app(world({ broken: { 'queue::redrive-messages': new HostError('queue_error', 'busy') } }))
     await host.press('back-emails')
     await host.press('put-back-go')
     await host.tick(100)
-    expect(host.toasts.at(-1)?.text).toBe('33 of 35 went back, the others are still here: busy')
-    expect(host.prop('card-emails-dead', 'text')).toBe('8 gave up')
+    expect(host.toasts.at(-1)?.text).toBe('They didn’t go back: busy')
+    expect(host.prop('card-emails-dead', 'text')).toBe('41 gave up')
+  })
+
+  it('goes in one call, in the order they gave up in', async () => {
+    host = await app(world())
+    await host.press('back-emails')
+    await host.press('put-back-go')
+    await host.tick(100)
+    const [call, ...others] = called(host, 'queue::redrive-messages')
+    expect(others).toEqual([])
+    const order = LETTERS.map((l) => l.id).filter((id) => (call.message_ids as unknown[]).includes(id))
+    expect(call.message_ids).toEqual(order)
+    expect(order).toHaveLength(35)
+  })
+
+  it('counts only the ones that were there', async () => {
+    const w = world()
+    host = await app(w)
+    await host.press('back-emails')
+    // Someone else puts the first two back while the sheet is open.
+    takeAway(w, 'emails', [LETTERS[0].id, LETTERS[1].id])
+    await host.press('put-back-go')
+    await host.tick(100)
+    expect(host.toasts.at(-1)?.text).toBe('33 went back, 2 were already gone')
+    expect(host.prop('card-emails-text', 'text')).toBe('33 went back. Only the 6 that expired are left.')
+  })
+
+  it('says so when none was there any more', async () => {
+    const w = world()
+    host = await app(w)
+    await host.press('back-emails')
+    takeAway(
+      w,
+      'emails',
+      LETTERS.map((l) => l.id),
+    )
+    await host.press('put-back-go')
+    await host.tick(100)
+    expect(host.toasts.at(-1)?.text).toBe('None of the 35 was there any more')
+    expect(read(host)).not.toContain('went back')
   })
 
   it('asks before throwing away, and says how many', async () => {
@@ -214,7 +252,7 @@ describe('a queue with many', () => {
     await host.press('throw-emails')
     await host.tick(100)
     expect(asked).toMatchObject({ title: 'Throw away 6 messages?', confirm: 'Throw away 6', destructive: true })
-    expect(ids('queue::discard')).toHaveLength(6)
+    expect(ids('queue::discard-messages')).toHaveLength(6)
     expect(read(host, 'headline')).toContain('Nothing needs you.')
   })
 
@@ -278,13 +316,110 @@ describe('without the engine, or without queues', () => {
     await host.press('try-inventory.sync')
     await host.tick(1100)
     expect(host.prop('card-inventory.sync-text', 'text')).toBe(
-      'guarulhos went back, and is not on this list any more. The other 2 can go.',
+      'guarulhos went back, and nothing here says what became of it. The other 2 are still here.',
     )
+  })
+
+  it('on RabbitMQ does not say that queues move when it cannot tell', async () => {
+    const blank = { running: null, delivered: null, failed: null, recent: undefined }
+    const [, stock, orders, payments] = queues()
+    const topics = [stock, orders, payments].map((q) => ({ ...q, ...blank, depth: null, dlq_depth: null }))
+    const w = world({
+      adapter: 'rabbitmq',
+      can: { dead: true, totals: false, waiting: false, replace: false },
+      queues: topics,
+      dead: {},
+    })
+    host = await app(w)
+    expect(read(host, 'headline')).toBe(
+      'RabbitMQ doesn’t say what gave up. RabbitMQ doesn’t say what waits in the 3 queues.',
+    )
+    expect(read(host, 'rest')).toContain('RabbitMQ doesn’t say how 3 queues do')
+    expect(read(host)).not.toMatch(/moving|quiet|Nothing needs/)
+    host.dispose()
+    // A named one there tells what waits, and not how fast it goes.
+    const named = { ...queues()[0], ...blank, depth: 0, dlq_depth: 0 }
+    host = await app({ ...w, queues: [named] })
+    expect(read(host, 'headline')).toBe('Nothing needs you. Nothing waits in the queue.')
+  })
+
+  it('on Redis says that it tells nothing of a queue', async () => {
+    const blank = { running: null, depth: null, dlq_depth: null, delivered: null, failed: null, recent: undefined }
+    host = await app(
+      world({
+        adapter: 'redis',
+        can: { dead: false, totals: false, waiting: false, replace: false },
+        queues: [{ ...queues()[1], ...blank }],
+      }),
+    )
+    expect(read(host, 'headline')).toBe('Redis doesn’t say what gave up. Redis doesn’t say what waits in the queue.')
   })
 
   it('with no queue yet, says when one shows up', async () => {
     host = await app(world({ queues: [] }))
     expect(read(host, 'empty')).toContain('No queues yet')
+  })
+})
+
+describe('a queue whose worker is gone', () => {
+  it('keeps what gave up on the page, and says that nobody listens', async () => {
+    const w = only(['inventory.sync', 'orders.created'])
+    host = await app(w)
+    Object.assign(w.queues[0], {
+      no_listener: true,
+      left_behind: { depth: 0, dlq_depth: 3 },
+      delivered: null,
+      failed: null,
+      recent: undefined,
+    })
+    await host.tick(6000)
+    expect(read(host, 'headline')).toContain('3 messages gave up in 1 queue')
+    expect(host.prop('card-inventory.sync-text', 'text')).toBe(
+      'Sent at 11:30, 3 tries each. Nobody listens to inventory.sync now: what goes back waits until a worker does.',
+    )
+    // Trying one first tells nothing: nobody would take it.
+    expect(has(host, 'try-inventory.sync')).toBe(false)
+  })
+
+  it('says what waits with nobody to take it', async () => {
+    const w = only(['orders.created', 'thumbnails'])
+    Object.assign(w.queues[0], {
+      no_listener: true,
+      left_behind: { depth: 12, dlq_depth: 0 },
+      depth: 12,
+      delivered: null,
+      failed: null,
+      recent: undefined,
+    })
+    host = await app(w)
+    expect(read(host, 'headline')).toBe('Nobody listens to orders.created now. Nothing gave up.')
+    expect(read(host, 'line-orders.created')).toBe('orders.created has nobody listening\n12 wait, and nobody listens')
+  })
+})
+
+describe('a queue that finishes nothing', () => {
+  it('is not called quiet', async () => {
+    const w = only(['webhooks.out', 'thumbnails'])
+    const none = Array(30).fill(0)
+    const recent = { until: NOW, every_ms: 10_000, arrived: none, done: none, gave_up: none }
+    Object.assign(w.queues[1], { running: 5, recent })
+    host = await app(w)
+    expect(read(host, 'headline')).toBe('In webhooks.out, 5 run, none done in the last 5 min. Nothing gave up.')
+    expect(read(host, 'line-webhooks.out')).toBe('webhooks.out finishes none\n5 run, none done in the last 5 min')
+  })
+})
+
+describe('a device whose clock is wrong', () => {
+  it('asks the worker what time it is', async () => {
+    const w = only(['emails'])
+    w.dead.emails = LETTERS_OF.emails.filter((l) => JSON.stringify(l).includes('expires_at'))
+    w.queues[0].dlq_depth = 6
+    // An hour behind this device: at 13:26:48 only the first of them had expired... none of them had.
+    w.ahead = -3_600_000
+    host = await app(w)
+    expect(host.prop('card-emails-text', 'text')).toBe('Sent from 13:14 to 13:40, 5 tries each.')
+    expect(has(host, 'throw-emails')).toBe(false)
+    expect(host.prop('back-emails', 'text')).toBe('Put back 6')
   })
 })
 

@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { at, NOW, queues, RULES } from './data'
-import { app, called, has, only, read, type World, world } from './fake'
+import { app, called, has, idsOf, only, read, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -14,7 +14,7 @@ const open = async (page: string, params: object, w: World = world(), options = 
   await host.mount(page, params as never)
   await host.settle()
 }
-const ids = (fn: string) => called(host, fn).map((p) => p.message_id)
+const ids = (fn: string) => idsOf(host, fn)
 
 describe('a queue', () => {
   it('says how its line does, its last minutes, and when what gave up was sent', async () => {
@@ -52,8 +52,11 @@ describe('a queue', () => {
     expect(read(host, 'retrying')).toBe(
       'WAITING FOR THEIR NEXT TRY\n1 message\nana@reis.example\ntry 3 of 5, sent at 14:20',
     )
-    // The payloads are asked for only here, by the page on top.
-    expect(called(host, 'queue::waiting').at(-1)).toEqual({ queue: 'emails', limit: 20, payloads: true })
+    // What is in one is asked for once, and only for the ones that are named.
+    await host.tick(12_000)
+    const asked = called(host, 'queue::waiting')
+    expect(asked.length).toBeGreaterThan(3)
+    expect(asked.filter((p) => p.payloads)).toEqual([{ queue: 'emails', message_ids: ['a'], payloads: true }])
   })
 
   it('with few that gave up, tries one of them and then the rest', async () => {
@@ -62,12 +65,12 @@ describe('a queue', () => {
     expect(read(host, 'few')).toContain('SENT AT 11:30, 3 TRIES EACH\n3 left')
     await host.press('one-s-1')
     await host.tick(1000)
-    expect(ids('queue::redrive-message')).toEqual(['s-1'])
+    expect(ids('queue::redrive-messages')).toEqual(['s-1'])
     expect(host.prop('trial', 'subtitle')).toMatch(/^Was handled in under \d s$/)
     expect(host.prop('few-hint', 'text')).toBe('It works. The others can go together.')
     await host.press('put-back-rest')
     await host.tick(100)
-    expect(ids('queue::redrive-message')).toEqual(['s-1', 's-2', 's-3'])
+    expect(ids('queue::redrive-messages')).toEqual(['s-1', 's-2', 's-3'])
     expect(has(host, 'few')).toBe(false)
   })
 
@@ -83,10 +86,56 @@ describe('a queue', () => {
       { topic: 'inventory.sync', data: { warehouse: 'santos', since: '2026-12-18T14:15:00.000Z', full: false } },
     ])
     expect(read(host, 'sent-steps')).toBe(
-      'Sent santos: To everyone who listens. | 14:26:48\nHandled: One more done since you sent it.\nNothing gave up: Looked at the list again.',
+      'Sent santos: To everyone who listens. | 14:26:48\n1 more done since you sent it: None gave up. The queue counts them all together: it doesn’t say which one.',
     )
     // Never the function that queues work of code.
     expect(called(host, 'queue::enqueue')).toEqual([])
+  })
+
+  it('nobody listens to says so, keeps what gave up, and sends nothing to no one', async () => {
+    const w = world()
+    Object.assign(w.queues[1], {
+      no_listener: true,
+      left_behind: { depth: 2, dlq_depth: 3 },
+      depth: 2,
+      delivered: null,
+      failed: null,
+      recent: undefined,
+    })
+    await open('queue', { queue: 'inventory.sync' }, w)
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('nobody listens now · live')
+    expect(read(host, 'headline')).toBe('2 wait, and nobody listens.')
+    expect(host.prop('untold', 'text')).toBe(
+      'Nobody listens to inventory.sync now: what goes back waits until a worker does.',
+    )
+    expect(host.prop('few-hint', 'text')).toContain('Nobody listens')
+    expect([has(host, 'by-hand'), has(host, 'rules')]).toEqual([false, false])
+    // One that goes back only waits: it is not said to work.
+    await host.press('one-s-1')
+    await host.tick(1500)
+    expect(host.prop('trial', 'subtitle')).toContain('Went back')
+    expect(read(host, 'few')).not.toContain('It works')
+  })
+
+  it('with what another listener left says that it does not move', async () => {
+    const w = world()
+    Object.assign(w.queues[1], { left_behind: { depth: 2, dlq_depth: 1 }, depth: 2 })
+    await open('queue', { queue: 'inventory.sync' }, w)
+    expect(host.prop('untold', 'text')).toBe(
+      '2 more wait and 1 of what gave up was for a listener that is gone: they stay until it is back.',
+    )
+  })
+
+  it('does not send a number it cannot write to the last digit', async () => {
+    const w = world()
+    await open('queue', { queue: 'thumbnails' }, w)
+    await host.type('send-json', '{ "account_id": 1234567890123456789 }')
+    expect(host.prop('digits', 'text')).toBe(
+      'account_id is a number with more digits than this app can send. Nothing goes until it is shorter.',
+    )
+    expect(host.prop('send-go', 'enabled')).toBe(false)
+    await host.type('send-json', '{ "account_id": "1234567890123456789" }')
+    expect(host.prop('send-go', 'enabled')).toBe(true)
   })
 
   it('sends JSON as it is typed, once it is JSON', async () => {
@@ -149,7 +198,7 @@ describe('a queue', () => {
   it('that is not there is said so', async () => {
     await open('queue', { queue: 'nope' })
     expect(read(host, 'no-queue')).toBe(
-      'nope is not here\nNo worker listens to it any more, and nothing of it is kept.',
+      'nope is not here\nNo worker listens to it now, and nothing waits or gave up in it.',
     )
   })
 })
@@ -304,7 +353,7 @@ describe('all of them', () => {
     await host.press('back-emails')
     await host.press('put-back-go')
     await host.tick(100)
-    expect(ids('queue::redrive-message')).toHaveLength(35)
+    expect(ids('queue::redrive-messages')).toHaveLength(35)
   })
 
   it('without room for the charts leaves them out', async () => {

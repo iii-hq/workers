@@ -30,6 +30,7 @@ import { PaceChart, RulesRow, WhenSent } from '../parts'
 import {
   clock,
   deadCount,
+  deadKnown,
   hueOfQueue,
   lettersOf,
   now,
@@ -39,8 +40,9 @@ import {
   readingOf,
   sinceLastVisit,
   trialOf,
+  useLetters,
 } from '../store'
-import { type Ask, Headline, Inset, PutBackSheet, Section, SIDE, Stale, untold, Waiting } from '../ui'
+import { type Ask, Headline, Inset, PutBackSheet, Section, SIDE, Stale, transportName, untold, Waiting } from '../ui'
 import { NoQueues } from './needs'
 import { queueHeadline } from './queue'
 
@@ -60,6 +62,14 @@ export function DeskPage() {
   }
   /** The picked one, else where most gave up, else the first. */
   const top = () => queueOf(picked()) ?? troubled()[troubled().length - 1] ?? queues()[0]
+  useLetters(() => (top() ? [top().name] : []))
+  useLetters(
+    () =>
+      queues()
+        .filter((q) => q.dead === null)
+        .map((q) => q.name),
+    () => false,
+  )
   const dead = () => troubled().reduce((n, q) => n + deadCount(q), 0)
   const subtitle = () => {
     const since = sinceLastVisit()
@@ -252,7 +262,9 @@ function DeskRow(props: {
         hue={hueOfQueue(q().name)}
         selected={props.selected}
         title={q().name}
-        subtitle={deadCount(q()) ? undefined : 'nothing gave up'}
+        subtitle={
+          deadCount(q()) ? undefined : deadKnown(q()) ? 'nothing gave up' : `${transportName()} doesn’t say more`
+        }
         onPress={props.onPress}
         trailing={
           <Row gap={12} align="center">
@@ -390,7 +402,9 @@ function Panel(props: { queue: Queue; ask: (ask: Ask) => void }) {
           </Inset>
         </Show>
       </Show>
-      <RulesRow queue={q()} />
+      <Show when={!q().unheard}>
+        <RulesRow queue={q()} />
+      </Show>
       <Text role="small" tone="muted" padding={[0, SIDE]} visible={dead() === 0} testTag="panel-quiet">
         {q().delivered === null ? '' : `Nothing gave up. ${count(q().delivered as number, 'message')} handled in all.`}
       </Text>

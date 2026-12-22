@@ -23,7 +23,7 @@ import { Inset, Section, Stale, Waiting } from '../ui'
 export function SendPage(props: { params: JsonObject }) {
   const [topic, setTopic] = createSignal(typeof props.params.topic === 'string' ? props.params.topic : null)
   const [typed, setTyped] = createSignal('')
-  const topics = () => queues().filter((q) => !q.rules)
+  const topics = () => queues().filter((q) => !q.rules && !q.unheard)
   const named = () => queues().filter((q) => q.rules)
   const go = () => typed().trim() && setTopic(typed().trim())
   return (

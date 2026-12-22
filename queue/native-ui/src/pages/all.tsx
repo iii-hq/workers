@@ -23,7 +23,7 @@ import {
 } from '@iii-dev/native-ui'
 import { queuesLine, troubled } from '../many'
 import type { Queue } from '../model/api'
-import { clearText, lineText, moveText, paceOf, scaleOf, waitOf, waits } from '../model/pace'
+import { clearText, isHeld, lineText, moveText, paceOf, scaleOf, waitOf, waits } from '../model/pace'
 import { count, grouped, MINUTE, spanText } from '../model/time'
 import { momentText, PaceChart } from '../parts'
 import { clock, deadCount, hueOfQueue, now, overview, pinned, queueOf, queues } from '../store'
@@ -44,6 +44,7 @@ export function longest(): Queue | undefined {
 export function bigWait(q: Queue): { value: string; unit: string } {
   const wait = waitOf(q)
   if (q.waiting === null) return { value: '–', unit: '' }
+  if (isHeld(q)) return { value: grouped(q.running ?? 0), unit: q.running === 1 ? 'runs' : 'run' }
   if (wait === null) return { value: grouped(q.waiting), unit: q.waiting === 1 ? 'waits' : 'wait' }
   if (wait < MINUTE)
     return wait < 1000 ? { value: 'none', unit: '' } : { value: String(Math.round(wait / 1000)), unit: 's' }
@@ -198,7 +199,13 @@ function Top(props: { queue: Queue; longest: boolean; moment: number | null; onM
           {wait().unit}
         </Text>
         <Text role="small" tone="muted" weight={1} align="end" padding={[0, 0, footOf(size(), 4), 0]}>
-          {waitOf(q()) === null ? 'and nothing says how long' : 'until one sent now is handled'}
+          {q().unheard
+            ? 'and nobody listens'
+            : isHeld(q())
+              ? 'and none is done'
+              : waitOf(q()) === null
+                ? 'and nothing says how long'
+                : 'until one sent now is handled'}
         </Text>
       </Row>
       <Text tone="muted" visible={!!untold(q())}>

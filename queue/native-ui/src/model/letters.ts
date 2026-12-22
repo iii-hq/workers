@@ -35,13 +35,26 @@ const SECONDS = ['order', 'order_id', 'number', 'reference', 'invoice', 'id']
 const EXPIRES = /^(expires?(_?at|_?on)?|expiry|valid_?until|deadline)$/i
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d/
 const EMAIL = /^[^@\s]+@[^@\s]+$/
+const DOTTED = /@[^@]*\.[^@.]+$/
 const KIND_HUES: readonly Hue[] = ['blue', 'teal', 'amber', 'purple', 'green', 'rose']
 /** So many must agree before one of them is odd. */
 const ENOUGH = 8
 
+// Whoever sends the messages decides how long they are and how many fields they have, and a script that takes
+// too long is stopped for good. So each look at them has an end.
+
+/** The most characters of a text a rule reads: an address, a time or a name is never longer. */
+const SHORT = 320
+/** The characters all rules together read in one group. Past them no message is called odd. */
+const BUDGET = 300_000
+/** The fields read of one message; past them, only the ones with a name known here. */
+const FIELDS = 40
+/** The most of an error that tells it from another. */
+const ERROR = 300
+
 /** The instant a value is, when it is one: ISO text, or epoch seconds or milliseconds in a field that says so. */
 export function instantOf(value: JsonValue | undefined): number | null {
-  if (typeof value === 'string') return ISO.test(value) ? Date.parse(value) || null : null
+  if (typeof value === 'string') return value.length <= 40 && ISO.test(value) ? Date.parse(value) || null : null
   if (typeof value !== 'number' || value < 1e9) return null
   return value < 1e11 ? value * 1000 : value
 }
@@ -71,8 +84,8 @@ interface Seen {
   /** Each text and how many have it. */
   texts: Map<string, number>
   numbers: number[]
-  /** Distinct values. */
-  distinct: Set<string>
+  /** How many different values it has; each list and each object is its own. */
+  different: number
 }
 
 /** Why some of them gave up: their last errors, alike but for the numbers and names in them. */
@@ -99,23 +112,38 @@ export interface Reading {
 
 const typeOf = (v: JsonValue): string => (v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v)
 
+const KNOWN = [...TITLES, ...KINDS, ...SECONDS, 'expires_at', 'expires', 'expiry', 'valid_until', 'deadline']
+
+/** The fields of a message that are read with the others. */
+function namesOf(data: Fields): string[] {
+  const names = Object.keys(data)
+  if (names.length <= FIELDS) return names
+  const first = names.slice(0, FIELDS)
+  return [...first, ...KNOWN.filter((name) => name in data && !first.includes(name))]
+}
+
 function look(letters: readonly Letter[]): Map<string, Seen> {
   const all = new Map<string, Seen>()
+  const others = new Map<Seen, Set<JsonValue>>()
   for (const letter of letters) {
-    for (const [name, value] of Object.entries(fieldsOf(letter.data) ?? {})) {
+    const data = fieldsOf(letter.data) ?? {}
+    for (const name of namesOf(data)) {
+      const value = data[name] as JsonValue
       let seen = all.get(name)
       if (!seen) {
-        seen = { name, count: 0, types: new Map(), texts: new Map(), numbers: [], distinct: new Set() }
+        seen = { name, count: 0, types: new Map(), texts: new Map(), numbers: [], different: 0 }
         all.set(name, seen)
+        others.set(seen, new Set())
       }
       const type = typeOf(value)
       seen.count++
       seen.types.set(type, (seen.types.get(type) ?? 0) + 1)
-      seen.distinct.add(JSON.stringify(value))
       if (typeof value === 'string') seen.texts.set(value, (seen.texts.get(value) ?? 0) + 1)
+      else others.get(seen)?.add(value)
       if (typeof value === 'number') seen.numbers.push(value)
     }
   }
+  for (const [seen, rest] of others) seen.different = seen.texts.size + rest.size
   return all
 }
 
@@ -125,12 +153,12 @@ const mostly = (seen: Seen | undefined, type: string, of: number): seen is Seen 
 function titleOf(fields: Map<string, Seen>, count: number): string | null {
   for (const name of TITLES) {
     const seen = fields.get(name)
-    if (mostly(seen, 'string', count) && (count === 1 || seen.distinct.size > 1)) return name
+    if (mostly(seen, 'string', count) && (count === 1 || seen.different > 1)) return name
   }
   const texts = [...fields.values()].filter((f) => mostly(f, 'string', count) && !EXPIRES.test(f.name))
   // The one that tells most of them apart, the first among equals.
-  const best = texts.reduce<Seen | null>((a, b) => (!a || b.distinct.size > a.distinct.size ? b : a), null)
-  return best && (count === 1 || best.distinct.size > count / 2) ? best.name : null
+  const best = texts.reduce<Seen | null>((a, b) => (!a || b.different > a.different ? b : a), null)
+  return best && (count === 1 || best.different > count / 2) ? best.name : null
 }
 
 function kindOf(fields: Map<string, Seen>, count: number, title: string | null): string | null {
@@ -144,50 +172,98 @@ function kindOf(fields: Map<string, Seen>, count: number, title: string | null):
   return [...fields.values()].find(fits)?.name ?? null
 }
 
-/** The rules one can break when all the others keep them. */
-function oddOf(letter: Letter, fields: Map<string, Seen>, count: number): Odd | null {
-  const others = count - 1
-  const data = fieldsOf(letter.data)
-  if (others < ENOUGH || !data) return null
+/** What one text breaks when all the others keep it. `keeps` is null where a text is too long to tell. */
+interface Rule extends Omit<Odd, 'field'> {
+  keeps: (text: string) => boolean | null
+  /** It reads the text from end to end. */
+  reads?: true
+}
+const RULES: readonly Rule[] = [
+  {
+    says: 'is empty',
+    others: 'All the others have it.',
+    right: 'is not empty',
+    keeps: (t) => t.length > SHORT || t.trim() !== '',
+  },
+  {
+    says: 'is not an address',
+    others: 'All the others are.',
+    right: 'is an address',
+    keeps: (t) => t.length <= SHORT && EMAIL.test(t),
+    reads: true,
+  },
+  {
+    says: 'has no dot after the @',
+    others: 'All the others have one.',
+    right: 'has a dot after the @',
+    keeps: (t) => (t.length > SHORT ? null : DOTTED.test(t)),
+    reads: true,
+  },
+  {
+    says: 'is not a time',
+    others: 'All the others are.',
+    right: 'is a time',
+    keeps: (t) => instantOf(t) !== null,
+  },
+]
+
+/** The only text of a field that breaks a rule, null when none or more than one does; undefined: out of budget. */
+function alone(seen: Seen, rule: Rule, budget: { left: number }): string | null | undefined {
+  let broken: string | null = null
+  for (const [text, n] of seen.texts) {
+    budget.left -= rule.reads ? Math.min(text.length, SHORT) + 1 : 1
+    if (budget.left < 0) return undefined
+    const kept = rule.keeps(text)
+    if (kept) continue
+    // The second one: nobody is alone in it, and there is no need to look at the rest.
+    if (kept === null || n > 1 || broken !== null) return null
+    broken = text
+  }
+  return broken
+}
+
+/** The one that breaks what all the others keep, field by field; none when there is too much to look at. */
+function oddOf(letters: readonly Letter[], fields: Map<string, Seen>): Map<string, Odd> {
+  const odd = new Map<string, Odd>()
+  const count = letters.length
+  if (count - 1 < ENOUGH) return odd
+  const budget = { left: BUDGET }
+  /** The first field that says it holds: the ones after it say the same again. */
+  const add = (field: string, is: (value: JsonValue | undefined) => boolean, why: Omit<Odd, 'field'>) => {
+    const it = letters.find((l) => {
+      const data = fieldsOf(l.data)
+      return !!data && is(data[field])
+    })
+    if (it && !odd.has(it.id)) odd.set(it.id, { field, ...why })
+  }
   for (const [name, seen] of fields) {
-    const value = data[name]
-    const rest = (n: number | undefined) => (n ?? 0) >= others
-    if (value === undefined) {
-      if (rest(seen.count))
-        return { field: name, says: 'is not there', others: 'All the others have it.', right: 'is there' }
+    if (seen.count === count - 1) {
+      add(name, (v) => v === undefined, { says: 'is not there', others: 'All the others have it.', right: 'is there' })
+    }
+    if (seen.count !== count) continue
+    // It is alone in its type, and the others are all of one.
+    if (seen.types.size === 2) {
+      const [[a, n], [b]] = [...seen.types]
+      const [type, other] = n === 1 ? [a, b] : [b, a]
+      if (seen.types.get(type) !== 1) continue
+      const kind = TYPE_NAMES[other] ?? other
+      add(name, (v) => v !== undefined && typeOf(v) === type, {
+        says: type === 'null' ? 'is empty' : `is ${TYPE_NAMES[type] ?? type}`,
+        others: `In all the others it is ${kind}.`,
+        right: `is ${kind}`,
+      })
       continue
     }
-    const type = typeOf(value)
-    // It is alone in its type, and the others are all of one.
-    if (seen.count === count && seen.types.size === 2 && seen.types.get(type) === 1) {
-      const says = type === 'null' ? 'is empty' : `is ${TYPE_NAMES[type] ?? type}`
-      const other = [...seen.types.keys()].find((t) => t !== type) as string
-      const kind = TYPE_NAMES[other] ?? other
-      return { field: name, says, others: `In all the others it is ${kind}.`, right: `is ${kind}` }
+    if (seen.types.get('string') !== count) continue
+    for (const rule of RULES) {
+      const text = alone(seen, rule, budget)
+      if (text === undefined) return new Map()
+      if (text === null) continue
+      add(name, (v) => v === text, { says: rule.says, others: rule.others, right: rule.right })
+      break
     }
-    if (typeof value !== 'string' || !rest(seen.types.get('string'))) continue
-    const alone = (keeps: (text: string) => boolean) => {
-      if (keeps(value)) return false
-      let kept = 0
-      for (const [text, n] of seen.texts) if (keeps(text)) kept += n
-      return kept >= others
-    }
-    if (alone((t) => t.trim() !== ''))
-      return { field: name, says: 'is empty', others: 'All the others have it.', right: 'is not empty' }
-    if (alone((t) => EMAIL.test(t)))
-      return { field: name, says: 'is not an address', others: 'All the others are.', right: 'is an address' }
-    if (alone((t) => /@[^@]*\.[^@.]+$/.test(t))) {
-      return {
-        field: name,
-        says: 'has no dot after the @',
-        others: 'All the others have one.',
-        right: 'has a dot after the @',
-      }
-    }
-    if (alone((t) => instantOf(t) !== null))
-      return { field: name, says: 'is not a time', others: 'All the others are.', right: 'is a time' }
   }
-  return null
+  return odd
 }
 
 const TYPE_NAMES: Record<string, string> = {
@@ -199,16 +275,29 @@ const TYPE_NAMES: Record<string, string> = {
   null: 'empty',
 }
 
-/** An error without what changes from one message to the next: addresses, ids, numbers. */
-export const reasonKey = (letter: Letter): string | null =>
-  letter.error?.trim()
-    ? letter.error
+const reasonKeys = new WeakMap<Letter, string | null>()
+
+/** The start of an error without what changes from one message to the next: addresses, ids, numbers. */
+export function reasonKey(letter: Letter): string | null {
+  let key = reasonKeys.get(letter)
+  if (key === undefined) {
+    key =
+      (letter.error ?? '')
         .trim()
+        .slice(0, ERROR)
         .toLowerCase()
-        .replace(/\S+@\S+/g, '@')
-        .replace(/\b[0-9a-f-]*\d[0-9a-f-]{7,}\b/g, '#')
-        .replace(/\d+/g, '#')
-    : null
+        .split(/\s+/)
+        // Word by word: over the whole text these would look at it once for each of its characters.
+        .map((word) =>
+          word.includes('@')
+            ? '@'
+            : word.replace(/[0-9a-f-]{8,}/g, (id) => (/\d/.test(id) ? '#' : id)).replace(/\d+/g, '#'),
+        )
+        .join(' ') || null
+    reasonKeys.set(letter, key)
+  }
+  return key
+}
 
 function reasonsOf(letters: readonly Letter[]): Reason[] {
   const all = new Map<string, Reason>()
@@ -264,12 +353,17 @@ export function readTogether(letters: readonly Letter[], known: readonly string[
         .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
         .map(([value, n]) => ({ value, count: n, hue: hue(value) }))
     : []
-  const odd = new Map<string, Odd>()
-  for (const letter of letters) {
-    const why = oddOf(letter, fields, count)
-    if (why) odd.set(letter.id, why)
+  return {
+    title,
+    kind,
+    second,
+    expires,
+    kinds,
+    reasons: reasonsOf(letters),
+    odd: oddOf(letters, fields),
+    fields,
+    count,
   }
-  return { title, kind, second, expires, kinds, reasons: reasonsOf(letters), odd, fields, count }
 }
 
 /** The same group with one message's data changed: whether it is like the others now. */
@@ -337,18 +431,44 @@ export function underText(letter: Letter, r: Reading, clock: Clock, now: number)
     if (kind !== null || said) return [kind, said].filter(Boolean).join(' · ')
   }
   // No field says what it is: the first ones do, a yes or a no after the others.
-  const flag = (v: JsonValue | undefined) => Number(v === null || typeof v === 'boolean')
-  return Object.entries(data)
-    .filter(([name, v]) => name !== r.title && (v === null || typeof v !== 'object'))
-    .sort((a, b) => flag(a[1]) - flag(b[1]))
+  const flag = (name: string) => Number(data[name] === null || typeof data[name] === 'boolean')
+  return namesOf(data)
+    .filter((name) => name !== r.title && (data[name] === null || typeof data[name] !== 'object'))
+    .sort((a, b) => flag(a) - flag(b))
     .slice(0, 2)
-    .map(([name, v]) => `${words(name)} ${shortText(v, clock, now)}`)
+    .map((name) => `${words(name)} ${shortText(data[name], clock, now)}`)
     .join(' · ')
 }
 
-/** Everything a search looks at. */
-export const searchText = (letter: Letter): string =>
-  (typeof letter.data === 'string' ? letter.data : JSON.stringify(letter.data)).toLowerCase()
+const searchTexts = new WeakMap<Letter, string>()
+
+/** Everything a search looks at, written once: it is asked again at each letter typed. */
+export function searchText(letter: Letter): string {
+  let text = searchTexts.get(letter)
+  if (text === undefined) {
+    text = (typeof letter.data === 'string' ? letter.data : JSON.stringify(letter.data)).toLowerCase()
+    searchTexts.set(letter, text)
+  }
+  return text
+}
+
+/** So many values at most are looked at in one message. */
+const VALUES = 2000
+
+/**
+ * The top fields that hold a whole number a script can't write to the last digit (above 2^53): what is on the
+ * screen is not what is stored. `''` is the data itself.
+ */
+export function tooLong(data: JsonValue | undefined): string[] {
+  let left = VALUES
+  const has = (v: JsonValue | undefined): boolean => {
+    if (left-- <= 0) return false
+    if (typeof v === 'number') return Number.isInteger(v) && !Number.isSafeInteger(v)
+    return v !== null && typeof v === 'object' && Object.values(v).some((inside) => has(inside as JsonValue))
+  }
+  const fields = fieldsOf(data)
+  return fields ? Object.keys(fields).filter((name) => has(fields[name])) : has(data) ? [''] : []
+}
 
 const decimalsOf = (n: number): number => Math.min((String(n).split('.')[1] ?? '').length, 6)
 const moneyLike = (numbers: readonly number[]): boolean =>
@@ -359,7 +479,7 @@ function noteOf(value: JsonValue, seen: Seen | undefined, count: number): string
   if (Array.isArray(value)) return value.length === 1 ? '1 item' : `${value.length} items`
   if (value !== null && typeof value === 'object') return `${Object.keys(value).length} fields`
   if (seen && count > 1) {
-    if (seen.count === count && seen.distinct.size === 1) return `same in all ${count}`
+    if (seen.count === count && seen.different === 1) return `same in all ${count}`
     if (typeof value === 'number' && moneyLike(seen.numbers)) {
       const sum = seen.numbers.reduce((a, b) => a + b, 0)
       return `average ${(sum / seen.numbers.length).toFixed(2)}`

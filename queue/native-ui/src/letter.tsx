@@ -18,11 +18,13 @@ import {
   Steps,
   Text,
   ValueView,
+  valueAt,
   withValueAt,
 } from '@iii-dev/native-ui'
+import type { Change } from './actions'
 import type { Letter } from './model/api'
-import { arranged, expiryOf, hintsFor, isExpired, type Reading, titleText, withData } from './model/letters'
-import { count, onText, spanText, whenText } from './model/time'
+import { arranged, expiryOf, hintsFor, isExpired, type Reading, titleText, tooLong, withData } from './model/letters'
+import { count, listText, onText, plural, spanText, whenText } from './model/time'
 import { changesIn, errorsOf, stepsOf } from './model/tries'
 import { clock, lettersOf, now, readFor, readingOf } from './store'
 import { inked, Section } from './ui'
@@ -34,8 +36,12 @@ export interface Draft {
   /** As it came, its fields in reading order. */
   was: Accessor<JsonValue>
   data: Accessor<JsonValue>
-  set: (data: JsonValue) => void
-  changes: Accessor<number>
+  /** Puts a value where `path` says. */
+  edit: (path: Change['path'], value: JsonValue) => void
+  /** As it came again. */
+  reset: () => void
+  /** What differs from how it came, place by place. */
+  changes: Accessor<readonly Change[]>
   /** The group it is read with, as it is. */
   reading: Accessor<Reading>
   /** The group with the changed data in it. */
@@ -43,8 +49,10 @@ export interface Draft {
   title: Accessor<string>
 }
 
+const NONE: readonly Change[] = []
+
 export function createDraft(queue: string, letter: Accessor<Letter>): Draft {
-  const [edited, setEdited] = createSignal<{ id: string; data: JsonValue } | null>(null)
+  const [edited, setEdited] = createSignal<{ id: string; changes: readonly Change[] } | null>(null)
   const group = createMemo(() => {
     const letters = lettersOf(queue)
     // It may have left the list already: it is still read with the others.
@@ -52,18 +60,28 @@ export function createDraft(queue: string, letter: Accessor<Letter>): Draft {
   })
   const reading = createMemo(() => (group() === lettersOf(queue) ? readingOf(queue) : readFor(queue, group())))
   const was = createMemo(() => arranged(letter().data, reading()))
-  const data = (): JsonValue => {
+  const changes = createMemo((): readonly Change[] => {
     const e = edited()
-    return e && e.id === letter().id ? e.data : was()
+    return e && e.id === letter().id ? e.changes : NONE
+  })
+  const data = createMemo(() => changes().reduce((d, c) => withValueAt(d, c.path, c.value), was()))
+  const changed = createMemo(() =>
+    changes().length ? readFor(queue, withData(group(), letter().id, data())) : reading(),
+  )
+  const edit = (path: Change['path'], value: JsonValue) => {
+    // What was put here or further in before counts no more, and a value as it came is no change.
+    const others = changes().filter((c) => !path.every((step, i) => c.path[i] === step))
+    const before = others.reduce((d, c) => withValueAt(d, c.path, c.value), was())
+    const same = changesIn(valueAt(before, path) ?? null, value) === 0 && valueAt(before, path) !== undefined
+    setEdited({ id: letter().id, changes: same ? others : [...others, { path: [...path], value }] })
   }
-  const changes = createMemo(() => changesIn(letter().data, data()))
-  const changed = createMemo(() => (changes() ? readFor(queue, withData(group(), letter().id, data())) : reading()))
   return {
     queue,
     letter,
     was,
     data,
-    set: (next) => setEdited({ id: letter().id, data: next }),
+    edit,
+    reset: () => setEdited(null),
     changes,
     reading,
     changed,
@@ -205,10 +223,28 @@ export function Apart(props: { draft: Draft }) {
   )
 }
 
+/** The fields typed over with a number this app can't send to the last digit. */
+export const typedTooLong = (draft: Draft): string[] => [
+  ...new Set(draft.changes().flatMap((c) => (tooLong(c.value).length ? [String(c.path[0] ?? '')] : []))),
+]
+
+const theNumbers = (names: readonly string[]) =>
+  `${names[0] ? listText(names) : 'This'} ${plural(names.length, 'is a number', 'are numbers')} with more digits than this app can`
+export const unsendable = (names: readonly string[]): string =>
+  `${theNumbers(names)} send. Nothing goes until it is shorter.`
+const unshown = (names: readonly string[], editable: boolean): string | null =>
+  names.length
+    ? `${theNumbers(names)} show: the last ones here may be wrong.${editable ? ' Left alone, it goes back as it is stored.' : ''}`
+    : null
+
 /** The data, field by field or as it is, and with `editable` a field each to change. */
 export function Inside(props: { draft: Draft; editable?: boolean; title: string }) {
   const d = () => props.draft
   const [raw, setRaw] = createSignal(0)
+  const digits = () => {
+    const typed = typedTooLong(d())
+    return typed.length ? unsendable(typed) : unshown(tooLong(d().data()), !!props.editable)
+  }
   return (
     <Column gap={8} testTag="inside">
       <Row gap={12} align="center">
@@ -229,9 +265,12 @@ export function Inside(props: { draft: Draft; editable?: boolean; title: string 
           base={d().was()}
           editable={props.editable}
           hints={hintsFor(d().data(), d().reading(), d().changed().odd.get(d().letter().id))}
-          onEdit={(path, value) => d().set(withValueAt(d().data(), path, value))}
+          onEdit={(path, value) => d().edit(path, value)}
         />
       </Show>
+      <Text role="small" tone="muted" visible={!!digits()} testTag="digits">
+        {digits() ?? ''}
+      </Text>
     </Column>
   )
 }

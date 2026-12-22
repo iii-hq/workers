@@ -23,7 +23,7 @@ import {
 import { FewButtons, isFew, Names, trialText, worksText } from '../few'
 import { headline, Kinds, ManyButtons, MostSaid, manyText, queuesLine, troubled } from '../many'
 import type { Queue } from '../model/api'
-import { clearText, lineText, moveOf, moveText, namesText, sentText, waits } from '../model/pace'
+import { clearText, lineText, moveOf, moveText, namesText, sentText, unheardText, waits } from '../model/pace'
 import { count, grouped, plural, whenText } from '../model/time'
 import {
   clock,
@@ -38,6 +38,7 @@ import {
   queues,
   sinceLastVisit,
   trialOf,
+  useLetters,
 } from '../store'
 import { type Ask, Headline, Inset, isWide, PutBackSheet, Section, Stale, transportName, Waiting } from '../ui'
 import { DeskPage } from './desk'
@@ -51,7 +52,8 @@ function QueueCard(props: { queue: Queue; ask: (ask: Ask) => void }) {
     const trial = trialOf(name())
     if (few() && trial) return trialText(props.queue, trial)
     if (!few()) return manyText(props.queue)
-    return [sentText(lettersOf(name()), clock(), now()), worksText(props.queue)].filter(Boolean).join(' ')
+    const alone = props.queue.unheard ? unheardText(props.queue) : null
+    return [sentText(lettersOf(name()), clock(), now()), worksText(props.queue), alone].filter(Boolean).join(' ')
   }
   return (
     <Card testTag={`card-${name()}`} gap={12} onPress={open}>
@@ -114,8 +116,14 @@ function Rest() {
   const others = () => queues().filter((q) => !waits(q, now()) && deadCount(q) === 0)
   const title = () => {
     const all = others()
-    // The worker's first half minute: what waits is known, the pace is not.
-    if (all.some((q) => moveOf(q, now()) === 'counting')) {
+    const are = (...moves: string[]) => all.filter((q) => moves.includes(moveOf(q, now()))).length
+    const hushed = are('unknown')
+    if (hushed) {
+      const who = hushed === all.length ? count(hushed, 'queue') : `${hushed} of these ${all.length} queues`
+      return `${transportName()} doesn’t say how ${who} ${plural(hushed, 'does', 'do')}`
+    }
+    // The worker's first half minute, or a transport that counts nothing: what waits is known, the pace is not.
+    if (are('counting', 'untimed')) {
       return `${count(all.length, 'queue')} ${plural(all.length, 'has', 'have')} no wait`
     }
     const quiet = all.filter((q) => moveOf(q, now()) === 'quiet').length
@@ -128,7 +136,10 @@ function Rest() {
     shorter: 'is catching up',
     longer: 'is falling behind',
     stopped: 'stands still',
+    held: 'finishes none',
     counting: 'has a line',
+    untimed: 'has a line',
+    unheard: 'has nobody listening',
   }
   const lineTitle = (q: Queue) => `${q.name} ${LINES[moveOf(q, now()) as keyof typeof LINES] ?? 'keeps up'}`
   const done = () => {
@@ -218,6 +229,12 @@ export function RootPage() {
 }
 
 function NeedsPage() {
+  // On a transport that doesn't count them, also where there may be none.
+  useLetters(() =>
+    queues()
+      .filter((q) => q.dead !== 0)
+      .map((q) => q.name),
+  )
   const [ask, setAsk] = createSignal<Ask | null>(null)
   return (
     <Page

@@ -7,7 +7,7 @@ import {
   type TestHostOptions,
 } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
-import { CLOCK, LETTERS_OF, NOW, type QueueRow, queues, TOTALS_THEN, VISIT } from './data'
+import { CLOCK, LETTERS, LETTERS_OF, NOW, type QueueRow, queues, STOCK, TOTALS_THEN, VISIT } from './data'
 
 type Json = Record<string, unknown>
 
@@ -25,6 +25,8 @@ export interface World {
   fate: 'done' | 'line' | 'running' | 'again' | 'dead'
   /** A function that fails, and how; for one message with its id after a space. */
   broken: Record<string, HostError>
+  /** How far the worker's clock is ahead of the device's, ms. */
+  ahead: number
   /** What the app sent and defined. */
   published: Json[]
   defined: Json[]
@@ -39,10 +41,29 @@ export function world(more: Partial<World> = {}): World {
     line: {},
     fate: 'done',
     broken: {},
+    ahead: 0,
     published: [],
     defined: [],
     ...more,
   }
+}
+
+/** The value with `next` where `path` says, as the worker puts it. */
+function putAt(value: unknown, [step, ...rest]: (string | number)[], next: unknown): unknown {
+  if (step === undefined) return next
+  const inside = value as Record<string | number, unknown> | null
+  if (!inside || typeof inside !== 'object' || (rest.length && !(step in inside))) {
+    throw new HostError('queue_error', `there is no '${step}' in this message`)
+  }
+  const changed = putAt(inside[step], rest, next)
+  return Array.isArray(inside) ? inside.map((v, i) => (i === step ? changed : v)) : { ...inside, [step]: changed }
+}
+
+/** A dead letter without what it holds, as the worker tells it then. */
+const bare = ({ payload, ...letter }: Json): Json => {
+  const envelope = payload as Json | null
+  const calls = envelope && 'backoff_ms' in envelope && 'data' in envelope ? { function_id: envelope.function_id } : {}
+  return { ...letter, ...calls }
 }
 
 /** Only these queues, and what gave up in them. */
@@ -62,16 +83,33 @@ export async function app(
     if (error) throw error
   }
   const rowOf = (name: string) => w.queues.find((q) => q.name === name)
-  /** Takes a dead letter out, and does with it what `fate` says. */
-  const back = (name: string, id: unknown, host: TestHost, data?: unknown): boolean => {
+  const take = (name: string, id: unknown): Json | undefined => {
     const dead = w.dead[name] ?? []
     const letter = dead.find((l) => l.id === id)
-    if (!letter) return false
-    const row = rowOf(name)
-    if (w.fate === 'dead') return true
+    if (!letter) return undefined
     w.dead[name] = dead.filter((l) => l !== letter)
+    const row = rowOf(name)
     if (row?.dlq_depth != null) row.dlq_depth -= 1
-    if (w.fate === 'done') {
+    return letter
+  }
+  /** Takes a dead letter out, and does with it what `fate` says. */
+  const back = (name: string, id: unknown, host: TestHost, changes: Json[] = []): boolean => {
+    const found = (w.dead[name] ?? []).find((l) => l.id === id)
+    if (!found) return false
+    const row = rowOf(name)
+    const named = !!row?.config
+    const inside = named ? (found.payload as Json).data : found.payload
+    const data = changes.reduce<unknown>((d, c) => putAt(d, c.path as string[], c.value), inside)
+    const payload = named ? { ...(found.payload as Json), data } : data
+    take(name, id)
+    if (w.fate === 'dead') {
+      // It gives up again: at the end of the list, as a new one.
+      w.dead[name].push({ ...found, payload })
+      if (row?.dlq_depth != null) row.dlq_depth += 1
+      if (row?.failed != null) row.failed += 1
+      return true
+    }
+    if (w.fate === 'done' && !row?.no_listener) {
       if (row?.delivered != null) row.delivered += 1
       return true
     }
@@ -79,42 +117,64 @@ export async function app(
     w.line[name] ??= []
     w.line[name].push({
       id: String(id),
-      sent_at: Number(letter.sent_at),
+      sent_at: Number(found.sent_at),
       tries: w.fate === 'again' ? 1 : 0,
-      next_at: w.fate === 'again' ? host.clock + 10_000 : 0,
-      payload: data ?? letter.payload,
+      next_at: w.fate === 'again' ? host.clock + w.ahead + 10_000 : 0,
+      payload,
       running: w.fate === 'running',
     })
     return true
   }
+  const some = (p: Json): string[] => {
+    const ids = p.message_ids as string[]
+    if (!Array.isArray(ids) || !ids.length || ids.length > 300) {
+      throw new HostError('queue_error', 'message_ids takes 1 to 300 ids')
+    }
+    return [...new Set(ids)]
+  }
   const calls: Record<string, (payload: Json, host: TestHost) => unknown> = {
     'queue::overview': (_p: unknown, h: TestHost) => {
       check('queue::overview')
-      return { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: h.clock }, queues: w.queues }
+      return { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: h.clock + w.ahead }, queues: w.queues }
     },
     'queue::dead': (p: Json) => {
       check('queue::dead', p.topic)
+      const kept = w.dead[named(p)] ?? []
+      const all = p.payloads === false ? kept.map(bare) : kept
+      if (p.message_ids) {
+        const ids = some(p)
+        return all.filter((l) => ids.includes(String(l.id)))
+      }
       const from = Number(p.offset ?? 0)
-      return (w.dead[named(p)] ?? []).slice(from, from + Number(p.limit ?? 50))
+      const page = all.slice(from, from + Number(p.limit ?? 50))
+      let left = Number(p.max_bytes ?? Number.POSITIVE_INFINITY)
+      return page.filter((l, i) => {
+        left -= Number(l.size_bytes ?? 0)
+        return i === 0 || left >= 0
+      })
     },
     'queue::waiting': (p: Json) => {
       check('queue::waiting')
       if (!w.can.waiting) throw new HostError('queue_error', 'this adapter cannot list what waits')
       const line = w.line[named(p)] ?? []
       const waits = line.filter((m) => !m.running)
+      const asked = p.message_ids ? some(p) : null
+      const wanted = (m: { id: string }) => !asked || asked.includes(m.id)
       return {
         queue: named(p),
-        running: line.filter((m) => m.running).map((m) => m.id),
+        running: line.filter((m) => m.running && wanted(m)).map((m) => m.id),
         waiting: Math.max(waits.length, (rowOf(named(p))?.depth ?? 0) - (line.length - waits.length)),
         retrying: waits.filter((m) => m.tries).length,
         messages: waits
-          .slice(0, Number(p.limit ?? 50))
+          .filter(wanted)
+          .slice(0, asked ? undefined : Number(p.limit ?? 50))
           .map(({ payload, running: _, ...m }) => (p.payloads ? { ...m, payload } : m)),
       }
     },
-    'queue::redrive-message': (p: Json, h: TestHost) => {
-      check('queue::redrive-message', p.message_id)
-      return { queue: named(p), message_id: p.message_id, redriven: back(named(p), p.message_id, h) ? 1 : 0 }
+    'queue::redrive-messages': (p: Json, h: TestHost) => {
+      check('queue::redrive-messages', named(p))
+      const redriven = some(p).filter((id) => back(named(p), id, h))
+      return { queue: named(p), redriven, gone: some(p).filter((id) => !redriven.includes(id)) }
     },
     'queue::redrive': (p: Json, h: TestHost) => {
       check('queue::redrive')
@@ -127,16 +187,14 @@ export async function app(
     },
     'queue::replace': (p: Json, h: TestHost) => {
       check('queue::replace')
-      return { queue: named(p), message_id: p.message_id, replaced: back(named(p), p.message_id, h, p.data) }
+      if (!(p.changes as Json[] | undefined)?.length) throw new HostError('queue_error', 'changes is empty')
+      const replaced = back(named(p), p.message_id, h, p.changes as Json[])
+      return { queue: named(p), message_id: p.message_id, replaced }
     },
-    'queue::discard': (p: Json) => {
-      check('queue::discard', p.message_id)
-      const name = named(p)
-      const before = (w.dead[name] ?? []).length
-      w.dead[name] = (w.dead[name] ?? []).filter((l) => l.id !== p.message_id)
-      const row = rowOf(name)
-      if (row?.dlq_depth != null) row.dlq_depth -= before - w.dead[name].length
-      return { queue: name, message_id: p.message_id, discarded: before - w.dead[name].length }
+    'queue::discard-messages': (p: Json) => {
+      check('queue::discard-messages', named(p))
+      const discarded = some(p).filter((id) => take(named(p), id))
+      return { queue: named(p), discarded, gone: some(p).filter((id) => !discarded.includes(id)) }
     },
     'queue::publish': (p: Json) => {
       check('queue::publish')
@@ -171,6 +229,30 @@ export async function app(
     await host.settle()
   }
   return host
+}
+
+/** Someone else took these: put back, or thrown away. */
+export function takeAway(w: World, name: string, ids: readonly unknown[]): void {
+  const row = w.queues.find((q) => q.name === name)
+  const left = (w.dead[name] ?? []).filter((l) => !ids.includes(l.id))
+  if (row?.dlq_depth != null) row.dlq_depth -= (w.dead[name] ?? []).length - left.length
+  w.dead[name] = left
+}
+
+/** One that was put back is done, or gives up again, as the worker counts it. */
+export function settle(w: World, name: string, id: unknown, how: 'done' | 'dead'): void {
+  const [row, line] = [w.queues.find((q) => q.name === name), w.line[name] ?? []]
+  const one = line.find((m) => m.id === id)
+  w.line[name] = line.filter((m) => m !== one)
+  if (row?.depth) row.depth -= 1
+  if (how === 'done') {
+    if (row?.delivered != null) row.delivered += 1
+    return
+  }
+  const letter = [...LETTERS, ...STOCK].find((l) => l.id === id) as Json
+  w.dead[name] = [...(w.dead[name] ?? []), { ...letter, payload: one?.payload ?? letter.payload }]
+  if (row?.dlq_depth != null) row.dlq_depth += 1
+  if (row?.failed != null) row.failed += 1
 }
 
 /** Every text on the screen under a node, in order. */
@@ -208,6 +290,9 @@ export const called = (host: TestHost, fn: string): Json[] =>
   host.requests
     .filter((r) => r.method === 'call' && (r.args.fn ?? r.args.functionId) === fn)
     .map((r) => r.args.payload as unknown as Json)
+/** The ids the app asked `fn` about, in order. */
+export const idsOf = (host: TestHost, fn: string): unknown[] =>
+  called(host, fn).flatMap((p) => (p.message_ids as unknown[] | undefined) ?? [p.message_id])
 /** Whether a node is there and nothing around it is hidden. */
 export const has = (host: TestHost, tag: string): boolean => {
   const walk = (node: NodeView | null): boolean =>

@@ -33,7 +33,7 @@ import { hueOf, isExpired, reasonKey, titleText, underText } from '../model/lett
 import { waits } from '../model/pace'
 import { count, grouped, plural } from '../model/time'
 import { type Picking, usePicking } from '../picking'
-import { allRead, clock, deadCount, deadOf, lettersOf, MOST, now, overview, queueOf, readingOf } from '../store'
+import { allRead, clock, deadCount, deadOf, lettersOf, now, overview, queueOf, readingOf, useLetters } from '../store'
 import { type Ask, Inset, isWide, NoQueue, PutBackSheet, SIDE, Stale, Waiting } from '../ui'
 import { TriagePage } from './triage'
 
@@ -57,6 +57,7 @@ interface Line {
 function Letters(props: { params: JsonObject }) {
   const name = String(props.params.queue ?? '')
   const queue = () => queueOf(name)
+  useLetters(() => [name])
   const p = usePicking(() => name, typeof props.params.kind === 'string' ? props.params.kind : null)
   const [finding, setFinding] = createSignal(false)
   const [ask, setAsk] = createSignal<Ask | null>(null)
@@ -218,7 +219,7 @@ function Letters(props: { params: JsonObject }) {
             }
             footer={
               <Text role="small" tone="muted" padding={[12, 16]} visible={partly()} testTag="partly">
-                {`These are the first ${MOST} of ${grouped(total())}. The others show as these leave.`}
+                {`These are the first ${lettersOf(name).length} of ${grouped(total())}. The others show as these leave.`}
               </Text>
             }
           />
@@ -355,7 +356,7 @@ export function OddCard(props: {
 export function Empty(props: { queue: string }) {
   const said = () => {
     const went = wentOf(props.queue)
-    if (!went) return `Every message of ${props.queue} was handled, or waits for its next try.`
+    if (!went) return `None of what gave up in ${props.queue} is left.`
     return [
       went.back ? `${grouped(went.back)} went back` : '',
       went.thrown ? `${grouped(went.thrown)} thrown away` : '',

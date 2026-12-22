@@ -23,8 +23,8 @@ import {
 import { putBack } from './actions'
 import type { Letter, Queue } from './model/api'
 import { isExpired } from './model/letters'
-import { paceOf, putBackAt } from './model/pace'
-import { count, grouped, whenText } from './model/time'
+import { paceOf, putBackAt, unheardText } from './model/pace'
+import { count, grouped, listText, plural, whenText } from './model/time'
 import { clock, load, loadError, now, OnScreen, overview, queueOf, readingOf, usePlace, useQueues } from './store'
 
 /** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
@@ -157,7 +157,11 @@ export function NoQueue(props: { name: string }) {
         testTag="no-queue"
         icon="layers"
         title={`${props.name} is not here`}
-        description="No worker listens to it any more, and nothing of it is kept."
+        description={
+          overview()?.can.totals
+            ? 'No worker listens to it now, and nothing waits or gave up in it.'
+            : `No worker listens to it now. ${transportName()} doesn’t say whether anything is left in it.`
+        }
       />
     </Show>
   )
@@ -168,6 +172,15 @@ export const transportName = (): string => TRANSPORTS[overview()?.adapter ?? 'bu
 
 /** What this transport doesn't tell of a queue, in a sentence; null when it tells all this app shows. */
 export function untold(q: Queue): string | null {
+  if (q.unheard) return unheardText(q)
+  if (q.left) {
+    const { waiting, dead } = q.left
+    const what = [
+      waiting ? `${grouped(waiting)} more ${plural(waiting, 'waits', 'wait')}` : '',
+      dead ? `${grouped(dead)} of what gave up ${plural(dead, 'was', 'were')}` : '',
+    ]
+    return `${listText(what.filter(Boolean))} for a listener that is gone: ${waiting + dead === 1 ? 'it stays' : 'they stay'} until it is back.`
+  }
   if (q.waiting === null) return `${transportName()} doesn’t say how many wait here, or how many were handled.`
   if (q.delivered === null) return `${transportName()} doesn’t say how many were handled, so there is no pace to show.`
   return null
@@ -209,7 +222,8 @@ function PutBackForm(props: { ask: Ask; onClose: () => void }) {
     const said: string[] = []
     if (!q) return said
     const wait = q.waiting ?? 0
-    if (q.waiting !== null) {
+    if (q.unheard) said.push(unheardText(q))
+    else if (q.waiting !== null) {
       said.push(
         wait
           ? `${one() ? 'It goes' : 'They go'} to the end of the line, behind the ${grouped(wait)} that ${wait === 1 ? 'waits' : 'wait'} now.`

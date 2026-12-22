@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { queues } from './data'
-import { app, called, has, only, read, type World, world } from './fake'
+import { app, called, has, idsOf, only, read, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -27,7 +27,7 @@ const frame = (id: string) => {
   const { title, badge, tone, open, openParams } = host.find(id).props as Record<string, unknown>
   return { title, badge, tone, open, openParams }
 }
-const ids = (fn: string) => called(host, fn).map((p) => p.message_id)
+const ids = (fn: string) => idsOf(host, fn)
 
 describe('every widget', () => {
   const SIZES = [
@@ -70,7 +70,8 @@ describe('every widget', () => {
     for (const [id, sizes] of SIZES) await host.mountWidget(id, {}, CELLS[sizes[0]])
     await host.settle()
     expect(called(host, 'queue::overview')).toHaveLength(1)
-    expect(called(host, 'queue::dead')).toHaveLength(2)
+    // Only the one that shows some of them reads them; the others only count.
+    expect(called(host, 'queue::dead').map((p) => p.topic)).toEqual(['inventory.sync'])
   })
 })
 
@@ -86,7 +87,7 @@ describe('needs you', () => {
     expect(host.prop('needs-text', 'text')).toBe('Since 12:38, 21 others went through, so it works again.')
     await host.press('try-inventory.sync')
     await host.tick(100)
-    expect(ids('queue::redrive-message')).toEqual(['s-1'])
+    expect(ids('queue::redrive-messages')).toEqual(['s-1'])
     expect(host.prop('needs-text', 'text')).toMatch(/^guarulhos was handled in under/)
   })
 
@@ -101,7 +102,7 @@ describe('needs you', () => {
     await host.press('back-emails')
     await host.tick(100)
     expect(host.toasts[0]).toMatchObject({ text: '35 messages go back in line', action: 'Undo' })
-    expect(ids('queue::redrive-message')).toHaveLength(35)
+    expect(ids('queue::redrive-messages')).toHaveLength(35)
   })
 
   it('says that nothing does', async () => {

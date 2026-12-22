@@ -172,3 +172,7 @@ export const queues = (): QueueRow[] => [
 ]
 
 export const LETTERS_OF: Record<string, Json[]> = { emails: LETTERS, 'inventory.sync': STOCK }
+
+/** Where messages are read from: a named queue, whose are in an envelope, and a topic. */
+export const NAMED = { rules: {} as never, unheard: false }
+export const TOPIC = { rules: null, unheard: false }

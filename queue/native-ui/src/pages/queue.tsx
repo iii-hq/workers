@@ -20,11 +20,11 @@ import {
 } from '@iii-dev/native-ui'
 import { putBack, tryOne } from '../actions'
 import { SendByHand } from '../by-hand'
-import { isFew, isTrying, trialText, worked, worksText } from '../few'
+import { FEW, isFew, isTrying, settled, trialText, worked, worksText } from '../few'
 import { MostSaid } from '../many'
 import type { Letter, Queue } from '../model/api'
 import { titleText, underText } from '../model/letters'
-import { clearText, lineText, moveText, sentText, waits } from '../model/pace'
+import { clearText, lineText, moveText, sentText, unheardText, waits } from '../model/pace'
 import { grouped } from '../model/time'
 import { LastMinutes, Retrying, RulesRow, useLine, WhenSent } from '../parts'
 import {
@@ -39,6 +39,7 @@ import {
   readingOf,
   setTrial,
   trialOf,
+  useLetters,
 } from '../store'
 import { Headline, Inset, NoQueue, Section, SIDE, Stale, untold, Waiting } from '../ui'
 
@@ -61,12 +62,23 @@ export function queueHeadline(q: Queue): string {
 export function QueuePage(props: { params: JsonObject }) {
   const name = String(props.params.queue ?? '')
   const queue = () => queueOf(name)
+  // Many are not listed here: when they were sent and what they said is all that shows.
+  useLetters(
+    () => (queue() ? [name] : []),
+    () => (queue()?.dead ?? 0) <= FEW,
+  )
   const line = useLine(queue)
   const subtitle = () => {
     const q = queue()
     if (!q) return undefined
     const calls = callsOf(name)
-    const what = !q.rules ? 'a topic' : calls ? `calls ${calls}` : 'a queue with rules'
+    const what = q.unheard
+      ? 'nobody listens now'
+      : !q.rules
+        ? 'a topic'
+        : calls
+          ? `calls ${calls}`
+          : 'a queue with rules'
     return `${what} · ${iii.env.online ? 'live' : 'not connected'}`
   }
   const menu = async (anchor: NodeRef | null) => {
@@ -141,7 +153,9 @@ export function QueuePage(props: { params: JsonObject }) {
               <WhenSent queue={q()} />
               <MostSaid queue={name} inset />
             </Show>
-            <RulesRow queue={q()} />
+            <Show when={!q().unheard}>
+              <RulesRow queue={q()} />
+            </Show>
             <Show
               when={!q().rules}
               fallback={
@@ -150,7 +164,9 @@ export function QueuePage(props: { params: JsonObject }) {
                 </Text>
               }
             >
-              <SendByHand topic={name} />
+              <Show when={!q().unheard}>
+                <SendByHand topic={name} />
+              </Show>
             </Show>
           </Scroll>
         )}
@@ -177,8 +193,9 @@ export function FewList(props: { queue: Queue }) {
   }
   const hint = () => {
     const t = trial()
-    if (t && t.state !== 'done' && t.state !== 'gone') return trialText(props.queue, t)
+    if (t && !worked(t)) return trialText(props.queue, t)
     if (t) return 'It works. The others can go together.'
+    if (props.queue.unheard) return unheardText(props.queue)
     return 'Try one. If it works, put back the rest.'
   }
   const title = () => {
@@ -200,7 +217,9 @@ export function FewList(props: { queue: Queue }) {
                     .replace(/^./, (c) => c.toUpperCase())
                     .split('. ')[0]
                 }
-                leading={<Icon name={worked(t()) ? 'circle-check' : 'timer'} size={22} />}
+                leading={
+                  <Icon name={worked(t()) ? 'circle-check' : settled(t()) ? 'corner-down-left' : 'timer'} size={22} />
+                }
               />
               <Divider />
             </>
@@ -236,7 +255,9 @@ export function FewList(props: { queue: Queue }) {
       <Show when={letters().length > 0}>
         <Row gap={12} align="center" padding={[8, SIDE, 0, SIDE]}>
           <Text role="small" tone="muted" weight={1} testTag="few-hint">
-            {letters().length === 1 && !trial() ? 'If it gives up again, it comes back to this list.' : hint()}
+            {letters().length === 1 && !trial() && !props.queue.unheard
+              ? 'If it gives up again, it comes back to this list.'
+              : hint()}
           </Text>
           <Button
             testTag="put-back-rest"
@@ -245,7 +266,7 @@ export function FewList(props: { queue: Queue }) {
             enabled={iii.env.online && !isTrying(trial())}
             onPress={rest}
           >
-            {worked(trial()) ? `Put back the other ${letters().length}` : `Put back ${letters().length}`}
+            {settled(trial()) ? `Put back the other ${letters().length}` : `Put back ${letters().length}`}
           </Button>
         </Row>
       </Show>

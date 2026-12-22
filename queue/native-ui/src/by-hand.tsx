@@ -19,10 +19,11 @@ import {
   withValueAt,
 } from '@iii-dev/native-ui'
 import { publish } from './actions'
-import { arranged, hintsFor, titleText } from './model/letters'
-import { clockTime, SECOND } from './model/time'
-import { useLine } from './parts'
-import { clock, lettersOf, now, queueOf, readingOf } from './store'
+import { unsendable } from './letter'
+import { arranged, hintsFor, titleText, tooLong } from './model/letters'
+import { clockTime, grouped, SECOND } from './model/time'
+import { useExample } from './parts'
+import { clock, clockNow, now, queueOf, readingOf } from './store'
 import { Section } from './ui'
 
 interface Sent {
@@ -35,16 +36,12 @@ interface Sent {
 
 export function SendByHand(props: { topic: string }) {
   const queue = () => queueOf(props.topic)
-  const line = useLine(queue, 1)
   const [data, setData] = createSignal<JsonValue | null>(null)
   const [json, setJson] = createSignal<string | null>(null)
   const [busy, setBusy] = createSignal(false)
   const [sent, setSent] = createSignal<Sent | null>(null)
   /** The last message seen here: one that gave up, or one that waits. */
-  const example = (): JsonValue | undefined => {
-    const letters = lettersOf(props.topic)
-    return letters[letters.length - 1]?.data ?? line()?.messages[0]?.data
-  }
+  const example = useExample(queue, () => data() === null && json() === null)
   // The first one found stays: what the person types must not be swept away by the next reading.
   createEffect(() => {
     const like = example()
@@ -66,6 +63,11 @@ export function SendByHand(props: { topic: string }) {
       return { error: 'This is not JSON yet' }
     }
   })
+  /** The fields with a number that would not go as it is written. */
+  const long = () => {
+    const p = parsed()
+    return p && 'value' in p ? tooLong(p.value) : []
+  }
   const fields = () => {
     const d = data()
     return d !== null && typeof d === 'object'
@@ -79,13 +81,13 @@ export function SendByHand(props: { topic: string }) {
   }
   const send = async () => {
     const p = parsed()
-    if (!p || 'error' in p || busy()) return
+    if (!p || 'error' in p || long().length || busy()) return
     setBusy(true)
     const q = queue()
     const before = { delivered: q?.delivered ?? null, failed: q?.failed ?? null }
     const letter = { id: 'it', data: p.value } as Parameters<typeof titleText>[0]
     if (await publish(props.topic, p.value)) {
-      setSent({ at: Date.now(), name: titleText(letter, readingOf(props.topic)), ...before })
+      setSent({ at: clockNow(), name: titleText(letter, readingOf(props.topic)), ...before })
     }
     setBusy(false)
   }
@@ -102,11 +104,12 @@ export function SendByHand(props: { topic: string }) {
     // Without totals nothing here can tell what became of it.
     if (s.delivered === null || q?.delivered == null) return [first]
     const [done, failed] = [q.delivered - s.delivered, (q.failed ?? 0) - (s.failed ?? 0)]
+    // The totals are the topic's: they don't say which message it was.
     if (failed > 0) {
       return [
         first,
         {
-          title: failed === 1 ? 'One gave up since' : `${failed} gave up since`,
+          title: failed === 1 ? 'One gave up since' : `${grouped(failed)} gave up since`,
           detail: 'It may be this one.',
           state: 'failed',
         },
@@ -116,11 +119,10 @@ export function SendByHand(props: { topic: string }) {
       return [
         first,
         {
-          title: 'Handled',
-          detail: done === 1 ? 'One more done since you sent it.' : `${done} more done since you sent it.`,
+          title: `${grouped(done)} more done since you sent it`,
+          detail: `None gave up. The queue counts them all together: it doesn’t say which ${done === 1 ? 'one' : 'ones'}.`,
           state: 'done',
         },
-        { title: 'Nothing gave up', detail: 'Looked at the list again.', state: 'done' },
       ]
     }
     const quiet = now() - s.at > 30 * SECOND
@@ -188,6 +190,9 @@ export function SendByHand(props: { topic: string }) {
               onEdit={(path, value) => setData((d) => withValueAt(d ?? {}, path, value))}
             />
           </Show>
+          <Text role="small" tone="muted" visible={long().length > 0} testTag="digits">
+            {long().length ? unsendable(long()) : ''}
+          </Text>
           <Text role="small" tone="muted">
             {`Everyone who listens to ${props.topic} gets it, as a real message.`}
           </Text>
@@ -196,7 +201,7 @@ export function SendByHand(props: { topic: string }) {
             kind="outline"
             icon="send"
             loading={busy()}
-            enabled={iii.env.online && !!parsed() && !('error' in (parsed() ?? {}))}
+            enabled={iii.env.online && !!parsed() && !('error' in (parsed() ?? {})) && !long().length}
             onPress={() => void send()}
           >
             {`Send to ${props.topic}`}

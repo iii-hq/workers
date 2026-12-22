@@ -22,16 +22,16 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { putBack, putBackAll, replace, throwAway, tryOne } from '../actions'
-import { Apart, Changes, createDraft, Inside, letterLine, Why } from '../letter'
+import { type Outcome, putBack, putBackAll, replace, throwAway, tryOne } from '../actions'
+import { Apart, Changes, createDraft, Inside, letterLine, typedTooLong, Why } from '../letter'
 import { troubled } from '../many'
 import type { Letter } from '../model/api'
 import { isExpired, titleText } from '../model/letters'
-import { putBackAt } from '../model/pace'
+import { putBackAt, unheardText } from '../model/pace'
 import { columnsOf, SENT, sorted } from '../model/table'
 import { count, grouped, whenText } from '../model/time'
 import { usePicking } from '../picking'
-import { allRead, clock, deadCount, deadOf, lettersOf, MOST, now, overview, queueOf, readingOf } from '../store'
+import { allRead, clock, deadCount, deadOf, lettersOf, now, overview, queueOf, readingOf, useLetters } from '../store'
 import { Inset, NoQueue, Stale, Waiting } from '../ui'
 import { Empty } from './gave-up'
 import { callsOf } from './queue'
@@ -41,6 +41,7 @@ const PANEL = 388
 export function TriagePage(props: { params: JsonObject }) {
   const [name, setName] = createSignal(String(props.params.queue ?? ''))
   const queue = () => queueOf(name())
+  useLetters(() => [name()])
   const p = usePicking(name, typeof props.params.kind === 'string' ? props.params.kind : null)
   const [sort, setSort] = createSignal<GridSort>({ id: SENT, dir: 'asc' })
   const [cursor, setCursor] = createSignal<string | null>(typeof props.params.id === 'string' ? props.params.id : null)
@@ -89,6 +90,7 @@ export function TriagePage(props: { params: JsonObject }) {
     if (!q || q.waiting === null) return ''
     const at = putBackAt(q, chosen().length, now())
     const many = chosen().length > 1
+    if (q.unheard) return unheardText(q)
     if (!q.waiting) return `Nothing waits: ${many ? 'they are' : 'it is'} next.`
     const line = `${many ? 'They' : 'It'} would go behind the ${grouped(q.waiting)} that wait.`
     return at === null
@@ -187,7 +189,7 @@ export function TriagePage(props: { params: JsonObject }) {
                       <Text role="small" tone="muted" weight={1} maxLines={1}>
                         {allRead(queue() ?? ({ name: name(), dead: 0 } as never))
                           ? '↑ ↓ move · Space picks · Shift ↓ picks as you go'
-                          : `The first ${MOST} are here`}
+                          : `The first ${lettersOf(name()).length} are here`}
                       </Text>
                       <Show
                         when={queue() && !allRead(queue() as never)}
@@ -274,17 +276,17 @@ export function TriagePage(props: { params: JsonObject }) {
 function Beside(props: { queue: string; letter: Letter; next: () => void }) {
   const draft = createDraft(props.queue, () => props.letter)
   const [busy, setBusy] = createSignal(false)
-  const canFix = () => overview()?.can.replace === true
-  const go = async (act: () => Promise<boolean>, said?: string) => {
+  const canFix = () => overview()?.can.replace === true && !(props.letter.calls && !queueOf(props.queue)?.rules)
+  const go = async (act: () => Promise<Outcome>, said?: string) => {
     if (busy()) return
     setBusy(true)
-    if ((await act()) && said) iii.ui.toast(said, 'success')
+    if ((await act()) === 'done' && said) iii.ui.toast(said, 'success')
     setBusy(false)
   }
   const title = () => titleText(props.letter, readingOf(props.queue))
   const back = () =>
-    draft.changes()
-      ? go(() => replace(props.queue, props.letter, draft.data()), 'Fixed, and back in line')
+    draft.changes().length
+      ? go(() => replace(props.queue, props.letter, draft.data(), draft.changes()), 'Fixed, and back in line')
       : go(() => tryOne(props.queue, props.letter), `${title()} is back in line`)
   return (
     <>
@@ -303,15 +305,15 @@ function Beside(props: { queue: string; letter: Letter; next: () => void }) {
             kind="primary"
             weight={1}
             loading={busy()}
-            enabled={iii.env.online}
+            enabled={iii.env.online && !typedTooLong(draft).length}
             onPress={() => void back()}
           >
-            {draft.changes() ? 'Put back fixed' : 'Put back'}
+            {draft.changes().length ? 'Put back fixed' : 'Put back'}
           </Button>
           <Show
-            when={!draft.changes()}
+            when={!draft.changes().length}
             fallback={
-              <Button testTag="beside-discard" kind="outline" onPress={() => draft.set(draft.was())}>
+              <Button testTag="beside-discard" kind="outline" onPress={draft.reset}>
                 Discard
               </Button>
             }
@@ -328,7 +330,7 @@ function Beside(props: { queue: string; letter: Letter; next: () => void }) {
         </Row>
         <Apart draft={draft} />
       </Inset>
-      <Show when={draft.changes()}>
+      <Show when={draft.changes().length}>
         <Changes draft={draft} />
       </Show>
       <Inset>

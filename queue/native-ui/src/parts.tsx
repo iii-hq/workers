@@ -12,6 +12,8 @@ import {
   For,
   Icon,
   iii,
+  type JsonObject,
+  type JsonValue,
   ListRow,
   onCleanup,
   Row,
@@ -20,12 +22,25 @@ import {
   Text,
   Timeline,
 } from '@iii-dev/native-ui'
-import { type Letter, type Line, type Queue, readLine } from './model/api'
+import { type Letter, type Line, type Queue, readLetters, readLine } from './model/api'
 import { readTogether, titleText } from './model/letters'
 import { countedFrom, cutText, endsOf, paceOf, rateText, type Scale, scaleOf, sinceBase, waitOf } from './model/pace'
 import { shortSentence } from './model/rules'
 import { aboutText, clockTime, count, grouped, MINUTE, plural, spanText, whenText } from './model/time'
-import { base, clock, deadCount, FN, hueOfQueue, lettersOf, now, overview, useOnScreen } from './store'
+import {
+  base,
+  clock,
+  deadCount,
+  deadOf,
+  FN,
+  hueOfQueue,
+  lettersOf,
+  now,
+  onDevice,
+  onTheirWay,
+  overview,
+  useOnScreen,
+} from './store'
 import { inked, Section, SIDE } from './ui'
 
 /** Five minutes of ten seconds each. */
@@ -96,7 +111,7 @@ export function PaceChart(props: {
         tones={[amber(up(), ends().up, 'muted'), amber(down(), ends().down, null)]}
         max={ends().up}
         zeros
-        live={r() ? { at: last(), every: r()?.every ?? 0 } : undefined}
+        live={r() ? { at: onDevice(last()), every: r()?.every ?? 0 } : undefined}
         selected={selected()}
         legend={legend()}
         onSelect={props.onMoment ? (i) => props.onMoment?.(i === selected() || i >= bars() ? null : at(i)) : undefined}
@@ -239,10 +254,18 @@ function SentLine(props: { span: Span; sent: readonly number[] }) {
         labelWidth={0}
         height={32}
         nowLabel="now"
-        from={s().from}
-        to={s().to}
-        tracks={[{ id: 'dead', label: 'Gave up', marks: props.sent.map((at) => ({ at, state: 'failed' as const })) }]}
-        highlights={[{ at: s().first, for: s().last - s().first, tone: 'warning', label: 'When they were sent' }]}
+        from={onDevice(s().from)}
+        to={onDevice(s().to)}
+        tracks={[
+          {
+            id: 'dead',
+            label: 'Gave up',
+            marks: props.sent.map((at) => ({ at: onDevice(at), state: 'failed' as const })),
+          },
+        ]}
+        highlights={[
+          { at: onDevice(s().first), for: s().last - s().first, tone: 'warning', label: 'When they were sent' },
+        ]}
       />
       <Axis span={s()} />
     </Column>
@@ -280,10 +303,31 @@ function Axis(props: { span: Span }) {
   )
 }
 
-/** What waits in a queue, read again with every overview while it is on screen. */
-export function useLine(queue: Accessor<Queue | undefined>, limit = 20): Accessor<Line | null> {
+/** So many of the ones that wait for another try are named. */
+const NAMED = 5
+
+/**
+ * What waits in a queue, read again with every overview while it is on
+ * screen. What the named ones hold is asked for once: the engine keeps every
+ * answer in its traces.
+ */
+export function useLine(queue: Accessor<Queue | undefined>): Accessor<Line | null> {
   const [line, setLine] = createSignal<Line | null>(null)
   const onScreen = useOnScreen()
+  let held = new Map<string, JsonValue | undefined>()
+  const read = async (q: Queue): Promise<Line> => {
+    const ask = async (more: JsonObject) =>
+      readLine(await iii.call(FN.waiting, { queue: q.name, ...more }, { timeoutMs: 10_000 }), q)
+    const now = await ask({ limit: 2 * NAMED })
+    const again = now.messages.filter((m) => m.tries > 0).slice(0, NAMED)
+    const unread = again.filter((m) => !held.has(m.id)).map((m) => m.id)
+    const more = unread.length ? (await ask({ message_ids: unread, payloads: true })).messages : []
+    held = new Map([
+      ...again.flatMap((m) => (held.has(m.id) ? [[m.id, held.get(m.id)] as const] : [])),
+      ...more.map((m) => [m.id, m.data] as const),
+    ])
+    return { ...now, messages: now.messages.map((m) => ({ ...m, data: held.get(m.id) })) }
+  }
   createEffect(() => {
     const o = overview()
     const q = queue()
@@ -293,8 +337,8 @@ export function useLine(queue: Accessor<Queue | undefined>, limit = 20): Accesso
     onCleanup(() => {
       mine = false
     })
-    iii.call(FN.waiting, { queue: q.name, limit, payloads: true }, { timeoutMs: 10_000 }).then(
-      (raw) => mine && setLine(readLine(raw)),
+    read(q).then(
+      (now) => mine && setLine(now),
       // The rest of the page says what it knows without it.
       () => mine && setLine(null),
     )
@@ -302,10 +346,45 @@ export function useLine(queue: Accessor<Queue | undefined>, limit = 20): Accesso
   return line
 }
 
+/** What a message of a topic looks like: the last one that gave up, else the first that waits. Asked for once. */
+export function useExample(
+  queue: Accessor<Queue | undefined>,
+  wanted: Accessor<boolean>,
+): Accessor<JsonValue | undefined> {
+  const [found, setFound] = createSignal<JsonValue | undefined>(undefined)
+  const onScreen = useOnScreen()
+  let asking = false
+  const ask = async (q: Queue): Promise<JsonValue | undefined> => {
+    if (q.dead) {
+      const answer = await iii.call(FN.dead, { topic: q.name, offset: q.dead - 1, limit: 1 }, { timeoutMs: 10_000 })
+      const [last] = readLetters(answer, q)
+      if (last) return last.data
+    }
+    if (!q.waiting || !overview()?.can.waiting) return undefined
+    const answer = await iii.call(FN.waiting, { queue: q.name, limit: 1, payloads: true }, { timeoutMs: 10_000 })
+    return readLine(answer, q).messages[0]?.data
+  }
+  createEffect(() => {
+    const q = queue()
+    if (!q || !wanted() || !onScreen() || found() !== undefined) return
+    const dead = deadOf(q.name)
+    const letters = lettersOf(q.name)
+    if (dead?.whole && letters.length) return void setFound(() => letters[letters.length - 1].data)
+    if (asking || (!q.dead && !q.waiting) || (q.dead && onTheirWay(q.name))) return
+    asking = true
+    ask(q)
+      .then((data) => data !== undefined && setFound(() => data))
+      .catch(() => undefined)
+      .finally(() => {
+        asking = false
+      })
+  })
+  return found
+}
+
 /** The ones that failed and wait for their next try, the soonest first. */
 export function Retrying(props: { queue: Queue; line: Line | null }) {
-  const SHOWN = 5
-  const all = () => props.line?.messages.filter((m) => m.tries > 0) ?? []
+  const all = () => props.line?.messages.filter((m) => m.tries > 0).slice(0, NAMED) ?? []
   /** Read as what gave up is, for their names. */
   const names = createMemo(() => {
     const letters = all().map(
@@ -320,6 +399,7 @@ export function Retrying(props: { queue: Queue; line: Line | null }) {
         failedAt: null,
         tries: [],
         error: null,
+        bytes: 0,
       }),
     )
     const reading = readTogether(letters)
@@ -335,14 +415,14 @@ export function Retrying(props: { queue: Queue; line: Line | null }) {
         rows
       >
         <Column>
-          <For each={all().slice(0, SHOWN)}>
+          <For each={all()}>
             {(m, i) => (
               <>
                 <ListRow
                   testTag={`retry-${m.id}`}
                   title={names()[i()]}
                   subtitle={`try ${m.tries + 1}${total() ? ` of ${total()}` : ''}, sent at ${whenText(clock(), m.sentAt, now())}`}
-                  trailing={<Countdown until={m.nextAt} role="code" tone="muted" />}
+                  trailing={<Countdown until={onDevice(m.nextAt)} role="code" tone="muted" />}
                 />
                 <Divider />
               </>

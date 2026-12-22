@@ -28,10 +28,10 @@ import {
 } from '@iii-dev/native-ui'
 import { putBack } from './actions'
 import { FewButtons, isFew, Names, trialText, worksText } from './few'
-import { Kinds, ManyButtons, manyText, troubled, usable } from './many'
+import { calmText, Kinds, ManyButtons, manyText, stuckText, troubled, usable } from './many'
 import type { Queue } from './model/api'
 import { isExpired, kindText } from './model/letters'
-import { clearText, lineText, paceOf, scaleOf, sentText, sinceBase, waitOf } from './model/pace'
+import { clearText, isHeld, lineText, paceOf, scaleOf, sentText, sinceBase, waitOf } from './model/pace'
 import { clockTime, count, grouped, spanText, whenText } from './model/time'
 import { bigWait, longest, Spark } from './pages/all'
 import { PaceChart, WhenSent } from './parts'
@@ -40,6 +40,7 @@ import {
   base,
   clock,
   deadCount,
+  deadKnown,
   hueOfQueue,
   lettersOf,
   loadError,
@@ -49,9 +50,10 @@ import {
   queues,
   readingOf,
   trialOf,
+  useLetters,
   useQueues,
 } from './store'
-import { Figure, figureSize, footOf, NoTotals } from './ui'
+import { Figure, figureSize, footOf, NoTotals, transportName } from './ui'
 
 /** What the queue parameter is when none was picked: where the wait is longest. */
 /** How large a widget's figure is: about 140 dp for it in a small one, with its unit in some, 320 in a large one. */
@@ -120,6 +122,7 @@ function NeedsView() {
     const all = troubled()
     return w.size() === 'M' ? all[0] : all[all.length - 1]
   }
+  useLetters(() => (q() ? [(q() as Queue).name] : []))
   const others = () => troubled().length - 1
   return (
     <Widget
@@ -145,16 +148,17 @@ function NeedsView() {
 
 /** Nobody is needed: said, with how much went through. */
 function Calm() {
+  const told = () => queues().every(deadKnown)
   const said = () => {
     const all = queues()
     if (!all.length) return 'No queues yet'
     const done = all.reduce((n, q) => n + (paceOf(q)?.done ?? 0), 0)
-    return done ? `${grouped(done)} done in the last minutes.` : 'All the queues are quiet.'
+    return stuckText() ?? (done ? `${grouped(done)} done in the last minutes.` : calmText())
   }
   return (
     <Column weight={1} gap={4} justify="center" testTag="calm">
-      <Text role="heading">Nothing needs you</Text>
-      <Text tone="muted" maxLines={2}>
+      <Text role="heading">{!told() ? 'Nothing to show' : stuckText() ? 'Nothing gave up' : 'Nothing needs you'}</Text>
+      <Text tone="muted" maxLines={3}>
         {said()}
       </Text>
     </Column>
@@ -276,14 +280,20 @@ function GaveUpView() {
   const dead = () => [...troubled()].reverse()
   const total = () => dead().reduce((n, q) => n + deadCount(q), 0)
   const only = () => (dead().length === 1 ? dead()[0].name : null)
+  const told = () => queues().every(deadKnown)
+  const where = () => {
+    if (total()) return `in ${only() ?? count(dead().length, 'queue')}`
+    if (!told()) return `${transportName()} doesn’t say`
+    return stuckText() ? 'nothing gave up' : 'nothing needs you'
+  }
   return (
     <Widget testTag="gave-up" open={only() ? 'gave-up' : 'root'} openParams={only() ? { queue: only() } : {}}>
       <Ready>
         <Column weight={1} justify="spaceBetween">
           <Column>
-            <Figure testTag="gave-up-count" text={grouped(total())} fits={SMALL} />
+            <Figure testTag="gave-up-count" text={total() || told() ? grouped(total()) : '–'} fits={SMALL} />
             <Text role="small" tone="muted" maxLines={1} testTag="gave-up-where">
-              {total() ? `in ${only() ?? count(dead().length, 'queue')}` : 'nothing needs you'}
+              {where()}
             </Text>
           </Column>
           <Meter
@@ -330,6 +340,8 @@ function WaitView() {
     const queue = q()
     if (!queue) return ''
     if (queue.waiting === null) return 'not told'
+    if (queue.unheard) return 'nobody listens'
+    if (isHeld(queue)) return 'none is done'
     return (
       clearText(queue, clock(), now()) ?? (waitOf(queue) === 0 ? 'next in line' : lineText(queue, now()).split(',')[0])
     )

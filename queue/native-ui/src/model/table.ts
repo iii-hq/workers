@@ -1,6 +1,6 @@
 /** What gave up as a table: a column for each field that has something to say, with how its values are spread. */
 
-import type { GridColumn, GridSort, GridSummary, JsonValue } from '@iii-dev/native-ui'
+import type { GridColumn, GridSort, GridSummary } from '@iii-dev/native-ui'
 import type { Letter } from './api'
 import { fieldsOf, instantOf, type Reading } from './letters'
 import { type Clock, whenText } from './time'
@@ -9,8 +9,6 @@ export const SENT = '$sent'
 export const TRIES = '$tries'
 /** The title, the kind and so many more: the panel shows the rest. */
 const MORE = 5
-
-const scalar = (v: JsonValue | undefined): boolean => v === null || v === undefined || typeof v !== 'object'
 
 /** How many were sent in each sixth of the time they span. */
 function spread(letters: readonly Letter[], clock: Clock, now: number): GridSummary | undefined {
@@ -74,17 +72,17 @@ export function columnsOf(
         text: whole ? `${Math.min(...numbers)} to ${Math.max(...numbers)}` : `average ${average.toFixed(2)}`,
       }
     } else {
-      const n = seen.distinct.size
+      const n = seen.different
       column.summary = { kind: 'text', text: n === 1 && seen.count === r.count ? 'all the same' : `${n} different` }
     }
     return column
   }
-  const names = [...r.fields.keys()].filter((name) => letters.some((l) => !scalar(fieldsOf(l.data)?.[name])) === false)
+  const names = [...r.fields.values()].filter((f) => !f.types.has('list') && !f.types.has('object')).map((f) => f.name)
   const first = [r.title, r.kind].filter((name): name is string => name !== null)
   // The same in every one says nothing in a table.
   const rest = names.filter((name) => {
     const seen = r.fields.get(name)
-    return !first.includes(name) && !!seen && !(r.count > 2 && seen.count === r.count && seen.distinct.size === 1)
+    return !first.includes(name) && !!seen && !(r.count > 2 && seen.count === r.count && seen.different === 1)
   })
   for (const name of [...first, ...rest.slice(0, MORE)]) columns.push(field(name))
   if (!first.length && !rest.length) {
