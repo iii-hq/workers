@@ -51,7 +51,7 @@ Whether a provider is local is llm-router's word (`locality`, see its README): a
 - No local embedding provider: recall is lexical-only.
 - An llm-router too old to report localities: everything is blocked.
 
-A new install starts with `local_only` on, so nothing leaves the machine before someone has seen where it would go. An entry stored by an earlier version has no `local_only` and reads as off: an upgrade changes no choice. A `--config` seed file is installed as written. The mode covers this worker alone: `memory-consolidate` has its own `llm_model`, and recalled memories still go to the model you chat with.
+A new install starts with `local_only` on, so nothing leaves the machine before someone has seen where it would go. An entry stored by an earlier version has no `local_only` and reads as off: an upgrade changes no choice. So does one that Compose stored from a `config_override` before the first start: add `local_only: true` there. A `--config` seed file is installed as written. The mode covers this worker alone: `memory-consolidate` has its own `llm_model`, and recalled memories still go to the model you chat with.
 
 **`embedding_provider`** names the provider `router::embed` is asked for. Empty lets the router pick: `openai` first, then the other registered providers by id, then embed-only workers such as `minilm`. A named provider is never replaced by another: when it is gone or cannot embed, recall is lexical-only until it returns.
 
