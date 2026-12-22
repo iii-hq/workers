@@ -31,16 +31,25 @@ describe('what can be linked', () => {
     ])
   })
 
-  it('is read as the person, team by team, without what is being deleted', async () => {
+  it('is read as the person, in every team they are in now, without what is being deleted', async () => {
     const asked: unknown[] = []
+    const answers: Record<string, unknown> = {
+      // Joined after this machine signed in: `connection.teams` doesn't have it.
+      '/me': { teams: [{ id: 't1', name: 'Team', slug: 'team', role: 'owner' }, { id: 't2', name: 'Data', slug: 'data', role: 'member' }] },
+      '/teams/t1/projects': { projects: [{ id: 'a', name: 'app', repository: { full_name: 'team/app' }, delete_after: null }, { id: 'b', name: 'old', repository: null, delete_after: '2026-12-30T00:00:00Z' }] },
+      '/teams/t2/projects': { projects: [{ id: 'c', name: 'stock', repository: null, delete_after: null }] },
+    }
     const iii = {
-      call: async (id: string, p: Record<string, unknown>) => {
-        asked.push([id, p])
+      call: async (id: string, p: { path: string }) => {
         if (id === 'iii-cloud::status') return { connection: { status: 'connected', teams: [{ id: 't1', name: 'Team', slug: 'team' }] } }
-        return { status: 200, body: { projects: [{ id: 'a', name: 'app', repository: { full_name: 'team/app' }, delete_after: null }, { id: 'b', name: 'old', repository: null, delete_after: '2026-12-30T00:00:00Z' }] } }
+        asked.push([id, p])
+        return { status: 200, body: answers[p.path] }
       },
     }
-    await expect(fetchCloudChoices(iii as never)).resolves.toEqual([{ id: 'a', name: 'app', team: { id: 't1', name: 'Team', slug: 'team' }, repository: 'team/app' }])
+    await expect(fetchCloudChoices(iii as never)).resolves.toEqual([
+      { id: 'a', name: 'app', team: { id: 't1', name: 'Team', slug: 'team' }, repository: 'team/app' },
+      { id: 'c', name: 'stock', team: { id: 't2', name: 'Data', slug: 'data' }, repository: null },
+    ])
     expect(asked[1]).toEqual(['iii-cloud::api', { method: 'GET', path: '/teams/t1/projects' }])
   })
 

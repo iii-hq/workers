@@ -341,7 +341,7 @@ fn parse_user(me: &Value) -> Option<User> {
     })
 }
 
-fn parse_teams(me: &Value) -> Vec<TeamRole> {
+pub fn parse_teams(me: &Value) -> Vec<TeamRole> {
     me.get("teams")
         .and_then(Value::as_array)
         .into_iter()

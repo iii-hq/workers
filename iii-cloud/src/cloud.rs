@@ -236,6 +236,9 @@ impl Ctx {
             }
             .with_status(401));
         }
+        if status == 200 && req.path == "/me" && body["teams"].is_array() {
+            self.teams_now(crate::connect::parse_teams(&body));
+        }
         Ok((status, body))
     }
 

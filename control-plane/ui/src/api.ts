@@ -248,18 +248,24 @@ export function openedEnvironments(iii: ExtensionIii): Promise<string[]> {
   return iii.call<{ project?: { environments?: { id: string }[] } | null }>('iii-cloud::status', {}).then((s) => (s.project?.environments ?? []).map((e) => e.id))
 }
 
-/** The projects of the person's teams in iii cloud, read as the person. */
+/** The projects of every team the person is in now, read as the person: `connection.teams` may be older than a team. */
 export async function fetchCloudChoices(iii: ExtensionIii): Promise<CloudChoice[]> {
   const connection = await cloudConnection(iii)
   if (connection.status !== 'connected') throw new Error('Sign in to iii cloud to choose a project.')
-  const teams = await Promise.all(
-    (connection.teams ?? []).map(async ({ id, name, slug }) => {
-      const answer = await iii.call<{ status: number; body: { projects?: CloudProjectRow[] } }>('iii-cloud::api', { method: 'GET', path: `/teams/${id}/projects` })
-      if (answer.status >= 400) throw new Error("iii cloud didn't answer. Try again in a moment.")
-      return (answer.body.projects ?? []).filter((p) => !p.delete_after).map((p) => ({ id: p.id, name: p.name, team: { id, name, slug }, repository: p.repository?.full_name ?? null }))
+  const { teams } = await readCloud<{ teams?: CloudChoice['team'][] }>(iii, '/me')
+  const projects = await Promise.all(
+    (teams ?? []).map(async ({ id, name, slug }) => {
+      const board = await readCloud<{ projects?: CloudProjectRow[] }>(iii, `/teams/${id}/projects`)
+      return (board.projects ?? []).filter((p) => !p.delete_after).map((p) => ({ id: p.id, name: p.name, team: { id, name, slug }, repository: p.repository?.full_name ?? null }))
     }),
   )
-  return teams.flat()
+  return projects.flat()
+}
+
+async function readCloud<T>(iii: ExtensionIii, path: string): Promise<T> {
+  const answer = await iii.call<{ status: number; body: T }>('iii-cloud::api', { method: 'GET', path })
+  if (answer.status >= 400) throw new Error("iii cloud didn't answer. Try again in a moment.")
+  return answer.body
 }
 
 interface CloudProjectRow {

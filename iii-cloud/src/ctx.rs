@@ -371,6 +371,33 @@ impl Ctx {
         );
     }
 
+    /// The person's teams and roles as iii cloud has them now: they change after the sign-in too
+    /// (a team joined, left or renamed, a new role), and every use of them is of today's.
+    pub fn teams_now(&self, teams: Vec<TeamRole>) {
+        let moved = |c: &Connection| c.status == ConnStatus::Connected && c.teams != teams;
+        // Read first: every write of the store is one of its file.
+        if !self
+            .store
+            .read(|s| s.connection.as_ref().is_some_and(moved))
+        {
+            return;
+        }
+        let changed = self.store.update(|s| {
+            let c = s.connection.as_mut().filter(|c| moved(c))?;
+            c.teams = teams.clone();
+            Some(c.clone())
+        });
+        if let Some(connection) = changed {
+            self.emit(
+                EventKind::Connection,
+                "current",
+                true,
+                "the teams of the account changed".to_string(),
+                &connection,
+            );
+        }
+    }
+
     pub fn emit<T: Serialize>(
         &self,
         kind: EventKind,

@@ -57,7 +57,7 @@ async fn cloud(projects: Vec<Value>) -> MockServer {
     Mock::given(method("GET"))
         .and(path("/api/v1/me"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
-            json!({"id": "u1", "teams": [{"id": ACME, "name": "Acme", "slug": "acme"}]}),
+            json!({"id": "u1", "teams": [{"id": ACME, "name": "Acme", "slug": "acme", "role": "owner"}]}),
         ))
         .mount(&server)
         .await;
@@ -71,6 +71,15 @@ async fn board(server: &MockServer, projects: Vec<Value>) {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "projects": projects })))
         .mount(server)
         .await;
+}
+
+fn team(id: &str, name: &str, role: &str) -> TeamRole {
+    TeamRole {
+        id: id.into(),
+        name: name.into(),
+        slug: name.to_lowercase(),
+        role: role.into(),
+    }
 }
 
 /// The worker, signed in as a person.
@@ -88,6 +97,7 @@ fn signed_in(server: &MockServer) -> Harness {
                 name: Some("Ada".into()),
                 email: "ada@example.test".into(),
             }),
+            teams: vec![team(ACME, "Acme", "owner")],
             ..Connection::signed_out(&server.uri())
         });
     });
@@ -616,6 +626,47 @@ async fn a_folder_that_hangs_does_not_hold_the_others() {
     assert_eq!(got.folders[1].projects.len(), 2);
 }
 
+/// A team joined, a role changed or a team left after the sign-in: the page, the choice of a link
+/// and who may save production's values go by today's.
+#[tokio::test]
+async fn the_teams_of_the_account_are_the_ones_it_has_now() {
+    const DATA: &str = "22222222-2222-4222-8222-222222222222";
+    let r = repo();
+    let server = MockServer::start().await;
+    let teams = json!([
+        {"id": ACME, "name": "Acme", "slug": "acme", "role": "admin"},
+        {"id": DATA, "name": "Data", "slug": "data", "role": "owner"},
+    ]);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "u1", "teams": teams})))
+        .mount(&server)
+        .await;
+    board(&server, vec![]).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{DATA}/projects/summary")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "projects": [] })))
+        .mount(&server)
+        .await;
+    let h = signed_in(&server);
+    let told = || {
+        let events = h.fake.events.lock().unwrap();
+        events
+            .iter()
+            .filter(|e| e.kind == EventKind::Connection)
+            .count()
+    };
+    ask(&h.ctx, &[&r.checkout], &[]).await;
+    assert_eq!(
+        h.ctx.conn().await.teams,
+        [team(ACME, "Acme", "admin"), team(DATA, "Data", "owner")]
+    );
+    assert_eq!(told(), 1, "an open page reads them");
+    h.ctx.linked.forget();
+    ask(&h.ctx, &[&r.checkout], &[]).await;
+    assert_eq!(told(), 1, "the same teams are no news");
+}
+
 #[tokio::test]
 async fn iii_cloud_is_read_once_a_minute_and_again_after_an_event() {
     let r = repo();
@@ -735,7 +786,7 @@ async fn iii_cloud_is_still_read_once_its_functions_answer() {
     };
     let r = repo();
     let projects = two_on_one_repository(&head(&r.checkout));
-    let me = json!({ "over": "function", "id": "u1", "teams": [{ "id": ACME, "name": "Acme", "slug": "acme" }] });
+    let me = json!({ "over": "function", "id": "u1", "teams": [{ "id": ACME, "name": "Acme", "slug": "acme", "role": "owner" }] });
     function("cloud::identity::me", "/me", &[], Ok(me));
     function(
         "cloud::projects::summary",
