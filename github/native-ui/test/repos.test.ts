@@ -240,6 +240,26 @@ describe('the repositories on the page', () => {
       repos: ['acme/shop', 'acme/billing', 'acme/docs', 'acme/tools'],
     })
   })
+  it('a name the worker refuses is not offered: one of them would stop the whole page', async () => {
+    const host = await repos(world(), pick('Choose repositories'))
+    await pressed(host, 'more')
+    for (const name of [
+      'acme',
+      'acme/..',
+      './tools',
+      '-R/tools',
+      'acme/-x',
+      'ghe.example.com/acme/tools',
+      'acme/to ols',
+    ]) {
+      await host.type('repo-name', name)
+      expect(shown(host, 'add-repo'), name).toBe(false)
+    }
+    for (const name of ['acme/.github', 'a-b/c.d_e']) {
+      await host.type('repo-name', name)
+      expect(shown(host, 'add-repo'), name).toBe(true)
+    }
+  })
   it('the quiet ones can be hidden', async () => {
     await repos(world(), pick('Hide quiet ones'))
     await pressed(host, 'more')

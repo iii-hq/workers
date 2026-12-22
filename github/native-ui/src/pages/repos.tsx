@@ -511,7 +511,9 @@ function Chooser(props: { shown: string[]; onDone: () => void }) {
   }
   const other = () => {
     const name = typed().trim()
-    return /^[\w.-]+\/[\w.-]+$/.test(name) && !all().some((r) => same(r, name)) ? name : null
+    return /^(?!-|\.{1,2}\/)[\w.-]+\/(?!-|\.{1,2}$)[\w.-]+$/.test(name) && !all().some((r) => same(r, name))
+      ? name
+      : null
   }
   const flip = (repo: string) => setOn(has(repo) ? on().filter((r) => !same(r, repo)) : [...on(), repo])
   const totals = (repo: string) => {
