@@ -336,6 +336,35 @@ impl GroupGetRequestV1 {
     }
 }
 
+/// The groups to choose from, for a widget's settings.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupOptionsRequestV1 {
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupOptionsResponseV1 {
+    /// `any` first, then the open and silenced groups, the latest first.
+    pub options: Vec<GroupOptionV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupOptionV1 {
+    /// A group's id, or `any`: whichever needs a person first.
+    pub value: String,
+    pub label: String,
+    /// The worker it is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// When errors came, for one group, some of them or all.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

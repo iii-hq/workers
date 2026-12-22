@@ -1,0 +1,55 @@
+{
+  "description": "The open and ignored groups as choices (`value`, `label`, `detail`), for the settings of a widget that shows one of them. Reads only.",
+  "function_id": "sentinel::groups::options",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "The groups to choose from, for a widget's settings.",
+    "title": "GroupOptionsRequestV1",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "GroupOptionV1": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "description": "The worker it is in.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "description": "A group's id, or `any`: whichever needs a person first.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "options": {
+        "description": "`any` first, then the open and silenced groups, the latest first.",
+        "items": {
+          "$ref": "#/definitions/GroupOptionV1"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "options"
+    ],
+    "title": "GroupOptionsResponseV1",
+    "type": "object"
+  }
+}

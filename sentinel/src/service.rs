@@ -17,11 +17,12 @@ use crate::{
     DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisBriefV1, DiagnosisV1, ErrorSourceV1,
     EvidenceGetRequestV1, EvidenceGetResponseV1, GroupActionRequestV1, GroupChangeReasonV1,
     GroupGetRequestV1, GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1,
-    GroupLinkRequestV1, GroupLinkResponseV1, GroupLinkV1, GroupState, GroupStateResponseV1,
-    GroupStatusV1, GroupSummaryV1, GroupTriageV1, GroupsListRequestV1, GroupsListResponseV1,
-    IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1, NamedRow, OccurrenceSummaryV1,
-    OccurrencesListRequestV1, OccurrencesListResponseV1, RelevanceV1, ResolveRequestV1,
-    SentinelError, Transition, evidence::EvidenceBundleV1, ids, lifecycle,
+    GroupLinkRequestV1, GroupLinkResponseV1, GroupLinkV1, GroupOptionV1, GroupOptionsResponseV1,
+    GroupState, GroupStateResponseV1, GroupStatusV1, GroupSummaryV1, GroupTriageV1,
+    GroupsListRequestV1, GroupsListResponseV1, IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1,
+    NamedRow, OccurrenceSummaryV1, OccurrencesListRequestV1, OccurrencesListResponseV1,
+    RelevanceV1, ResolveRequestV1, SentinelError, Transition, evidence::EvidenceBundleV1, ids,
+    lifecycle,
 };
 
 const DEFAULT_LIMIT: u32 = 50;
@@ -93,6 +94,32 @@ impl<D: Db> Service<D> {
 
     pub(crate) fn store(&self) -> &Store<D> {
         &self.store
+    }
+
+    /// The groups a widget can be about.
+    pub async fn options(&self) -> Result<GroupOptionsResponseV1, SentinelError> {
+        let mut status = open_states();
+        status.push(GroupStatusV1::Ignored);
+        let listed = self
+            .list(GroupsListRequestV1 {
+                status: Some(status),
+                limit: Some(MAX_OPTIONS - 1),
+                ..GroupsListRequestV1::default()
+            })
+            .await?;
+        let any = GroupOptionV1 {
+            value: ANY_GROUP.into(),
+            label: "The one that needs you first".into(),
+            detail: None,
+        };
+        let groups = listed.groups.into_iter().map(|group| GroupOptionV1 {
+            value: group.id,
+            label: group.title,
+            detail: Some(group.service_name),
+        });
+        Ok(GroupOptionsResponseV1 {
+            options: std::iter::once(any).chain(groups).collect(),
+        })
     }
 
     pub async fn list(
@@ -978,6 +1005,11 @@ fn occurrence(row: &NamedRow) -> OccurrenceSummaryV1 {
         namespace_ambiguous: flag(row, "namespace_ambiguous"),
     }
 }
+
+/// What stands for whichever group needs a person first.
+const ANY_GROUP: &str = "any";
+/// The iii app shows at most this many choices.
+const MAX_OPTIONS: u32 = 64;
 
 fn open_states() -> Vec<GroupStatusV1> {
     vec![

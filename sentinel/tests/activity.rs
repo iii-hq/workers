@@ -263,3 +263,26 @@ async fn what_makes_no_sense_is_refused() {
         .expect("no groups, no errors");
     assert!(none.groups.is_empty());
 }
+
+#[tokio::test]
+async fn a_widget_chooses_among_the_groups_that_are_not_closed() {
+    let (store, service) = fixture().await;
+    let older = errors(&store, "backup", &[NOW - DAY]).await;
+    let latest = errors(&store, "mailer", &[NOW]).await;
+    let closed = errors(&store, "inventory", &[NOW - HOUR]).await;
+    service
+        .resolve(sentinel::ResolveRequestV1 {
+            group_id: closed,
+            until_version_change: false,
+            _caller_worker_id: None,
+        })
+        .await
+        .expect("resolve");
+
+    let options = service.options().await.expect("options").options;
+
+    let values: Vec<_> = options.iter().map(|option| option.value.clone()).collect();
+    assert_eq!(values, ["any".to_string(), latest, older]);
+    assert_eq!(options[1].label, "mailer failed");
+    assert_eq!(options[1].detail.as_deref(), Some("mailer"));
+}

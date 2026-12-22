@@ -15,6 +15,7 @@ fn catalog_matches_the_registered_surface() {
             "sentinel::status",
             "sentinel::groups::list",
             "sentinel::groups::activity",
+            "sentinel::groups::options",
             "sentinel::groups::get",
             "sentinel::groups::resolve",
             "sentinel::groups::ignore",
