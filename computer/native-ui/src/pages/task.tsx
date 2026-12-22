@@ -221,6 +221,14 @@ export function useAnswer(of: () => Session, task: () => Task) {
   const [answering, answer] = useBusy()
   const [ending, endIt] = useBusy()
   const field = () => task().asks ?? 'the field'
+  // Written for one question: never the answer to the next one.
+  createEffect(
+    on(
+      () => `${task().run} ${task().asks}`,
+      () => setText(''),
+      { defer: true },
+    ),
+  )
   return {
     field,
     text,

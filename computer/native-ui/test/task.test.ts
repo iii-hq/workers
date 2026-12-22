@@ -62,6 +62,16 @@ describe('a task that asks', () => {
     expect(read(host)[1]).toBe('Your task is on')
   })
 
+  it('what was written for one question is not the answer to the next one', async () => {
+    const world = await task()
+    await host.type('answer-text', 'C-14')
+    world.tasks.c1 = { ...TASK, run: 'run-9', asks: 'Password' }
+    await changes(host, world, 'c1', { run: { ...ASKING, run: 'run-9' } }, 'run')
+    expect(host.prop('asks', 'text')).toBe('What goes in “Password”?')
+    expect(host.prop('answer-text', 'value')).toBe('')
+    expect(host.prop('go-on', 'enabled')).toBe(false)
+  })
+
   it('a field for a password hides what is written', async () => {
     await task(acme({ tasks: { c1: { ...TASK, asks: 'Password' } } }))
     expect(host.prop('answer-text', 'keyboard')).toBe('password')

@@ -95,6 +95,20 @@ describe('at the wheel', () => {
     expect(host.prop('text', 'keyboard') ?? 'text').toBe('text')
   })
 
+  it('what was written for one computer is not typed on the one that came in its place', async () => {
+    const world = await open('wheel', { session: 'c2' })
+    await host.type('text', 'for the sandbox')
+    // The session's name came back for another computer.
+    await changes(host, world, 'c2', { computer: 'c2-9' }, 'name')
+    expect(host.prop('text', 'value')).toBe('')
+  })
+
+  it('without a connection it doesn’t say that no agent can click', async () => {
+    await open('wheel', { session: 'c2' })
+    await host.env({ online: false })
+    expect(read(host)[1]).toBe('Sandbox, 0:00. Not connected')
+  })
+
   it('says it when it didn’t land, and keeps what was written', async () => {
     const world = await open('wheel', { session: 'c2' })
     world.broken['computer::act'] = new HostError('handler_error', 'the computer server closed the connection')

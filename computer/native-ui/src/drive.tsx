@@ -14,6 +14,7 @@ import {
   For,
   IconButton,
   iii,
+  on,
   onCleanup,
   RemoteScreen,
   Row,
@@ -105,7 +106,8 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
     lost,
     take: () => setLost(false),
     time,
-    said: () => `${time()}. No agent can click`,
+    // Without a connection it can't be asked for again, and ends by itself.
+    said: () => `${time()}. ${iii.env.online ? 'No agent can click' : 'Not connected'}`,
     back: async () => {
       const s = untrack(of)
       if (!s) return
@@ -245,11 +247,19 @@ export function TypeField(props: { of: Session; enabled: boolean; placeholder?: 
   // A password is the likely thing: nobody beside the person reads it before they say so.
   const [hidden, setHidden] = createSignal(true)
   const [busy, setBusy] = createSignal(false)
+  // Written for one computer: never typed on the next one.
+  createEffect(
+    on(
+      () => props.of.computer,
+      () => setText(''),
+      { defer: true },
+    ),
+  )
   const send = async () => {
     const said = text()
     if (!said || busy() || !props.enabled) return
     setBusy(true)
-    if (await act(props.of, { action: 'type', text: said })) setText('')
+    if ((await act(props.of, { action: 'type', text: said })) && text() === said) setText('')
     setBusy(false)
   }
   return (
