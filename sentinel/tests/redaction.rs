@@ -86,6 +86,25 @@ hides! {
     a_sendgrid_key: concat!("401 for SG", ".0123456789abcdefghij.0123456789abcdefghijklmnop") => "0123456789abcdefghij";
     a_telegram_bot: concat!("https://api.telegram.org/bot123456789", ":AA0123456789abcdefghijklmnopqrstuvw/getMe") => "AA0123456789abcdef";
     a_password_on_the_line_below: "password:\n  hunter2horse\n" => "hunter2horse";
+    a_password_after_the_word_basic: "auth=basic password=S3cr3t host=smtp" => "S3cr3t";
+    a_token_on_the_line_after_bearer: "token_type: Bearer\nrefresh_token: S3cr3t" => "S3cr3t";
+    a_password_after_a_quote_somebody_opened: r#"login failed for token="x password="S3cr3t""# => "S3cr3t";
+    a_token_that_ends_in_a_backslash: r#"{"token":"a\","password":"S3cr3t"}"# => "S3cr3t";
+    a_password_in_front_of_brackets: r#"refresh_token=S3cr3t@h/dbSome("x")"# => "S3cr3t";
+    a_password_in_an_address_with_a_signature: "postgres://app:S3cr3t'&sig=@db/shop" => "S3cr3t";
+    a_password_with_a_backtick_in_it: "password=x`S3cr3t" => "S3cr3t";
+    a_token_in_json_after_a_colon: r#"error:"accessToken":"S3cr3t""# => "S3cr3t";
+    a_password_behind_a_signature: "GET /f?sig=password: S3cr3t" => "S3cr3t";
+    an_address_after_bearer: "Bearer https://u:S3cr3t" => "S3cr3t";
+    a_plain_password_behind_a_webhook: "hooks.slack.com/services/password: swordfish" => "swordfish";
+    a_token_behind_a_signature: "&sig=x-Bearer S3cr3t" => "S3cr3t";
+    credentials_behind_a_password: "basic password=basic Zm9vOmJhcg==" => "Zm9vOmJhcg";
+    an_address_after_another_value: "authorization: key token: https://u:S3cr3t" => "S3cr3t";
+    a_password_after_a_described_value: r#"{"name":"token","value":"x password="S3cr3t"}"# => "S3cr3t";
+    a_password_behind_half_a_mark: r#"{"password":"[redacted:x, S3cr3t]"}"# => "S3cr3t";
+    a_password_in_a_list_of_names: r#"env: [{"name":"DB_PASSWORD","value":"correct horse"}]"# => "correct horse";
+    a_password_in_a_manifest: "- name: DB_PASSWORD\n  value: S3cr3t\n" => "S3cr3t";
+    a_header_in_an_archive: r#"{\"name\":\"Cookie\",\"value\":\"sid=S3cr3t\"}"# => "S3cr3t";
     a_password_after_an_error_with_its_name: "PasswordError: 401, DB_PASSWORD: hunter2horse" => "hunter2horse";
 }
 
@@ -257,6 +276,10 @@ fn a_private_key_that_was_cut_goes_up_to_where_it_was_cut() {
         (
             format!("-----BEGIN PRIVATE KEY-----\n{line}\nfailed to parse the key"),
             "[redacted:pem]\nfailed to parse the key",
+        ),
+        (
+            format!("-----BEGIN PRIVATE KEY-----\n{line}\npwd=client_S3cr3t"),
+            "[redacted:pem]",
         ),
     ] {
         assert_eq!(redactor.redact(&text).0, safe, "{text}");
@@ -483,12 +506,138 @@ fn the_first_of_two_texts_goes_as_well() {
     assert_eq!(hits, 3);
 }
 
+/// What somebody could write in front of a secret, and which of the texts it
+/// makes the first redactor (0.2.9) left readable: none may join them.
+#[test]
+fn nothing_written_before_a_secret_uncovers_it() {
+    #[derive(serde::Deserialize)]
+    struct Beside {
+        /// With an `x` for each text that was readable, name by name.
+        before: Vec<(String, String)>,
+        names: Vec<String>,
+        /// What is written, and the word that must go.
+        secrets: Vec<(String, String)>,
+    }
+    let all: Beside = serde_json::from_str(include_str!("fixtures/redact/beside.json")).unwrap();
+    let redactor = Redactor::default();
+    let mut readable = Vec::new();
+    for (before, was) in &all.before {
+        let texts = all.names.iter().flat_map(|name| {
+            let text = move |secret: &str| format!("{before}{name}{secret}");
+            all.secrets
+                .iter()
+                .map(move |(secret, word)| (text(secret), word))
+        });
+        for ((text, word), was) in texts.zip(was.chars()) {
+            if was == '.' && redactor.redact(&text).0.contains(word) {
+                readable.push(text);
+            }
+        }
+    }
+    assert_eq!(readable, [""; 0]);
+}
+
+/// The rules that read names take what an older mark or a name says, and a
+/// sentence about a token is no value.
+#[test]
+fn a_name_that_is_taken_along_reads_as_before_in_a_sentence() {
+    let redactor = Redactor::default();
+    for (text, reads) in [
+        (
+            "Invalid bearer token: token expired",
+            "Invalid [redacted:bearer]: token expired",
+        ),
+        (
+            concat!("sk", "-0123456789ab: expired"),
+            "[redacted:api_key]: expired",
+        ),
+        (
+            "missing token: jwt: token is expired",
+            "missing [redacted:key_value] token is expired",
+        ),
+        (
+            r#"{"name":"password","value":null}"#,
+            r#"{"name":"password","value":null}"#,
+        ),
+        (
+            r#"{"name":"replicas","value":"three"}"#,
+            r#"{"name":"replicas","value":"three"}"#,
+        ),
+        (
+            r#"{"name":"DB_PASSWORD","value":"correct horse","x":1}"#,
+            r#"{"name":"DB_PASSWORD","value":[redacted:key_value],"x":1}"#,
+        ),
+    ] {
+        assert_eq!(redactor.redact(text).0, reads);
+    }
+    let mut document = json!([
+        { "name": "DB_PASSWORD", "value": "correct horse" },
+        { "key": "Authorization", "value": { "stringValue": "correct horse" } },
+        { "name": "replicas", "value": "three" },
+    ]);
+    assert_eq!(redactor.redact_json(&mut document), 2);
+    assert_eq!(
+        document,
+        json!([
+            { "name": "DB_PASSWORD", "value": "[redacted:key_value]" },
+            { "key": "Authorization", "value": { "stringValue": "[redacted:key_value]" } },
+            { "name": "replicas", "value": "three" },
+        ])
+    );
+}
+
+/// Whatever shape somebody finds next, this is how much of it there is. A
+/// secret the cut goes through doesn't stay without the end that tells it.
+#[test]
+fn a_text_that_is_too_long_ends_after_a_whole_word() {
+    const LONGEST: usize = 64 * 1024;
+    let redactor = Redactor::default();
+    let secret = "https://mira:correcthorse";
+    for (fill, before) in [("word ", " "), ("\",\"x", "\"")] {
+        for over in 1..secret.len() {
+            let filled = fill.repeat(LONGEST / fill.len() + 1);
+            let begins = LONGEST - over;
+            let text = format!("{}{before}{secret}@db/shop {fill}", &filled[..begins - 1]);
+            let (kept, _) = redactor.redact(&text);
+            assert!(
+                kept.len() <= LONGEST && kept.ends_with('…'),
+                "{}",
+                kept.len()
+            );
+            assert!(kept.len() > LONGEST - 64, "{}", kept.len());
+            assert!(
+                !kept.contains("mira"),
+                "{over}: {}",
+                &kept[kept.len() - 60..]
+            );
+        }
+    }
+    // One word without an end, and a character that the cut stands in.
+    for fill in ["a", "é"] {
+        let (kept, _) = redactor.redact(&fill.repeat(LONGEST));
+        if fill == "a" {
+            assert_eq!(kept.len(), LONGEST);
+        } else {
+            assert!(kept.len() <= LONGEST && kept.ends_with("é…"));
+        }
+    }
+    let mut document = json!({ "stack": "at x ".repeat(LONGEST) });
+    assert_eq!(redactor.redact_json(&mut document), 0);
+    assert!(document["stack"].as_str().unwrap().len() <= LONGEST);
+    // What is stored keeps its length.
+    let stored = "word ".repeat(LONGEST / 4);
+    assert_eq!(Redactor::for_stored().redact(&stored), (stored, 0));
+    // The lines of a file keep their numbers.
+    let file = "let x = 1;\n".repeat(LONGEST / 8);
+    assert_eq!(redactor.redact_source(&file).unwrap().0, file);
+}
+
 /// A text of an agent's or of a failure's is as long as they like. Four times
 /// the text may take four times as long, and not sixteen.
 #[test]
 fn a_long_text_takes_as_long_as_it_is() {
     type Shape = (&'static str, fn(usize) -> String);
-    let shapes: [Shape; 26] = [
+    let shapes: [Shape; 38] = [
         ("a name of many words", |n| {
             format!("secret_{}value=x", "a_".repeat(n / 2))
         }),
@@ -547,21 +696,56 @@ fn a_long_text_takes_as_long_as_it_is() {
             "[redacted:key_value]; ".repeat(n / 22)
         }),
         ("many marks that never end", |n| "[redacted:".repeat(n / 10)),
+        ("many values with a mark that never ends", |n| {
+            format!("{}]", "password=[redacted:".repeat(n / 19))
+        }),
+        ("many cookies in one word", |n| "cookie:x,".repeat(n / 9)),
+        ("many names after bearer", |n| {
+            "bearer a_token: ".repeat(n / 16)
+        }),
+        ("many lines after bearer", |n| {
+            "bearer\ntoken: ".repeat(n / 14)
+        }),
+        ("many signed names", |n| "&sig=password=".repeat(n / 14)),
+        ("many open quotes", |n| {
+            "token=\"x password=\"".repeat(n / 19)
+        }),
+        ("many quotes in a sentence", |n| {
+            "refresh_token: a/.=\"a ".repeat(n / 23)
+        }),
+        ("many quotes in brackets", |n| {
+            "cookie:x,eyJabcd.Some(\"".repeat(n / 23)
+        }),
+        ("many backticks", |n| {
+            format!("password={}", "`a".repeat(n / 2))
+        }),
+        ("many descriptions", |n| {
+            "name: token value: ".repeat(n / 19)
+        }),
+        ("many names of names", |n| "name:".repeat(n / 5)),
+        ("many ends of a name", |n| {
+            format!("bearer {}", "token\"]: ".repeat(n / 9))
+        }),
     ];
     let (now, stored) = (Redactor::default(), Redactor::for_stored());
     let taken = |redactor: &Redactor, text: &str| {
-        let once = || {
-            let at = std::time::Instant::now();
-            redactor.redact(text);
-            at.elapsed()
-        };
-        (0..5).map(|_| once()).min().unwrap().as_secs_f64()
+        let at = std::time::Instant::now();
+        redactor.redact(text);
+        at.elapsed().as_secs_f64()
     };
     let mut slow = Vec::new();
     for (name, shape) in shapes {
+        let texts = (shape(8 * 1024), shape(32 * 1024));
         for (which, redactor) in [("new", &now), ("stored", &stored)] {
-            let (short, long) = (shape(2 * 1024), shape(8 * 1024));
-            let (short, long) = (taken(redactor, &short), taken(redactor, &long));
+            let (mut short, mut long) = (f64::MAX, f64::MAX);
+            // A machine with other work is slow for a while; a shape always.
+            for round in 0..30 {
+                short = short.min(taken(redactor, &texts.0));
+                long = long.min(taken(redactor, &texts.1));
+                if round > 1 && long / short < 7.0 {
+                    break;
+                }
+            }
             let times = long / short;
             println!("{name}, {which}: {short:.4} s, {long:.4} s, {times:.1} times");
             if times > 9.0 {

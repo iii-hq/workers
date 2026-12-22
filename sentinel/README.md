@@ -381,7 +381,8 @@ value, so there most names lose only what is quoted or looks made up:
 does a password that is one plain word. The same goes for what follows a flag
 (`--password x7Rk29…`). It is a list, and what is not on it passes: a secret in
 a sentence, in a shape nobody knows, or under a name that says nothing. Add its
-pattern to `redaction.patterns`. `status.ingest.redactions` shows it working.
+pattern to `redaction.patterns`. `status.ingest.redactions` shows it working. A
+text over 64 KB is cut before this, after a whole word, and ends in `…`.
 
 What is already stored goes through the built-in set again after each start and
 once a day, so a shape that a new version knows reaches it too; a problem keeps
