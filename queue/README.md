@@ -207,10 +207,10 @@ worker's when every function its messages go to is one that worker registered
 with `metadata: { "internal": true }`. For a topic these are its listeners'
 targets, for a named queue the functions it was asked to run since this worker
 started. One that was not asked yet, and is empty, counts as the worker's whose
-name it begins with (`harness-session-deletion`), if that worker marks any
-function internal. It stays the worker's while that one is away. A queue is told
-without it when one function that takes from it is not marked, and after a
-restart of this worker until the other one is back.
+name it begins with (`harness-session-deletion`), if that worker is there and
+marks any function internal. One known by its functions stays the worker's while
+that one is away, until this worker restarts. A queue is told without it when
+one function that takes from it is not marked.
 
 **`queue::dead`.** `max_bytes` ends the answer before it is larger, after one
 message at least, and the next page begins at `offset` plus as many as came.

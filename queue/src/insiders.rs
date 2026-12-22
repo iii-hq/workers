@@ -11,7 +11,7 @@
 //! this worker started: while such a queue is empty, it is taken for the
 //! worker's it is called after, when that one marks functions internal.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
@@ -138,6 +138,8 @@ struct Known {
     /// Whose each queue was when it was last told: it stays that while its
     /// worker is away.
     keepers: HashMap<String, String>,
+    /// The ones taken for a worker's by their name alone.
+    guessed: HashSet<String>,
 }
 
 /// Tells which queues are another worker's own. One per worker.
@@ -206,27 +208,40 @@ fn mark(
     listeners: &HashMap<String, BTreeSet<String>>,
     asked: &Asked,
 ) {
-    let mut keepers = HashMap::new();
+    let (mut keepers, mut guessed) = (HashMap::new(), HashSet::new());
     for queue in queues {
         let mut functions = asked.of(&queue.name);
         functions.extend(listeners.get(&queue.name).into_iter().flatten().cloned());
         let worker = match known.functions.keeper(&functions) {
             Keeper::Worker(worker) => Some(worker),
             Keeper::Person => None,
-            Keeper::Untold => known.keepers.get(&queue.name).cloned().or_else(|| {
+            Keeper::Untold if known.keepers.contains_key(&queue.name) => {
+                known.keepers.get(&queue.name).cloned()
+            }
+            Keeper::Untold => {
                 let empty = queue.depth == Some(0)
                     && queue.running.unwrap_or(0) == 0
                     && queue.dlq_depth.unwrap_or(0) == 0;
-                let unused = queue.config.is_some() && functions.is_empty() && empty;
+                // What comes into one that was empty doesn't change whose it
+                // is; a function it was asked to run does, also one that is
+                // not there.
+                let unused = queue.config.is_some()
+                    && functions.is_empty()
+                    && (empty || known.guessed.contains(&queue.name));
                 let namesake = known.functions.namesake(&queue.name).filter(|_| unused);
-                namesake.map(str::to_string)
-            }),
+                if namesake.is_some() {
+                    guessed.insert(queue.name.clone());
+                }
+                queue.internal_to = namesake.map(str::to_string);
+                continue;
+            }
         };
         if let Some(worker) = &worker {
             keepers.insert(queue.name.clone(), worker.clone());
         }
         queue.internal_to = worker;
     }
+    known.guessed = guessed;
     known.keepers = keepers;
 }
 
@@ -339,10 +354,25 @@ mod tests {
             told(&mut known(), queues, &[], &[]),
             [harness.clone(), harness, None, None, None, None, None]
         );
-        // What it runs is asked first: a function a person can call.
-        let used = vec![queue("harness-hooks", true, 0)];
-        let asked = [("harness-hooks", "shop::send")];
-        assert_eq!(told(&mut known(), used, &[], &asked), [None]);
+    }
+
+    #[test]
+    fn a_name_alone_counts_only_until_something_tells() {
+        let mut known = known();
+        let hooks = |depth| vec![queue("harness-hooks", true, depth)];
+        assert_eq!(told(&mut known, hooks(0), &[], &[]), [by("harness")]);
+        // Another instance put something in it: nothing new is known here.
+        assert_eq!(told(&mut known, hooks(2), &[], &[]), [by("harness")]);
+        // A function a person can call, and one that is not there.
+        for function in ["shop::send", "shop::sned"] {
+            let asked = [("harness-hooks", function)];
+            assert_eq!(told(&mut known, hooks(1), &[], &asked), [None]);
+        }
+        assert_eq!(told(&mut known, hooks(1), &[], &[]), [None]);
+        // Its namesake is away: what waits is told of.
+        assert_eq!(told(&mut known, hooks(0), &[], &[]), [by("harness")]);
+        known.functions = Functions::default();
+        assert_eq!(told(&mut known, hooks(3), &[], &[]), [None]);
     }
 
     #[test]
