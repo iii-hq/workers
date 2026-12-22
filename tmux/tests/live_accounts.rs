@@ -288,6 +288,7 @@ fn worker(dir: &Path, socket: &str, accounts: Arc<Accounts>) -> Ctx {
         monitor,
         transcripts: Default::default(),
         projects: Default::default(),
+        codex_homes: Default::default(),
     }
 }
 
@@ -323,6 +324,7 @@ fn window(name: &str, launch: Option<ClaudeLaunchInput>) -> windows::CreateWindo
         select: Some(false),
         remain_on_exit: false,
         claude: launch,
+        codex: None,
     }
 }
 
@@ -716,6 +718,7 @@ async fn claude_starts_on_the_account_asked_for() {
             window_name: Some("claude".into()),
             remain_on_exit: true,
             claude: claude("default", false),
+            codex: None,
         },
     )
     .await
@@ -3580,4 +3583,201 @@ async fn a_pinned_window_whose_claude_ended_names_its_account() {
         )
     );
     assert!(!ended.movable);
+}
+
+// ── Codex on its accounts (harness-hub W8) ──
+
+/// A fake `codex` in `bin`: it prints the `CODEX_HOME` it got, then waits.
+fn fake_codex(w: &World) -> PathBuf {
+    let codex = w.sandbox.dir.join("bin/codex");
+    std::fs::write(
+        &codex,
+        "#!/bin/sh\necho \"codex on ${CODEX_HOME-its own folder}\"\nexec sleep 600\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    codex
+}
+
+/// The Codex owner: `studio` in `studio`, `default` the built-in account
+/// and the default; anything else unknown. It notes what it is asked.
+fn codex_owner(
+    studio: &Path,
+    asked: Arc<Mutex<Vec<serde_json::Value>>>,
+) -> tmux::accounts::codex_home::Homes {
+    let studio = studio.to_string_lossy().into_owned();
+    tmux::accounts::codex_home::Homes::with(Arc::new(move |payload, _| {
+        asked.lock().unwrap().push(payload.clone());
+        let answer = match payload["account"].as_str() {
+            Some("studio") => Ok(serde_json::json!({"account": "studio", "builtin": false, "codex_home": studio})),
+            None | Some("default") => Ok(serde_json::json!({"account": "default", "builtin": true})),
+            Some(_) => Err(AskError::Failed(
+                r#"handler error: {"code":"unknown_account","message":"No Codex account is called that."}"#.into(),
+            )),
+        };
+        Box::pin(async move { answer })
+    }))
+}
+
+/// Projects that pin Codex's account in `folder` to `account`, and nothing
+/// of Claude Code's.
+fn codex_projects(folder: &Path, account: &'static str) -> Projects {
+    let folder = folder.to_path_buf();
+    Projects::with(Arc::new(move |payload, _| {
+        let asked = Path::new(payload["folder"].as_str().unwrap()).to_path_buf();
+        let answer = if payload["harness"] == "codex" && asked.starts_with(&folder) {
+            serde_json::json!({"account": account, "source": "project", "project_id": "acme-web"})
+        } else {
+            serde_json::json!({"account": "global", "source": "default"})
+        };
+        Box::pin(async move { Ok(answer) })
+    }))
+}
+
+fn codex_window(name: &str, folder: &Path, account: &str) -> windows::CreateWindowInput {
+    windows::CreateWindowInput {
+        cwd: Some(folder.to_string_lossy().into_owned()),
+        codex: Some(tmux::functions::codex_launch::CodexLaunchInput {
+            account: account.into(),
+            over_project: false,
+        }),
+        ..window(name, None)
+    }
+}
+
+impl World {
+    async fn codex_says(&self, pane: &str) -> String {
+        eventually(&format!("Codex in {pane}"), || async {
+            let screen = self.tmux_out(&["capture-pane", "-p", "-J", "-t", pane]);
+            let line = screen.lines().find(|line| line.starts_with("codex on "))?;
+            Some(line.trim_start_matches("codex on ").to_string())
+        })
+        .await
+    }
+}
+
+// Prevents: a Codex window in a project pinned to an account that runs on
+// `~/.codex` (or on Claude Code's pin), one that keeps no mark of its
+// account, or a chosen account that can't be placed opening a window on
+// another one.
+#[tokio::test]
+async fn codex_starts_in_its_account_s_folder() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let mut w = world("codex");
+    let codex = fake_codex(&w);
+    let studio = w.sandbox.dir.join("codex-accounts/studio");
+    std::fs::create_dir_all(&studio).unwrap();
+    let acme = w.folder("acme-web");
+    let elsewhere = w.folder("notes");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    w.ctx.projects = codex_projects(&acme, "studio");
+    w.ctx.codex_homes = codex_owner(&studio, asked.clone()).running(codex.clone());
+
+    // In the pinned project: Studio's folder.
+    let pinned = windows::create(&w.ctx, codex_window("pinned", &acme, "global"))
+        .await
+        .unwrap();
+    let runs = format!("env CODEX_HOME={} codex", studio.display());
+    assert_eq!(pinned.runs.as_deref(), Some(runs.as_str()));
+    assert_eq!(
+        w.codex_says(&pinned.pane_id).await,
+        studio.to_string_lossy()
+    );
+    assert_eq!(w.option(&pinned.pane_id, "@iii_codex_account"), "studio");
+    assert_eq!(
+        w.option(&pinned.pane_id, "@iii_folder"),
+        acme.to_string_lossy()
+    );
+    assert_eq!(w.option(&pinned.pane_id, "@iii_claude_account"), "");
+
+    // Elsewhere: the default account, Codex's own folder, even when tmux's
+    // environment points `CODEX_HOME` elsewhere.
+    w.tmux(&["set-environment", "-g", "CODEX_HOME", "/nowhere/codex"]);
+    let plain = windows::create(&w.ctx, codex_window("plain", &elsewhere, "global"))
+        .await
+        .unwrap();
+    assert_eq!(plain.runs.as_deref(), Some("env -u CODEX_HOME codex"));
+    assert_eq!(w.codex_says(&plain.pane_id).await, "its own folder");
+    assert_eq!(w.option(&plain.pane_id, "@iii_codex_account"), "default");
+
+    // Asked for by id, and a session's first window.
+    let chosen = sessions::create(
+        &w.ctx,
+        sessions::CreateSessionInput {
+            name: Some("studio".into()),
+            cwd: Some(elsewhere.to_string_lossy().into_owned()),
+            codex: Some(tmux::functions::codex_launch::CodexLaunchInput {
+                account: "studio".into(),
+                over_project: false,
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        w.codex_says(&chosen.pane_id).await,
+        studio.to_string_lossy()
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            serde_json::json!({"account": "studio"}),
+            serde_json::json!({}),
+            serde_json::json!({"account": "studio"}),
+        ]
+    );
+
+    // An account the owner doesn't know, and no owner at all: nothing
+    // opens for a chosen account, the default runs as before.
+    let windows_before = w.windows();
+    let error = windows::create(&w.ctx, codex_window("client", &elsewhere, "client"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "Codex can't start on the Codex account client, so nothing was opened. No Codex account is called that."
+    );
+    w.ctx.codex_homes = tmux::accounts::codex_home::Homes::default().running(codex.clone());
+    let error = windows::create(&w.ctx, codex_window("pinned", &acme, "global"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("need provider-openai-codex, which isn't on this engine"),
+        "{error}"
+    );
+    // An owner from before the folders: it describes itself, names none.
+    let not_listed: tmux::accounts::project::Ask =
+        Arc::new(|_, _| Box::pin(async { Err(AskError::NotListed) }));
+    let describes: tmux::accounts::project::Ask =
+        Arc::new(|_, _| Box::pin(async { Ok(serde_json::json!({"id": "codex"})) }));
+    w.ctx.codex_homes =
+        tmux::accounts::codex_home::Homes::owned_by(not_listed, describes).running(codex.clone());
+    let error = windows::create(&w.ctx, codex_window("pinned", &acme, "global"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("doesn't name the folder of the Codex account studio"),
+        "{error}"
+    );
+    assert_eq!(w.windows(), windows_before, "nothing opened");
+    w.tmux(&["set-environment", "-gu", "CODEX_HOME"]);
+    let before = windows::create(&w.ctx, codex_window("before", &elsewhere, "global"))
+        .await
+        .unwrap();
+    assert_eq!(before.runs.as_deref(), Some("codex"));
+    assert_eq!(w.codex_says(&before.pane_id).await, "its own folder");
+    assert_eq!(w.option(&before.pane_id, "@iii_codex_account"), "global");
+
+    // Not with a command or Claude Code.
+    let both = windows::CreateWindowInput {
+        command: Some("true".into()),
+        ..codex_window("both", &elsewhere, "global")
+    };
+    let error = windows::create(&w.ctx, both).await.unwrap_err();
+    assert_eq!(error, "Give one of command, claude or codex, not two.");
 }

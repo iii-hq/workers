@@ -757,6 +757,34 @@ a mark left from an earlier process in the pane never counts), `session_id`, `mo
 failed (cleared by its next account change). Once a pinned pane's Claude Code
 ended, `account` is the account the pane is pinned to.
 
+### Codex windows on an account
+
+`tmux::windows::create` and `tmux::sessions::create` take
+`codex: { account, over_project }` instead of `command` or `claude` (one of
+the three). `account` is `global` (the default) or a Codex account id. With
+`global`, the window runs on the account the project of its folder is pinned
+to for Codex (`harness::accounts::resolve` with `harness: "codex"`, asked as
+for Claude Code above), else on the default account as it is when the window
+opens: the default is a pointer, and a later change of it moves no window.
+The worker that holds the Codex accounts, provider-openai-codex, names the
+account's folder (`provider::openai-codex::accounts::home`):
+
+| Account | Command (`runs`) |
+|---|---|
+| an added account | `env CODEX_HOME=<folder> codex` |
+| the built-in one | `codex`; `env -u CODEX_HOME codex` when tmux's environment sets `CODEX_HOME` |
+| any, with no worker holding the Codex accounts | `codex`, and only for `global` |
+
+A chosen account (by id, or by a project's pin) whose folder can't be named
+opens nothing, and the error says why in words: the owner doesn't know it,
+it has no folder on this computer, the owner isn't on the engine, or it is
+from before this (it answers `…::accounts::describe` but not `home`); an owner
+that doesn't answer in 5 seconds gives `{"code": "accounts_unavailable",
+"message", "retry": true}`. It never runs on `~/.codex` instead. The pane is
+marked `@iii_codex_account` (the account id; `global` with no owner) and
+`@iii_folder`. Plain `codex` typed in a shell keeps `~/.codex` (or the
+`CODEX_HOME` of its environment).
+
 ### Moving a pane
 
 `tmux::panes::account` with `account: global` makes a pane follow the global

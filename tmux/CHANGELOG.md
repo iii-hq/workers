@@ -4,6 +4,21 @@
 
 ### Added
 
+- **Codex starts on its account** (harness-hub W8). `tmux::windows::create`
+  and `tmux::sessions::create` take `codex {account?, over_project?}`: Codex
+  on the account asked for, else on the one the project of the window's
+  folder is pinned to for Codex (`harness::accounts::resolve` with
+  `harness: "codex"`), else on the default account as it is now. The worker
+  that holds the Codex accounts names the folder
+  (`provider::openai-codex::accounts::home`), and the window runs
+  `env CODEX_HOME=<folder> codex` (`runs`); the built-in account runs plain
+  `codex`, or `env -u CODEX_HOME codex` when tmux's environment sets the
+  variable. The pane is marked `@iii_codex_account` and `@iii_folder`. A
+  chosen account whose folder can't be named opens nothing, in words (the
+  `accounts_unavailable` object when the owner doesn't answer); with no such
+  worker the default account is plain `codex`, as typed in a shell. Without
+  `codex` installed the create says so.
+
 - **A window opens on its project's account.** `tmux::windows::create` and
   `tmux::sessions::create` with `claude` and no account chosen (`account` absent or `global`)
   ask the harness (`harness::accounts::resolve`) which account the project of the window's
