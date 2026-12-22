@@ -323,6 +323,8 @@ export function useLiveSignals(
             {
               function_id: source,
               namespace: liveSourceNamespace(source),
+              // A tick only: `on-functions-changed` carries every function.
+              capture: [],
             },
             target,
           )

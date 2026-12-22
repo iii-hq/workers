@@ -5,11 +5,16 @@ import {
   getChatCapabilities,
   refreshChatCapabilities,
   setChatCapabilitiesForTests,
+  startChatCapabilities,
 } from './chat-capabilities'
 
-const mocks = vi.hoisted(() => ({ call: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  call: vi.fn(),
+  on: vi.fn(),
+  observe: vi.fn(),
+}))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => Promise.resolve({ call: mocks.call }),
+  getIiiClient: () => Promise.resolve({ browserId: 'tab', ...mocks }),
 }))
 
 /** The engine of chat-projects D37: the control plane is internal. */
@@ -72,6 +77,29 @@ describe('chat capabilities (spec §0.2)', () => {
       backgroundHarnesses: [],
       optionHarnesses: [],
     })
+  })
+
+  it('reads the list once after a burst of changes, and never receives it with the event (A16)', async () => {
+    vi.useFakeTimers()
+    mocks.call.mockReset()
+    mocks.call.mockResolvedValue(engineList({ include_internal: true }))
+    startChatCapabilities()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.call).toHaveBeenCalledTimes(1)
+    expect(mocks.observe.mock.calls[0][0]).toEqual({
+      function_id: 'engine::on-functions-changed',
+      capture: [],
+    })
+    // A page that opens registers its handlers over a couple of seconds.
+    const changed = mocks.on.mock.calls[0][1] as () => void
+    for (let i = 0; i < 6; i++) {
+      changed()
+      await vi.advanceTimersByTimeAsync(400)
+    }
+    expect(mocks.call).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mocks.call).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
   })
 
   it('turns each feature on only when its function is in the catalogue', () => {

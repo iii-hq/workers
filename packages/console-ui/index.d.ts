@@ -65,6 +65,8 @@ export interface ObserveSource {
    * each with an explicit operator: `{ 'input.session_id': { $eq: id } }`.
    */
   filters?: Record<string, unknown>
+  /** The fields of the call the target receives, as an envelope. `[]` is the signal alone, with no content. */
+  capture?: ('input' | 'output' | 'error' | 'caller' | 'metadata')[]
   /** What the target receives: the event (`'output'`, the default), the call's `'input'`, or the `'envelope'`. */
   deliver?: 'envelope' | 'input' | 'output'
 }
