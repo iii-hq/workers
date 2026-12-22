@@ -50,9 +50,7 @@ pub fn resolve(
             return Err("pass preset or voice, not both".to_string());
         }
         if !settings.presets.contains_key(preset) {
-            return Err(format!(
-                "no preset `{preset}`; voice::presets::list lists them"
-            ));
+            return Err("unknown preset; voice::presets::list lists them".into());
         }
         return Ok(Some(Resolved {
             preset: preset.to_string(),
@@ -101,7 +99,7 @@ pub struct Walked<T> {
 /// `where: device` are a client's to render and are skipped. Under
 /// `fallback: fail` only the first entry tried counts: its failure is the
 /// call's. Every failure is named in the error when nothing answers.
-pub async fn walk<T, F, Fut>(id: &str, preset: &Preset, mut attempt: F) -> Result<Walked<T>, String>
+pub async fn walk<T, F, Fut>(preset: &Preset, mut attempt: F) -> Result<Walked<T>, String>
 where
     F: FnMut(&ChainEntry) -> Fut,
     Fut: Future<Output = Result<T, String>>,
@@ -120,14 +118,10 @@ where
                 });
             }
             Err(e) => {
-                let name = match entry.voice.as_deref() {
-                    Some(voice) => format!("{} / {voice}", entry.model),
-                    None => entry.model.clone(),
-                };
-                failures.push(format!("{name}: {e}"));
+                failures.push(format!("chain entry {index}: {e}"));
                 if preset.fallback == Fallback::Fail {
                     return Err(format!(
-                        "preset `{id}` failed and does not fall back: {}",
+                        "preset failed and does not fall back: {}",
                         failures.join("; ")
                     ));
                 }
@@ -135,12 +129,12 @@ where
         }
     }
     if failures.is_empty() {
-        return Err(format!(
-            "preset `{id}` has no entry the engine can render (every entry is where: device)"
-        ));
+        return Err(
+            "preset has no entry the engine can render (every entry is where: device)".into(),
+        );
     }
     Err(format!(
-        "every entry of preset `{id}` failed: {}",
+        "every preset attempt failed: {}",
         failures.join("; ")
     ))
 }
@@ -270,7 +264,8 @@ mod tests {
             preset: Some("nope"),
             ..Ask::default()
         };
-        assert!(resolve(&s, ask, "x").unwrap_err().contains("nope"));
+        let error = resolve(&s, ask, "x").unwrap_err();
+        assert!(error.contains("preset") && !error.contains("nope"));
         let ask = Ask {
             preset: Some("strict"),
             voice: Some("v"),
@@ -454,7 +449,7 @@ mod tests {
     async fn run(preset: &str, failing: &[&str]) -> (Result<Walked<String>, String>, Vec<String>) {
         let s = settings();
         let mut tried = Vec::new();
-        let result = walk(preset, &s.presets[preset], |entry| {
+        let result = walk(&s.presets[preset], |entry| {
             tried.push(entry.model.clone());
             let fails = failing.contains(&entry.model.as_str());
             let model = entry.model.clone();
@@ -497,7 +492,7 @@ mod tests {
         let (result, tried) = run("english", &["a", "b", "c"]).await;
         let err = result.unwrap_err();
         assert!(
-            err.contains("a / A: down") && err.contains("c: down"),
+            err.contains("chain entry 0: down") && err.contains("chain entry 3: down"),
             "{err}"
         );
         assert_eq!(tried, ["a", "b", "c"]);
@@ -517,7 +512,7 @@ mod tests {
         let preset: Preset =
             serde_json::from_value(json!({ "chain": [ { "model": "x", "where": "device" } ] }))
                 .unwrap();
-        let err = walk("p", &preset, |_| async { Ok::<_, String>(()) })
+        let err = walk(&preset, |_| async { Ok::<_, String>(()) })
             .await
             .unwrap_err();
         assert!(err.contains("where: device"), "{err}");

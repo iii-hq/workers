@@ -274,7 +274,7 @@ fn check_id(kind: &str, id: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{kind} id `{id}` must be 1 to 64 letters, digits, `-`, `_` or `.`"
+            "{kind} id must be 1 to 64 letters, digits, `-`, `_` or `.`"
         ))
     }
 }
@@ -293,9 +293,7 @@ fn check_language(tag: &str) -> Result<(), String> {
     if ok && complete_extensions(tag) {
         Ok(())
     } else {
-        Err(format!(
-            "language `{tag}` is not a BCP-47 tag such as `en` or `de-CH`"
-        ))
+        Err("language key is not a BCP-47 tag such as `en` or `de-CH`".into())
     }
 }
 
@@ -364,23 +362,23 @@ impl SpeechSettings {
         for (id, preset) in &self.presets {
             check_id("preset", id)?;
             if preset.chain.is_empty() {
-                return Err(format!("preset `{id}` has an empty chain"));
+                return Err("preset has an empty chain".into());
             }
             for (i, entry) in preset.chain.iter().enumerate() {
                 if blank(&entry.model) {
-                    return Err(format!("preset `{id}` chain entry {i} has no model"));
+                    return Err(format!("preset chain entry {i} has no model"));
                 }
             }
             if let Some(tags) = &preset.tags
                 && blank(&tags.tag)
             {
-                return Err(format!("preset `{id}` has an empty tag"));
+                return Err("preset has an empty tag".into());
             }
         }
         for (id, profile) in &self.cleanup {
             check_id("cleanup profile", id)?;
             if blank(&profile.model) {
-                return Err(format!("cleanup profile `{id}` has no model"));
+                return Err("cleanup profile has no model".into());
             }
         }
         for (tag, language) in &self.languages {
@@ -388,31 +386,23 @@ impl SpeechSettings {
             if let Some(preset) = &language.speak
                 && !self.presets.contains_key(preset)
             {
-                return Err(format!(
-                    "language `{tag}` speaks with preset `{preset}`, which does not exist"
-                ));
+                return Err("language field `speak` names a preset that does not exist".into());
             }
             if let Some(transcribe) = &language.transcribe {
                 if blank(&transcribe.final_model) {
-                    return Err(format!(
-                        "language `{tag}` has an empty transcribe.final model"
-                    ));
+                    return Err("language has an empty transcribe.final model".into());
                 }
                 if let Some(profile) = &transcribe.cleanup
                     && !self.cleanup.contains_key(profile)
                 {
-                    return Err(format!(
-                        "language `{tag}` cleans up with profile `{profile}`, which does not exist"
-                    ));
+                    return Err("transcribe.cleanup names a profile that does not exist".into());
                 }
             }
         }
         if let Some(language) = &self.default_language
             && !self.languages.contains_key(language)
         {
-            return Err(format!(
-                "default_language `{language}` is not one of the configured languages"
-            ));
+            return Err("default_language is not one of the configured languages".into());
         }
         for (i, mode) in self.modes.iter().enumerate() {
             let m = &mode.matches;
@@ -425,15 +415,13 @@ impl SpeechSettings {
             if let Some(language) = &mode.language
                 && !self.languages.contains_key(language)
             {
-                return Err(format!(
-                    "mode {i} names language `{language}`, which is not configured"
-                ));
+                return Err(format!("mode {i} names a language that is not configured"));
             }
             if let Some(profile) = &mode.cleanup
                 && !self.cleanup.contains_key(profile)
             {
                 return Err(format!(
-                    "mode {i} cleans up with profile `{profile}`, which does not exist"
+                    "mode {i} names a cleanup profile that does not exist"
                 ));
             }
         }
@@ -570,7 +558,8 @@ mod tests {
     fn dangling_references_are_refused() {
         let mut s = sample();
         s.languages.get_mut("en").unwrap().speak = Some("nope".into());
-        assert!(s.validate().unwrap_err().contains("`nope`"));
+        let error = s.validate().unwrap_err();
+        assert!(error.contains("speak") && !error.contains("nope"));
 
         let mut s = sample();
         s.default_language = Some("fr".into());
@@ -578,7 +567,7 @@ mod tests {
 
         let mut s = sample();
         s.cleanup.clear();
-        assert!(s.validate().unwrap_err().contains("tidy"));
+        assert!(s.validate().unwrap_err().contains("transcribe.cleanup"));
 
         let mut s = sample();
         s.modes[0].language = Some("fr".into());

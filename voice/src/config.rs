@@ -895,7 +895,7 @@ mod tests {
         assert_eq!(cfg.speech.presets["english"].chain[0].model, "edge");
         let err =
             WorkerConfig::from_yaml("speech: { languages: { en: { speak: gone } } }").unwrap_err();
-        assert!(err.contains("gone"), "{err}");
+        assert!(err.contains("speak") && !err.contains("gone"), "{err}");
     }
 
     /// Boot and reload both read the deployment entry with `from_json`.

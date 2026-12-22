@@ -654,8 +654,9 @@ that comes to for a dictation, as the worker is configured now:
 | `stt.cleanup.enabled` (the default) | no: the clean-up sends text only | yes: llm-router gets the transcript |
 | Neither | no | no |
 
-It speaks of dictations alone. With `tts.backend: router`, llm-router gets the
-text to read aloud and answers its sound. A worker that observes
+It speaks of dictations alone. With `tts.backend: router` or a matching
+speech preset, llm-router gets the text to read aloud and answers its
+sound. This includes presets used with a local default engine. A worker that observes
 `voice::on-transcript` records the words itself, and the harness labels every
 span of an agent's turn with the start of its message. Without `keeps`, the
 worker is older than the field, and its traces keep both.

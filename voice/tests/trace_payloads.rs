@@ -117,11 +117,18 @@ impl Engine {
                     .push(frame["id"].as_str().unwrap().to_string()),
                 Some("invocationresult") => self.answers.lock().unwrap().push(frame),
                 Some("invokefunction") if frame["invocation_id"].is_string() => {
+                    // Voice reads the deployment and its speech policy
+                    // separately. This test starts with no language presets.
+                    let value = match frame["data"]["id"].as_str() {
+                        Some("voice") => self.configuration.clone(),
+                        Some(id) if id.starts_with("voice-speech-") => json!({"speech": {}}),
+                        _ => Value::Null,
+                    };
                     let answer = json!({
                         "type": "invocationresult",
                         "invocation_id": frame["invocation_id"],
                         "function_id": frame["function_id"],
-                        "result": { "value": self.configuration },
+                        "result": { "value": value },
                     });
                     let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
                 }
@@ -256,6 +263,7 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         // Asked to keep payloads and to log more: neither may bring them back.
         .env("III_DISABLE_TRACE_PAYLOADS", "0")
         .env("RUST_LOG", "debug")
+        .env_remove("III_CONFIG_NAME")
         .env_remove("OTEL_ENABLED")
         .env("NO_PROXY", "127.0.0.1")
         .env("HOME", env!("CARGO_TARGET_TMPDIR"))
@@ -307,6 +315,27 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             json!({ "text": "Hi", "text_format": WORDS }),
             "`text_format` is not valid",
         ),
+        (
+            "voice::speak",
+            json!({ "text": "Hi", "preset": WORDS }),
+            "preset",
+        ),
+        ("voice::presets::get", json!({ "id": WORDS }), "id"),
+        (
+            "voice::presets::set",
+            json!({ "id": WORDS, "preset": { "chain": [{"model": "sample"}] } }),
+            "preset id",
+        ),
+        (
+            "voice::settings::set",
+            json!({ "settings": { "languages": { "en": { "speak": WORDS } } } }),
+            "speak",
+        ),
+        (
+            "voice::settings::set",
+            json!({ "settings": { "presets": { (WORDS): { "chain": false } } } }),
+            "settings",
+        ),
         // The service refuses this voice, and repeats the text as it does.
         (
             "voice::speak",
@@ -335,6 +364,12 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             refused,
             "{function_id}: {answer}"
         );
+        if refused {
+            assert!(
+                !answer.to_string().contains(WORDS),
+                "{function_id} repeated the input"
+            );
+        }
         answers.push(answer);
     }
     let [.., spoken, doctor] = &answers[..] else {

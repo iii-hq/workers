@@ -91,7 +91,11 @@ fn describe(err: &Error, function_id: &str) -> String {
         Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
             format!("llm-router is not running, or is too old to offer {function_id}")
         }
-        Error::Remote { code, message, .. } => format!("{function_id}: {code}: {message}"),
+        Error::Remote { code, message, .. } if function_id == "router::models::list" => {
+            format!("{function_id}: {code}: {message}")
+        }
+        // A provider's message can repeat the text of a failed attempt.
+        Error::Remote { code, .. } => format!("{function_id}: {code}"),
         other => format!("{function_id}: {other}"),
     }
 }
@@ -175,7 +179,7 @@ pub async fn transcribe_within(
     )
     .await?;
     let wire: WireTranscript = serde_json::from_value(reply)
-        .map_err(|e| format!("router::transcribe answered an unexpected shape: {e}"))?;
+        .map_err(|_| "router::transcribe answered an unexpected shape")?;
     let duration_secs = wire
         .duration_secs
         .map(|d| d as f32)
@@ -282,8 +286,8 @@ pub async fn speak(
 }
 
 fn parse_speech(reply: Value) -> Result<Speech, String> {
-    let wire: WireSpeech = serde_json::from_value(reply)
-        .map_err(|e| format!("router::speak answered an unexpected shape: {e}"))?;
+    let wire: WireSpeech =
+        serde_json::from_value(reply).map_err(|_| "router::speak answered an unexpected shape")?;
     let audio = base64::engine::general_purpose::STANDARD
         .decode(wire.audio_base64.trim())
         .map_err(|e| format!("router::speak returned audio that is not base64: {e}"))?;
@@ -333,6 +337,23 @@ pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_router_refusal_keeps_the_code_without_the_spoken_text() {
+        let error = Error::Remote {
+            code: "INVALID_REQUEST".into(),
+            message: "Cannot read private words".into(),
+            stacktrace: None,
+        };
+        for function in ["router::speak", "router::transcribe"] {
+            assert_eq!(
+                describe(&error, function),
+                format!("{function}: INVALID_REQUEST")
+            );
+        }
+        let invalid = parse_speech(json!({"provider": ["private words"]})).unwrap_err();
+        assert_eq!(invalid, "router::speak answered an unexpected shape");
+    }
 
     #[test]
     fn a_language_with_its_own_final_model_transcribes_with_it() {

@@ -164,7 +164,7 @@ pub async fn presets_get(state: &AppState, req: PresetsGetRequest) -> Result<Pre
         .speech
         .presets
         .get(req.id.trim())
-        .ok_or_else(|| format!("no preset `{}`", req.id.trim()))?;
+        .ok_or("no preset with this id")?;
     Ok(entry(&cfg.speech, req.id.trim(), preset))
 }
 
@@ -209,12 +209,8 @@ pub async fn presets_remove(
     let id = req.id.trim().to_string();
     let mut removed = false;
     let next = write(state, req.if_version, |speech| {
-        let using = speech.languages_using(&id);
-        if !using.is_empty() {
-            return Err(format!(
-                "preset `{id}` reads {}; assign those languages another preset first",
-                using.join(", ")
-            ));
+        if !speech.languages_using(&id).is_empty() {
+            return Err("preset id still in use by a language; assign another preset first".into());
         }
         removed = speech.presets.remove(&id).is_some();
         Ok(removed)
@@ -437,7 +433,7 @@ mod tests {
                 Ok(true)
             })
             .unwrap_err()
-            .contains("gone")
+            .contains("speak")
         );
         assert!(edit(at(u64::MAX, 1.0), None, |_| Ok(true)).is_err());
     }

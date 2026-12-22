@@ -178,7 +178,7 @@ async fn speak_preset(
     let speed = speed_for(req, cfg);
     let language = resolved.language.as_deref();
     let words = req.words;
-    let walked = preset_speech::walk(&resolved.preset, preset, |entry| {
+    let walked = preset_speech::walk(preset, |entry| {
         let text = if first.is_some_and(|f| std::ptr::eq(f, entry)) {
             tagged.as_str()
         } else {
