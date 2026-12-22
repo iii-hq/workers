@@ -93,8 +93,8 @@ export interface AttentionItem {
   title: string | null
   description: string | null
   subject?: { type: string; value: string } | null
-  /** On the approval of a call: what it would do. `words` is one line for the person, null when the machine has none. */
-  call?: { function_id: string; words: string | null; arguments: string | null; asked_by: string | null } | null
+  /** On an approval: what it would do. `words` is one line for the person, null when the machine has none; `cut` when there is more to it than they say. `function_id` is null when it isn't an agent's call. */
+  call?: { function_id: string | null; words: string | null; arguments: string | null; asked_by: string | null; cut?: boolean } | null
   actions: AttentionAction[]
   state: string
   created_at: number | null

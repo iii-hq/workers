@@ -18,7 +18,7 @@ import { Activity, MessageSquare, Pause, Plus, RefreshCw, Sparkles, Trash2 } fro
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchFederation, type WorkSnapshot } from './api'
 import { fetchChannels, fetchOrigin, firstInstruction, markSeen } from './api-company'
-import { activityCommands, AskBar, focusAskBar, openConversationOf, useActivityChat } from './askbar'
+import { activityCommands, AskBar, focusAskBar, openChatOfActivity, openConversationOf, useActivityChat } from './askbar'
 import type { HistoryFilters } from './board-data'
 import { Briefing } from './briefing'
 import { setSelection } from './chat-context'
@@ -288,18 +288,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     [host, openLink],
   )
 
-  const openChatOf = useCallback(
-    (a: { id: string; external_id?: string | null }) => {
-      void host.iii
-        .call<{ activity: { external_id?: string | null } }>('control-plane::activities::get', { activity_id: a.id })
-        .then((r) => {
-          const session = r.activity.external_id ?? a.external_id
-          if (session) openConversationOf(host, session)
-        })
-        .catch(() => undefined)
-    },
-    [host],
-  )
+  const openChatOf = useCallback((a: { id: string }) => void openChatOfActivity(host, a.id), [host])
 
   const runAgain = useCallback((a: Pick<ActivityDetail, 'project_id' | 'external_id'>) => void askAgain(host, a).then(setAsked), [host])
 

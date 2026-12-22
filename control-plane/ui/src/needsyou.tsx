@@ -3,7 +3,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
-import { askedBy, askOf } from './approval'
+import { answersOf, askedBy, askOf, SEE_ALL } from './approval'
 import { AskWords } from './approval-view'
 import { fetchRecords, respond } from './api'
 import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
@@ -345,6 +345,11 @@ export function NeedsYouRow({
     >
       <div className="cp-wk-need-in">
         {narrow ? phone : wide}
+        {narrow && !done && answersOf(item).includes(SEE_ALL) && (
+          <Button size="lg" variant="ghost" className="cp-wk-all" onClick={() => void act(SEE_ALL)}>
+            {SEE_ALL.label}
+          </Button>
+        )}
         {problem ? <p className="cp-wk-note is-alert">{problem}</p> : note && !done && <p className="cp-wk-note">{note}</p>}
         {expanded && !done && (
           <Expanded

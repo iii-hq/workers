@@ -32,10 +32,12 @@ let root: Root
 let box: HTMLElement
 let sent: { fn: string; input: unknown }[]
 let settle: (value: unknown) => void
+let chats: string[]
 const handlers = {
   host: { iii: { call: (fn: string, input: unknown) => (sent.push({ fn, input }), new Promise((resolve) => (settle = resolve))), addConnectionStateListener: () => () => undefined } } as unknown as Host,
   projectName: () => 'Project X',
   onChanged: () => undefined,
+  onOpenChat: (a: { id: string }) => chats.push(a.id),
 } as unknown as NeedsHandlers
 const show = (items: AttentionItem[], phone = false) =>
   act(async () => root.render(<JustStarted started={{ items: [work], leave: () => undefined, refresh: () => undefined }} asks={startedAsks([work], items, [])} handlers={handlers} selectedId={null} onOpenChat={() => undefined} phone={phone} />))
@@ -43,12 +45,24 @@ const button = (name: string) => [...box.querySelectorAll('button')].find((b) =>
 
 beforeEach(() => {
   sent = []
+  chats = []
   box = document.createElement('div')
   root = createRoot(box)
 })
 afterEach(() => act(() => root.unmount()))
 
 describe('what just started and waits', () => {
+  it('leads to the whole call when its words leave something out, on a phone too', async () => {
+    for (const phone of [false, true]) {
+      await show([approval], phone)
+      expect(button('See all of it')).toBeUndefined()
+      await show([{ ...approval, call: { function_id: 'shell::fs::rm', words: 'Delete dist and 14 more', arguments: null, asked_by: null, cut: true } }], phone)
+      expect(button('Approve')).toBeDefined()
+      await act(async () => button('See all of it')?.click())
+    }
+    expect(chats).toEqual(['a', 'a'])
+    expect(sent).toEqual([])
+  })
   it('says what it wants, and takes the answer in its own row', async () => {
     await show([approval])
     expect(box.textContent).toContain('Read the README of this project wants to read README.md')

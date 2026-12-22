@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { answersOf, argsText, askedBy, askLine, askOf } from './approval'
+import { opens, rowButtons } from './first'
 import type { AttentionItem } from './types'
 
 const item = (call: AttentionItem['call'], over: Partial<AttentionItem> = {}): AttentionItem => ({
@@ -28,10 +29,22 @@ describe('what an approval would do', () => {
       expect(answersOf(blind).map((a) => a.id)).toEqual(['open_chat', 'deny'])
     }
   })
+  it('a call that does more than its words say has the way to the whole call beside Approve', () => {
+    const many = item(call({ words: 'Delete dist, tmp and 14 more', cut: true }))
+    expect(answersOf(many).map((a) => a.label)).toEqual(['Approve', 'See all of it', 'Deny'])
+    expect(rowButtons(many).map((b) => [b.label, opens(b)])).toEqual([['Approve', false], ['See all of it', true], ['Deny', false]])
+    expect(answersOf(item(call({ words: 'Delete dist (12 characters left out)', cut: false }))).map((a) => a.label)).toEqual(['Approve', 'Deny'])
+    expect(answersOf(item(call({ cut: true }))).map((a) => a.label)).toEqual(['Open chat', 'Deny'])
+  })
   it('what the control plane asks, and any other kind, keeps its own title', () => {
     expect(askOf(item(null, { subject: null, title: 'An agent wants to stop 2 activities' }))).toBeNull()
     expect(askOf(item(call({ words: 'Read a' }), { kind: 'question' }))).toBeNull()
     expect(answersOf(item(null, { subject: null })).map((a) => a.id)).toEqual(['approve', 'deny'])
+    // Its activity is what would stop, not who asks: "Dev server wants to stop Dev server" would be wrong, and so would its chat.
+    const stop = item(call({ function_id: null, words: 'Stop “Dev server” and 3 more', cut: true }), { subject: { type: 'command', value: 'stop' }, title: 'An agent wants to stop 8 activities' })
+    expect(askOf(stop)).toBeNull()
+    expect(askLine(stop)).toBeNull()
+    expect(answersOf(stop).map((a) => a.id)).toEqual(['approve', 'deny'])
   })
   it('reads the arguments however they come', () => {
     expect(argsText('{}')).toBe('no arguments')

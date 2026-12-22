@@ -66,6 +66,14 @@ export function openConversationOf(host: Host, sessionId: string) {
   else showBeside(host, sessionId)
 }
 
+/** The conversation of an activity: its session is in the activity's own answer, not in the lists. */
+export async function openChatOfActivity(host: Host, activityId: string): Promise<boolean> {
+  const answer = await host.iii.call<{ activity: { external_id?: string | null } }>('control-plane::activities::get', { activity_id: activityId }).catch(() => null)
+  const session = answer?.activity.external_id
+  if (session) openConversationOf(host, session)
+  return Boolean(session)
+}
+
 export type AskResult = { ok: true; sessionId: string } | { ok: false; code: string | null; message: string }
 
 /** The message with the focus block on top; a conversation about the whole machine has no block. */

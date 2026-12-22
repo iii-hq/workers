@@ -36,8 +36,7 @@ import { executePreview, isStale, respond } from './api'
 import { chatScope } from './api-company'
 import { answersOf, askedBy, askOf } from './approval'
 import { AskWords } from './approval-view'
-import { ContextMenu } from './askbar'
-import { ContextChip } from './askbar'
+import { ContextChip, ContextMenu, openChatOfActivity } from './askbar'
 import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
@@ -187,7 +186,10 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
   const actions = answersOf(item).filter((a) => !['inspect', 'review_resources', 'open_session'].includes(a.id))
 
   const run = async (action: AttentionAction, input?: string) => {
-    if (action.id === 'open_chat') return openPage(host, { view: 'attention' })
+    if (action.id === 'open_chat') {
+      if (!item.activity_id || !(await openChatOfActivity(host, item.activity_id))) openPage(host, { view: 'attention' })
+      return
+    }
     if (action.open) {
       openPage(host, { ...(action.open.context ?? {}) })
       host.panels?.open({ pageId: action.open.page_id, context: (action.open.context ?? {}) as never })

@@ -13,6 +13,8 @@ export interface Ask {
   blind: boolean
 }
 
+export const SEE_ALL: AttentionAction = { id: 'open_chat', label: 'See all of it', style: 'ghost' }
+
 const text = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value))
 
 /** `{"path":"dist","recursive":true}` as "path: dist, recursive: true". What is cut, or not an object, stays as it came. */
@@ -30,19 +32,21 @@ export function argsText(args: string): string {
 export function askOf(item: Pick<AttentionItem, 'kind' | 'call' | 'subject'>): Ask | null {
   if (item.kind !== 'approval') return null
   const { call } = item
-  if (call?.words) return { words: call.words.charAt(0).toLowerCase() + call.words.slice(1), fn: null, args: null, blind: false }
-  const fn = call?.function_id ?? item.subject?.value
+  const fn = call?.function_id ?? (item.subject?.type === 'function_id' ? item.subject.value : null)
   if (!fn) return null
+  if (call?.words) return { words: call.words.charAt(0).toLowerCase() + call.words.slice(1), fn: null, args: null, blind: false }
   return { words: null, fn, args: call?.arguments ? argsText(call.arguments) : null, blind: !call?.arguments }
 }
 
 /** What to call who asks. A session without a name yet gives way to the work's own. */
 export const askedBy = (item: Pick<AttentionItem, 'call'>, name: string): string => item.call?.asked_by || name
 
-/** Nobody approves a name alone: the row leads to the chat, which has the whole call. */
+/** The chat has the whole call: the way there is beside Approve when the call does more than the words say, and in its place when only a name is known. */
 export function answersOf(item: AttentionItem): AttentionAction[] {
-  if (!askOf(item)?.blind) return item.actions
-  return [{ id: 'open_chat', label: 'Open chat' }, ...item.actions.filter((a) => a.id !== 'approve')]
+  const ask = askOf(item)
+  if (ask?.blind) return [{ id: 'open_chat', label: 'Open chat' }, ...item.actions.filter((a) => a.id !== 'approve')]
+  if (!ask || !item.call?.cut) return item.actions
+  return item.actions.flatMap((a) => (a.id === 'approve' ? [a, SEE_ALL] : [a]))
 }
 
 /** In one line of text, for a list of what was answered. */

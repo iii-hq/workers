@@ -802,6 +802,7 @@
 [data-iii-ui='control-plane'] .cp-ap-w, [data-iii-ui='control-plane'] .is-ask code, [data-iii-ui='control-plane'] .cp-ap code { color: var(--color-ink); }
 [data-iii-ui='control-plane'] .is-ask code, [data-iii-ui='control-plane'] .cp-ap code { font-family: var(--font-mono); font-size: 12px; }
 [data-iii-ui='control-plane'] .cp-ap-args { display: block; max-height: 80px; overflow: auto; }
+[data-iii-ui='control-plane'] .cp-wk-all { height: 44px; margin: -12px 0 0 32px; }
 [data-iii-ui='control-plane'] .cp-wk-note { margin: 0 0 8px 42px; font-size: 12px; color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-wk-note.is-alert { color: var(--color-alert); }
 [data-iii-ui='control-plane'] .cp-wk-need.is-narrow .cp-wk-note { margin-left: 48px; }
