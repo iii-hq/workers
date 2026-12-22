@@ -10,6 +10,9 @@ use super::{
 
 /// Seconds nobody speaks and the agent has nothing to do.
 pub const SILENCE_SECS: f64 = 120.0;
+/// The same while something waits for the person: who reads what the agent
+/// wants to do is there, only quiet.
+pub const WAITING_SILENCE_SECS: f64 = 300.0;
 /// Seconds without a push.
 pub const NO_AUDIO_SECS: f64 = 15.0;
 /// The longest a call may take: a television beside a forgotten phone would
@@ -76,6 +79,8 @@ pub struct Sound {
 struct Delivered {
     index: u64,
     entry_id: String,
+    /// Said by the call itself: it is in no message.
+    own: bool,
     text: String,
     starts: f64,
     secs: f64,
@@ -100,12 +105,14 @@ impl Delivered {
 
 struct Queued {
     entry_id: String,
+    own: bool,
     sentence: Sentence,
 }
 
 struct Making {
     index: u64,
     entry_id: String,
+    own: bool,
     sentence: Sentence,
 }
 
@@ -145,6 +152,12 @@ pub struct Machine {
     called: HashSet<String>,
     tools: Vec<Tool>,
     waiting: Vec<Approval>,
+    /// What says aloud that something waits for a tap.
+    tap: Option<String>,
+    /// The approvals that were there already.
+    met: HashSet<String>,
+    /// The last message of the agent.
+    last_entry: String,
 
     queue: VecDeque<Queued>,
     making: Option<Making>,
@@ -185,6 +198,9 @@ impl Machine {
             called: HashSet::new(),
             tools: Vec::new(),
             waiting: Vec::new(),
+            tap: None,
+            met: HashSet::new(),
+            last_entry: String::new(),
             queue: VecDeque::new(),
             making: None,
             said: Vec::new(),
@@ -196,6 +212,12 @@ impl Machine {
             last_activity: 0.0,
             ended: None,
         }
+    }
+
+    /// Say `tap` aloud when something begins to wait for the person.
+    pub fn saying(mut self, tap: Option<String>) -> Self {
+        self.tap = tap;
+        self
     }
 
     /// Everything after this happens `now` seconds into the call.
@@ -318,8 +340,8 @@ impl Machine {
         // Whoever goes on talking is heard with the next chunk.
         self.audible = false;
         let discard = self.outstanding();
-        let cuts = discard || self.mid_reply();
-        if cuts {
+        let cuts = self.reply_outstanding() || self.mid_reply();
+        if discard || cuts {
             self.cut_speech();
         }
         self.paused = None;
@@ -347,7 +369,9 @@ impl Machine {
 
     /// The agent has begun to answer and goes on writing.
     fn mid_reply(&self) -> bool {
-        self.turn.is_some() && self.tools.is_empty() && self.said.len() > self.reply_from
+        self.turn.is_some()
+            && self.tools.is_empty()
+            && self.said[self.reply_from..].iter().any(|s| !s.own)
     }
 
     fn send(&mut self, text: &str, cuts: bool) -> String {
@@ -517,9 +541,11 @@ impl Machine {
             .entry(message.entry_id.clone())
             .or_default()
             .read(&message.text, message.complete);
+        self.last_entry.clone_from(&message.entry_id);
         self.queue
             .extend(sentences.into_iter().map(|sentence| Queued {
                 entry_id: message.entry_id.clone(),
+                own: false,
                 sentence,
             }));
         if !message.complete {
@@ -588,10 +614,28 @@ impl Machine {
         if self.waiting == items || self.ended.is_some() {
             return;
         }
-        if self.waiting.is_empty() || items.is_empty() {
+        let begins = self.waiting.is_empty();
+        let mut news = false;
+        for item in &items {
+            news |= self.met.insert(item.item_id.clone());
+        }
+        if begins || news || items.is_empty() {
             self.last_activity = self.now;
         }
         self.waiting = items;
+        if self.waiting.is_empty() {
+            // Answered: nobody needs to hear of it any more.
+            self.queue.retain(|queued| !queued.own);
+        } else if let Some(tap) = self.tap.clone().filter(|_| begins && news) {
+            self.queue.push_back(Queued {
+                entry_id: self.last_entry.clone(),
+                own: true,
+                sentence: Sentence {
+                    text: tap,
+                    refs: Vec::new(),
+                },
+            });
+        }
         if let Some(first) = self.waiting.first().cloned() {
             self.push(CallEvent {
                 approval: Some(first),
@@ -608,16 +652,20 @@ impl Machine {
         let Some(made) = self.making.take_if(|made| made.index == index) else {
             return;
         };
+        if made.own && self.waiting.is_empty() {
+            return;
+        }
         let secs = sound
             .duration_secs
             .filter(|secs| *secs > 0.0)
             .unwrap_or_else(|| made.sentence.text.chars().count() as f64 / CHARS_A_SEC);
         // The agent speaks again: an earlier cut is old news.
-        self.cut_at = None;
+        self.cut_at.take_if(|_| !made.own);
         let starts = self.speech_ends().max(self.clock());
         self.said.push(Delivered {
             index,
             entry_id: made.entry_id.clone(),
+            own: made.own,
             text: made.sentence.text.clone(),
             starts,
             secs,
@@ -641,6 +689,10 @@ impl Machine {
         let Some(made) = self.making.take_if(|made| made.index == index) else {
             return;
         };
+        // The state says it too.
+        if made.own {
+            return;
+        }
         // The rest of this message would fail the same way, one error a
         // sentence. Its text is in the side chat.
         self.queue.retain(|queued| queued.entry_id != made.entry_id);
@@ -668,6 +720,16 @@ impl Machine {
     /// Something of the agent was not heard yet.
     fn outstanding(&self) -> bool {
         self.playing_now() || self.making.is_some() || !self.queue.is_empty()
+    }
+
+    /// Something of the reply itself was not heard yet.
+    fn reply_outstanding(&self) -> bool {
+        let clock = self.clock();
+        let said = self.said[self.reply_from..].iter();
+        said.filter(|s| !s.own && s.dropped.is_none())
+            .any(|s| s.ends() > clock)
+            || self.making.as_ref().is_some_and(|made| !made.own)
+            || self.queue.iter().any(|queued| !queued.own)
     }
 
     /// The speaker says where it is.
@@ -704,16 +766,20 @@ impl Machine {
     /// Throw away what was not heard, and remember how far it was.
     fn cut_speech(&mut self) {
         let clock = self.clock();
-        self.cut_at = Some(self.heard_of_reply());
+        if self.reply_outstanding() || self.mid_reply() {
+            self.cut_at = Some(self.heard_of_reply());
+        }
         let mut silenced: Vec<String> = Vec::new();
         for sentence in &mut self.said {
             if sentence.dropped.is_none() && sentence.ends() > clock {
                 sentence.dropped = Some(sentence.heard_secs(clock));
-                silenced.push(sentence.entry_id.clone());
+                silenced.extend((!sentence.own).then(|| sentence.entry_id.clone()));
             }
         }
-        silenced.extend(self.queue.drain(..).map(|queued| queued.entry_id));
-        silenced.extend(self.making.take().map(|made| made.entry_id));
+        let queue = self.queue.drain(..).filter(|queued| !queued.own);
+        silenced.extend(queue.map(|queued| queued.entry_id));
+        let making = self.making.take().filter(|made| !made.own);
+        silenced.extend(making.map(|made| made.entry_id));
         for entry in silenced {
             self.silence_reader(&entry);
         }
@@ -731,6 +797,7 @@ impl Machine {
         let clock = self.clock();
         let heard = self.said[self.reply_from..]
             .iter()
+            .filter(|sentence| !sentence.own)
             .map(|sentence| sentence.heard(clock))
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
@@ -777,7 +844,8 @@ impl Machine {
             let heard = sentence.heard(clock);
             let secs = sentence.heard_secs(clock);
             let cut = sentence.dropped.is_some();
-            if last == Some(sentence.entry_id.as_str())
+            if !sentence.own
+                && last == Some(sentence.entry_id.as_str())
                 && let Some(turn) = turns.last_mut().filter(|turn| turn.who == Who::Agent)
             {
                 if !heard.is_empty() {
@@ -791,11 +859,11 @@ impl Machine {
                     at_secs: sentence.starts,
                     duration_secs: secs,
                     text: heard.to_string(),
-                    entry_id: Some(sentence.entry_id.clone()),
+                    entry_id: (!sentence.own).then(|| sentence.entry_id.clone()),
                     function_call_id: None,
                     cut,
                 });
-                last = Some(sentence.entry_id.as_str());
+                last = (!sentence.own).then_some(sentence.entry_id.as_str());
             }
         }
         turns.sort_by(|a, b| a.at_secs.total_cmp(&b.at_secs));
@@ -849,6 +917,7 @@ impl Machine {
             self.making = Some(Making {
                 index,
                 entry_id: next.entry_id,
+                own: next.own,
                 sentence: next.sentence,
             });
         }
@@ -861,9 +930,14 @@ impl Machine {
         if self.hearing.is_some() || self.outstanding() || busy {
             self.last_activity = self.now;
         }
+        let silence = if self.waiting.is_empty() {
+            SILENCE_SECS
+        } else {
+            WAITING_SILENCE_SECS
+        };
         if self.now - self.last_push >= NO_AUDIO_SECS {
             self.end(EndReason::AppGone);
-        } else if self.now - self.last_activity >= SILENCE_SECS {
+        } else if self.now - self.last_activity >= silence {
             self.end(EndReason::Silence);
         } else if self.now >= LONGEST_SECS {
             self.end(EndReason::TimeLimit);
@@ -1357,10 +1431,125 @@ mod tests {
         call.says(3.0, "Run it.");
         call.accepted(3.1, "t_1");
         call.step(10.0, |m| m.waiting(vec![approval("ny_1")]));
-        call.step(129.0, |_| {});
+        call.step(10.0 + WAITING_SILENCE_SECS - 0.1, |_| {});
         assert_eq!(call.machine.ended(), None);
-        call.step(130.1, |_| {});
+        call.step(10.0 + WAITING_SILENCE_SECS, |_| {});
         assert_eq!(call.machine.ended(), Some(EndReason::Silence));
+    }
+
+    #[test]
+    fn an_answered_approval_brings_the_short_silence_back_from_zero() {
+        let mut call = Call::new();
+        call.step(10.0, |m| m.waiting(vec![approval("ny_1")]));
+        call.step(250.0, |m| m.waiting(Vec::new()));
+        call.step(250.0 + SILENCE_SECS - 0.1, |_| {});
+        assert_eq!(call.machine.ended(), None);
+        call.step(250.0 + SILENCE_SECS, |_| {});
+        assert_eq!(call.machine.ended(), Some(EndReason::Silence));
+    }
+
+    #[test]
+    fn an_app_that_went_away_ends_a_call_that_waits_too() {
+        let mut call = Call::new();
+        call.step(10.0, |m| m.waiting(vec![approval("ny_1")]));
+        call.quiet_step(10.0 + NO_AUDIO_SECS, |_| {});
+        assert_eq!(call.machine.ended(), Some(EndReason::AppGone));
+    }
+
+    const TAP: &str = "This one needs a tap on the screen.";
+
+    /// The agent said "I will run it." (one second, heard by 5.0) and its
+    /// function waits for a tap since 6.0.
+    fn waiting_for_a_tap() -> (Call, Step) {
+        let mut call = Call::new();
+        call.machine = std::mem::replace(
+            &mut call.machine,
+            Machine::new(String::new(), String::new()),
+        )
+        .saying(Some(TAP.into()));
+        call.says(3.0, "Run it.");
+        call.accepted(3.1, "t_1");
+        call.writes(3.9, "e_1", "t_1", "I will run it.", true);
+        call.sound(4.0, 0, 1.0);
+        let step = call.step(6.0, |m| m.waiting(vec![approval("ny_1")]));
+        (call, step)
+    }
+
+    #[test]
+    fn what_waits_for_a_tap_is_said_once() {
+        let (mut call, (events, effects)) = waiting_for_a_tap();
+        assert_eq!(events[0].state, CallState::NeedsApproval);
+        assert_eq!(effects, [speak(1, TAP)]);
+        let (events, _) = call.sound(6.5, 1, 2.0);
+        assert_eq!(events[0].state, CallState::NeedsApproval);
+        let sentence = events[0].sentence.clone().unwrap();
+        assert_eq!((sentence.index, sentence.text.as_str()), (1, TAP));
+        assert_eq!(sentence.entry_id, "e_1");
+        assert!(sentence.audio_base64.is_some());
+
+        // A second one beside it, and the first one answered.
+        let both = vec![approval("ny_1"), approval("ny_2")];
+        let (_, effects) = call.step(10.0, |m| m.waiting(both));
+        assert!(effects.is_empty());
+        let (_, effects) = call.step(11.0, |m| m.waiting(vec![approval("ny_2")]));
+        assert!(effects.is_empty());
+        // The same one after a list that missed it, then a new one.
+        call.step(12.0, |m| m.waiting(Vec::new()));
+        let (_, effects) = call.step(12.1, |m| m.waiting(vec![approval("ny_2")]));
+        assert!(effects.is_empty());
+        call.step(13.0, |m| m.waiting(Vec::new()));
+        let (_, effects) = call.step(14.0, |m| m.waiting(vec![approval("ny_3")]));
+        assert_eq!(effects[0], speak(2, TAP));
+
+        // In the record, and in no message of the side chat.
+        let turns = call.machine.turns();
+        assert_eq!(
+            (turns[1].text.as_str(), turns[1].entry_id.as_deref()),
+            ("I will run it.", Some("e_1"))
+        );
+        assert_eq!((turns[2].who, turns[2].text.as_str()), (Who::Agent, TAP));
+        assert_eq!((turns[2].at_secs, turns[2].duration_secs), (6.5, 2.0));
+        assert_eq!(turns[2].entry_id, None);
+    }
+
+    #[test]
+    fn an_approval_answered_first_needs_no_sentence() {
+        let (mut call, _) = waiting_for_a_tap();
+        call.step(6.2, |m| m.waiting(Vec::new()));
+        let (events, _) = call.sound(6.5, 1, 2.0);
+        assert!(events.iter().all(|event| event.sentence.is_none()));
+        assert_eq!(call.machine.state(), CallState::Thinking);
+        // The reply goes on, with the next number.
+        let (_, effects) = call.writes(7.0, "e_2", "t_1", "Done.", true);
+        assert_eq!(effects, [speak(2, "Done.")]);
+    }
+
+    #[test]
+    fn a_tap_that_cannot_be_said_is_no_error() {
+        let (mut call, _) = waiting_for_a_tap();
+        let (events, _) = call.step(6.5, |m| m.speak_failed(1, "no voice".into()));
+        assert!(events.is_empty());
+        assert_eq!(call.machine.state(), CallState::NeedsApproval);
+    }
+
+    #[test]
+    fn talking_over_the_tap_sentence_is_not_cutting_the_reply() {
+        let (mut call, _) = waiting_for_a_tap();
+        call.sound(6.5, 1, 2.0);
+        let (events, _) = call.step(7.0, |m| m.words("Yes".into()));
+        assert!(events[0].interrupts);
+        let (events, effects) = call.step(8.0, |m| m.said("Yes, go."));
+        assert!(events[0].discard, "the speaker drops the sentence");
+        assert!(effects.is_empty(), "and the turn that waits stays");
+        // Answered by touch: the rest of the reply is read, and the next
+        // words were not said over anything.
+        call.step(9.0, |m| m.waiting(Vec::new()));
+        let (_, effects) = call.writes(9.5, "e_2", "t_1", "Done.", true);
+        assert_eq!(effects, [speak(2, "Done.")]);
+        call.sound(9.6, 2, 0.5);
+        call.step(11.0, |m| m.turn_ended("t_1", None));
+        let (_, effects) = call.says(13.0, "Thanks.");
+        assert_eq!(effects.last(), Some(&send(2, "Thanks.", None)));
     }
 
     #[test]

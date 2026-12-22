@@ -270,6 +270,8 @@ pub struct Start {
     pub output_function_id: String,
     pub language: Option<String>,
     pub voice: Option<String>,
+    /// Said aloud when something begins to wait for a tap.
+    pub tap: Option<&'static str>,
     /// The sessions a worker holds at a time.
     pub most: usize,
 }
@@ -351,7 +353,8 @@ impl Calls {
         let calls = Arc::downgrade(self);
         let (run_call, state) = (call.clone(), state.clone());
         tokio::spawn(async move {
-            let machine = Machine::new(id.clone(), start.session_id);
+            let machine =
+                Machine::new(id.clone(), start.session_id).saying(start.tap.map(str::to_string));
             run(world, machine, notes, inbox, heard, over_tx).await;
             let ear = run_call.ear.lock().await.session.clone();
             state.sessions.close(&ear, true, "call ended").await;

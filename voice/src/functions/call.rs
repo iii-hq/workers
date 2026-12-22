@@ -11,7 +11,7 @@ use super::AppState;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::call::driver::{Refused, Start, ask, waiting};
 use crate::call::machine::{LONGEST_SECS, NO_AUDIO_SECS, SILENCE_SECS};
-use crate::call::{CallState, CallTurn, EndReason, Playing};
+use crate::call::{CallState, CallTurn, EndReason, Playing, tap};
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::language_choice;
 use crate::session::validate_output_function_id;
@@ -23,7 +23,8 @@ pub const START_DESC: &str = "Start a spoken call in a side chat of the harness 
                               step goes to output_function_id, with the sound, and to voice::on-call, \
                               without it. Approvals are never given by voice: they come in the event \
                               and are answered by touch. The call ends by itself after two minutes of \
-                              silence, 15 seconds without audio, or an hour.";
+                              silence, five while something waits for a tap, 15 seconds without \
+                              audio, or an hour.";
 
 pub const PUSH_ID: &str = "voice::call::push";
 pub const PUSH_DESC: &str = "Feed one chunk of 16 kHz mono 16-bit PCM (base64, at most 64 KiB) to a \
@@ -75,7 +76,8 @@ pub struct StartResponse {
     /// The Piper voice that reads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
-    /// The call ends after this long with nobody speaking and the agent idle.
+    /// The call ends after this long with nobody speaking and the agent idle;
+    /// after five minutes while something waits for a tap.
     pub ends_after_silence_secs: u32,
     /// The call ends after this long without a push.
     pub ends_without_audio_secs: u32,
@@ -198,6 +200,13 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     // What costs nothing first: the speech model loads last.
     check_side_chat(state, &req.session_id).await?;
     let reader = check_voice(state, &cfg, voice.as_deref(), language.as_deref()).await?;
+    // Without a language the live model hears English, unless the voice that
+    // reads is known to speak another.
+    let spoken = language.as_deref().or_else(|| {
+        let voice = reader.as_deref().and_then(crate::models::find)?;
+        voice.languages.first().copied()
+    });
+    let tap = tap::sentence(spoken.unwrap_or("en"));
     let (call, session) = state
         .calls
         .start(
@@ -207,6 +216,7 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
                 output_function_id: req.output_function_id,
                 language: language.clone(),
                 voice: voice.clone(),
+                tap,
                 most: cfg.max_sessions,
             },
         )

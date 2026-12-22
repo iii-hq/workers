@@ -498,10 +498,14 @@ iii call voice::call::stop call_id=c_…
 - **An approval is never given by voice.** What waits for the person comes in
   `approval`, an item of `harness::needs-you::list`, and is answered by touch.
   Until then nothing said reaches the agent: the words come back without an
-  `entry_id`. No `voice::*` function answers an approval or a question.
+  `entry_id`. No `voice::*` function answers an approval or a question. The call
+  says so aloud, once an approval: "This one needs a tap on the screen.", in the
+  call's language (English, Portuguese, Spanish, French, German, Italian and
+  Dutch; in another one the state alone says it).
 - **A forgotten call ends by itself** (`reason`): after 120 seconds in which
-  nobody spoke and the agent had nothing to do (`silence`; a waiting approval
-  counts), 15 seconds without a push (`app-gone`), or an hour (`time-limit`).
+  nobody spoke and the agent had nothing to do (`silence`; 5 minutes while an
+  approval waits, since a person reading it is only quiet), 15 seconds without a
+  push (`app-gone`), or an hour (`time-limit`).
   Every end stops the turn that runs, so it spends no more tokens, except one
   that waits for the person: it spends nothing and stays answerable in the side
   chat.

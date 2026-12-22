@@ -12,6 +12,7 @@
 pub mod driver;
 pub mod machine;
 pub mod sentences;
+pub mod tap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -78,7 +79,8 @@ pub struct Words {
 pub struct SaidSentence {
     /// Rises over the whole call.
     pub index: u64,
-    /// The message of the side chat it belongs to.
+    /// The message of the side chat it belongs to. For the call's own sentence,
+    /// that something needs a tap, the message before it.
     pub entry_id: String,
     /// Exactly what the sound says.
     pub text: String,
@@ -139,6 +141,8 @@ pub struct CallTurn {
     pub duration_secs: f64,
     /// The words of the person, what was heard of the agent, or the function.
     pub text: String,
+    /// Its message in the side chat. Absent for words that were not sent, and
+    /// for the call's own sentence, that something needs a tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
