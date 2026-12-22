@@ -48,6 +48,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 # The same driver the `database` worker runs SQLite on, so the store's
 # statements are tested against the engine they will actually meet.
 rusqlite = { version = "0.41", features = ["bundled"] }

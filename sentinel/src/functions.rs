@@ -227,7 +227,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { Ok::<_, iii_sdk::errors::Error>(status(&deps).await) }
         })
-        .description(STATUS_DESC),
+        .description(STATUS_DESC)
+        .metadata(json!({ "title": "Check that it is watching for errors" })),
     );
 
     let current = deps.clone();
@@ -237,7 +238,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.list(request).await.map_err(Into::into) }
         })
-        .description(GROUPS_LIST_DESC),
+        .description(GROUPS_LIST_DESC)
+        .metadata(json!({ "title": "List the problems, returned ones first" })),
     );
 
     let current = deps.clone();
@@ -253,7 +255,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(GROUPS_ACTIVITY_DESC),
+        .description(GROUPS_ACTIVITY_DESC)
+        .metadata(json!({ "title": "See how many errors came each hour" })),
     );
 
     let current = deps.clone();
@@ -263,7 +266,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.options().await.map_err(Into::into) }
         })
-        .description(GROUPS_OPTIONS_DESC),
+        .description(GROUPS_OPTIONS_DESC)
+        .metadata(json!({ "title": "List the problems a widget can show" })),
     );
 
     let current = deps.clone();
@@ -273,7 +277,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.get(request).await.map_err(Into::into) }
         })
-        .description(GROUPS_GET_DESC),
+        .description(GROUPS_GET_DESC)
+        .metadata(json!({ "title": "See one problem and its last error" })),
     );
 
     let current = deps.clone();
@@ -292,7 +297,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_RESOLVE_DESC),
+        .description(GROUPS_RESOLVE_DESC)
+        .metadata(json!({ "title": "Close a problem that is solved" })),
     );
 
     let current = deps.clone();
@@ -308,7 +314,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_IGNORE_DESC),
+        .description(GROUPS_IGNORE_DESC)
+        .metadata(json!({ "title": "Silence a problem, and still count it" })),
     );
 
     let current = deps.clone();
@@ -322,7 +329,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_UNIGNORE_DESC),
+        .description(GROUPS_UNIGNORE_DESC)
+        .metadata(json!({ "title": "Hear a silenced problem again" })),
     );
 
     let current = deps.clone();
@@ -336,7 +344,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_REOPEN_DESC),
+        .description(GROUPS_REOPEN_DESC)
+        .metadata(json!({ "title": "Open a closed problem again" })),
     );
 
     let current = deps.clone();
@@ -353,7 +362,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_UNDO_DESC),
+        .description(GROUPS_UNDO_DESC)
+        .metadata(json!({ "title": "Take back the last decision on a problem" })),
     );
 
     let current = deps.clone();
@@ -367,7 +377,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
         })
-        .description(GROUPS_LINK_DESC),
+        .description(GROUPS_LINK_DESC)
+        .metadata(json!({ "title": "Link a problem to its fix" })),
     );
 
     let current = deps.clone();
@@ -377,7 +388,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.occurrences(request).await.map_err(Into::into) }
         })
-        .description(OCCURRENCES_LIST_DESC),
+        .description(OCCURRENCES_LIST_DESC)
+        .metadata(json!({ "title": "List a problem's errors, newest first" })),
     );
 
     let current = deps.clone();
@@ -387,7 +399,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.evidence(request).await.map_err(Into::into) }
         })
-        .description(EVIDENCE_GET_DESC),
+        .description(EVIDENCE_GET_DESC)
+        .metadata(json!({ "title": "See what was kept about one error" })),
     );
 
     let current = deps.clone();
@@ -397,7 +410,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.history(request).await.map_err(Into::into) }
         })
-        .description(GROUPS_HISTORY_DESC),
+        .description(GROUPS_HISTORY_DESC)
+        .metadata(json!({ "title": "See a problem's history" })),
     );
 
     let current = deps.clone();
@@ -407,7 +421,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move { deps.service.diagnoses(request).await.map_err(Into::into) }
         })
-        .description(DIAGNOSES_LIST_DESC),
+        .description(DIAGNOSES_LIST_DESC)
+        .metadata(json!({ "title": "See what agents found about a problem" })),
     );
 
     let current = deps.clone();
@@ -428,7 +443,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 }
             },
         )
-        .description(SOURCE_READ_DESC),
+        .description(SOURCE_READ_DESC)
+        .metadata(json!({ "title": "Read the code of a failing worker" })),
     );
     let current = deps.clone();
     iii.register_function(
@@ -444,7 +460,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<crate::InvestigateManyResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(INVESTIGATE_MANY_DESC),
+        .description(INVESTIGATE_MANY_DESC)
+        .metadata(json!({ "title": "Ask an agent about 2 to 5 problems" })),
     );
 
     // ── investigation ───────────────────────────────────────────────────
@@ -462,7 +479,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<InvestigateResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(INVESTIGATE_DESC),
+        .description(INVESTIGATE_DESC)
+        .metadata(json!({ "title": "Ask an agent why a problem happens" })),
     );
 
     let current = deps.clone();
@@ -477,7 +495,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(INVESTIGATE_MODELS_DESC),
+        .description(INVESTIGATE_MODELS_DESC)
+        .metadata(json!({ "title": "List models that can look for a cause" })),
     );
 
     let current = deps.clone();
@@ -492,7 +511,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(INVESTIGATIONS_GET_DESC),
+        .description(INVESTIGATIONS_GET_DESC)
+        .metadata(json!({ "title": "See one investigation and what it found" })),
     );
 
     let current = deps.clone();
@@ -507,7 +527,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(INVESTIGATIONS_LIST_DESC),
+        .description(INVESTIGATIONS_LIST_DESC)
+        .metadata(json!({ "title": "List investigations, newest first" })),
     );
 
     let current = deps.clone();
@@ -521,7 +542,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<InvestigationSummaryV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(INVESTIGATIONS_CANCEL_DESC),
+        .description(INVESTIGATIONS_CANCEL_DESC)
+        .metadata(json!({ "title": "Stop the agent looking into a problem" })),
     );
 
     // The agent's record. Its identity comes from the invocation's
@@ -546,7 +568,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<DiagnosisRecordResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(DIAGNOSIS_RECORD_DESC),
+        .description(DIAGNOSIS_RECORD_DESC)
+        .metadata(json!({ "title": "Write down the cause an agent found" })),
     );
 
     // The baggage is read inside the async block, for the reason above.
@@ -565,7 +588,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                 Ok::<DiagnosisNoteResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
         })
-        .description(DIAGNOSIS_NOTE_DESC),
+        .description(DIAGNOSIS_NOTE_DESC)
+        .metadata(json!({ "title": "Leave a note while looking for the cause" })),
     );
 
     let current = deps.clone();
@@ -580,7 +604,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(TRACE_GET_DESC),
+        .description(TRACE_GET_DESC)
+        .metadata(json!({ "title": "Read one trace, with secrets hidden" })),
     );
 
     let current = deps.clone();
@@ -595,7 +620,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     .map_err(iii_sdk::errors::Error::from)
             }
         })
-        .description(LOGS_LIST_DESC),
+        .description(LOGS_LIST_DESC)
+        .metadata(json!({ "title": "Read the logs, with secrets hidden" })),
     );
 
     // ── internal: the pipeline's own plumbing ───────────────────────────
