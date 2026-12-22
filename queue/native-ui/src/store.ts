@@ -217,19 +217,18 @@ export const allRead = (q: Queue): boolean => lettersOf(q.name).length >= deadCo
 export const deadKnown = (q: Queue): boolean => q.dead !== null
 
 /**
- * One inside another worker is apart, and in no count, until something in it needs a person. By the worker's count,
+ * One inside another worker is apart, and in no count, until something in it asks for a person. By the worker's word,
  * not by what is left on the screen: with an Undo there, it stays where it was, and so does what was read of it.
  */
-const isApart = (q: Queue): boolean => !!q.keeper && !q.dead
 const parted = createRoot(() =>
   createMemo(() => ({
-    here: everyQueue().filter((q) => !isApart(q)),
-    apart: everyQueue().filter(isApart),
+    here: everyQueue().filter((q) => !q.apart),
+    apart: everyQueue().filter((q) => q.apart),
   })),
 )
-/** The queues a person looks after: the ones somebody made, and any where something gave up. */
+/** The queues a person looks after: the ones somebody made, and any that asks for one. */
 export const queues = (): Queue[] => parted().here
-/** The ones inside other workers that need nobody. */
+/** The ones inside other workers that ask for nobody. */
 export const insiders = (): Queue[] => parted().apart
 
 /** Which messages these are: a named queue's are read out of their envelope. */

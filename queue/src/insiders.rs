@@ -7,11 +7,11 @@
 //! queue whose messages go only to such functions is that worker's.
 //!
 //! A topic's functions are its listeners' targets. A named queue's are in its
-//! messages, so nothing tells them for one that was never used, or not since
-//! this worker started: while such a queue is empty, it is taken for the
-//! worker's it is called after, when that one marks functions internal.
+//! messages, so nothing tells them for one that was not used since this worker
+//! started. Then nobody is said to keep it: a name proves nothing, and neither
+//! does a function that is not there.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
@@ -22,12 +22,11 @@ use tokio::sync::Mutex;
 use crate::overview::OverviewQueue;
 use crate::subscribers::{EngineChanges, EngineEvents};
 
-/// This worker: what it is called says nothing of a queue called like it.
-const THIS_WORKER: &str = "queue";
 const LIST_FUNCTIONS_FN: &str = "engine::functions::list";
 /// The overview waits no longer than this for the engine's list.
 const LIST_TIMEOUT: Duration = Duration::from_secs(2);
-/// Functions kept for one named queue: a worker's own has one or two.
+/// Functions kept for one named queue. A worker's own has one or two: one with
+/// so many is nobody's, as the next ones are not known.
 const MAX_FUNCTIONS: usize = 32;
 
 /// The functions each named queue was asked to run since the worker started.
@@ -89,43 +88,34 @@ impl Functions {
         Self(all)
     }
 
-    /// Whose the queue is that these functions run, as far as they are known.
+    /// Whose the queue is that these functions run.
     fn keeper(&self, functions: &BTreeSet<String>) -> Keeper {
-        let mut known = functions.iter().filter_map(|id| self.0.get(id)).peekable();
-        match known.peek() {
-            None => Keeper::Untold,
-            Some(first) => {
-                let worker = first.worker.clone();
-                if known.all(|function| function.internal) {
-                    Keeper::Worker(worker)
-                } else {
-                    Keeper::Person
-                }
-            }
+        let there: Vec<_> = functions.iter().filter_map(|id| self.0.get(id)).collect();
+        let persons = there.iter().any(|function| !function.internal);
+        if persons || functions.len() >= MAX_FUNCTIONS {
+            return Keeper::Person;
         }
-    }
-
-    /// The worker a queue is called after, among the ones that mark functions
-    /// internal: `harness` for `harness-turn`.
-    fn namesake(&self, queue: &str) -> Option<&str> {
-        self.0
-            .values()
-            .filter(|function| function.internal && function.worker != THIS_WORKER)
-            .map(|function| function.worker.as_str())
-            .filter(|worker| {
-                queue
-                    .strip_prefix(worker)
-                    .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
-            })
-            .max_by_key(|worker| worker.len())
+        match there.first() {
+            Some(first) if there.len() == functions.len() => Keeper::Worker(first.worker.clone()),
+            _ => Keeper::Untold,
+        }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Keeper {
     Worker(String),
+    /// A function anyone can call is among them.
     Person,
+    /// There is none, or one that is not there.
     Untold,
+}
+
+/// Whose a queue was when its functions last told.
+#[derive(Debug, Clone)]
+struct Told {
+    worker: String,
+    by: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -135,11 +125,9 @@ struct Known {
     changes: Option<EngineChanges>,
     /// The last reading failed.
     stale: bool,
-    /// Whose each queue was when it was last told: it stays that while its
-    /// worker is away.
-    keepers: HashMap<String, String>,
-    /// The ones taken for a worker's by their name alone.
-    guessed: HashSet<String>,
+    /// The queues whose functions told: each stays its worker's while that one
+    /// is away.
+    told: HashMap<String, Told>,
 }
 
 /// Tells which queues are another worker's own. One per worker.
@@ -208,41 +196,29 @@ fn mark(
     listeners: &HashMap<String, BTreeSet<String>>,
     asked: &Asked,
 ) {
-    let (mut keepers, mut guessed) = (HashMap::new(), HashSet::new());
+    let mut all = HashMap::new();
     for queue in queues {
         let mut functions = asked.of(&queue.name);
         functions.extend(listeners.get(&queue.name).into_iter().flatten().cloned());
-        let worker = match known.functions.keeper(&functions) {
-            Keeper::Worker(worker) => Some(worker),
+        let told = match known.functions.keeper(&functions) {
+            Keeper::Worker(worker) => Some(Told {
+                worker,
+                by: functions,
+            }),
             Keeper::Person => None,
-            Keeper::Untold if known.keepers.contains_key(&queue.name) => {
-                known.keepers.get(&queue.name).cloned()
-            }
-            Keeper::Untold => {
-                let empty = queue.depth == Some(0)
-                    && queue.running.unwrap_or(0) == 0
-                    && queue.dlq_depth.unwrap_or(0) == 0;
-                // What comes into one that was empty doesn't change whose it
-                // is; a function it was asked to run does, also one that is
-                // not there.
-                let unused = queue.config.is_some()
-                    && functions.is_empty()
-                    && (empty || known.guessed.contains(&queue.name));
-                let namesake = known.functions.namesake(&queue.name).filter(|_| unused);
-                if namesake.is_some() {
-                    guessed.insert(queue.name.clone());
-                }
-                queue.internal_to = namesake.map(str::to_string);
-                continue;
-            }
+            // The ones that told may be away with their worker. Any other says
+            // nothing, and until it does the queue is nobody's.
+            Keeper::Untold => known
+                .told
+                .remove(&queue.name)
+                .filter(|told| functions.is_subset(&told.by)),
         };
-        if let Some(worker) = &worker {
-            keepers.insert(queue.name.clone(), worker.clone());
+        queue.internal_to = told.as_ref().map(|told| told.worker.clone());
+        if let Some(told) = told {
+            all.insert(queue.name.clone(), told);
         }
-        queue.internal_to = worker;
     }
-    known.guessed = guessed;
-    known.keepers = keepers;
+    known.told = all;
 }
 
 #[cfg(test)]
@@ -256,7 +232,8 @@ mod tests {
             { "function_id": "memory::extract-job", "worker_name": "memory", "metadata": { "internal": true } },
             { "function_id": "shop::send", "worker_name": "shop", "metadata": { "team": "orders" } },
             { "function_id": "shop::pack", "worker_name": "shop" },
-            { "function_id": "queue::options", "worker_name": THIS_WORKER, "metadata": { "internal": true } },
+            // What a worker with a screen of its own registers for the app.
+            { "function_id": "shop::native-ui", "worker_name": "shop", "metadata": { "internal": true } },
             { "function_id": "orphan", "worker_name": null, "metadata": { "internal": true } },
         ] }))
     }
@@ -335,44 +312,33 @@ mod tests {
     }
 
     #[test]
-    fn one_that_was_never_used_is_the_workers_it_is_called_after() {
+    fn a_name_alone_tells_nothing() {
         let queues = vec![
             queue("harness-session-deletion", true, 0),
             queue("harness", true, 0),
-            queue("harnessing", true, 0),
-            // It holds something and nothing tells what for: a person sees it.
-            queue("harness-turn", true, 2),
-            // No function of its worker is marked.
-            queue("shop-emails", true, 0),
-            // A topic has listeners that tell.
             queue("harness.topic", false, 0),
-            // This worker's own name says nothing.
-            queue("queue-emails", true, 0),
+            queue("shop-emails", true, 0),
         ];
-        let harness = by("harness");
         assert_eq!(
             told(&mut known(), queues, &[], &[]),
-            [harness.clone(), harness, None, None, None, None, None]
+            [None, None, None, None]
         );
     }
 
     #[test]
-    fn a_name_alone_counts_only_until_something_tells() {
+    fn one_function_that_is_not_there_makes_it_nobodys() {
         let mut known = known();
-        let hooks = |depth| vec![queue("harness-hooks", true, depth)];
-        assert_eq!(told(&mut known, hooks(0), &[], &[]), [by("harness")]);
-        // Another instance put something in it: nothing new is known here.
-        assert_eq!(told(&mut known, hooks(2), &[], &[]), [by("harness")]);
-        // A function a person can call, and one that is not there.
-        for function in ["shop::send", "shop::sned"] {
-            let asked = [("harness-hooks", function)];
-            assert_eq!(told(&mut known, hooks(1), &[], &asked), [None]);
-        }
-        assert_eq!(told(&mut known, hooks(1), &[], &[]), [None]);
-        // Its namesake is away: what waits is told of.
-        assert_eq!(told(&mut known, hooks(0), &[], &[]), [by("harness")]);
+        let turns = || vec![queue("harness-turn", true, 1)];
+        let right = ("harness-turn", "harness::turn");
+        let wrong = ("harness-turn", "harness::trun");
+        assert_eq!(told(&mut known, turns(), &[], &[wrong]), [None]);
+        assert_eq!(told(&mut known, turns(), &[], &[right, wrong]), [None]);
+        // Nor does what was told before count then, also with its worker away.
+        assert_eq!(told(&mut known, turns(), &[], &[right]), [by("harness")]);
         known.functions = Functions::default();
-        assert_eq!(told(&mut known, hooks(3), &[], &[]), [None]);
+        assert_eq!(told(&mut known, turns(), &[], &[right]), [by("harness")]);
+        assert_eq!(told(&mut known, turns(), &[], &[right, wrong]), [None]);
+        assert_eq!(told(&mut known, turns(), &[], &[right]), [None]);
     }
 
     #[test]
@@ -403,7 +369,12 @@ mod tests {
             asked.note("emails", &format!("shop::{i:02}"));
             asked.note("emails", "shop::00");
         }
-        assert_eq!(asked.of("emails").len(), MAX_FUNCTIONS);
+        let kept = asked.of("emails");
+        assert_eq!(kept.len(), MAX_FUNCTIONS);
         assert!(asked.of("orders").is_empty());
+        // The ones left out may be a person's.
+        let rows = kept.iter().map(|id| json!({ "function_id": id, "worker_name": "shop", "metadata": { "internal": true } }));
+        let all = Functions::read(&json!({ "functions": rows.collect::<Vec<_>>() }));
+        assert_eq!(all.keeper(&kept), Keeper::Person);
     }
 }

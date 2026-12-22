@@ -33,6 +33,8 @@ pub const OPTIONS_FN_ID: &str = "queue::options";
 const EVERY: Duration = Duration::from_secs(10);
 /// Five minutes: 30 stretches need 31 readings.
 const SAMPLES: usize = 31;
+/// Half a minute: fewer stretches say nothing of how fast a queue goes.
+const ENOUGH: usize = 3;
 /// Queues beyond this many are answered without their last minutes.
 const MAX_QUEUES: usize = 500;
 /// How the ids of the observers the engine itself opens begin.
@@ -216,6 +218,12 @@ pub struct OverviewQueue {
     /// queue somebody made, and when nothing tells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal_to: Option<String>,
+    /// It is the engine's or another worker's own, and nothing in it asks for
+    /// a person: nothing gave up, somebody listens, and what waits or runs
+    /// moves. A screen keeps it out of the counts. Absent when it is somebody's,
+    /// and when one of these is not so or can't be told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
     /// Nobody listens to this topic now, or this named queue is not set up:
     /// it is here for what the store still holds of it. Put back, a message
     /// waits until its listener is back.
@@ -247,6 +255,31 @@ pub struct OverviewQueue {
     /// transport without totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recent: Option<Recent>,
+}
+
+impl OverviewQueue {
+    /// See [`Self::apart`].
+    fn is_apart(&self) -> bool {
+        let kept = self.internal || self.internal_to.is_some();
+        kept && !self.no_listener && self.dlq_depth == Some(0) && self.moves()
+    }
+
+    /// Nothing waits, or some were settled in the last minutes; and of the
+    /// ones that run none is longer there than the last minute, or some were
+    /// settled. Without a pace what waits may stand still.
+    fn moves(&self) -> bool {
+        let gone = self.left_behind.unwrap_or_default().depth;
+        let waits = self.depth.is_none_or(|depth| depth > gone);
+        let Some(recent) = self.recent.as_ref().filter(|r| r.done.len() >= ENOUGH) else {
+            return !waits;
+        };
+        if recent.done.iter().chain(&recent.gave_up).any(|n| *n > 0) {
+            return true;
+        }
+        let minute = 60_000_u64.div_ceil(recent.every_ms.max(1)) as usize;
+        let came: u64 = recent.arrived.iter().rev().take(minute).sum();
+        !waits && self.running.unwrap_or(0) <= came
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -335,6 +368,7 @@ pub async fn overview(
         queues.push(OverviewQueue {
             internal: config.is_none() && own.contains(&topic.name),
             internal_to: None,
+            apart: false,
             no_listener: false,
             left_behind: left,
             depth: stats.as_ref().map(|stats| stats.depth + gone.depth),
@@ -357,6 +391,7 @@ pub async fn overview(
             name,
             internal: engines,
             internal_to: None,
+            apart: false,
             no_listener: true,
             left_behind: Some(counts),
             depth: Some(counts.depth),
@@ -395,12 +430,12 @@ pub struct OptionsOutput {
     pub options: Vec<QueueOption>,
 }
 
-/// The queues somebody made and something listens to, by name, after the one
-/// that needs no name.
+/// The queues that are not apart and that something listens to, by name, after
+/// the one that needs no name.
 fn options(queues: Vec<OverviewQueue>) -> OptionsOutput {
     let names = queues
         .into_iter()
-        .filter(|queue| !queue.internal && queue.internal_to.is_none() && !queue.no_listener)
+        .filter(|queue| !queue.apart && !queue.no_listener)
         .map(|queue| queue.name);
     let longest = QueueOption {
         value: "any".to_string(),
@@ -436,6 +471,9 @@ pub fn register(
                 overview(adapter, &config.queue_configs, &recorder, &own, input).await?;
             let listeners = targets(&subscribers).await;
             insiders.mark(&mut answer.queues, &listeners).await;
+            for queue in &mut answer.queues {
+                queue.apart = queue.is_apart();
+            }
             Ok::<_, Error>(answer)
         }
     };
@@ -474,7 +512,14 @@ mod tests {
     #[tokio::test]
     async fn a_widget_picks_a_queue_by_name_or_none() {
         let adapter = BuiltinAdapter::new(Arc::new(InMemoryStore::new()), Arc::new(Quiet));
-        for name in ["orders", "emails", "email:signup", "harness-turn", "old"] {
+        for name in [
+            "orders",
+            "emails",
+            "email:signup",
+            "harness-turn",
+            "old",
+            "memory-jobs",
+        ] {
             adapter
                 .setup_function_queue(name, &FunctionQueueConfig::default())
                 .await
@@ -489,11 +534,78 @@ mod tests {
             .queues;
         for queue in &mut queues {
             queue.no_listener = queue.name == "old";
-            queue.internal_to = (queue.name == "harness-turn").then(|| "harness".to_string());
+            queue.internal_to = queue
+                .name
+                .split_once('-')
+                .map(|(worker, _)| worker.to_string());
+            // One where some gave up is shown among the others, and can be picked.
+            queue.dlq_depth = Some(u64::from(queue.name == "memory-jobs"));
+            queue.apart = queue.is_apart();
         }
         let options = options(queues).options;
         let values: Vec<_> = options.iter().map(|o| o.value.as_str()).collect();
-        assert_eq!(values, ["any", "emails", "orders"]);
+        assert_eq!(values, ["any", "emails", "memory-jobs", "orders"]);
+    }
+
+    /// One inside another worker: what waits, what runs, and what arrived and
+    /// was done in each of the last stretches.
+    fn turns(depth: u64, running: u64, arrived: &[u64], done: &[u64]) -> OverviewQueue {
+        let row = json!({
+            "name": "harness-turn",
+            "internal_to": "harness",
+            "depth": depth,
+            "running": running,
+            "dlq_depth": 0,
+            "delivered": 9,
+            "failed": 0,
+            "recent": {
+                "until": 1,
+                "every_ms": 10_000,
+                "arrived": arrived,
+                "done": done,
+                "gave_up": vec![0; done.len()],
+            },
+        });
+        serde_json::from_value(row).unwrap()
+    }
+
+    #[test]
+    fn one_inside_a_worker_is_apart_only_while_it_asks_for_nobody() {
+        let calm = turns(2, 1, &[1, 1, 1], &[0, 1, 1]);
+        assert!(calm.is_apart());
+        assert!(turns(0, 0, &[0, 0, 0], &[0, 0, 0]).is_apart());
+        // What runs came in the last minute.
+        assert!(turns(0, 2, &[0, 1, 1], &[0, 0, 0]).is_apart());
+
+        let not = |change: fn(&mut OverviewQueue)| {
+            let mut queue = calm.clone();
+            change(&mut queue);
+            assert!(!queue.is_apart(), "{queue:?}");
+        };
+        not(|q| q.internal_to = None);
+        not(|q| q.dlq_depth = Some(1));
+        not(|q| q.dlq_depth = None);
+        not(|q| q.no_listener = true);
+        not(|q| (q.depth, q.recent) = (None, None));
+        // It stands still, none is done, and nothing tells how fast it goes.
+        not(|q| *q = turns(2, 0, &[1, 1, 0], &[0, 0, 0]));
+        not(|q| *q = turns(0, 1, &[1, 0, 0, 0, 0, 0, 0], &[0; 7]));
+        not(|q| q.recent = None);
+        not(|q| *q = turns(2, 0, &[1, 1], &[1, 1]));
+
+        // What waits for a listener that is gone is no line of its own.
+        let mut left = turns(3, 0, &[0, 0, 0], &[0, 0, 0]);
+        left.left_behind = Some(LeftCounts {
+            depth: 3,
+            dlq_depth: 0,
+        });
+        assert!(left.is_apart());
+        // The engine's own is no other.
+        let mut own = calm.clone();
+        (own.internal_to, own.internal) = (None, true);
+        assert!(own.is_apart());
+        own.dlq_depth = Some(1);
+        assert!(!own.is_apart());
     }
 
     fn at(depth: u64, running: u64, delivered: u64, failed: u64) -> Reading {

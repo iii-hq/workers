@@ -1,7 +1,7 @@
 /** What the queues put on Home, at each size the gallery offers. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { queues, STOCK } from './data'
+import { queues, STILL, STOCK } from './data'
 import { app, called, has, idsOf, inside, only, read, type World, world } from './fake'
 
 let host: TestHost
@@ -175,6 +175,12 @@ describe('the larger ones', () => {
     w.dead['memory-extraction'] = STOCK
     await home('gave-up', 'S', {}, w)
     expect(read(host, 'gave-up')).toContain('3\nin memory-extraction')
+    const still = inside(only(['thumbnails']))
+    const turns = still.queues.find((q) => q.name === 'harness-turn') as object
+    Object.assign(turns, { depth: 4, recent: STILL() })
+    await home('all', 'XL', {}, still)
+    expect(read(host, 'all')).toContain('harness-turn')
+    expect(read(host, 'all')).not.toContain('memory-extraction')
   })
 
   it('day counts since the last visit', async () => {

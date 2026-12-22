@@ -107,6 +107,14 @@ export const only = (names: string[], more: Partial<World> = {}): World => {
   return w
 }
 
+/** The worker's word on them, from what it counts. */
+function apart(q: QueueRow): boolean {
+  const moves = !!q.recent && [...q.recent.done, ...q.recent.gave_up].some((n) => n > 0)
+  return (
+    !!(q.internal || q.internal_to) && !q.no_listener && q.dlq_depth === 0 && (moves || (q.depth === 0 && !q.running))
+  )
+}
+
 /** With the queues inside other workers among them, as the worker answers. */
 export function inside(w = world()): World {
   w.queues = [...w.queues, ...INSIDE()].sort((a, b) => (a.name < b.name ? -1 : 1))
@@ -210,7 +218,8 @@ export async function app(
   const calls: Record<string, (payload: Json, host: TestHost) => unknown> = {
     'queue::overview': (_p: unknown, h: TestHost) => {
       check('queue::overview')
-      const now = { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: h.clock + w.ahead }, queues: w.queues }
+      const rows = w.queues.map((q) => (apart(q) ? { ...q, apart: true } : q))
+      const now = { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: h.clock + w.ahead }, queues: rows }
       if (!w.slow) return now
       const told = structuredClone(now)
       return w.slow.then(() => told)

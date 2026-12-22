@@ -110,6 +110,8 @@ const recent = (arrived: number[], done: number[]) => ({
   done,
   gave_up: done.map(() => 0),
 })
+/** Five minutes in which nothing came and nothing was done. */
+export const STILL = () => recent(even(0), even(0))
 const quietButOne = Array.from({ length: 30 }, (_, i) => (i === 12 ? 1 : 0))
 
 export const RULES: Json = {

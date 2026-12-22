@@ -1,7 +1,7 @@
 /** The first page: what gave up, what to do about it, and the rest in a few lines. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LETTERS, LETTERS_OF, NOW, old, queues, RULES, STOCK } from './data'
+import { LETTERS, LETTERS_OF, NOW, old, queues, RULES, STILL, STOCK } from './data'
 import { app, called, has, idsOf, inside, only, read, takeAway, world } from './fake'
 
 let host: TestHost
@@ -397,6 +397,24 @@ describe('the queues inside other workers', () => {
     expect(read(host, 'headline')).toBe('3 messages gave up in 1 queue. The rest is moving.')
     expect(read(host, 'card-memory-extraction-name')).toBe('memory-extraction')
     expect(read(host, 'insiders')).toContain('2 queues inside harness')
+  })
+
+  it('are among the others too while one stands still, or nobody can tell', async () => {
+    for (const [change, title, said] of [
+      [{ depth: 4, recent: STILL() }, 'harness-turn stands still', 'harness-turn stands still. Nothing gave up.'],
+      [{ depth: 0, running: 2, recent: STILL() }, 'harness-turn finishes none', 'In harness-turn, 2 run, none done'],
+      [{ depth: 4, no_listener: true, recent: null }, 'has nobody listening', 'Nobody listens to harness-turn now.'],
+      [{ dlq_depth: null }, null, 'iii doesn’t say what gave up in harness-turn.'],
+    ] as const) {
+      const w = inside(only(['thumbnails']))
+      Object.assign(w.queues.find((q) => q.name === 'harness-turn') as object, change)
+      host = await app(w)
+      expect(read(host, 'headline')).toContain(said)
+      expect(read(host, 'headline')).not.toContain('Nothing needs you')
+      expect(read(host, 'insiders')).toBe('2 queues inside other workers\nharness and memory')
+      if (title) expect(read(host, 'line-harness-turn')).toContain(title)
+      expect(read(host)).toContain('2 queues · live')
+    }
   })
 
   it('go back under the line once what gave up is on its way', async () => {

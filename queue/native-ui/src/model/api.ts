@@ -75,6 +75,8 @@ export interface Queue {
   left: Left | null
   /** The worker that keeps the steps of its own work in it (`harness`), or `the engine`; null: somebody made it. */
   keeper: string | null
+  /** It has a keeper, and nothing in it asks for a person: the worker says so. */
+  apart: boolean
 }
 
 /** What the transport can tell and do. */
@@ -155,6 +157,7 @@ export function readOverview(raw: unknown): Overview {
           unheard,
           left: left.waiting || left.dead ? left : null,
           keeper: q.internal === true ? 'the engine' : str(q.internal_to),
+          apart: q.apart === true,
         },
       ]
     }),

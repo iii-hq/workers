@@ -610,7 +610,10 @@ async fn a_topic_only_a_workers_own_functions_listen_to_is_told_apart_connect_or
         let of = |name: &String| queues.iter().find(|q| q["name"] == *name).cloned();
         topics
             .iter()
-            .map(|name| of(name).expect("the topic is told of")["internal_to"].clone())
+            .map(|name| of(name).expect("the topic is told of"))
+            // Nothing is in them: the one a worker keeps asks for nobody.
+            .inspect(|q| assert_eq!(q["apart"] == true, q["internal_to"].is_string()))
+            .map(|q| q["internal_to"].clone())
             .collect()
     };
     let expected = vec![
