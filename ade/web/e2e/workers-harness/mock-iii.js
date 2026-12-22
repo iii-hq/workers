@@ -135,6 +135,8 @@ if (parameters.has('cycleWorkers')) {
 
 export const harness = {
   calls: [],
+  packageRef: packageWorker,
+  updateReason,
   dirty: false,
   saveMode: 'success',
   saveDelay: 0,
@@ -199,7 +201,7 @@ async function call(functionId, payload = {}, options) {
           source: name === packageWorker ? 'package' : 'path',
           ref:
             name === packageWorker
-              ? name
+              ? harness.packageRef
               : `/home/developer/iii/${name}/iii.toml`,
           version: name === packageWorker ? '1.2.0' : null,
           start_after: entries[name].start_after,
@@ -363,7 +365,7 @@ async function call(functionId, payload = {}, options) {
             name: packageWorker,
             current: '1.2.0',
             latest: '1.3.0',
-            reason: updateReason,
+            reason: await harness.updateReason,
           },
         ],
       }

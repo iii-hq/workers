@@ -503,9 +503,10 @@ calls that namespace only when the engine lists one live provider there and
 
 Use a separate namespace and report for each deployment. The report has no
 project or package identifier beyond the container name and versions. A
-shared report could show another project's note if these match. Keep notes
-safe for all readers. The read-only function `package-updates::status` takes
-an empty object and returns a report like this one.
+shared report could show another project's note if these match. Clear or
+replace the provider's note when switching packages under the same name.
+Keep notes safe for all readers. The read-only function `package-updates::status`
+takes an empty object and returns a report like this one.
 
 ```json
 {
@@ -518,9 +519,10 @@ an empty object and returns a report like this one.
 
 End the ISO timestamp with `Z` or a colon-separated offset such as `+00:00`.
 Include at most 1,000 entries. Each entry needs a nonempty container name
-and current version. Use a string for the target version or `null` if it is
-unknown. Keep each reason between 1 and 500 characters after trimming.
-An invalid entry hides the entire report.
+and current version. For a channel such as `latest`, set `current` to the
+version resolved in the Compose lock (for example, `1.0.0`). Set `latest` to
+the target version or `null` if unknown. Keep each reason between 1 and 500
+characters after trimming. An invalid entry hides the entire report.
 
 The page checks once a minute while there are updates. It shows a dated note
 only for a unique match on container name, running version and update target.

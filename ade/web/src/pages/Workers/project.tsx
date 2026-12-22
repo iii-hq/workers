@@ -141,9 +141,15 @@ export function ProjectView({
   const { busy, confirm } = actions
   const provider = snapshot.updateProvider
   const namespace = provider?.namespace
+  // A replacement can keep both the container name and its versions.
   const source =
     provider && outdated.length
-      ? JSON.stringify([provider.id, namespace, project?.file])
+      ? JSON.stringify([
+          provider.id,
+          namespace,
+          project?.file,
+          outdated.map(({ name, ref }) => [name, ref]),
+        ])
       : null
   const [report, setReport] = useState<{
     source: string

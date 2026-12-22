@@ -14,6 +14,8 @@ declare global {
         payload: Record<string, unknown>
         options?: { namespace: string }
       }[]
+      packageRef: string | null
+      updateReason: string | Promise<string> | null
       dirty: boolean | string
       saveMode: 'success' | 'error' | 'restart-error' | 'reload-error'
       saveDelay: number
@@ -338,6 +340,31 @@ test('a compose-only update provider does not trigger polling', async ({
   await table.getByRole('button', { name: 'Update', exact: true }).click()
   await expect(page.getByText('Update ade to 1.3.0?')).toBeVisible()
   expect(await reportCalls(page)).toEqual([])
+})
+
+test('replacing a package with the same name and versions clears its note before the new report arrives', async ({
+  page,
+}) => {
+  await page.goto(`${fixture}?package=ade&updateReason=Original&commands=1`)
+  const table = page.getByRole('table')
+  await expect(table).toContainText('Original')
+  const release = await page.evaluateHandle(() => {
+    const harness = window.__WORKERS_HARNESS__
+    harness.packageRef = 'other.example/ade'
+    let send: (reason: string) => void
+    harness.updateReason = new Promise<string>((resolve) => {
+      send = resolve
+    })
+    harness.runCommand('refresh')
+    return () => send('Replacement')
+  })
+  await expect.poll(() => reportCalls(page)).toHaveLength(2)
+  await expect(table).not.toContainText('Original')
+  await expect(
+    table.getByRole('button', { name: 'Update', exact: true }),
+  ).toBeVisible()
+  await release.evaluate((send) => send())
+  await expect(table).toContainText('Replacement')
 })
 
 for (const width of [1280, 390]) {
