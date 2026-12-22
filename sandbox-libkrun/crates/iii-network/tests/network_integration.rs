@@ -355,6 +355,48 @@ async fn dns_reply_comes_from_the_queried_server() {
     panic!("no DNS reply reached the guest");
 }
 
+/// A burst fills the resolver's queue: each query of it is recorded or
+/// counted as dropped, also one that is no DNS message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_dns_query_of_a_burst_is_recorded_or_counted() {
+    use iii_network::observe::{Observer, read_dropped};
+    const SENT: u64 = 1000;
+
+    let dir = std::env::temp_dir().join(format!("iii-net-dns-burst-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let events = dir.join("net-events.jsonl");
+    let policy = dir.join("net-policy.json");
+    let observer = Observer::new(&events, &policy);
+    std::fs::write(&policy, r#"{"mode":"observe"}"#).unwrap();
+    let shared = Arc::new(SharedState::with_observer(2048, None, Some(observer)));
+    let config = test_config();
+    let handle = tokio::runtime::Handle::current();
+    let mut state = build_state(&shared, &config, &handle);
+
+    let query: &[u8] = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\
+        \x09localhost\x00\x00\x01\x00\x01";
+    for i in 0..SENT {
+        let payload = if i == 0 { b"not dns" } else { query };
+        let frame = guest_udp_frame(&config, Ipv4Addr::new(8, 8, 8, 8), 33333, 53, payload);
+        shared.tx_ring.push(frame).unwrap();
+    }
+
+    let mut told = (0, 0);
+    for _ in 0..1000 {
+        poll_iteration(&mut state, &shared, &config, &handle);
+        while shared.rx_ring.pop().is_some() {}
+        let recorded = std::fs::read_to_string(&events).unwrap().lines().count() as u64;
+        told = (recorded, read_dropped(&events).unwrap());
+        if told.0 + told.1 >= SENT {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(told.0 > 0 && told.1 > 0, "{told:?}");
+    assert_eq!(told.0 + told.1, SENT, "{told:?}");
+}
+
 /// Multiple SYN frames in a single iteration create independent connections.
 #[tokio::test]
 async fn poll_iteration_multiple_syns() {

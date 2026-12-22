@@ -192,10 +192,14 @@ pub fn poll_iteration(
                 state.udp_relay.relay_outbound(frame, src, dst);
                 state.device.drop_staged_frame();
             }
-            FrameAction::Dns | FrameAction::Passthrough => {
+            action @ (FrameAction::Dns | FrameAction::Passthrough) => {
                 state
                     .iface
                     .poll_ingress_single(now, &mut state.device, &mut state.sockets);
+                if matches!(action, FrameAction::Dns) {
+                    // The socket holds few queries and drops the rest unseen.
+                    state.dns_interceptor.take_queries(&mut state.sockets);
+                }
             }
         }
     }

@@ -326,8 +326,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   policy does not change, and `network::events` fails with S216, where it
   could give an incomplete record with `dropped` at 0. That covers a VM or
   jail process that ended, and a count of dropped events that cannot be
-  saved. The stack tries again each second, so a later call works. A policy
-  file that goes away now refuses, where it opened the network.
+  saved or read. The stack tries again each second, so a later call works. A
+  policy file that goes away now refuses, where it opened the network. The
+  files are not protected from the user who runs the adapter.
+- **`network::events` counts the DNS queries it does not record.** In a burst
+  the stack dropped queries (of 2,000, 144 were recorded) with `dropped` at 0.
+  Each query that is not recorded now counts as dropped, and so does a
+  datagram to port 53 that is no DNS query. On a host with no
+  `/etc/resolv.conf` no query was answered or recorded; now `observe` works
+  as on any host, and in `allow` a lookup fails and is recorded.
 
 ### Fixed
 

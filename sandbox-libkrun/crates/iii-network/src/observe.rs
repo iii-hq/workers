@@ -4,14 +4,16 @@
 //!
 //! The daemon and the VM process share three files beside the sandbox's shell
 //! socket. The daemon writes the policy file, one JSON object, by rename; the
-//! stack reads it before each DNS query, new TCP connection and UDP flow. With
-//! no policy file the stack lets everything through and records nothing. With
-//! one, the stack appends one JSON line per event to the events file, up to
-//! [`MAX_EVENTS`] lines; past that it only counts them, in the dropped file.
+//! stack reads it before each DNS query, new TCP connection and UDP flow. The
+//! stack makes it at boot with `null`, no policy: it lets everything through and
+//! records nothing. With a policy, the stack appends one JSON line per event to
+//! the events file, up to [`MAX_EVENTS`] lines; past that it only counts them,
+//! in the dropped file.
 //!
 //! The stack holds a lock on the events file while its record is whole. The
 //! daemon takes no policy and gives no events without that lock
-//! ([`is_recording`]). The policy itself binds with or without a record.
+//! ([`is_recording`]). The policy itself binds with or without a record, and a
+//! policy file that is gone refuses.
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -19,8 +21,7 @@ use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,9 @@ const MAX_NAMES: usize = 65_536;
 const UDP_EVENT_WINDOW_MS: u64 = 1000;
 const MAX_UDP_SEEN: usize = 4096;
 
+/// The policy file before the first `sandbox::network::set`.
+const NO_POLICY: &str = "null";
+
 /// Width of the count in the dropped file, so a reader never sees half of it.
 const DROPPED_WIDTH: usize = 20;
 
@@ -49,12 +53,12 @@ pub fn dropped_path(events_file: &Path) -> PathBuf {
     events_file.with_extension("dropped")
 }
 
-/// The count in a dropped file; 0 when there is none.
-pub fn read_dropped(events_file: &Path) -> u64 {
-    std::fs::read_to_string(dropped_path(events_file))
-        .ok()
-        .and_then(|text| text.trim().parse().ok())
-        .unwrap_or(0)
+/// The count in the dropped file, which is there while the stack records.
+pub fn read_dropped(events_file: &Path) -> std::io::Result<u64> {
+    std::fs::read_to_string(dropped_path(events_file))?
+        .trim()
+        .parse()
+        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e))
 }
 
 /// Whether a stack records into `events_file` now, with every lost event
@@ -198,7 +202,6 @@ pub struct Observer {
     log: Mutex<Option<EventLog>>,
     events_file: PathBuf,
     policy_file: PathBuf,
-    policy_seen: AtomicBool,
     names: Mutex<Names>,
 }
 
@@ -206,7 +209,7 @@ impl Observer {
     /// An observer that enforces the policy even when it cannot record yet:
     /// see [`Self::keep_recording`].
     pub fn new(events_file: &Path, policy_file: &Path) -> Self {
-        let log = EventLog::open(events_file)
+        let log = open_files(events_file, policy_file)
             .map_err(|e| {
                 tracing::warn!(path = %events_file.display(), error = %e,
                     "cannot record network events; the sandbox takes no network policy until it can");
@@ -216,7 +219,6 @@ impl Observer {
             log: Mutex::new(log),
             events_file: events_file.to_path_buf(),
             policy_file: policy_file.to_path_buf(),
-            policy_seen: AtomicBool::new(false),
             names: Mutex::default(),
         }
     }
@@ -224,9 +226,11 @@ impl Observer {
     /// Tries again what failed: to open the files, or to save the count of
     /// dropped events. The poll loop calls it each second.
     pub fn keep_recording(&self) {
-        let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        let mut log = self.log();
         let result = match log.as_mut() {
-            None => EventLog::open(&self.events_file).map(|opened| *log = Some(opened)),
+            None => {
+                open_files(&self.events_file, &self.policy_file).map(|opened| *log = Some(opened))
+            }
             Some(log) if !log.locked => log.save_dropped(),
             Some(_) => Ok(()),
         };
@@ -239,24 +243,18 @@ impl Observer {
     /// The file is read each time: the daemon replaces it while the guest runs.
     pub fn policy(&self) -> Option<Policy> {
         let bytes = match std::fs::read(&self.policy_file) {
-            Ok(bytes) => {
-                self.policy_seen.store(true, Ordering::Relaxed);
-                bytes
-            }
-            Err(e)
-                if e.kind() == ErrorKind::NotFound && !self.policy_seen.load(Ordering::Relaxed) =>
-            {
-                return None;
-            }
+            Ok(bytes) => bytes,
+            // The files are not open, so no policy was set.
+            Err(e) if e.kind() == ErrorKind::NotFound && self.log().is_none() => return None,
             Err(e) => {
                 tracing::warn!(error = %e, "cannot read the network policy; refusing");
                 return Some(Policy::REFUSE);
             }
         };
-        Some(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "the network policy does not parse; refusing");
-            Policy::REFUSE
-        }))
+            Some(Policy::REFUSE)
+        })
     }
 
     /// The address a name gets in [`Mode::Observe`]. A name keeps its address,
@@ -426,8 +424,21 @@ impl Observer {
         });
     }
 
+    /// Counts an event that the stack could not record, once a policy is set.
+    pub fn lose_event(&self) {
+        if self.policy().is_some()
+            && let Some(log) = self.log().as_mut()
+        {
+            log.drop_one();
+        }
+    }
+
+    fn log(&self) -> MutexGuard<'_, Option<EventLog>> {
+        self.log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn write(&self, event: &Event<'_>) {
-        let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        let mut log = self.log();
         let Some(log) = log.as_mut() else {
             tracing::warn!("a network event is lost: the events file is not open");
             return;
@@ -457,6 +468,17 @@ impl Observer {
     }
 }
 
+/// The policy file first: the daemon takes no policy before the log is open,
+/// so a policy file that is not there later was removed.
+fn open_files(events_file: &Path, policy_file: &Path) -> std::io::Result<EventLog> {
+    if !policy_file.try_exists()? {
+        let tmp = policy_file.with_extension("json.tmp");
+        std::fs::write(&tmp, NO_POLICY)?;
+        std::fs::rename(&tmp, policy_file)?;
+    }
+    EventLog::open(events_file)
+}
+
 impl EventLog {
     fn open(events_file: &Path) -> std::io::Result<Self> {
         let file = std::fs::OpenOptions::new()
@@ -468,7 +490,12 @@ impl EventLog {
             .iter()
             .filter(|b| **b == b'\n')
             .count() as u64;
-        let dropped = read_dropped(events_file);
+        let dropped = match read_dropped(events_file) {
+            Ok(count) => count,
+            // No count yet, or a try before this one could not write it.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => 0,
+            Err(e) => return Err(e),
+        };
         let dropped_file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -858,7 +885,7 @@ mod tests {
             sandbox.observer.admit_tcp(dst, GATEWAY);
         }
         assert_eq!(sandbox.events().len(), 1);
-        assert_eq!(read_dropped(&sandbox.events), 2);
+        assert_eq!(read_dropped(&sandbox.events).unwrap(), 2);
         let text = std::fs::read_to_string(dropped_path(&sandbox.events)).unwrap();
         assert_eq!(text.len(), DROPPED_WIDTH + 1);
     }
@@ -871,7 +898,7 @@ mod tests {
         sandbox.log(EventLog::drop_one);
         sandbox.boot_again();
         assert_eq!(sandbox.log(|log| log.dropped), 1);
-        assert_eq!(read_dropped(&sandbox.events), 1);
+        assert_eq!(read_dropped(&sandbox.events).unwrap(), 1);
     }
 
     #[test]
@@ -903,7 +930,7 @@ mod tests {
             log.dropped_file = File::open(&dropped).unwrap();
         });
         assert!(!sandbox.observer.admit_tcp(dst, GATEWAY));
-        assert_eq!(read_dropped(&sandbox.events), 0);
+        assert_eq!(read_dropped(&sandbox.events).unwrap(), 0);
         assert!(!is_recording(&sandbox.events));
         assert!(!sandbox.observer.admit_tcp(dst, GATEWAY));
 
@@ -915,14 +942,14 @@ mod tests {
         });
         sandbox.observer.keep_recording();
         assert!(is_recording(&sandbox.events));
-        assert_eq!(read_dropped(&sandbox.events), 2);
+        assert_eq!(read_dropped(&sandbox.events).unwrap(), 2);
     }
 
+    /// Before the stack reads the policy a first time, too.
     #[test]
     fn a_policy_file_that_goes_away_refuses() {
         let sandbox = Sandbox::with_policy(json!({"mode": "allow"}));
         let dst: SocketAddr = "93.184.216.34:443".parse().unwrap();
-        assert!(sandbox.observer.admit_tcp(dst, GATEWAY));
         std::fs::remove_file(&sandbox.policy).unwrap();
         assert!(!sandbox.observer.admit_tcp(dst, GATEWAY));
     }

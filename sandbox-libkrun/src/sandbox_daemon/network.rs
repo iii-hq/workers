@@ -195,7 +195,8 @@ async fn live_sandbox(
     Ok(state)
 }
 
-/// Fails with `effect` unless the sandbox's network stack records now.
+/// Fails with `effect` unless the sandbox's network stack records now, with
+/// every lost event counted.
 fn check_recording(events: &Path, effect: &str) -> Result<(), SandboxError> {
     if iii_network::observe::is_recording(events) {
         return Ok(());
@@ -265,14 +266,22 @@ pub async fn handle_events(
     }
     let path = net_events_path(&state.shell_sock);
     let after = req.after;
-    tokio::task::spawn_blocking(move || {
-        let read = read_events(&path, after);
-        // After the read: the record was whole up to here.
-        check_recording(&path, "its record can miss events")?;
-        read
-    })
-    .await
-    .map_err(|e| SandboxError::FsIo(e.to_string()))?
+    tokio::task::spawn_blocking(move || while_recording(&path, || read_events(&path, after)))
+        .await
+        .map_err(|e| SandboxError::FsIo(e.to_string()))?
+}
+
+/// Runs `read` between two checks: a count that is saved during the read can
+/// be of an event lost before it, and `read` had the old count.
+fn while_recording<T>(
+    events: &Path,
+    read: impl FnOnce() -> Result<T, SandboxError>,
+) -> Result<T, SandboxError> {
+    const EFFECT: &str = "its record can miss events";
+    check_recording(events, EFFECT)?;
+    let result = read();
+    check_recording(events, EFFECT)?;
+    result
 }
 
 /// Event `n` is line `n` of the file; the stack counts the events past its cap in the dropped
@@ -280,7 +289,12 @@ pub async fn handle_events(
 fn read_events(path: &Path, after: u64) -> Result<NetworkEventsResponse, SandboxError> {
     // Before the lines: a count above zero means the file was full when it was read, so no
     // event can land in the file between the two reads and be skipped by `next`.
-    let past_cap = iii_network::observe::read_dropped(path);
+    let past_cap = iii_network::observe::read_dropped(path).map_err(|e| {
+        SandboxError::FsIo(format!(
+            "cannot read the count of dropped events beside {}: {e}",
+            path.display()
+        ))
+    })?;
     let bytes = std::fs::read(path)
         .map_err(|e| SandboxError::FsIo(format!("cannot read {}: {e}", path.display())))?;
     let complete = bytes
@@ -362,8 +376,8 @@ mod tests {
         }
 
         fn policy(&self) -> Option<NetworkPolicy> {
-            let text = std::fs::read(net_policy_path(&self.sock())).ok()?;
-            Some(serde_json::from_slice(&text).unwrap())
+            let text = std::fs::read(net_policy_path(&self.sock())).unwrap();
+            serde_json::from_slice(&text).unwrap()
         }
 
         async fn set(&self, policy: serde_json::Value) -> Result<NetworkSetResponse, SandboxError> {
@@ -469,6 +483,17 @@ mod tests {
         assert_eq!(live.events(7).await.dropped, 0);
     }
 
+    #[tokio::test]
+    async fn events_fail_when_the_count_cannot_be_read() {
+        let live = Live::new(true).await;
+        live.set(json!({"mode": "observe"})).await.unwrap();
+        let dropped = iii_network::observe::dropped_path(&net_events_path(&live.sock()));
+        std::fs::remove_file(&dropped).unwrap();
+        assert!(live.try_events(0).await.is_err());
+        std::fs::write(&dropped, "x").unwrap();
+        assert!(live.try_events(0).await.is_err());
+    }
+
     /// Two calls at once each write a file of their own: the stack reads one
     /// whole policy, and no temporary file is left.
     #[test]
@@ -527,8 +552,9 @@ mod tests {
         let error = live.set(json!({"mode": "observe"})).await.unwrap_err();
         assert!(error.to_string().contains("not recording"), "{error}");
         assert!(live.try_events(0).await.is_err());
+        assert_eq!(live.policy(), None);
         // Nothing is left but what the observer made.
-        assert_eq!(std::fs::read_dir(live.dir.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(live.dir.path()).unwrap().count(), 3);
 
         std::fs::remove_dir(&fault).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -538,6 +564,27 @@ mod tests {
         }
         assert_eq!(live.policy().unwrap().mode, NetworkMode::Observe);
         assert!(live.events(0).await.events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_observer_that_starts_during_a_read_does_not_pass() {
+        let live = Live::unwatched(true).await;
+        let events = net_events_path(&live.sock());
+        let start = || Observer::new(&events, &net_policy_path(&live.sock()));
+        drop(start());
+        let mut observer = None;
+        let read = while_recording(&events, || {
+            observer = Some(start());
+            Ok(())
+        });
+        assert!(read.is_err());
+        observer = Some(start());
+        while_recording(&events, || Ok(())).unwrap();
+        let ended = while_recording(&events, || {
+            observer = None;
+            Ok(())
+        });
+        assert!(ended.is_err());
     }
 
     /// The policy in force stays, and the events are not given as whole.
