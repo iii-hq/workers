@@ -112,6 +112,8 @@ pub struct Media {
     /// True when github::pr::artifact-media can read it: it is on GitHub's own
     /// hosts. Any other address is shown as a link, never fetched.
     pub readable: bool,
+    /// True when it stands under "Before" in a table: how it was.
+    pub before: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -129,30 +131,51 @@ pub enum MediaKind {
 /// passed over, and so is an address that comes twice.
 pub(crate) fn media_in(markdown: &str) -> Vec<Media> {
     let mut found: Vec<Media> = Vec::new();
-    let mut add = |kind, url: &str, alt: &str| {
+    let mut add = |kind, url: &str, alt: &str, before| {
         if !url.is_empty() && !found.iter().any(|m| m.url == url) {
             found.push(Media {
                 kind,
                 url: url.to_string(),
                 alt: alt.trim().to_string(),
                 readable: address(url).is_some(),
+                before,
             });
         }
     };
+    let mut above = "";
+    // Which columns of the table this line is in say how it was.
+    let mut was: Vec<bool> = Vec::new();
     for line in lines(markdown) {
         let bare = line.trim();
+        if !bare.contains('|') {
+            was.clear();
+        } else if bare.contains("--") && bare.chars().all(|c| "|-: ".contains(c)) {
+            was = above
+                .trim()
+                .trim_start_matches('|')
+                .split('|')
+                .map(is_before)
+                .collect();
+        }
+        above = line;
         if bare.starts_with("https://github.com/")
             && !bare.contains(char::is_whitespace)
             && address(bare).is_some_and(|u| u.path().contains("/assets/"))
         {
-            add(MediaKind::Video, bare, "");
+            add(MediaKind::Video, bare, "", false);
             continue;
         }
         let mut rest = line;
         while let Some(i) = rest.find(['!', '<']) {
             let at = &rest[i..];
+            let column = line[..line.len() - at.len()]
+                .trim_start()
+                .trim_start_matches('|')
+                .matches('|')
+                .count();
+            let before = was.get(column) == Some(&true);
             if let Some((alt, url, len)) = picture(at) {
-                add(MediaKind::Picture, url, alt);
+                add(MediaKind::Picture, url, alt, before);
                 rest = &at[len..];
             } else if let Some((name, tag, len)) = tag(at) {
                 match name.as_str() {
@@ -160,8 +183,9 @@ pub(crate) fn media_in(markdown: &str) -> Vec<Media> {
                         MediaKind::Picture,
                         &attribute(tag, "src"),
                         &attribute(tag, "alt"),
+                        before,
                     ),
-                    "video" | "source" => add(MediaKind::Video, &attribute(tag, "src"), ""),
+                    "video" | "source" => add(MediaKind::Video, &attribute(tag, "src"), "", before),
                     _ => {}
                 }
                 rest = &at[len..];
@@ -171,6 +195,12 @@ pub(crate) fn media_in(markdown: &str) -> Vec<Media> {
         }
     }
     found
+}
+
+/// The head of a table's column that shows how it was.
+fn is_before(head: &str) -> bool {
+    let head = head.trim_matches([' ', '*', '_', '`']).to_ascii_lowercase();
+    ["before", "baseline", "old"].contains(&head.as_str())
 }
 
 /// A Markdown text as words: without pictures, tags, link addresses, tables'
@@ -915,15 +945,15 @@ mod tests {
         let found = media_in(&text);
         let seen: Vec<_> = found
             .iter()
-            .map(|m| (m.kind, m.alt.as_str(), m.readable))
+            .map(|m| (m.kind, m.alt.as_str(), m.readable, m.before))
             .collect();
         assert_eq!(
             seen,
             [
-                (MediaKind::Picture, "The error", true),
-                (MediaKind::Picture, "Trying again", true),
-                (MediaKind::Video, "", true),
-                (MediaKind::Picture, "far", false),
+                (MediaKind::Picture, "The error", true, true),
+                (MediaKind::Picture, "Trying again", true, false),
+                (MediaKind::Video, "", true, false),
+                (MediaKind::Picture, "far", false, false),
             ]
         );
         assert_eq!(found[1].url, format!("{SHOT}?b&c"));

@@ -92,6 +92,10 @@
             "description": "What its author says it shows.",
             "type": "string"
           },
+          "before": {
+            "description": "True when it stands under \"Before\" in a table: how it was.",
+            "type": "boolean"
+          },
           "kind": {
             "$ref": "#/definitions/MediaKind"
           },
@@ -106,6 +110,7 @@
         },
         "required": [
           "alt",
+          "before",
           "kind",
           "readable",
           "url"

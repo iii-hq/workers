@@ -11,11 +11,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::facts::{Person, cut, nodes, some, text};
+use super::facts::{Person, cut, lead, nodes, some, text};
 use super::gh::{Problem, Repo, failure, graphql, rest};
 use super::item::CommitRef;
 use super::kept::Kept;
-use super::media;
+use super::media::{self, Media};
 use crate::config::Config;
 
 pub const ARTIFACTS_ID: &str = "github::pr::artifacts";
@@ -72,10 +72,11 @@ pub struct ArtifactCard {
     /// How many commits came after that one: 0 for the newest. Null when it
     /// names none, or one that is no longer in the pull request.
     pub behind: Option<u64>,
+    /// How many pictures and videos it has, without the ones of how it was.
     pub pictures: u64,
     pub videos: u64,
-    /// The first picture in it that github::pr::artifact-media can read.
-    pub picture: Option<String>,
+    /// The first 12 of those that github::pr::artifact-media can read.
+    pub media: Vec<Media>,
     /// The start of its text, 200 characters at most.
     pub excerpt: String,
 }
@@ -236,6 +237,7 @@ pub(crate) fn cards(list: &Value, page: &str, commits: &Commits) -> Vec<Artifact
                 ArtifactKind::Report => media::media_in(body),
                 ArtifactKind::Html => Vec::new(),
             };
+            let media: Vec<Media> = media.into_iter().filter(|m| !m.before).collect();
             let count = |k| media.iter().filter(|m| m.kind == k).count() as u64;
             let commit = some(&a["commit_oid"]);
             Some(ArtifactCard {
@@ -249,12 +251,9 @@ pub(crate) fn cards(list: &Value, page: &str, commits: &Commits) -> Vec<Artifact
                 commit: commit.map(|c| c.chars().take(7).collect()),
                 pictures: count(media::MediaKind::Picture),
                 videos: count(media::MediaKind::Video),
-                picture: media
-                    .iter()
-                    .find(|m| m.kind == media::MediaKind::Picture && m.readable)
-                    .map(|m| m.url.clone()),
+                media: media.into_iter().filter(|m| m.readable).take(12).collect(),
                 excerpt: match kind {
-                    ArtifactKind::Report => cut(&media::words(body), 200),
+                    ArtifactKind::Report => cut(&media::words(&lead(body)), 200),
                     ArtifactKind::Html => String::new(),
                 },
             })
@@ -263,7 +262,7 @@ pub(crate) fn cards(list: &Value, page: &str, commits: &Commits) -> Vec<Artifact
     cards.sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
-            .then(b.number.cmp(&a.number))
+            .then(a.number.cmp(&b.number))
     });
     cards
 }
@@ -480,8 +479,8 @@ mod tests {
         assert_eq!(seen, [(2, Some(0)), (1, Some(1)), (3, None)]);
         assert_eq!((cards[0].pictures, cards[0].videos), (1, 1));
         assert_eq!(
-            (cards[0].picture.as_deref(), cards[0].excerpt.as_str()),
-            (Some(SHOT), "Hello")
+            (cards[0].media[0].url.as_str(), cards[0].excerpt.as_str()),
+            (SHOT, "Hello")
         );
         assert_eq!(
             (cards[1].kind, cards[1].by.bot, cards[1].by.login.as_str()),

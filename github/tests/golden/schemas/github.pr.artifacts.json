@@ -61,6 +61,13 @@
           "kind": {
             "$ref": "#/definitions/ArtifactKind"
           },
+          "media": {
+            "description": "The first 12 of those that github::pr::artifact-media can read.",
+            "items": {
+              "$ref": "#/definitions/Media"
+            },
+            "type": "array"
+          },
           "name": {
             "type": "string"
           },
@@ -70,14 +77,8 @@
             "minimum": 0.0,
             "type": "integer"
           },
-          "picture": {
-            "description": "The first picture in it that github::pr::artifact-media can read.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "pictures": {
+            "description": "How many pictures and videos it has, without the ones of how it was.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
@@ -99,6 +100,7 @@
           "by",
           "excerpt",
           "kind",
+          "media",
           "name",
           "number",
           "pictures",
@@ -122,6 +124,55 @@
             "description": "A page of its own.",
             "enum": [
               "html"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Media": {
+        "description": "A picture or a video in a Markdown text.",
+        "properties": {
+          "alt": {
+            "description": "What its author says it shows.",
+            "type": "string"
+          },
+          "before": {
+            "description": "True when it stands under \"Before\" in a table: how it was.",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/definitions/MediaKind"
+          },
+          "readable": {
+            "description": "True when github::pr::artifact-media can read it: it is on GitHub's own hosts. Any other address is shown as a link, never fetched.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "Its address, as written.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alt",
+          "before",
+          "kind",
+          "readable",
+          "url"
+        ],
+        "type": "object"
+      },
+      "MediaKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "picture"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "GitHub writes a video as its bare address on a line.",
+            "enum": [
+              "video"
             ],
             "type": "string"
           }

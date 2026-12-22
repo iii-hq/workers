@@ -67,9 +67,9 @@
       {
         "at": "2026-12-16T19:20:00Z",
         "body": "I have it. The order in the example is 10418.",
-        "id": 9041,
+        "id": 9042,
         "kind": "comment",
-        "url": "https://github.com/acme/billing/issues/205#issuecomment-9041",
+        "url": "https://github.com/acme/billing/issues/205#issuecomment-9042",
         "who": {
           "bot": false,
           "login": "ana",
@@ -690,9 +690,9 @@
       {
         "at": "2026-12-18T12:20:00Z",
         "body": "Me too, twice, always around noon. And the address is gone when I go back.",
-        "id": 9015,
+        "id": 9016,
         "kind": "comment",
-        "url": "https://github.com/acme/shop/issues/478#issuecomment-9015",
+        "url": "https://github.com/acme/shop/issues/478#issuecomment-9016",
         "who": {
           "bot": false,
           "login": "mira",
@@ -702,9 +702,9 @@
       {
         "at": "2026-12-18T14:53:00Z",
         "body": "I opened #482. The page keeps what was typed, tries 5 times and says what it is waiting for. Pictures and a recording are in its artifacts.",
-        "id": 9016,
+        "id": 9017,
         "kind": "comment",
-        "url": "https://github.com/acme/shop/issues/478#issuecomment-9016",
+        "url": "https://github.com/acme/shop/issues/478#issuecomment-9017",
         "who": {
           "bot": true,
           "login": "acme-agent",
@@ -714,9 +714,9 @@
       {
         "at": "2026-12-18T15:02:00Z",
         "body": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
-        "id": 9017,
+        "id": 9018,
         "kind": "comment",
-        "url": "https://github.com/acme/shop/issues/478#issuecomment-9017",
+        "url": "https://github.com/acme/shop/issues/478#issuecomment-9018",
         "who": {
           "bot": false,
           "login": "leo",
@@ -924,12 +924,71 @@
     "refresh_ms": 60000,
     "talk": [
       {
-        "at": "2026-12-18T15:58:00Z",
+        "at": "2026-12-18T14:50:00Z",
         "commits": [
           {
             "headline": "Wait longer before each try",
             "sha": "41d0e7c"
-          },
+          }
+        ],
+        "kind": "commits",
+        "who": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        }
+      },
+      {
+        "at": "2026-12-18T15:31:00Z",
+        "id": 9004,
+        "kind": "review",
+        "state": "COMMENTED",
+        "threads": [
+          {
+            "comment_id": 9008,
+            "comments": [
+              {
+                "at": "2026-12-18T15:31:00Z",
+                "body": "Adds up to 15 seconds. Is it not too long with somebody looking at the page?",
+                "id": 9008,
+                "who": {
+                  "bot": false,
+                  "login": "mira",
+                  "name": "Mira"
+                }
+              },
+              {
+                "at": "2026-12-18T15:40:00Z",
+                "body": "The page does not wait for it: they can go on to the payment. Only the sync waits.",
+                "id": 9009,
+                "who": {
+                  "bot": true,
+                  "login": "acme-agent",
+                  "name": null
+                }
+              }
+            ],
+            "hunk": "   }\n-  throw new Error('sent no reply')\n+  throw new NoReply(API, 5)\n }",
+            "line": 46,
+            "more": 0,
+            "original_line": 46,
+            "outdated": false,
+            "path": "inventory/src/sync.ts",
+            "resolved": false,
+            "side": "RIGHT",
+            "start_line": null
+          }
+        ],
+        "url": "https://github.com/acme/shop/pull/482#issuecomment-9004",
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      },
+      {
+        "at": "2026-12-18T15:58:00Z",
+        "commits": [
           {
             "headline": "Say what is going on, in a sentence",
             "sha": "a7733e1"
@@ -973,9 +1032,9 @@
       {
         "at": "2026-12-18T16:46:00Z",
         "body": "Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in the artifacts, version 3.",
-        "id": 9005,
+        "id": 9006,
         "kind": "comment",
-        "url": "https://github.com/acme/shop/pull/482#issuecomment-9005",
+        "url": "https://github.com/acme/shop/pull/482#issuecomment-9006",
         "who": {
           "bot": true,
           "login": "acme-agent",
@@ -998,9 +1057,9 @@
       {
         "at": "2026-12-18T17:10:00Z",
         "body": "2.4 waits for this, #481 and #470. The freeze starts at 16:00.",
-        "id": 9006,
+        "id": 9007,
         "kind": "comment",
-        "url": "https://github.com/acme/shop/pull/482#issuecomment-9006",
+        "url": "https://github.com/acme/shop/pull/482#issuecomment-9007",
         "who": {
           "bot": false,
           "login": "leo",
@@ -1093,9 +1152,9 @@
       {
         "at": "2026-12-18T16:41:00Z",
         "body": "It opens one for each e-mail. I am on it.",
-        "id": 9043,
+        "id": 9044,
         "kind": "comment",
-        "url": "https://github.com/acme/mailer/issues/95#issuecomment-9043",
+        "url": "https://github.com/acme/mailer/issues/95#issuecomment-9044",
         "who": {
           "bot": false,
           "login": "ana",
@@ -1105,9 +1164,9 @@
       {
         "at": "2026-12-18T16:51:00Z",
         "body": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
-        "id": 9044,
+        "id": 9045,
         "kind": "comment",
-        "url": "https://github.com/acme/mailer/issues/95#issuecomment-9044",
+        "url": "https://github.com/acme/mailer/issues/95#issuecomment-9045",
         "who": {
           "bot": false,
           "login": "mira",
@@ -1193,7 +1252,7 @@
       "url": "https://github.com/acme/mailer/pull/96",
       "waits": {
         "at": "2026-12-18T17:05:00Z",
-        "comment_id": 9010,
+        "comment_id": 9011,
         "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
         "line": 31,
         "path": "mailer/src/smtp.ts",
@@ -1289,17 +1348,17 @@
       },
       {
         "at": "2026-12-18T17:05:00Z",
-        "id": 9004,
+        "id": 9005,
         "kind": "review",
         "state": "CHANGES_REQUESTED",
         "threads": [
           {
-            "comment_id": 9010,
+            "comment_id": 9011,
             "comments": [
               {
                 "at": "2026-12-18T17:05:00Z",
                 "body": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
-                "id": 9010,
+                "id": 9011,
                 "who": {
                   "bot": false,
                   "login": "leo",
@@ -1318,7 +1377,7 @@
             "start_line": null
           }
         ],
-        "url": "https://github.com/acme/mailer/pull/96#issuecomment-9004",
+        "url": "https://github.com/acme/mailer/pull/96#issuecomment-9005",
         "who": {
           "bot": false,
           "login": "leo",
@@ -1662,7 +1721,7 @@
             "url": "https://github.com/acme/mailer/pull/96",
             "waits": {
               "at": "2026-12-18T17:05:00Z",
-              "comment_id": 9010,
+              "comment_id": 9011,
               "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
               "line": 31,
               "path": "mailer/src/smtp.ts",
@@ -1866,12 +1925,14 @@
     "media": [
       {
         "alt": "A blank page: the cart and the address were gone",
+        "before": true,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101"
       },
       {
         "alt": "Red, with the name of the error. The form is off",
+        "before": false,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/72c0e1c9-6083-4475-9baa-c81807304808"
@@ -1939,24 +2000,28 @@
     "media": [
       {
         "alt": "A blank page: the cart and the address were gone",
+        "before": true,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101"
       },
       {
         "alt": "A sentence instead of a code. The button is off",
+        "before": false,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/83d1f2da-7194-4586-8cbb-d92918415909"
       },
       {
         "alt": "It came back on the fourth try",
+        "before": false,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303"
       },
       {
         "alt": "It never came. The order is kept",
+        "before": false,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404"
@@ -2024,42 +2089,49 @@
     "media": [
       {
         "alt": "A blank page: the cart and the address were gone",
+        "before": true,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101"
       },
       {
         "alt": "The address stays, and the button stays on",
+        "before": false,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202"
       },
       {
         "alt": "It came back on the fourth try",
+        "before": false,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303"
       },
       {
         "alt": "It never came. The order is kept",
+        "before": false,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404"
       },
       {
         "alt": "The same blank page",
+        "before": true,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/4f9dbe96-3d50-4142-8e77-95e5d4071505"
       },
       {
         "alt": "The same message on a computer",
+        "before": false,
         "kind": "picture",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/50aecfa7-4e61-4253-9f88-a6f6e5182606"
       },
       {
         "alt": "",
+        "before": false,
         "kind": "video",
         "readable": true,
         "url": "https://github.com/user-attachments/assets/94e203eb-82a5-4697-9dcc-ea3a29526a0a"
@@ -2203,15 +2275,51 @@
           "name": null
         },
         "commit": "9f2c1ab",
-        "excerpt": "Suite Passed New Took Unit 212 4 0:58 Integration 38 1 2:21 By hand, staging 6 of 6 6 14:00 The new integration test turns the warehouse off for 7 seconds and checks that the fourth try saves the sto…",
+        "excerpt": "Recorded on staging with the warehouse off for 7 seconds. The same cart in every picture: two mugs and a lamp.",
         "kind": "report",
-        "name": "Test report",
-        "number": 3,
-        "picture": null,
-        "pictures": 0,
+        "media": [
+          {
+            "alt": "The address stays, and the button stays on",
+            "before": false,
+            "kind": "picture",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202"
+          },
+          {
+            "alt": "It came back on the fourth try",
+            "before": false,
+            "kind": "picture",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303"
+          },
+          {
+            "alt": "It never came. The order is kept",
+            "before": false,
+            "kind": "picture",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404"
+          },
+          {
+            "alt": "The same message on a computer",
+            "before": false,
+            "kind": "picture",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/50aecfa7-4e61-4253-9f88-a6f6e5182606"
+          },
+          {
+            "alt": "",
+            "before": false,
+            "kind": "video",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/94e203eb-82a5-4697-9dcc-ea3a29526a0a"
+          }
+        ],
+        "name": "Checkout with a slow warehouse",
+        "number": 1,
+        "pictures": 4,
         "updated_at": "2026-12-18T16:49:00Z",
-        "url": "https://github.com/acme/shop/pull/482/artifacts/3",
-        "videos": 0
+        "url": "https://github.com/acme/shop/pull/482/artifacts/1",
+        "videos": 1
       },
       {
         "behind": 0,
@@ -2221,15 +2329,15 @@
           "name": null
         },
         "commit": "9f2c1ab",
-        "excerpt": "Recorded on staging with the warehouse off for 7 seconds. The same cart in every picture: two mugs and a lamp. On a phone Before After On a computer Before After The recording",
+        "excerpt": "The new integration test turns the warehouse off for 7 seconds and checks that the fourth try saves the stock. Not tested: a warehouse that answers slowly but answers. It behaves as before.",
         "kind": "report",
-        "name": "Checkout with a slow warehouse",
-        "number": 1,
-        "picture": "https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101",
-        "pictures": 6,
+        "media": [],
+        "name": "Test report",
+        "number": 3,
+        "pictures": 0,
         "updated_at": "2026-12-18T16:49:00Z",
-        "url": "https://github.com/acme/shop/pull/482/artifacts/1",
-        "videos": 1
+        "url": "https://github.com/acme/shop/pull/482/artifacts/3",
+        "videos": 0
       },
       {
         "behind": 1,
@@ -2241,9 +2349,9 @@
         "commit": "a7733e1",
         "excerpt": "",
         "kind": "html",
+        "media": [],
         "name": "Orders lost with a slow warehouse",
         "number": 2,
-        "picture": null,
         "pictures": 0,
         "updated_at": "2026-12-18T16:06:00Z",
         "url": "https://github.com/acme/shop/pull/482/artifacts/2",
@@ -2357,12 +2465,12 @@
     "read_at": "2026-12-18T17:26:00Z",
     "threads": [
       {
-        "comment_id": 9007,
+        "comment_id": 9008,
         "comments": [
           {
             "at": "2026-12-18T15:31:00Z",
             "body": "Adds up to 15 seconds. Is it not too long with somebody looking at the page?",
-            "id": 9007,
+            "id": 9008,
             "who": {
               "bot": false,
               "login": "mira",
@@ -2372,7 +2480,7 @@
           {
             "at": "2026-12-18T15:40:00Z",
             "body": "The page does not wait for it: they can go on to the payment. Only the sync waits.",
-            "id": 9008,
+            "id": 9009,
             "who": {
               "bot": true,
               "login": "acme-agent",
@@ -2425,12 +2533,12 @@
     "read_at": "2026-12-18T17:26:00Z",
     "threads": [
       {
-        "comment_id": 9010,
+        "comment_id": 9011,
         "comments": [
           {
             "at": "2026-12-18T17:05:00Z",
             "body": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
-            "id": 9010,
+            "id": 9011,
             "who": {
               "bot": false,
               "login": "leo",

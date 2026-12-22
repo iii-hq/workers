@@ -358,6 +358,7 @@ class Day:
         at, ago, say = self.at, self.ago, self.say
         asked_change = self.review('mira', at('13:20'), 'CHANGES_REQUESTED', 'The button must stay on while we wait. People think that the page is stuck.', 'a7733e1')
         yes = self.review('mira', at('14:02'), 'APPROVED', 'Much better. I tried it with the warehouse off and on, on my phone.', '9f2c1ab')
+        too_long = self.review('mira', at('12:31'), 'COMMENTED', '', '41d0e7c')
         leo_asks = self.review('leo', at('14:05'), 'CHANGES_REQUESTED')
         day = 1440
         pulls = [
@@ -365,13 +366,14 @@ class Day:
                       head='warehouse-backoff', labels=['inventory', 'release 2.4'], milestone='Release 2.4', assignees=['ana'], closes=['shop#478'],
                       files=FILES_482, talk=[
                           self.commit('41d0e7c', at('11:50'), 'Wait longer before each try'),
+                          too_long,
                           self.commit('a7733e1', at('12:58'), 'Say what is going on, in a sentence'),
                           asked_change,
                           self.commit('9f2c1ab', at('13:44'), 'Keep the button on while we wait'),
                           say(AGENT, at('13:46'), 'Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in the artifacts, version 3.'),
                           yes,
                           say('leo', at('14:10'), '2.4 waits for this, #481 and #470. The freeze starts at 16:00.')],
-                      threads=[self.thread('inventory/src/sync.ts', 46, hunk=FILES_482[3][2], said=[
+                      threads=[self.thread('inventory/src/sync.ts', 46, review=too_long['fullDatabaseId'], hunk=FILES_482[3][2], said=[
                           ('mira', at('12:31'), 'Adds up to 15 seconds. Is it not too long with somebody looking at the page?'),
                           (AGENT, at('12:40'), 'The page does not wait for it: they can go on to the payment. Only the sync waits.')])],
                       checks=self.checks(482001, at('13:48'), 'e2e phone', (('Lint', 18), ('Unit tests', 72), ('Integration', 160), ('Build', 65), ('e2e phone', 590))),

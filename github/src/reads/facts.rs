@@ -332,7 +332,7 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
 /// What a text says first, in Markdown: its first paragraph and, when that is
 /// short, the ones after it. Headings, pictures, tables, code and HTML are
 /// passed over.
-fn lead(markdown: &str) -> String {
+pub(crate) fn lead(markdown: &str) -> String {
     let mut out = String::new();
     let mut block = String::new();
     for line in super::media::lines(markdown).chain([""]) {
@@ -343,7 +343,9 @@ fn lead(markdown: &str) -> String {
         }
         let said = std::mem::take(&mut block);
         let start = said.trim_start();
-        let other = ["#", "|", "<", "![", "---", "***", "https://", "- [ ]", "- [x]"];
+        let other = [
+            "#", "|", "<", "![", "---", "***", "https://", "- [ ]", "- [x]",
+        ];
         if start.is_empty() || other.iter().any(|mark| start.starts_with(mark)) {
             continue;
         }
@@ -1023,7 +1025,8 @@ pub(crate) mod tests {
         let mut mine = quiet;
         mine["assignees"] = json!({ "nodes": [{ "login": "ana" }] });
         assert_eq!(issue(mine).unwrap().reason, Reason::Assigned);
-        let named = json!({ "body": "@ana can you look?", "comments": { "totalCount": 0, "nodes": [] } });
+        let named =
+            json!({ "body": "@ana can you look?", "comments": { "totalCount": 0, "nodes": [] } });
         assert_eq!(issue(named).unwrap().reason, Reason::Reply);
     }
 
