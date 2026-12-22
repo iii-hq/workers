@@ -16,7 +16,8 @@ Linear with an API key.
 
 ```bash
 # 1. With LINEAR_API_KEY=<your key> in the project's .env, store it for this worker.
-iii call secrets::import --json '{"name": "LINEAR_API_KEY", "source": "dotenv", "consumers": ["mcp-client"]}'
+iii call secrets::import --json '{"name": "LINEAR_API_KEY", "source": "dotenv", "consumers": ["mcp-client"]}' \
+  manager_token="$(cat ~/.config/iii/secrets/manager.token)"
 ```
 
 ```json

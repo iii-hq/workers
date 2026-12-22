@@ -300,7 +300,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - \`onLink(href)\` is a link the person pressed, as the page wrote it; it goes nowhere by itself. Hand it to \`iii.openUrl\`, which asks first. A link to a place in the same page (\`#costs\`) scrolls there and says nothing.
 - \`html\` for a page the script has, \`src\` (a file of the worker) for one it doesn't need to read: at most ${catalog.limits.maxHtmlChars.toLocaleString('en-US')} characters either way.
 - \`onError\` says \`stopped\` when the page doesn't answer and \`crashed\` when it died: the app goes on, with a Try again in the box.
-- **A page can go and come back.** Six live at once in view, in the whole app; one more shows its \`label\` and Show. Two more live on out of view, the last two seen; one let go of opens again as new. Nothing should live only in the page.
+- **A page can go and come back.** Six live at once in view, in the whole app; one more shows its \`label\` and Show. Up to two more live on out of view, the last two seen, and a device may let go of them after a minute; one let go of opens again as new. Nothing should live only in the page.
 - It is told the app's light or dark (\`prefers-color-scheme\`) and is white until it draws. It is 400 dp high with neither \`height\` nor \`weight\`.
 - **Don't count on typing in it**: on Android a page can still have a name looked up, which could carry a word out, so there it takes no text from the person. Buttons and filters by taps work everywhere; what the person writes goes in a [TextField](/text-field).
 - For text an agent wrote, [Markdown](/markdown) looks like the rest of the app and scrolls with it: keep this for pages with a script.

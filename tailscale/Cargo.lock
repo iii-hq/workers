@@ -835,6 +835,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-secrets-manager"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1694,6 +1701,7 @@ dependencies = [
  "clap",
  "iii-console-ui",
  "iii-sdk",
+ "iii-secrets-manager",
  "qrcode",
  "reqwest",
  "schemars",
