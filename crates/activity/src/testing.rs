@@ -115,9 +115,8 @@ impl FakeProvider {
 
     /// Raises an attention item and publishes it.
     pub async fn ask(&self, item: AttentionRecord) {
-        let mut state = self.state.lock().unwrap();
-        state.asks.insert(item.id.clone(), item.clone());
-        drop(state);
+        let id = item.id.clone();
+        self.state.lock().unwrap().asks.insert(id, item.clone());
         self.runtime.emit_attention_set(item).await;
     }
 
