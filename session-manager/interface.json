@@ -49,10 +49,10 @@
     "src/functions/set_meta.rs": "sha256:6760f9fd47f233513121dc05f40b1078723dad411f9c5ecc1123660a39c199b9",
     "src/functions/set_status.rs": "sha256:3e48a11cf9544acd5a3fe2a82c58dca8cd3ccab7db82c7f385b8af3d812b2e5c",
     "src/functions/sizes.rs": "sha256:4c771e1ae6cd3cf6863539f22ede554b6f2432f588b773508a1e4b4d7bc4649c",
-    "src/functions/store_protocol.rs": "sha256:afcb8a38d4f491a949d3c57e88515cbec59fdf857946f1a75d52f50f9cc607e0",
+    "src/functions/store_protocol.rs": "sha256:a2326034c9203af229a491145b26e00451083da8af77b3b49b84ae1b4209627d",
     "src/functions/unarchive.rs": "sha256:6ff92fc7568190beb8478d5281aa1903fa897731e57200c760930d5bbb6bc1fa",
     "src/functions/update_message.rs": "sha256:089688a708c61c19f58ada2c557433a64e4177e9e0ed3cc66c6157f8d506b048",
-    "src/fx.rs": "sha256:1bc27070785cee24e8427a32ff9a3710d4192c7bb5c0bc745dd95b024e0adf91",
+    "src/fx.rs": "sha256:da7e50d119b12019795f22cca02558972d8debb3236e4df221797a390816e452",
     "src/lib.rs": "sha256:e5bbe15d5d397cb2094824c9f87249fa012ad600b8653e87e47e38ec285b4032",
     "src/main.rs": "sha256:6ae1bd639826db14790eae8186d916891770955bf8340bef15ca2694aefa68f2",
     "src/manifest.rs": "sha256:028937d611cb31f6e38e8d6a18f3438423d9ac537afcc01da79ba0f78ff44397",
@@ -557,6 +557,17 @@
           "kind": "call",
           "function": "session::store::publish-events",
           "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -1324,6 +1335,17 @@
           "grade": "in code"
         },
         {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
@@ -2020,6 +2042,17 @@
           "kind": "call",
           "function": "session::store::publish-events",
           "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -3166,6 +3199,17 @@
           "grade": "in code"
         },
         {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
@@ -3578,6 +3622,17 @@
           "kind": "call",
           "function": "session::store::publish-events",
           "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -4906,6 +4961,17 @@
           "grade": "in code"
         },
         {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
@@ -5441,6 +5507,17 @@
           "kind": "call",
           "function": "session::store::publish-events",
           "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -12623,6 +12700,17 @@
           "grade": "in code"
         },
         {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
@@ -15081,6 +15169,17 @@
           "grade": "in code"
         },
         {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
@@ -15618,6 +15717,17 @@
           "grade": "in code"
         },
         {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
@@ -16048,6 +16158,17 @@
           "kind": "call",
           "function": "session::store::publish-events",
           "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -21208,6 +21329,14 @@
       "laws": [],
       "effects": [
         {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "grade": "ran"
+        },
+        {
           "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
@@ -23075,6 +23204,17 @@
           "grade": "in code"
         },
         {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
           "name": "session-manager:Sessions",
           "place": {
@@ -23719,6 +23859,17 @@
           "kind": "call",
           "function": "session::store::publish-events",
           "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:SessionEvents",
+          "place": {
+            "memory": "session-events"
+          },
+          "from": {
+            "function": "session::store::publish-events",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
