@@ -169,6 +169,16 @@ pub trait Driver: Send + Sync {
     fn coordinates(&self) -> Option<&str> {
         None
     }
+
+    /// Whether [`resize`](Self::resize) works on this desktop.
+    fn resizable(&self) -> bool {
+        false
+    }
+
+    /// Give the desktop another size.
+    async fn resize(&self, _: Screen) -> Result<(), String> {
+        Err("this desktop keeps its size".to_string())
+    }
 }
 
 #[cfg(test)]

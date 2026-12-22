@@ -445,10 +445,12 @@ rules:
   - '!computer::look'
   - '!computer::on-config-change'
   # A person's own: the wheel (an agent holding it would lock the others out),
-  # the kept pictures of a screen, and how long they are kept. journal::list
-  # only reads (counts, never text), and run::stop ends only the caller's own
-  # runs (the worker refuses the others): both stay at the default.
+  # the shape the desktop takes for whoever has it, the kept pictures of a
+  # screen, and how long they are kept. journal::list only reads (counts, never
+  # text), and run::stop ends only the caller's own runs (the worker refuses the
+  # others): both stay at the default.
   - '!computer::sessions::hold'
+  - '!computer::resize'
   - '!computer::journal::picture'
   - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents

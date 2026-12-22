@@ -43,6 +43,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "computer::sessions::list",
             "computer::sessions::stop",
             "computer::sessions::hold",
+            "computer::resize",
             "computer::sessions::rename",
             "computer::displays",
             "computer::screenshot",

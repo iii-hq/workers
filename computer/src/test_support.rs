@@ -34,6 +34,11 @@ pub(crate) struct FakeDesktop {
     pub film: AtomicBool,
     /// How long a screenshot takes (ms).
     pub look_ms: AtomicU64,
+    /// It takes another size, and each one it was given.
+    pub resizable: AtomicBool,
+    pub sizes: std::sync::Mutex<Vec<(u32, u32)>>,
+    /// It fails to, after it was asked.
+    pub fail_resize: AtomicBool,
 }
 
 /// A picture of a 1280 × 800 screen: white, with a box at each `(x, y, width,
@@ -143,6 +148,16 @@ impl Driver for FakeDesktop {
         self.input().await
     }
     async fn close(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn resizable(&self) -> bool {
+        self.resizable.load(Ordering::SeqCst)
+    }
+    async fn resize(&self, to: Screen) -> Result<(), String> {
+        self.sizes.lock().unwrap().push((to.width, to.height));
+        if self.fail_resize.load(Ordering::SeqCst) {
+            return Err("it stayed as it was".to_string());
+        }
         Ok(())
     }
 }

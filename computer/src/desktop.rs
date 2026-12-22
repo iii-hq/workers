@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::clock::{now_ms, steady_ms};
+use crate::driver::Screen;
 use crate::events::What;
 use crate::presence::{HOLD_SECONDS, Hold};
 use crate::session::Session;
@@ -138,6 +139,16 @@ pub fn at(place: Place) -> Result<Arc<Desktop>, String> {
     Ok(desktop)
 }
 
+/// The size a person gave the desktop, until they give it back.
+struct Reshaped {
+    /// Who did.
+    holder: String,
+    /// The size it goes back to.
+    own: Screen,
+    /// Whose driver does it.
+    session: Weak<Session>,
+}
+
 #[derive(Default)]
 pub struct Desktop {
     /// Serializes coordinate and semantic actions, so a coordinate action can
@@ -146,6 +157,7 @@ pub struct Desktop {
     hold: StdMutex<Option<Hold>>,
     /// How often the wheel was taken.
     taken: AtomicU64,
+    reshaped: StdMutex<Option<Reshaped>>,
     sessions: StdMutex<Vec<Weak<Session>>>,
 }
 
@@ -167,11 +179,17 @@ impl Desktop {
         });
         if sessions.is_empty() {
             *lock(&self.hold) = None;
+            *lock(&self.reshaped) = None;
         }
     }
 
-    /// Whoever follows any of its sessions hears that the wheel changed hands.
-    fn tell(&self) {
+    /// Whoever follows any of its sessions hears that the wheel changed hands,
+    /// and what one person made of its size ends with them.
+    fn tell(self: &Arc<Self>) {
+        if lock(&self.reshaped).is_some() {
+            let desktop = self.clone();
+            tokio::spawn(async move { desktop.put_back(None).await });
+        }
         let sessions: Vec<_> = lock(&self.sessions)
             .iter()
             .filter_map(Weak::upgrade)
@@ -240,11 +258,69 @@ impl Desktop {
     }
 
     /// Give back one's own hold; another's stays.
-    pub fn give_back(&self, holder: &str) {
+    pub fn give_back(self: &Arc<Self>, holder: &str) {
         let given = lock(&self.hold).take_if(|h| h.holder == holder);
         if given.is_some() {
             self.tell();
         }
+    }
+
+    // ── its size ────────────────────────────────────────────────────────
+
+    /// Give the desktop the size `to`, or its own again with `None`, on behalf
+    /// of `holder`, who has the wheel. The caller has the act lock.
+    pub async fn reshape(
+        &self,
+        session: &Arc<Session>,
+        holder: &str,
+        to: Option<Screen>,
+    ) -> Result<(), String> {
+        let own = self.own_size(session);
+        let to = to.unwrap_or(own);
+        // Noted before: one that fails half way goes back too.
+        *lock(&self.reshaped) = Some(Reshaped {
+            holder: holder.to_string(),
+            own,
+            session: Arc::downgrade(session),
+        });
+        if to != session.screen() {
+            session.resize(to).await?;
+        }
+        if to == own {
+            *lock(&self.reshaped) = None;
+        }
+        Ok(())
+    }
+
+    /// The size it has when nobody asked for another.
+    pub fn own_size(&self, session: &Session) -> Screen {
+        lock(&self.reshaped)
+            .as_ref()
+            .map_or_else(|| session.screen(), |reshaped| reshaped.own)
+    }
+
+    /// Its own size again, unless whoever gave it another one still has the
+    /// wheel and is not `leaving`.
+    pub async fn put_back(&self, leaving: Option<&str>) {
+        if lock(&self.reshaped).is_none() {
+            return;
+        }
+        let _act = self.act_lock.lock().await;
+        let Some((own, session)) = lock(&self.reshaped).as_ref().and_then(|reshaped| {
+            let theirs = |hold: Hold| hold.holder == reshaped.holder;
+            let stays = leaving != Some(&reshaped.holder) && self.held().is_some_and(theirs);
+            (!stays).then(|| (reshaped.own, reshaped.session.upgrade()))
+        }) else {
+            return;
+        };
+        if let Some(session) = session
+            && let Err(error) = session.resize(own).await
+        {
+            // The next time the wheel changes hands tries again.
+            tracing::warn!(session = %session.id, %error, "the desktop did not get its size back");
+            return;
+        }
+        *lock(&self.reshaped) = None;
     }
 }
 

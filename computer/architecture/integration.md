@@ -9,10 +9,11 @@ returned; `sessions::list` and `displays` are the two that do not.
 
 | Function | In | Out |
 |---|---|---|
-| `computer::sessions::start` | `image?`, `endpoint?`, `os?`, `monitor?`, `native?` (this machine despite configured defaults) | `session_id`, `endpoint`, `os`, `screen`, `semantic` |
-| `computer::sessions::list` | — | `sessions[]` with endpoint, os, screen, timestamps, screencast state, `semantic`, `computer` (its id in the journal), `name?`, `hold?` (a person has the wheel), `run?` (the last `computer::run`); `now_ms` |
+| `computer::sessions::start` | `image?`, `endpoint?`, `os?`, `monitor?`, `native?` (this machine despite configured defaults) | `session_id`, `endpoint`, `os`, `screen`, `resizable`, `semantic` |
+| `computer::sessions::list` | — | `sessions[]` with endpoint, os, screen, `resizable`, timestamps, screencast state, `semantic`, `computer` (its id in the journal), `name?`, `hold?` (a person has the wheel), `run?` (the last `computer::run`); `now_ms` |
 | `computer::sessions::rename` | `session_id`, `name` (empty takes it away) | `ok`, `name?` |
 | `computer::sessions::hold` | `session_id`, `seconds` (0-60; 0 gives it back), `holder` (a word only the holder knows; never told), `renew?` (only go on with a hold that is still theirs) | `hold?` (`since_ms`, `until_ms`, `yours`) |
+| `computer::resize` | `session_id`, `width?` and `height?` (the view it is shown in; neither: its own size), `holder` | `width`, `height`, `resized` |
 | `computer::sessions::stop` | `session_id` | `ok`, `was_running` (idempotent) |
 | `computer::displays` | — | local `displays[]`; empty off a desktop host |
 | `computer::screenshot` | `session_id` | image + text content blocks, `details.width/height/mime` |
@@ -71,7 +72,7 @@ re-check with it. Remote and sandbox sessions no longer return a tree:
 
 `computer::screencast::start` / `stop`, `computer::frame` and `computer::look`
 are plumbing of the console and the iii app (flagged internal, denied in
-`iii-permissions.yaml`). Agents use `screenshot`. `sessions::hold`,
+`iii-permissions.yaml`). Agents use `screenshot`. `sessions::hold`, `resize`,
 `journal::picture` and `journal::keep` are for people and denied to agents too:
 from a conversation the worker refuses them itself (`invalid_input`).
 
@@ -91,7 +92,9 @@ ends its own runs only, and `sessions::stop` closes no computer on which a run
 of somebody else's works or waits (`busy`).
 
 **After the screen changed its size**, an agent's coordinates from an older
-screenshot fail with `screen_changed`: take a new one.
+screenshot fail with `screen_changed`: take a new one. A sandbox that a person
+drove from a phone has its own size again before `hold` is gone, so the pixels
+an agent knew still fit.
 
 ## Observable functions
 

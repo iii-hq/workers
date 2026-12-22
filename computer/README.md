@@ -311,11 +311,30 @@ for a person's: the engine doesn't tell the iii app from a terminal, and what a
 caller says of itself proves nothing. So whatever can run `iii call` here, an
 agent with a shell too, can watch, take the wheel over, answer a question and
 stop a run, as it can already do whatever the person can on this machine. That
-is why the app says "Something else took the wheel" and never that it was
+is why the app says "Something else took control" and never that it was
 somebody, and why it says under the field to type in, before anything is typed,
 that a program on the computer that runs iii can still watch.
 Nor does the wheel stop whoever reaches the desktop another way: its own mouse,
 a shell on that machine or another `computer` worker.
+
+### The shape of the phone
+
+A desktop of 1280 × 800 on a phone held upright is a strip with small words. So
+a sandbox takes the shape of the screen it is driven from: the app calls
+`computer::resize` with the size its picture has there, and the worker changes
+the resolution of the sandbox to that shape, at least 784 pixels on the shorter
+side, so that a page still has its room. It happens again when the phone is
+turned, and not when its keyboard opens.
+
+- **Only whoever has the wheel** may ask for it, never a conversation.
+- **It gets its own size back** when they give the wheel back, when their hold
+  ends without a word, and when somebody else takes it. An agent finds the size
+  it knew.
+- **Whoever wants the desktop's own shape** turns "Fit it to this screen" off in
+  the menu; that phone remembers it.
+- `resizable` in `computer::sessions::list` says which ones can. Those are the
+  sandboxes whose image has `xrandr`; a real machine and a remote one keep their
+  size.
 
 ### What a tap lands on
 
@@ -409,7 +428,7 @@ computer:
   command_timeout_ms: 120000 # timeout for each driver action (fixed at connect)
   connect_timeout_ms: 15000  # driver connect timeout at session start
   sandbox_image: ''          # a name in iii-sandbox's catalog (custom_images) a bare sessions::start boots; empty = name it per call
-  sandbox_width: 1280        # sandbox virtual display width
+  sandbox_width: 1280        # sandbox virtual display width; a person who drives it may change it meanwhile
   sandbox_height: 800        # sandbox virtual display height
   sandbox_network: true      # give the sandboxed desktop network access; false keeps it offline
   sandbox_memory_mb: 2048    # RAM of the sandbox VM; 0 = iii-sandbox's default (512); a browser needs ~2048
@@ -430,7 +449,9 @@ The sandbox driver runs `Xvfb`, `xdpyinfo`, `setsid`, `pgrep`, `xdotool`,
 ImageMagick's `import` and `base64` inside the guest, then the image's own
 desktop, the first it has: XFCE (`startxfce4`), mutter with a `tint2` panel, or
 `openbox`. An image with none shows a black screen and frameless windows. Any
-image with those tools, for arm64 (Apple Silicon) and amd64, works as is:
+image with those tools, for arm64 (Apple Silicon) and amd64, works as is. With
+`xrandr` too (Debian's `x11-xserver-utils`), the desktop takes [the shape of the
+phone](#the-shape-of-the-phone) it is driven from; without it, it keeps its size:
 
 - **Ready to use, nothing to build:** [`ghcr.io/trycua/linux:24.04-slim-20261013-36bc520`](https://github.com/trycua/cua)
   (MIT, about 490 MB, both architectures; pin a dated tag, `24.04-slim` moves).
@@ -464,18 +485,23 @@ needs a newer one.
   or clicks that change nothing.
 - **One computer**: its screen live, with the last action marked where it was
   made, and the actions as they come.
-- **At the wheel**: a tap clicks, a drag scrolls or moves the enlarged picture,
+- **In control** (at the wheel): a tap clicks, a drag scrolls or moves the enlarged picture,
   and there are keys (Space pauses a film) and a field to type with; held upright
-  or sideways. Taking it over from something else asks first and says what that does. A tap that
+  or sideways. A sandbox takes [the shape of the phone](#the-shape-of-the-phone).
+  Taking it over from something else asks first and says what that does. A tap that
   finds something else than the person saw clicks nothing: see [What a tap lands
   on](#what-a-tap-lands-on).
+- **The keys**: one button puts them away, and the picture has their room; the
+  phone remembers it. Which keys there are, and in what order, is the person's:
+  they take some away, drag them, and add their own (`ctrl+shift+t`).
 - **What it did**: each action with the picture from before and from after it,
   and the part of the screen it touched. On a wide window, the last 24 hours as
   a lane per computer.
 - **A task**: a goal and an app for `computer::run`, its steps, and the
   question it stops at.
-- **Open a computer**: a sandbox, a desktop by its address, or this machine,
-  which it says is the real one.
+- **Open a computer**: this machine, which it says is the real one, a sandbox, or
+  a desktop by its address. It starts at this machine, and at a sandbox once that
+  is open.
 - **Widgets for Home**: the computer in use, who needs you, what they did,
   every computer, and the last 5 minutes.
 

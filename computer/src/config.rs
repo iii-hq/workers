@@ -53,8 +53,9 @@ pub struct WorkerConfig {
     /// its own image. The image must ship the tools the README's Sandbox
     /// desktop image section lists.
     pub sandbox_image: String,
-    /// Virtual display width (px) for a sandbox-backed session. Fixed
-    /// resolution keeps coordinates 1:1 with the screenshot.
+    /// Virtual display width (px) for a sandbox-backed session, 1:1 with the
+    /// coordinates of its screenshots. A person who drives it from the iii app
+    /// may give it another size until they are done.
     pub sandbox_width: u64,
     /// Virtual display height (px) for a sandbox-backed session.
     pub sandbox_height: u64,

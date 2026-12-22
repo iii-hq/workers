@@ -633,9 +633,11 @@ fn forbidden_unprefixed_step(
                 | "openwiki::cron::refresh-due"
                 // Reads the person's Claude Code transcripts (chat-projects phase 4).
                 | "tmux::usage::claude_outside"
-                // A person's own: who has the wheel, ending a run, and how
-                // long pictures of their screen are kept.
+                // A person's own: who has the wheel and what shape the desktop
+                // takes for them, ending a run, and how long pictures of their
+                // screen are kept.
                 | "computer::sessions::hold"
+                | "computer::resize"
                 | "computer::run::stop"
                 | "computer::journal::keep"
         )
@@ -1764,6 +1766,7 @@ mod tests {
             ("openwiki::cron::refresh-due", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
             ("computer::sessions::hold", "policy denies"),
+            ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),
         ] {

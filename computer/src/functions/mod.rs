@@ -8,6 +8,7 @@ pub mod find;
 pub mod frame;
 pub mod journal;
 pub mod observe;
+pub mod resize;
 pub mod run;
 pub mod screenshot;
 pub mod sessions;
@@ -40,6 +41,12 @@ pub const SESSIONS_HOLD_DESC: &str = "Take the wheel of a computer for a while (
      through whichever session; everything else that would act on it or read its screen is \
      refused with `busy`. Answers once an act under way ended. seconds: 0 gives it back. For \
      people, not agents.";
+pub const RESIZE_ID: &str = "computer::resize";
+pub const RESIZE_DESC: &str = "Give the desktop the shape of the screen of the person who has the wheel, so that it fills \
+     it: the answer is the size it took, at least 784 on the shorter side. Without width and \
+     height it takes its own size again, as it does by itself once they give the wheel back or \
+     their hold ends. A desktop that keeps its size answers `resized: false`. For people, not \
+     agents.";
 pub const SESSIONS_RENAME_ID: &str = "computer::sessions::rename";
 pub const SESSIONS_RENAME_DESC: &str =
     "Give a computer session the name people see, or take it away with an empty one.";
@@ -151,6 +158,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sessions::ListInput, sessions::ListOutput>(SESSIONS_LIST_ID, SESSIONS_LIST_DESC),
         spec::<sessions::StopInput, sessions::StopOutput>(SESSIONS_STOP_ID, SESSIONS_STOP_DESC),
         spec::<sessions::HoldInput, sessions::HoldOutput>(SESSIONS_HOLD_ID, SESSIONS_HOLD_DESC),
+        spec::<resize::ResizeInput, resize::ResizeOutput>(RESIZE_ID, RESIZE_DESC),
         spec::<sessions::RenameInput, sessions::RenameOutput>(
             SESSIONS_RENAME_ID,
             SESSIONS_RENAME_DESC,
@@ -190,6 +198,7 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &Sha
     register_sessions_list(iii, sessions);
     register_sessions_stop(iii, sessions);
     register_sessions_hold(iii, sessions);
+    register_resize(iii, sessions);
     register_sessions_rename(iii, sessions);
     register_displays(iii);
     register_screenshot(iii, sessions);
@@ -314,6 +323,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     screen: session.screen(),
                     semantic: sessions::Support::semantic(&session, bus.as_ref()),
                     coordinates: sessions::Support::coordinates(&session),
+                    resizable: session.driver().resizable(),
                 })
             }
         })
@@ -346,6 +356,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         screencast_active: s.screencast_active(),
                         semantic: sessions::Support::semantic(s, bus.as_ref()),
                         coordinates: sessions::Support::coordinates(s),
+                        resizable: s.driver().resizable(),
                     })
                     .collect();
                 Ok::<_, Error>(sessions::ListOutput {
@@ -392,6 +403,21 @@ fn register_sessions_hold(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             }
         })
         .description(SESSIONS_HOLD_DESC),
+    );
+}
+
+fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sessions = sessions.clone();
+    iii.register_function(
+        RESIZE_ID,
+        RegisterFunction::new_async(move |req: resize::ResizeInput| {
+            let sessions = sessions.clone();
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                resize::handle(&session, req).await
+            }
+        })
+        .description(RESIZE_DESC),
     );
 }
 

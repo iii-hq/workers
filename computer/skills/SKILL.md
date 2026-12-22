@@ -54,8 +54,9 @@ after every action.
   the local machine when nothing is configured; an `image` boots a sandboxed
   desktop through the iii-sandbox worker; an `endpoint` connects to a desktop
   somebody else booted.
-- `computer::screencast::*`, `computer::frame` and `computer::look` are plumbing
-  of the console and the iii app, not agent surface.
+- `computer::screencast::*`, `computer::frame`, `computer::look` and
+  `computer::resize` are plumbing of the console and the iii app, not agent
+  surface.
 - A person can take the wheel of a computer. Until they give it back,
   `computer::act`, `computer::run`, `computer::screenshot`, `computer::observe`
   and `computer::find` fail with `busy: a person has the wheel of this

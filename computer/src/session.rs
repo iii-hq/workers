@@ -397,12 +397,14 @@ impl Session {
     }
 
     fn record(&self) -> SessionRecord {
+        // Not the one a person gave it: a restart takes the wheel from them.
+        let own = self.desktop.own_size(self);
         SessionRecord {
             session_id: self.id.clone(),
             endpoint: self.endpoint.clone(),
             os: self.os.clone(),
-            width: self.screen().width,
-            height: self.screen().height,
+            width: own.width,
+            height: own.height,
             created_ms: self.created_ms,
             name: self.name(),
         }
@@ -464,6 +466,15 @@ impl Session {
         drop(seen);
         self.rests(&picture);
         picture
+    }
+
+    /// Give the screen another size. The caller has the act lock.
+    pub(crate) async fn resize(&self, to: Screen) -> Result<(), String> {
+        self.driver.resize(to).await?;
+        // Known before a picture shows it: no tap lands on the old one.
+        self.measured(Some(to), steady_ms());
+        self.frame_soon();
+        Ok(())
     }
 
     /// The screen is as large as its newest picture.

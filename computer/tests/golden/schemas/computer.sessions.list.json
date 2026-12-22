@@ -172,6 +172,10 @@
           "os": {
             "type": "string"
           },
+          "resizable": {
+            "description": "computer::resize works here: the desktop takes the shape of the screen of whoever has the wheel.",
+            "type": "boolean"
+          },
           "run": {
             "anyOf": [
               {
@@ -209,6 +213,7 @@
           "endpoint",
           "last_used_ms",
           "os",
+          "resizable",
           "screen",
           "screencast_active",
           "semantic",

@@ -47,6 +47,7 @@ async fn while_a_person_drives_every_function_keeps_the_others_out() {
         }
     };
     let hold = |seconds: u64| json!({ "seconds": seconds, "holder": "phone" });
+    let shape = |holder: &str| json!({ "width": 402, "height": 520, "holder": holder });
     let act = json!({ "action": "click", "x": 1, "y": 1 });
     let find = json!({ "selector": "button", "app_name": "Tally" });
 
@@ -72,6 +73,15 @@ async fn while_a_person_drives_every_function_keeps_the_others_out() {
             turn(),
             "sessions::hold",
             hold(30),
+            "invalid_input",
+        ),
+        ("a script", person(), "resize", shape("desk"), "busy"),
+        ("a turn", turn(), "resize", shape("phone"), "invalid_input"),
+        (
+            "an observer",
+            observer(),
+            "resize",
+            shape("phone"),
             "invalid_input",
         ),
         ("an observer", observer(), "frame", json!({}), "busy"),
@@ -124,6 +134,7 @@ async fn while_a_person_drives_every_function_keeps_the_others_out() {
             "act",
             json!({ "action": "click", "x": 1, "y": 1, "holder": "phone" }),
         ),
+        ("resize", shape("phone")),
     ] {
         assert_eq!(
             ask(person(), function_id, data).await,

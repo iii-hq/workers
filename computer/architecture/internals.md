@@ -37,6 +37,10 @@ the last one reuses that fit, so an idle desktop costs no decode or encode
 (1080p: ~64 ms refitted, ~7 ms reused, in release). The sandbox driver encodes at
 `screenshot_quality` in the guest (`import`) and never downscales: its frame is
 the Xvfb display, sized by `sandbox_width`/`sandbox_height`, 1:1 with input.
+Where the image has `xrandr`, Xvfb starts at 2048 × 2048, the most it can take
+later, and a mode of that size is set before the desktop starts
+(`Driver::resize` sets others). Without it, or when it fails, Xvfb starts at the
+size itself and the session is not `resizable`.
 
 The native driver does the work no guest does for it:
 
@@ -283,6 +287,13 @@ a while. A run waits for its judge and for whoever ends it at once.
 `sessions::hold` answers once it could take that lock itself: the act under way
 is over then, and those behind it find the wheel taken. `sessions::reading`
 wraps what reads the screen, and asks before and after.
+
+`Desktop::reshape` gives a sandbox the shape its holder asked for
+(`computer::resize`), under the act lock, and remembers who asked and the size it
+had. `put_back` returns that size: before `sessions::hold` with 0 seconds gives
+the wheel back, and otherwise as soon as the wheel has changed hands or ran out.
+The journal's list of what is open keeps the size of its own, so a worker that
+starts again knows it too.
 
 Every length of time (a hold, a tap, the age of a picture, a pause of the judge)
 is counted with `clock::steady_ms`, which no clock that is set moves; `now_ms` is

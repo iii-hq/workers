@@ -5,13 +5,14 @@
 //! iii-sandbox boots a libkrun microVM from an OCI image and exposes it only
 //! through `sandbox::exec` / `sandbox::fs` over the engine bus; there is no
 //! inbound TCP into the guest. So this driver does not connect to anything.
-//! It boots a sandbox, brings up a virtual display (Xvfb) with a fixed
-//! resolution, and maps every desktop semantic onto a `sandbox::exec` call:
+//! It boots a sandbox, brings up a virtual display (Xvfb) of the configured
+//! size (which `xrandr` changes, when the image has it), and maps every desktop
+//! semantic onto a `sandbox::exec` call:
 //!
 //! - screenshot: `import` grabs the X root and pipes JPEG to stdout, base64'd.
 //! - pointer/keyboard: `xdotool` against `DISPLAY=:0`.
 //!
-//! A fixed virtual resolution means 1:1 coordinates and no HiDPI or
+//! A virtual display means 1:1 coordinates and no HiDPI or
 //! multi-monitor ambiguity: the pixel the model reads is the pixel it clicks.
 //! Pointer and shortcut calls run as a raw argv (no shell), so coordinates are
 //! literal arguments and never shell-interpreted.
@@ -43,6 +44,8 @@ const BOOT_TIMEOUT_MS: u64 = 300_000;
 const DISPLAY: &str = ":0";
 /// Most wheel notches one scroll call will send.
 pub(crate) const MAX_WHEEL_NOTCHES: i64 = 50;
+/// The longest side a desktop is given: the size its display starts with.
+pub(crate) const MAX_SIDE: u32 = 2048;
 
 /// Types what the file `$1/text` holds, `$2` saying how: `type` for a text,
 /// `key` for a character with Shift or Alt. The folder is gone once the file is
@@ -58,11 +61,69 @@ const TYPE_SCRIPT: &str = "export LC_ALL=C.UTF-8; exec 3<\"$1/text\" || exit 1; 
 /// Where [`TYPE_SCRIPT`]'s folders are made.
 const TYPE_DIR: &str = "/tmp/.iii-computer.";
 
+/// `set_mode` in the guest shell: give the display `screen` pixels through
+/// RandR. A mode that already exists is reused. Only integers are
+/// interpolated.
+fn set_mode(screen: Screen) -> String {
+    let Screen {
+        width: w,
+        height: h,
+    } = screen;
+    let name = format!("iii-{w}x{h}");
+    format!(
+        "set_mode() {{ \
+            xrandr --newmode {name} 60 {w} {w} {w} {w} {h} {h} {h} {h} >/dev/null 2>&1; \
+            xrandr --addmode screen {name} >/dev/null 2>&1; \
+            xrandr --output screen --mode {name}; \
+         }}; "
+    )
+}
+
+/// Bring the display up at `screen`, printing `resizable` or `fixed` last. A
+/// resizable display starts large with `-noreset` (or RandR forgets the modes
+/// with its last client) and is set to `screen` before anything draws; without
+/// `xrandr`, or when the mode cannot be set, it is a fixed display of that
+/// size.
+fn display_script(screen: Screen) -> String {
+    let Screen {
+        width: w,
+        height: h,
+    } = screen;
+    let (max_w, max_h) = (w.max(MAX_SIDE), h.max(MAX_SIDE));
+    format!(
+        "{set_mode}\
+         start_x() {{ \
+            setsid Xvfb {DISPLAY} -noreset -screen 0 \"$1\"x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & \
+            xpid=$!; n=0; \
+            while ! xdpyinfo >/dev/null 2>&1; do \
+                n=$((n+1)); \
+                if [ $n -gt 100 ]; then echo xvfb-timeout >&2; tail -n 20 /tmp/xvfb.log >&2; exit 1; fi; \
+                sleep 0.1; \
+            done; \
+         }}; \
+         started=; size=fixed; \
+         if ! xdpyinfo >/dev/null 2>&1; then \
+            if command -v xrandr >/dev/null 2>&1; then started=large; start_x {max_w}x{max_h}; \
+            else start_x {w}x{h}; fi; \
+         fi; \
+         set -- $(xrandr 2>/dev/null | sed -n 's/.*maximum \\([0-9]*\\) x \\([0-9]*\\).*/\\1 \\2/p'); \
+         if [ \"${{1:-0}}\" -ge {max_w} ] && [ \"${{2:-0}}\" -ge {max_h} ] && set_mode >/dev/null 2>&1; then \
+            size=resizable; \
+         elif [ -n \"$started\" ]; then \
+            kill $xpid; while xdpyinfo >/dev/null 2>&1; do sleep 0.1; done; start_x {w}x{h}; \
+         fi; ",
+        set_mode = set_mode(screen),
+    )
+}
+
 /// One live desktop inside an iii-sandbox microVM.
 pub struct IiiSandboxHost {
     iii: Arc<IIIClient>,
     sandbox_id: String,
+    /// The size it starts with, and goes back to.
     screen: Screen,
+    /// The display takes another size (see [`display_script`]).
+    resizable: bool,
     jpeg_quality: u8,
     command_timeout_ms: u64,
 }
@@ -125,17 +186,21 @@ impl IiiSandboxHost {
             .ok_or("sandbox::create reply missing sandbox_id")?
             .to_string();
 
-        let host = Self {
+        let mut host = Self {
             iii,
             sandbox_id,
             screen: Screen { width, height },
+            resizable: false,
             jpeg_quality,
             command_timeout_ms,
         };
-        if let Err(e) = host.bootstrap().await {
-            // Best-effort teardown: a half-booted sandbox must not linger.
-            let _ = host.stop_sandbox().await;
-            return Err(e);
+        match host.bootstrap().await {
+            Ok(resizable) => host.resizable = resizable,
+            Err(e) => {
+                // Best-effort teardown: a half-booted sandbox must not linger.
+                let _ = host.stop_sandbox().await;
+                return Err(e);
+            }
         }
         Ok(host)
     }
@@ -151,14 +216,15 @@ impl IiiSandboxHost {
         jpeg_quality: u8,
         command_timeout_ms: u64,
     ) -> Result<Self, String> {
-        let host = Self {
+        let mut host = Self {
             iii,
             sandbox_id,
             screen: Screen { width, height },
+            resizable: false,
             jpeg_quality,
             command_timeout_ms,
         };
-        host.bootstrap().await?;
+        host.resizable = host.bootstrap().await?;
         Ok(host)
     }
 
@@ -174,19 +240,12 @@ impl IiiSandboxHost {
     /// Detach with `setsid` (a new session, not just `nohup`): the daemon
     /// SIGKILLs the exec child's process group on host disconnect, and only a
     /// fresh session escapes that, so the display keeps running between exec
-    /// calls. Idempotent: re-running against a live display is a no-op, so
-    /// `attach` reuses it.
-    async fn bootstrap(&self) -> Result<(), String> {
+    /// calls. Idempotent: re-running against a live display only gives it its
+    /// own size back, so `attach` reuses it. Answers whether the display takes
+    /// another size.
+    async fn bootstrap(&self) -> Result<bool, String> {
         let script = format!(
-            "if ! xdpyinfo >/dev/null 2>&1; then \
-                setsid Xvfb {DISPLAY} -screen 0 {w}x{h}x24 -nolisten tcp >/tmp/xvfb.log 2>&1 & \
-             fi; \
-             n=0; \
-             while ! xdpyinfo >/dev/null 2>&1; do \
-                n=$((n+1)); \
-                if [ $n -gt 100 ]; then echo xvfb-timeout >&2; tail -n 20 /tmp/xvfb.log >&2; exit 1; fi; \
-                sleep 0.1; \
-             done; \
+            "{display}\
              if ! pgrep -x xfce4-session >/dev/null 2>&1 && ! pgrep -x mutter >/dev/null 2>&1 \
                 && ! pgrep -x openbox >/dev/null 2>&1; then \
                 if command -v startxfce4 >/dev/null 2>&1; then setsid startxfce4 >/tmp/desktop.log 2>&1 & \
@@ -197,14 +256,14 @@ impl IiiSandboxHost {
                 elif command -v openbox >/dev/null 2>&1; then setsid openbox >/tmp/desktop.log 2>&1 & \
                 fi; \
              fi; \
-             echo ready",
-            w = self.screen.width,
-            h = self.screen.height,
+             echo $size",
+            display = display_script(self.screen),
         );
-        self.exec_sh(&script)
+        let out = self
+            .exec_sh(&script)
             .await
             .map_err(|e| format!("sandbox {} display bootstrap failed: {e}", self.sandbox_id))?;
-        Ok(())
+        Ok(out.stdout.trim().ends_with("resizable"))
     }
 
     /// Run a command as a raw argv (no shell): caller text and coordinates are
@@ -370,8 +429,19 @@ impl IiiSandboxHost {
 #[async_trait]
 impl Driver for IiiSandboxHost {
     async fn screen_size(&self) -> Result<Screen, String> {
-        // Fixed virtual resolution set at boot; no round-trip needed.
+        // Set at boot; no round-trip needed.
         Ok(self.screen)
+    }
+
+    fn resizable(&self) -> bool {
+        self.resizable
+    }
+
+    async fn resize(&self, screen: Screen) -> Result<(), String> {
+        self.exec_sh(&format!("{}set_mode", set_mode(screen)))
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("the desktop kept its size: {e}"))
     }
 
     async fn screenshot(&self) -> Result<Shot, String> {
@@ -599,6 +669,35 @@ mod tests {
         );
         let default = create_payload("desktop", false, 60, 0, 0);
         assert!(default.get("memory_mb").is_none() && default.get("cpus").is_none());
+    }
+
+    #[test]
+    fn the_display_starts_large_keeps_its_modes_and_falls_back_to_a_fixed_one() {
+        let screen = Screen {
+            width: 1280,
+            height: 800,
+        };
+        let script = display_script(screen);
+        assert!(script.contains("-noreset"), "{script}");
+        assert!(script.contains("start_x 2048x2048"), "{script}");
+        assert!(script.contains("else start_x 1280x800"), "{script}");
+        assert!(
+            script.contains("--newmode iii-1280x800 60 1280 1280 1280 1280 800 800 800 800"),
+            "{script}"
+        );
+        // A configured size past the usual maximum gets a maximum of its own.
+        let wide = display_script(Screen {
+            width: 3840,
+            height: 1080,
+        });
+        assert!(wide.contains("start_x 3840x2048"), "{wide}");
+        // The guest runs it with `sh`: it must at least parse.
+        let parsed = std::process::Command::new("sh")
+            .args(["-n", "-c", &format!("{script}echo $size")])
+            .status();
+        if let Ok(status) = parsed {
+            assert!(status.success(), "{script}");
+        }
     }
 
     #[test]
