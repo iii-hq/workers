@@ -1917,6 +1917,26 @@ async fn the_names_go_sealed_for_each_browser_when_they_change_and_never_in_the_
     w.keys(&[&a, &b]).await;
     let mut seen = one_more(&count, 0, "a new browser").await;
 
+    // The counts of the other machines are announced when they change, and not when they do not.
+    seen = seen.max(quiet(&count).await);
+    let others = json!({ "machines": 2, "needing_you": 1, "offline": 1, "waiting": 3 });
+    let give = || {
+        call(
+            &w.cloud,
+            "control-plane::federation::others",
+            others.clone(),
+        )
+    };
+    give().await.unwrap();
+    seen = one_more(&count, seen, "the other machines").await;
+    let summary = call(&w.person, "control-plane::summary::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(summary["other_machines"]["offline"], 1);
+    assert_eq!(summary["other_machines"]["waiting"], 3);
+    give().await.unwrap();
+    assert_eq!(quiet(&count).await, seen, "the same counts say nothing new");
+
     // Without `names_have` the answer is the one an older worker knows.
     let mut answers = vec![
         call(&w.cloud, "control-plane::federation::view", json!({}))
