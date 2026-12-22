@@ -972,12 +972,10 @@ async fn a_chosen_account_that_can_t_be_placed_fails_in_words_and_starts_nothing
     let report = lab.completed("s1", "t9").await;
     assert_eq!(report["status"], "completed", "{report}");
     assert!(agent.envs()[probes].get("CODEX_HOME").is_none());
-    assert_eq!(
-        lab.fallback_notice("s1", "t9").as_deref(),
-        Some(
-            "The worker that holds the Found CLI accounts doesn't name their folders (update provider-openai-codex); this ran on the built-in sign-in."
-        )
-    );
+    let why = "The worker that holds the Found CLI accounts doesn't name their folders (update provider-openai-codex); this ran on the built-in sign-in.";
+    assert_eq!(lab.fallback_notice("s1", "t9").as_deref(), Some(why));
+    // The harness records the account it ran on (CodeRabbit on #2495).
+    assert_eq!(report["account"], json!({"id": "default", "why": why}));
     eventually("the built-in account in use", || async {
         lab.in_use() == [json!("default")]
     })
@@ -1000,8 +998,62 @@ async fn a_turn_the_harness_fell_back_runs_on_the_built_in_account_and_says_so()
     assert!(agent.envs()[probes].get("CODEX_HOME").is_none());
     assert!(lab.host.calls().iter().all(|(id, _)| id != HOME_FN));
     assert_eq!(lab.fallback_notice("s1", "t1").as_deref(), Some(why));
+    // The turn's own account: nothing to tell the harness.
+    assert!(report.get("account").is_none(), "{report}");
     eventually("the built-in account in use", || async {
         lab.in_use() == [json!("default")]
+    })
+    .await;
+}
+
+// Prevents: a turn on an added account marking the agent's own sign-in as
+// working while it is signed out (CodeRabbit on #2495, D470).
+#[tokio::test]
+async fn an_added_account_s_turn_leaves_the_agent_s_own_sign_in_as_it_was() {
+    let own = tempfile::tempdir().unwrap();
+    let script = json!({"account": "{CODEX_HOME}/auth", "own_home": own.path(),
+        "prompts": says_ok()["prompts"]});
+    let (lab, _agent, _dir) = on_accounts(script).await;
+    let studio = tempfile::tempdir().unwrap();
+    std::fs::write(studio.path().join("auth"), "").unwrap();
+    lab.owner(studio.path());
+
+    lab.turn_on("s1", "t1", Some(account("default", "global", "Personal")))
+        .await;
+    assert_eq!(lab.completed("s1", "t1").await["status"], "failed");
+    let described = lab.host.invoke(DESCRIBE, json!({})).await.unwrap();
+    assert_eq!(described["state"], "sign_in", "{described}");
+
+    lab.turn_on("s2", "t1", Some(account("studio", "session", "Studio")))
+        .await;
+    assert_eq!(lab.completed("s2", "t1").await["status"], "completed");
+    let described = lab.host.invoke(DESCRIBE, json!({})).await.unwrap();
+    assert_eq!(described["state"], "sign_in", "{described}");
+}
+
+// Prevents: a conversation that still says Studio is in use after a
+// person's own entry took the built-in's place (CodeRabbit on #2495).
+#[tokio::test]
+async fn an_own_entry_in_place_of_the_built_in_says_no_account_is_in_use() {
+    let (lab, agent, _dir) = on_accounts(says_ok()).await;
+    let studio = tempfile::tempdir().unwrap();
+    lab.owner(studio.path());
+    lab.turn_on("s1", "t1", Some(account("studio", "session", "Studio")))
+        .await;
+    lab.completed("s1", "t1").await;
+    eventually("Studio in use", || async {
+        lab.in_use() == [json!("studio")]
+    })
+    .await;
+
+    let mut mine = agent.entry();
+    mine["env"] = json!({"CODEX_HOME": "/elsewhere/codex"});
+    lab.apply(json!({"agents": {"found": mine}})).await;
+    lab.turn_on("s1", "t2", Some(account("studio", "session", "Studio")))
+        .await;
+    assert_eq!(lab.completed("s1", "t2").await["status"], "completed");
+    eventually("no account in use", || async {
+        lab.in_use() == [json!("studio"), Value::Null]
     })
     .await;
 }

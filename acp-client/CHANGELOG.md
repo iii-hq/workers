@@ -22,8 +22,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   on Codex's own folder, with a notice, when the harness found no owner
   (`source: "fallback"`) or provider-openai-codex names no folders; an owner
   that doesn't answer fails the turn as retryable
-  (`failure {code: "harness.accounts_unavailable", retryable: true}`). Turns
-  with no `account` run as before.
+  (`failure {code: "harness.accounts_unavailable", retryable: true}`). A
+  turn that ran on another account than its own says which in its reports
+  (`account {id, why}`). A turn on an added account leaves Codex's own
+  sign-in state alone; `account_in_use` writes land in order, and your own
+  `codex` entry in the built-in's place clears it. Turns with no `account`
+  run as before.
 - **A level between allowing everything and asking for everything.**
   `"auto_allow": "edits"` allows an agent's reads, and its file changes
   inside the chat's folder, with no card, and shows a card for each command

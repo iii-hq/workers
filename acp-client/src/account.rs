@@ -6,9 +6,10 @@
 //! words and never runs on another one (D308); a turn with no account runs
 //! as before.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::{Value, json};
 
@@ -79,6 +80,12 @@ impl Placed {
 
     pub fn account_id(&self) -> Option<&str> {
         self.account.as_ref().map(|account| account.id.as_str())
+    }
+
+    /// An account added to the agent's family, not its own sign-in: what
+    /// happens on it says nothing of the agent's state (D470).
+    pub fn added(&self) -> bool {
+        self.account.is_some() && !self.builtin
     }
 }
 
@@ -217,11 +224,50 @@ fn refused(agent: &str, named: &str, error: &str) -> Unplaced {
     }
 }
 
-/// Says which account the conversation's agent runs on (D469), once a process
-/// started on it: `metadata.account_in_use` (§2.9), or no key when the
-/// process runs on no account the harness named (never a guess). A failed
-/// write stays `due` for the next turn on the same process; a
-/// session-manager without `session::patch-meta` is let be.
+/// A conversation's `account_in_use` writes: the latest asked for, and the
+/// lock each takes. A write a later one overtook is dropped, so a delayed
+/// one never names the account of a process already replaced.
+struct Order {
+    latest: AtomicU64,
+    writing: tokio::sync::Mutex<()>,
+}
+
+static ORDERS: LazyLock<Mutex<HashMap<String, Arc<Order>>>> = LazyLock::new(Default::default);
+static NEXT_WRITE: AtomicU64 = AtomicU64::new(1);
+
+/// The conversation's order, with this write's place in it.
+fn ordered(session_id: &str) -> (Arc<Order>, u64) {
+    let mut all = ORDERS.lock().unwrap_or_else(|p| p.into_inner());
+    let order = all.entry(session_id.to_string()).or_insert_with(|| {
+        Arc::new(Order {
+            latest: AtomicU64::new(0),
+            writing: tokio::sync::Mutex::new(()),
+        })
+    });
+    let place = NEXT_WRITE.fetch_add(1, Ordering::SeqCst);
+    order.latest.store(place, Ordering::SeqCst);
+    (order.clone(), place)
+}
+
+/// Forgets the conversation's order once its latest write is done.
+fn done(session_id: &str, order: &Arc<Order>, place: u64) {
+    let mut all = ORDERS.lock().unwrap_or_else(|p| p.into_inner());
+    let latest = order.latest.load(Ordering::SeqCst) == place;
+    if latest
+        && all
+            .get(session_id)
+            .is_some_and(|known| Arc::ptr_eq(known, order))
+    {
+        all.remove(session_id);
+    }
+}
+
+/// Says which account the conversation's agent runs on (D469, D479), once a
+/// process started on it: `metadata.account_in_use` (§2.9), or no key when
+/// nobody can say (never a guess). Writes land in the order they were
+/// asked for, and one a later one overtook is dropped. A failed write stays
+/// `due` for the next turn on the same process; a session-manager without
+/// `session::patch-meta` is let be.
 pub fn write_in_use(
     host: Arc<dyn Host>,
     session_id: &str,
@@ -231,6 +277,7 @@ pub fn write_in_use(
     if !due.load(Ordering::SeqCst) {
         return;
     }
+    let (order, place) = ordered(session_id);
     let payload = match account {
         Some(account) => json!({
             "session_id": session_id,
@@ -241,6 +288,10 @@ pub fn write_in_use(
     };
     let session_id = session_id.to_string();
     tokio::spawn(async move {
+        let writing = order.writing.lock().await;
+        if order.latest.load(Ordering::SeqCst) != place {
+            return;
+        }
         match host.call(PATCH_META_FN, payload, PATCH_TIMEOUT_MS).await {
             Ok(_) => due.store(false, Ordering::SeqCst),
             Err(error) if absent(&error) => {
@@ -251,12 +302,61 @@ pub fn write_in_use(
                 tracing::warn!(%session_id, %error, "could not write the account in use; tried again at the next turn");
             }
         }
+        drop(writing);
+        done(&session_id, &order, place);
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::{FunctionDef, Handler, Registration};
+
+    /// A session-manager whose first `session::patch-meta` answers late.
+    struct Late {
+        written: Mutex<Vec<Value>>,
+        first: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl Host for Late {
+        fn register(&self, _: &FunctionDef, _: Handler) -> Box<dyn Registration> {
+            unreachable!("nothing registers")
+        }
+        async fn call(&self, _: &str, payload: Value, _: u64) -> Result<Value, String> {
+            if self.first.swap(false, Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            self.written
+                .lock()
+                .unwrap()
+                .push(payload["set"][IN_USE_KEY].clone());
+            Ok(json!({}))
+        }
+    }
+
+    // Prevents: a delayed write of a replaced process's account landing over
+    // the one the conversation runs on now (CodeRabbit on #2495).
+    #[tokio::test]
+    async fn a_later_account_in_use_is_never_overwritten_by_an_earlier_one() {
+        let late = Arc::new(Late {
+            written: Mutex::new(Vec::new()),
+            first: AtomicBool::new(true),
+        });
+        let host: Arc<dyn Host> = late.clone();
+        let (studio, default) = (
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(true)),
+        );
+        write_in_use(host.clone(), "s-order", Some("studio"), studio.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        write_in_use(host.clone(), "s-order", Some("default"), default.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let written = late.written.lock().unwrap().clone();
+        assert_eq!(written.last(), Some(&json!("default")), "{written:?}");
+        assert!(!default.load(Ordering::SeqCst));
+        assert!(ORDERS.lock().unwrap().get("s-order").is_none(), "forgotten");
+    }
 
     #[test]
     fn the_owner_s_words_are_kept_and_nothing_else_of_its_error() {

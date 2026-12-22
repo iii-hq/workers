@@ -71,6 +71,18 @@ pub struct Report {
     /// again: `harness::status` answers it as the turn's `failure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// The account the turn runs on, when it isn't the turn's: the family's
+    /// built-in one (D479). The harness records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<RanOn>,
+}
+
+/// The account a turn runs on instead of the one it was given.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RanOn {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// A failed turn's `failure { code, retryable }`, as the harness keeps it.
@@ -91,6 +103,7 @@ impl Report {
             error_kind: None,
             context: Some(context),
             failure: None,
+            account: None,
         }
     }
 
@@ -112,12 +125,18 @@ impl Report {
             error_kind,
             context,
             failure: None,
+            account: None,
         }
     }
 
     /// The report with `failure`.
     pub fn failing(self, failure: Option<Failure>) -> Report {
         Report { failure, ..self }
+    }
+
+    /// The report with the account the turn runs on, when not its own.
+    pub fn ran_on(self, account: Option<RanOn>) -> Report {
+        Report { account, ..self }
     }
 }
 

@@ -152,6 +152,14 @@ pub fn account_family(table: &[Builtin], entry: &AgentEntry) -> Option<&'static 
     row.and_then(|r| r.account_family)
 }
 
+/// Whether `entry` is a person's own entry in place of a built-in that runs
+/// on an account family: its conversations may still say the built-in's
+/// account is in use.
+pub fn replaces_family(table: &[Builtin], entry: &AgentEntry) -> bool {
+    let row = table.iter().find(|r| !entry.builtin && r.key == entry.key);
+    row.is_some_and(|r| r.account_family.is_some())
+}
+
 /// Whether `entry` is the built-in of a row in `table` whose sessions move
 /// to the folder they are resumed in.
 pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {

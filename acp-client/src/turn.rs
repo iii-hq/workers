@@ -376,6 +376,12 @@ impl Turn {
             let account = crate::account::in_use(&live.placed, family, own_folder);
             let due = live.in_use_due.clone();
             crate::account::write_in_use(host, &self.req.session_id, account.as_deref(), due);
+        } else if crate::builtin::replaces_family(builtins, &self.entry) {
+            // A person's own entry runs on what its `env` says: nobody knows
+            // its account, so the built-in's is no longer said to be in use.
+            let host = self.manager.host().clone();
+            let due = live.in_use_due.clone();
+            crate::account::write_in_use(host, &self.req.session_id, None, due);
         }
         if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {
@@ -407,6 +413,18 @@ impl Turn {
                 });
             }
             Failure::Other(unplaced.words)
+        })
+    }
+
+    /// The account the turn runs on, for its reports, when it fell back from
+    /// the one it was given to the built-in one (D479).
+    fn ran_on(&self) -> Option<crate::report::RanOn> {
+        let why = self.placed.fell_back.clone()?;
+        let id = self.placed.account_id()?;
+        let given = self.req.account.as_ref().map(|account| account.id.as_str());
+        (given != Some(id)).then(|| crate::report::RanOn {
+            id: id.to_string(),
+            why: Some(why),
         })
     }
 
@@ -734,6 +752,9 @@ impl Turn {
                 (id.to_string(), Some(session))
             }
         };
+        // On an added account the agent's own sign-in stays as it was found
+        // (D470).
+        let own = !self.placed.added();
         self.manager
             .record_outcome(&key, self.sign_ins, |c| {
                 if let Some(session) = &new {
@@ -743,8 +764,10 @@ impl Turn {
                 }
                 // A session opened, so the agent works now, whatever the
                 // last probe found.
-                c.status = ProbeStatus::Ready;
-                c.detail = None;
+                if own {
+                    c.status = ProbeStatus::Ready;
+                    c.detail = None;
+                }
             })
             .await;
         if new.is_some() {
@@ -2058,7 +2081,8 @@ impl Turn {
         }
         self.last_progress = Some(Instant::now());
         let host = self.manager.host().clone();
-        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context);
+        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context)
+            .ran_on(self.ran_on());
         let events = self.events.clone();
         tokio::spawn(async move {
             match report::send_once(host.as_ref(), &report).await {
@@ -2091,7 +2115,7 @@ impl Turn {
             Ok(stop) => (End::Stop(stop), Completed, None, None),
             // An added account that isn't signed in says nothing of the
             // agent's own sign-in, which the harness's state shows (D470).
-            Err(Failure::SignIn) if self.placed.account.is_some() && !self.placed.builtin => {
+            Err(Failure::SignIn) if self.placed.added() => {
                 let name = &self.entry.name;
                 let account = self.placed.account.as_ref().map_or("", |a| a.named());
                 let text = format!(
@@ -2157,6 +2181,7 @@ impl Turn {
             self.context,
         )
         .failing(failure)
+        .ran_on(self.ran_on())
     }
 
     /// The pictures parked this turn that no write holds go, in the
