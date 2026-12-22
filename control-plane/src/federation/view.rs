@@ -62,7 +62,7 @@ fn machine(ctx: &Ctx, grants: &Grants) -> Value {
             "cpu_count": m.cpu_count, "sampled_at": m.sampled_at,
         })
     });
-    json!({
+    let mut machine = json!({
         "local_id": ctx.store.machine_id().unwrap_or_default(),
         "name": super::machine_name(&ctx.store),
         "os": std::env::consts::OS,
@@ -82,7 +82,12 @@ fn machine(ctx: &Ctx, grants: &Grants) -> Value {
         "history_sync": grants.history_sync,
         "public_key": super::seal::public_key(&ctx.store),
         "resources": resources,
-    })
+    });
+    // Only a machine that says so takes work with a `fix` (§6.2.2).
+    if ctx.federation.cloud.can_fix() {
+        machine["fixes"] = json!(true);
+    }
+    machine
 }
 
 fn in_list(count: usize) -> String {

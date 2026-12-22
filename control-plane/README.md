@@ -351,6 +351,17 @@ that second, and nobody when there were two (`commit_made`). `federation::set {c
 remove}}}` corrects a link, against what the repository says, and the chat's `link` takes the same body. Without that
 worker, or with one that lacks the function, the fields are absent.
 
+**A fix asked for from iii cloud.** A machine whose `iii-cloud` worker can fix says `machine.fixes: true`. The sealed
+input of a work offer of `agent.session` then takes a `fix` beside the message: the iii cloud project, its
+environment and what it is about (a deployment, an incident, the errors since a time, or commits that never left).
+The control plane takes it out before the provider sees the input, refuses it with `not_linked` when the project is
+not linked to that iii cloud project, and hands it to `iii-cloud::handoff` in the folder of the link, which refuses
+with its own code (`already_fixed`, `needs_value`, `no_default_model`, `other_repository`). How each fix goes is in
+the sealed set (`fixes`, by activity, for 14 days), never in the clear. The agent stops when the fix is ready; the
+chat's `deploy_fix {activity_id, environment_id?}` puts it live, needs the chat and `remote_commands`, and is one
+deploy however many times it is asked for. A merge may outlast the answer, so `ack` means accepted and `fixes[].deploy`
+says how it went (`sending`, `sent`, `refused` with a code).
+
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words
 with where it shows: an activity, or the machine. The chat from iii cloud reads it with the transcript, as the

@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{SharedProject, chat, cloud, seal};
+use super::{SharedProject, chat, cloud, fixes, seal};
 use crate::ctx::Ctx;
 
 const HOUR_MS: i64 = 3_600_000;
@@ -96,6 +96,8 @@ pub struct Part {
     places: BTreeMap<String, Vec<cloud::Place>>,
     /// The activity that made each commit.
     made: BTreeMap<String, String>,
+    /// What each activity fixes in iii cloud.
+    fixes: BTreeMap<String, Vec<fixes::Entry>>,
 }
 
 struct Current {
@@ -131,10 +133,14 @@ fn same(one: &[Part], other: &[Part]) -> bool {
     let made = |parts: &[Part]| -> BTreeMap<String, String> {
         parts.iter().flat_map(|p| p.made.clone()).collect()
     };
+    let fixes = |parts: &[Part]| -> BTreeMap<String, Vec<fixes::Entry>> {
+        parts.iter().flat_map(|p| p.fixes.clone()).collect()
+    };
     names(one) == names(other)
         && items(one) == items(other)
         && places(one) == places(other)
         && made(one) == made(other)
+        && fixes(one) == fixes(other)
 }
 
 impl State {
@@ -240,6 +246,13 @@ impl Packer {
         let bytes = json!([project, places]).to_string().len();
         if let Some(part) = self.part(bytes) {
             part.places.insert(project.to_owned(), places.to_vec());
+        }
+    }
+
+    fn fixes(&mut self, activity: &str, fixes: Vec<fixes::Entry>) {
+        let bytes = json!([activity, fixes]).to_string().len();
+        if let Some(part) = self.part(bytes) {
+            part.fixes.insert(activity.to_owned(), fixes);
         }
     }
 
@@ -356,7 +369,7 @@ fn item_of(
 }
 
 /// Reads the set: the open items, then the work in the view that is active, each with its parent
-/// and root, then the repositories of the projects and who made their commits, then the work that
+/// and root, then what is being fixed, the repositories of the projects and who made their commits, then the work that
 /// finished and what changed in the last 48 hours, as the synced history: nothing from before the
 /// project was shared. What does not fit in the parts stays with its kind and state on the screen.
 pub(super) fn read(
@@ -398,6 +411,9 @@ pub(super) fn read(
     order.extend(entries(active));
     let mut seen: HashSet<String> = HashSet::new();
     names_of(conn, projects, order, &mut seen, &mut packer)?;
+    for (activity, fixes) in fixes::shown(conn, projects, now)? {
+        packer.fixes(&activity, fixes);
+    }
     for (project, places) in places {
         packer.places(project, places);
     }
@@ -468,6 +484,9 @@ fn seal_for(ctx: &Ctx, local_id: &str, key: &chat::Key, set: &Current) -> Option
         }
         if !part.made.is_empty() {
             body["made"] = json!(part.made);
+        }
+        if !part.fixes.is_empty() {
+            body["fixes"] = json!(part.fixes);
         }
         let aad = seal::names_aad(local_id, &key.id, set.rev, index, of);
         let (enc, ct) = seal::seal_names(

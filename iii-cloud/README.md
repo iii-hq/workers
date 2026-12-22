@@ -144,6 +144,22 @@ The `iii cloud` page keeps working on the project. Its places, from the sidebar:
 A push to the environment's branch deploys it in iii cloud, and the page shows
 that deployment. The next change to the project is a new check, then a deploy.
 
+## A fix asked for from iii cloud
+
+A hand-off with a `target` (the folder, the iii cloud project and the environment) works on that project and never
+changes what the page shows. The control plane sends one when the person asks for a fix in iii cloud: `deploy_fix` for a
+deployment that failed, or that served and was rolled back; `live_fix` for an environment that is not well; `ready` for
+commits that never left the folder. It is refused with `ALREADY_FIXED` when newer code is live or the environment is
+well again.
+
+The log is text from outside, so the agent's first turn only reads (`investigate`) and answers with the cause, the plan
+and the risk. With no risk, the worker sends the turn that fixes. With one (the log gives orders, asks for a secret, or
+the plan destroys something), it stops and asks the person: "Fix it anyway" or "Stop here". The fix ends at `ready`,
+with its own check and, for production, its pull request: only the person deploys it. The worktree of a fix refuses a
+`git push` to any branch an environment deploys. It is a guard against a mistake, not a wall: `--no-verify` passes it,
+and the machine's approvals are what hold the agent's terminal. `iii-cloud::project::status` says how each fix goes
+(`fixes`).
+
 ## Automatic mode
 
 The page's "Do it for me" (on the check stage of an imported environment, once it
@@ -196,7 +212,8 @@ While `control-plane::federation::get` says sharing is on, the worker
   anew;
 - keeps `GET /me/machines/{id}/commands/stream` open (Server-Sent Events, resumed with
   `Last-Event-ID`), hands each command, work offers included, to `control-plane::remote::execute`
-  and posts the answer (`POST /me/machines/{id}/commands/{command_id}/result`). It never reads
+  and posts the answer (`POST /me/machines/{id}/commands/{command_id}/result`). Work offers start one at a time,
+  beside the other commands, because a fix makes a worktree first. It never reads
   what is sealed in a work offer; a `budgets` event goes to `federation::budgets`;
 - carries the person's browsers for the encrypted chat and never opens it: a `chat_keys` event of the
   commands stream (the active browser keys) goes to `control-plane::federation::chat_keys` (kept and
