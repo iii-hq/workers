@@ -211,6 +211,9 @@
   of another worker runs. As before, what already waited in the queue is dropped with the turn (the
   ADE takes it back to the composer first), an agent's or an observer's message starts nothing, and
   a second Stop ends the new turn. The turn record keeps `stopped_at` and `written_at`.
+- A client that sends a queued message again, because the harness died before it answered the first
+  time, gets `deduplicated` and no second answer. The key was noted only when the send returned; now
+  it is also noted before the message leaves the queue.
 - A whole-stack kill no longer breaks a session for good. The state worker saves the turn
   record on a timer, so a kill could roll it back a step while the transcript kept the step's
   reply and the results of its calls. The redelivered step then generated again over that reply

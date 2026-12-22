@@ -5081,6 +5081,28 @@ mod after_a_stop {
         assert_eq!(turn(&stack).await.turn_id, started(&stack)[0]);
     }
 
+    /// The harness died with the message in the queue and before the send noted
+    /// its key: the client heard nothing and sends it again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_again_after_that_is_known() {
+        let stack = running().await;
+        stop(&stack).await;
+        let first = person_says(&stack, "What is left?").await;
+        let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
+        let noted = stack.data.lock().unwrap().state.remove(&key).unwrap();
+        step(&stack, FIRST).await;
+        let again = person_says(&stack, "What is left?").await;
+        assert_eq!(again.deduplicated, Some(true));
+        assert_eq!(again.turn_id, first.turn_id);
+        assert_eq!(started(&stack).len(), 1);
+        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+        // As the send itself would have noted it.
+        let kept = stack.data.lock().unwrap().state[&key].clone();
+        for field in ["session_id", "turn_id", "entry_id", "person"] {
+            assert_eq!(kept[field], noted[field], "{field}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_being_deleted_starts_nothing() {
         let stack = running().await;

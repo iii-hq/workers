@@ -2301,7 +2301,7 @@ async fn an_interrupted_drain_keeps_the_unappended_message() {
             }
             let remaining = queued_entries(&deps).await;
             let mut delivered = Vec::new();
-            drain_rows(&deps, &deps.session().await, "s", &mut delivered)
+            drain_rows(&deps, &deps.session().await, "s", "t", &mut delivered)
                 .await
                 .unwrap();
             let ids: Vec<_> = delivered.into_iter().map(|row| row.entry_id).collect();
@@ -2366,7 +2366,7 @@ async fn a_drain_reports_the_append_even_when_deletion_fails() {
         |deps| async move {
             queue_three_messages(&deps).await;
             let mut delivered = Vec::new();
-            let result = drain_rows(&deps, &deps.session().await, "s", &mut delivered).await;
+            let result = drain_rows(&deps, &deps.session().await, "s", "t", &mut delivered).await;
             let ids: Vec<_> = delivered.into_iter().map(|row| row.entry_id).collect();
             (result.is_err(), ids, queued_entries(&deps).await)
         },
@@ -2571,7 +2571,7 @@ async fn a_row_taken_back_for_an_edit_is_not_drained() {
                     .unwrap();
             let session = deps.session().await;
             let mut delivered = Vec::new();
-            drain_rows(&deps, &session, "s", &mut delivered)
+            drain_rows(&deps, &session, "s", "t", &mut delivered)
                 .await
                 .unwrap();
             let delivered: Vec<String> = delivered.into_iter().map(|r| r.entry_id).collect();

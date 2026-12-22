@@ -26,8 +26,8 @@ use crate::types::event::ErrorKind;
 use crate::types::message::{AgentMessage, AssistantMessage, ErrorDetails, empty_assistant};
 use crate::types::model::AgentFunction;
 use crate::types::turn::{
-    CallCheckpoint, CallState, ExposeMode, FunctionPolicy, ResponseLanguage, TurnFailure,
-    TurnFailureDetails, TurnRecord, TurnStatus,
+    CallCheckpoint, CallState, ExposeMode, FunctionPolicy, IdemRecord, ResponseLanguage,
+    TurnFailure, TurnFailureDetails, TurnRecord, TurnStatus,
 };
 
 #[derive(Clone, Copy)]
@@ -707,7 +707,14 @@ async fn generate_step(
     // arrival order before the context load, so this generation sees them all
     // at once (harness.md § Concurrency & steering).
     let mut drained = Vec::new();
-    let drain = drain_rows(deps, &session, &record.session_id, &mut drained).await;
+    let drain = drain_rows(
+        deps,
+        &session,
+        &record.session_id,
+        &record.turn_id,
+        &mut drained,
+    )
+    .await;
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
     // rows again (its delete failed); the append and the fired-observer note are idempotent.
@@ -3618,7 +3625,7 @@ pub(crate) async fn drain_queued(
     session_id: &str,
 ) -> Result<usize, HarnessError> {
     let mut rows = Vec::new();
-    drain_rows(deps, session, session_id, &mut rows).await?;
+    drain_rows(deps, session, session_id, "t", &mut rows).await?;
     Ok(count_model_visible(&rows))
 }
 
@@ -3629,10 +3636,12 @@ pub(crate) async fn drain_queued(
 /// Recheck each listed row under the same guard as console edits. A
 /// restart before append leaves the row queued. A restart after append
 /// but before deletion retries with the same idempotent entry id.
+/// `turn_id` is the turn that takes them.
 async fn drain_rows(
     deps: &Deps,
     session: &SessionClient,
     session_id: &str,
+    turn_id: &str,
     delivered: &mut Vec<crate::state::QueuedMessage>,
 ) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
@@ -3652,6 +3661,7 @@ async fn drain_rows(
                 row.origin.as_ref(),
             )
             .await?;
+        keep_key(deps, &row, turn_id, cfg.session_timeout_ms).await;
         // Retry a transient cleanup failure before letting console edits
         // see an already delivered row. Deleting the same key is idempotent.
         let delete =
@@ -3667,6 +3677,29 @@ async fn drain_rows(
         deleted?;
     }
     Ok(())
+}
+
+/// Note the idempotency key of a queued message before its row goes. Its send
+/// notes the same once it returns; when the harness died before that, the
+/// client sends it again, and only this record says it was delivered.
+async fn keep_key(deps: &Deps, row: &crate::state::QueuedMessage, turn_id: &str, timeout_ms: u64) {
+    let Some(key) = crate::ids::idem_key_of(&row.entry_id) else {
+        return;
+    };
+    let text = match &row.message {
+        AgentMessage::User(user) => ContentBlock::join_text(&user.content),
+        _ => String::new(),
+    };
+    let record = IdemRecord {
+        session_id: row.session_id.clone(),
+        turn_id: turn_id.to_string(),
+        entry_id: row.entry_id.clone(),
+        ts: AgentMessage::now_ms(),
+        person: row.written_at.is_some() && !text.trim().is_empty(),
+    };
+    if let Err(error) = crate::state::put_idem(&deps.iii, &key, &record, timeout_ms).await {
+        tracing::warn!(session_id = %row.session_id, %error, "could not note the key of a queued message");
+    }
 }
 
 /// Note on `record` what a drain delivered: the observers that fired
@@ -3700,7 +3733,14 @@ async fn drain_queued_best_effort(
     failure: Option<FailureInfo<'_>>,
 ) -> bool {
     let mut rows = Vec::new();
-    let drained = drain_rows(deps, session, &record.session_id, &mut rows).await;
+    let drained = drain_rows(
+        deps,
+        session,
+        &record.session_id,
+        &record.turn_id,
+        &mut rows,
+    )
+    .await;
     note_delivered(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
