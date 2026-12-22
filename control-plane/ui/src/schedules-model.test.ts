@@ -14,11 +14,13 @@ import {
   lanesOf,
   lastOf,
   nextOf,
+  ownedBy,
   ownerOf,
   pickedOf,
   readOne,
   readRuns,
   readSchedules,
+  runAt,
   runStarted,
   sayForm,
   scheduleCounts,
@@ -28,6 +30,7 @@ import {
   splitHousekeeping,
   startsOf,
   targetWith,
+  unsaved,
   weekOf,
   whyOf,
 } from './schedules-model'
@@ -93,10 +96,23 @@ describe('the day as a lane', () => {
   })
   it('never says a call of code or of a chat went well, only that it went out', () => {
     expect(laneFor(CODE, { fires: [at(0, 6)] }).marks[0]?.kind).toBe('sent')
-    const all = read([], [{ id: 'r', fires: [at(0, 6), at(0, 18)] }])
-    expect(lastOf(one(CODE), all.window, NOW)).toMatchObject({ tone: 'sent', word: 'Sent', at: at(0, 6) })
-    expect(lastOf(one({ last: { id: '1', status: 'failed', started_at: at(0, 6), error: 'No answer' } }), all.window, NOW)).toEqual({ tone: 'failed', word: 'Failed', at: at(0, 6), why: 'No answer' })
-    expect(lastOf(one({ fires: 0 }), all.window, NOW)).toBeNull()
+    const sent = new Map([['r', readRuns({ runs: [{ id: '1', status: 'sent', started_at: at(0, 6) }] }).runs[0]!]])
+    expect(lastOf(one(CODE), sent)).toMatchObject({ tone: 'sent', word: 'Sent', at: at(0, 6) })
+    expect(lastOf(one({ last: { id: '1', status: 'failed', started_at: at(0, 6), error: 'No answer' } }), sent)).toEqual({ tone: 'failed', word: 'Failed', at: at(0, 6), why: 'No answer' })
+    expect(lastOf(one(), new Map())).toBeNull()
+  })
+  it("a chat's schedule is Last run by its own list of calls, whatever the engine counted", () => {
+    const chat = one({ origin: 'chat', owner: { kind: 'chat' }, target: undefined, name: undefined, fires: 0 })
+    const list = readRuns({ runs: [{ id: '2', status: 'sent', started_at: at(0, 10) }, { id: '1', status: 'sent', started_at: at(0, 9) }] }).runs
+    expect(lastOf(chat, new Map([[chat.id, list[0]!]]))).toMatchObject({ word: 'Sent', at: runAt(list[0]!) })
+    expect(unsaved({ schedules: [wire({ id: 'mine' }), wire({ id: 'c', origin: 'chat' }), wire({ id: 'w', origin: 'code', internal: true })] })).toEqual(['c'])
+  })
+  it('takes the name of the chat that made it, and the way to it', () => {
+    const chat = one({ origin: 'chat', owner: { kind: 'chat' }, target: undefined, name: undefined })
+    expect([scheduleName(chat).name, ownerOf(chat).word]).toEqual(['A chat’s schedule', 'A chat'])
+    const named = ownedBy(chat, { chat: { activity_id: null, session_id: 's-1', name: 'Build orchestrator' } })
+    expect([scheduleName(named).name, ownerOf(named).word, named.owner.sessionId]).toEqual(['Build orchestrator', 'Build orchestrator', 's-1'])
+    expect(ownedBy(one(), { chat: { activity_id: null, session_id: 's-1', name: 'x' } })).toEqual(one())
   })
   it('does not claim a run from before the history begins', () => {
     expect(laneFor({}, { fires: [at(0, 6)], known_from: at(0, 9) }).marks[0]?.kind).toBe('sent')
@@ -132,7 +148,7 @@ describe('the list', () => {
     expect([startsOf(one()), startsOf(one(CODE)), startsOf(one({ target: { function_id: 'workflow::start' } }))]).toEqual(['agent', 'function', 'workflow'])
     expect(doesOf(one({ target: { function_id: 'workflow::start', input: { name: 'Release' } } }))).toEqual({ word: 'Release', mono: false })
     expect(scheduleName(one({ ...CODE, name: undefined }))).toEqual({ name: 'orders::sync', mono: true })
-    expect([ownerOf(one()).word, ownerOf(one(CODE)).word, ownerOf(one({ owner: { kind: 'chat', name: 'x' } })).word]).toEqual(['You', 'orders', 'The chat'])
+    expect([ownerOf(one()).word, ownerOf(one(CODE)).word, ownerOf(one({ owner: { kind: 'chat', name: 'x' } })).word]).toEqual(['You', 'orders', 'x'])
   })
 })
 

@@ -1155,6 +1155,9 @@
 [data-iii-ui='control-plane'] .cp-sc-row.is-off .cp-sc-n b, [data-iii-ui='control-plane'] .cp-sc-row.is-off .cp-sc-c { color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-sc-c { display: inline-flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 [data-iii-ui='control-plane'] .cp-sc-c > svg { flex: none; color: var(--color-ink-faint); }
+[data-iii-ui='control-plane'] .cp-sc-chat { position: relative; z-index: 1; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline; text-decoration-color: var(--color-edge); text-underline-offset: 3px; cursor: pointer; }
+[data-iii-ui='control-plane'] .cp-sc-chat:hover { text-decoration-color: currentColor; }
+[data-iii-ui='control-plane'] .cp-sc-chat:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: 2px; border-radius: var(--radius-xs); }
 [data-iii-ui='control-plane'] .cp-sc-acts { position: relative; z-index: 1; display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
 [data-iii-ui='control-plane'] .cp-sc-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--color-ink-disabled); }
 [data-iii-ui='control-plane'] .cp-sc-dot.is-ok { background: var(--color-ok); }

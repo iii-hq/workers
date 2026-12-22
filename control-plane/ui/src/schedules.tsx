@@ -22,7 +22,7 @@ import {
 } from '@iii-dev/console-ui'
 import { Chart } from '@iii-dev/native-ui-web/parts'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowLeft, ArrowRight, Bot, CalendarClock, ChevronDown, ChevronRight, CircleStop, Clock, Ellipsis, LoaderCircle, MessageSquare, Pause, Pencil, Play, SearchX, Server, User, Workflow, X, Zap } from '@iii-workers/icons'
+import { ArrowLeft, ArrowRight, Bot, CalendarClock, ChevronDown, ChevronRight, CircleStop, Clock, Ellipsis, LoaderCircle, MessageSquare, Pause, Pencil, Play, SearchX, Server, Trash2, User, Workflow, X, Zap } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { type Live, useRead } from './live'
 import { projectLetter } from './company'
@@ -40,6 +40,7 @@ import {
   lanesOf,
   lastOf,
   nextOf,
+  ownedBy,
   ownerOf,
   readOne,
   readRuns,
@@ -58,6 +59,7 @@ import {
   targetWith,
   tookText,
   toneOfRun,
+  unsaved,
   wentOf,
   whenText,
   whyOf,
@@ -73,7 +75,10 @@ export function useSchedules(host: Host): Live<Schedules> {
     const day = dayOf(Date.now())
     const viewer_timezone = viewerZone()
     const [list, fires] = await Promise.all([host.iii.call('cron::schedules::list', { viewer_timezone }), host.iii.call('cron::schedules::fires', { ...day, viewer_timezone, max_per_schedule: LANE_FIRES }).catch(() => null)])
-    return readSchedules(list, fires, day)
+    const sent = await Promise.all(
+      unsaved(list).map(async (id) => [id, readRuns(await host.iii.call('cron::runs::list', { id, limit: 1 }).catch(() => null)).runs[0]] as const),
+    )
+    return readSchedules(list, fires, day, new Map(sent.flatMap(([id, run]) => (run ? [[id, run] as const] : []))))
   }, [host])
   const live = useRead(host, 'schedules', read, SCHEDULE_EVENTS)
   const { data, refresh } = live
@@ -130,7 +135,9 @@ const longOwner = (row: ScheduleRow) => (row.owner.kind === 'worker' ? `Written 
 function askFor(action: string, row: ScheduleRow, activity: ActivitySummary, project: string | null, from: 'row' | 'detail'): PreviewRequest {
   const what = { agent: 'an agent', workflow: 'a workflow', function: doesOf(row).word }[startsOf(row)]
   const note = action === 'run' ? `Starts ${what}${project ? ` in ${project}` : ''}` : undefined
-  return { action, target: { activity_id: activity.id }, title: scheduleName(row).name, from, note }
+  // It lives only in its chat: there is no pause to come back from, so it is not a Stop.
+  const as = action === 'stop' && row.origin === 'chat' ? ('remove' as const) : undefined
+  return { action, target: { activity_id: activity.id }, title: scheduleName(row).name, from, note, as }
 }
 
 export interface SchedulesProps {
@@ -259,7 +266,7 @@ function SchedulesError({ message, onRetry }: { message: string; onRetry: () => 
 }
 
 function LastRun({ row, all, now, quiet }: { row: ScheduleRow; all: Schedules; now: number; quiet?: boolean }) {
-  const last = lastOf(row, all.window, now)
+  const last = lastOf(row, all.sent)
   if (!last) return quiet ? null : <span className="cp-ui-faint">Not yet</span>
   const ago = last.at != null ? agoOf(last.at, now) : null
   return (
@@ -275,8 +282,10 @@ function LastRun({ row, all, now, quiet }: { row: ScheduleRow; all: Schedules; n
   )
 }
 
-function Row({ row, all, lane, now, activities, projectName, selectedId, onSelect, onAsk, onOpenConversation, line, narrow, tight }: SchedulesProps & { row: ScheduleRow; all: Schedules; lane: Lane | undefined; now: number }) {
-  const activity = activityOf(row, activities)
+function Row({ row: listed, all, lane, now, activities, projectName, selectedId, onSelect, onAsk, onOpenConversation, line, narrow, tight }: SchedulesProps & { row: ScheduleRow; all: Schedules; lane: Lane | undefined; now: number }) {
+  const activity = activityOf(listed, activities)
+  const row = ownedBy(listed, activity)
+  const removes = row.origin === 'chat'
   const Icon = STARTS_ICON[startsOf(row)]
   const name = scheduleName(row)
   const owner = ownerOf(row)
@@ -304,7 +313,7 @@ function Row({ row, all, lane, now, activities, projectName, selectedId, onSelec
         {can('stop') && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem acts onSelect={() => ask('stop')}>Stop…</DropdownMenuItem>
+            <DropdownMenuItem acts onSelect={() => ask('stop')}>{removes ? 'Remove…' : 'Stop…'}</DropdownMenuItem>
           </>
         )}
       </DropdownMenuContent>
@@ -337,7 +346,13 @@ function Row({ row, all, lane, now, activities, projectName, selectedId, onSelec
           <LastRun row={row} all={all} now={now} />
           <span className="cp-sc-c" title={longOwner(row)}>
             <Owner size={16} />
-            <span className="cp-ui-trunc">{owner.word}</span>
+            {row.origin === 'chat' && row.owner.sessionId ? (
+              <button type="button" className="cp-sc-chat cp-ui-trunc" onClick={() => onOpenConversation(row.owner.sessionId as string)}>
+                {owner.word}
+              </button>
+            ) : (
+              <span className="cp-ui-trunc">{owner.word}</span>
+            )}
           </span>
           <span className="cp-sc-acts">
             {can('resume') ? (
@@ -355,6 +370,11 @@ function Row({ row, all, lane, now, activities, projectName, selectedId, onSelec
                 {can('pause') && (
                   <IconButton acts label={`Pause ${name.name}`} size="sm" variant="ghost" onClick={() => ask('pause')}>
                     <Pause size={16} />
+                  </IconButton>
+                )}
+                {removes && can('stop') && (
+                  <IconButton acts label={`Remove ${name.name}`} size="sm" variant="ghost" onClick={() => ask('stop')}>
+                    <Trash2 size={16} />
                   </IconButton>
                 )}
               </>
@@ -375,7 +395,7 @@ const LISTED = 5
 /** One schedule: when, what it starts and where, and how its last runs went. No CPU, memory or port: it has none. */
 export function ScheduleDetail({
   host,
-  row,
+  row: listed,
   all,
   activity,
   layout,
@@ -404,17 +424,18 @@ export function ScheduleDetail({
   const { clock } = all
   const [editing, setEditing] = useState(false)
   const [shown, setShown] = useState(LISTED)
-  const workflow = startsOf(row) === 'workflow'
+  const workflow = startsOf(listed) === 'workflow'
   const read = useCallback(async () => {
     const [get, runs, started] = await Promise.all([
-      host.iii.call('cron::schedules::get', { id: row.id, viewer_timezone: viewerZone() }).catch(() => null),
-      host.iii.call('cron::runs::list', { id: row.id, limit: PAGE }),
+      host.iii.call('cron::schedules::get', { id: listed.id, viewer_timezone: viewerZone() }).catch(() => null),
+      host.iii.call('cron::runs::list', { id: listed.id, limit: PAGE }),
       workflow ? host.iii.call<ListResponse>('control-plane::activities::list', { filter: { state: 'all', started_from_ref: activity.id }, order: 'recent', limit: 50 }).catch(() => null) : null,
     ])
     return { full: readOne(get), runs: readRuns(runs), started: started?.activities ?? [] }
-  }, [host, row.id, workflow, activity.id])
+  }, [host, listed.id, workflow, activity.id])
   const live = useRead(host, 'schedule', read, SCHEDULE_EVENTS)
-  const full = live.data?.full ?? row
+  const row = ownedBy(listed, activity)
+  const full = ownedBy(live.data?.full ?? listed, activity)
   const answer = live.data?.runs
   const runs = answer?.runs ?? []
   const bars = useMemo(() => (answer ? barsOf(answer, PAGE, clock, now) : null), [answer, clock, now])
@@ -522,7 +543,7 @@ export function ScheduleDetail({
           )}
         </section>
         {row.origin !== 'saved' && (
-          <p className="cp-ui-meta">{owner.kind === 'worker' ? `${owner.word} made this in its code, so it changes there. Here it only shows that each call went out.` : 'A chat made this. Ask in that chat to change it. Here it only shows that each call went out.'}</p>
+          <p className="cp-ui-meta">{owner.kind === 'worker' ? `${owner.word} made this in its code, so it changes there. Here it only shows that each call went out.` : `${row.owner.name ? `“${row.owner.name}”` : 'A chat'} made this. Ask in that chat to change it. Here it only shows that each call went out.`}</p>
         )}
       </div>
       {line ? (
@@ -550,8 +571,8 @@ export function ScheduleDetail({
             )}
             {can('stop') && (
               <Button acts size={size} variant="secondary" onClick={() => ask('stop')}>
-                <CircleStop size={16} />
-                Stop
+                {row.origin === 'chat' ? <Trash2 size={16} /> : <CircleStop size={16} />}
+                {row.origin === 'chat' ? 'Remove' : 'Stop'}
               </Button>
             )}
             {row.origin === 'chat' && row.owner.sessionId && (

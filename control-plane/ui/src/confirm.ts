@@ -180,7 +180,7 @@ export function lineTitle(action: string, name: string): string {
   return action === 'run' ? `Run ${name} now?` : `${cap(action)} ${name}?`
 }
 
-const PAST: Record<string, string> = { stop: 'Stopped', close: 'Closed', pause: 'Paused', resume: 'Resumed', restart: 'Restarted', run: 'Started', adopt: 'Adopted' }
+const PAST: Record<string, string> = { stop: 'Stopped', close: 'Closed', pause: 'Paused', resume: 'Resumed', restart: 'Restarted', run: 'Started', adopt: 'Adopted', remove: 'Removed' }
 
 /** "Stopped 4", or the name of the one thing; and who lost what. */
 export function doneWords(action: string, preview: Preview, byId: ReadonlyMap<string, ActivitySummary>): { headline: string; detail: string | null } {

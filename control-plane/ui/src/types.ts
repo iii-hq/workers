@@ -35,6 +35,8 @@ export interface ActivitySummary {
   /** The root's origin: console | chat | slack | telegram | whatsapp | email | kanban | cron | cloud | terminal. */
   started_from?: string | null
   started_from_ref?: string | null
+  /** On a schedule a chat made: that chat, also after it ended. */
+  chat?: { activity_id: string | null; session_id: string; name: string | null } | null
   /** company | project | activity | shared, on a chat session. */
   chat_scope?: string | null
   /** What else uses this one (a dev server's consumers). */
@@ -369,6 +371,8 @@ export interface PreviewRequest {
   from?: 'row' | 'detail' | 'strip'
   /** What it does, when the caller knows better than the action's own words. */
   note?: string
+  /** The word for it, where the action has another name: the stop of a chat's schedule is Remove. */
+  as?: 'remove'
 }
 
 // --- sharing ---------------------------------------------------------------------

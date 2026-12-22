@@ -15,6 +15,7 @@ import type { ActivitySummary, PreviewRequest } from './types'
 
 function InlineConfirm({
   action,
+  said,
   title,
   note,
   outside,
@@ -25,6 +26,8 @@ function InlineConfirm({
   onOpenAttention,
 }: {
   action: string
+  /** The person's word for the action. */
+  said: string
   /** "Pause Image optimization?" */
   title: string
   /** What happens, in a few words. */
@@ -112,7 +115,7 @@ function InlineConfirm({
   if (state.phase === 'done' && (state.outcome === 'failed' || state.outcome === 'partial'))
     return line(
       'stop',
-      `It didn't ${action === 'run' ? 'start' : action}`,
+      `It didn't ${action === 'run' ? 'start' : said}`,
       failedResults(state.command)[0]?.reason ?? 'It did not answer. Nothing changed.',
       <>
         {close}
@@ -136,7 +139,7 @@ function InlineConfirm({
       </Button>
       <Button acts size={size} variant={stops ? 'destructive' : 'primary'} onClick={controls.confirm} disabled={state.phase !== 'ready'}>
         {busy && <LoaderCircle size={16} className="iii-ui-spin" />}
-        {actionWord(action)}
+        {actionWord(said)}
       </Button>
     </>,
   )
@@ -215,7 +218,13 @@ export function useQuestion({
   const [done, setDone] = useState<{ headline: string; detail: string | null; id: string | null; strip: boolean } | null>(null)
   const controls = usePreview(host, request, onSettled)
   const { state } = controls
-  const byId = useMemo(() => new Map(active.map((a) => [a.id, a])), [active])
+  const byId = useMemo(() => {
+    const all = new Map(active.map((a) => [a.id, a]))
+    const asked = request?.target.activity_id ? all.get(request.target.activity_id) : undefined
+    // A schedule is called what its row calls it: its activity may only have the expression.
+    if (request && asked && rowKindIn(asked, all) === 'schedule') all.set(asked.id, { ...asked, name: request.title })
+    return all
+  }, [active, request])
   // What was found is fixed at the click: the tree keeps moving under the question.
   // biome-ignore lint/correctness/useExhaustiveDependencies: read once, when it is asked
   const found = useMemo(() => (request ? foundFor(request, active, unused) : NONE), [request])
@@ -230,7 +239,7 @@ export function useQuestion({
   // One line that went well is over: the row says its new state, and a stop, whose row leaves, says it apart.
   useEffect(() => {
     if (!request || place !== 'line' || state.phase !== 'done' || (state.outcome !== 'completed' && state.outcome !== 'working')) return
-    if (stopsWork(request.action) && state.outcome === 'completed') setDone({ ...doneWords(request.action, state.preview, byId), id: request.target.activity_id ?? null, strip: request.from === 'strip' })
+    if (stopsWork(request.action) && state.outcome === 'completed') setDone({ ...doneWords(request.as ?? request.action, state.preview, byId), id: request.target.activity_id ?? null, strip: request.from === 'strip' })
     setRequest(null)
   }, [request, place, state, byId])
 
@@ -251,7 +260,8 @@ export function useQuestion({
         <InlineConfirm
           key={`${request.action}:${request.target.activity_id}`}
           action={request.action}
-          title={lineTitle(request.action, name)}
+          said={request.as ?? request.action}
+          title={lineTitle(request.as ?? request.action, name)}
           note={request.note ?? (target && isOutside(target) && stopsWork(request.action) ? stopNote(target) : lineNote(request.action, target ? rowKindIn(target, byId) : 'other', inside))}
           outside={target && isOutside(target) ? { name, copyCommand: target.kind === 'container' ? null : () => void copyKill(host, target.id).catch(() => undefined) } : null}
           controls={controls}

@@ -30,7 +30,7 @@ import type { CloudHandlers } from './cloud-row'
 import { contextOf, isTicket } from './company'
 import { DoneLine, useQuestion } from './confirm-view'
 import { ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
-import { scheduleCounts, splitHousekeeping } from './schedules-model'
+import { ownedBy, scheduleCounts, scheduleName, splitHousekeeping } from './schedules-model'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { newBrowsers, othersChip, projectChips } from './first'
 import { ProjectsStrip } from './first-view'
@@ -195,8 +195,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const selectedSchedule = scheduleOf(selectedActivity, schedules.data?.rows)
   const filterProject = filters.project !== 'all' ? (projects.find((p) => p.id === filters.project) ?? null) : null
   useEffect(() => {
-    setSelection(contextOf({ project: filterProject ? { id: filterProject.id, name: filterProject.name } : null, activity: selectedActivity }))
-  }, [filterProject, selectedActivity])
+    setSelection(contextOf({ project: filterProject ? { id: filterProject.id, name: filterProject.name } : null, activity: selectedActivity && selectedSchedule ? { ...selectedActivity, name: scheduleName(ownedBy(selectedSchedule, selectedActivity)).name } : selectedActivity }))
+  }, [filterProject, selectedActivity, selectedSchedule])
 
   // "Since you last looked" moves when the person leaves Activity after the briefing was visible.
   useMarkSeen(() => void markSeen(host.iii), view === 'work' && state === 'ready' && oldAt == null)

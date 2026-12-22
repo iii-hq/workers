@@ -86,6 +86,14 @@ describe('a result belongs to the command that gave it', () => {
     expect(says('done')).toContain('Stopped Diga apenas a palavra pronto')
   })
 
+  it("removes a chat's schedule by the name of its row, never by its expression", async () => {
+    await ask({ ...stopOf({ ...schedule, name: 'Build orchestrator' }, 'row'), as: 'remove' })
+    expect(says('line')).toContain('Remove Build orchestrator?')
+    await confirm()
+    await executed[0]?.answer('completed')
+    expect(says('done')).toContain('Removed Build orchestrator')
+  })
+
   it('minutes after a schedule was removed, the Stop of a heavy process asks about the process', async () => {
     await ask(stopOf(schedule, 'detail'))
     await confirm()

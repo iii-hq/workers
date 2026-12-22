@@ -13,6 +13,7 @@ import { type Clock, clockTime, midnight, parts, tookText, WEEKDAY_NAMES, WEEKDA
 import { tracks } from '@iii-workers/cron-native-ui/src/model/tracks'
 import { cadenceOf, isBad, nameOf, noteOf, stateOf, wentText } from '@iii-workers/cron-native-ui/src/model/words'
 import type { CountWord } from './first'
+import type { ActivitySummary } from './types'
 
 export { barsOf, cadenceOf, type Clock, type Run, type Runs, type Schedule, tookText, whenText }
 
@@ -30,6 +31,8 @@ export interface Schedules {
   /** From when a schedule's runs are known: what came before is not claimed. */
   knownFrom: ReadonlyMap<string, number>
   clock: Clock
+  /** The newest call of each one that is not saved here, from the same list its detail shows. */
+  sent: ReadonlyMap<string, Run>
 }
 
 const rowOf = (raw: unknown): ScheduleRow | null => {
@@ -38,10 +41,11 @@ const rowOf = (raw: unknown): ScheduleRow | null => {
   return schedule && { ...schedule, internal: o?.internal === true, redacted: o?.redacted === true }
 }
 
-export function readSchedules(listed: unknown, fires: unknown, day: Day): Schedules {
+export function readSchedules(listed: unknown, fires: unknown, day: Day, sent: ReadonlyMap<string, Run> = new Map()): Schedules {
   const { clock } = readListing(listed)
   return {
     clock,
+    sent,
     rows: list(obj(listed)?.schedules).flatMap((raw) => rowOf(raw) ?? []),
     window: readFires(fires, day.from, day.to),
     knownFrom: new Map(list(obj(fires)?.schedules).flatMap((raw) => {
@@ -49,6 +53,17 @@ export function readSchedules(listed: unknown, fires: unknown, day: Day): Schedu
       return typeof o?.id === 'string' && typeof o.known_from === 'number' ? [[o.id, o.known_from] as const] : []
     })),
   }
+}
+
+/** Those whose last call has to be asked for: the worker keeps the runs of the saved ones only. */
+export const unsaved = (listed: unknown): string[] => list(obj(listed)?.schedules).flatMap((raw) => rowOf(raw) ?? []).filter((r) => r.origin !== 'saved' && !r.internal).map((r) => r.id)
+
+/** The chat that made it, by name when the control plane knows it: the cron worker may only know that it was a chat. */
+export function ownedBy(row: ScheduleRow, activity: Pick<ActivitySummary, 'chat'> | null): ScheduleRow {
+  const chat = activity?.chat
+  if (row.origin !== 'chat' || !chat) return row
+  const name = chat.name ?? row.owner.name
+  return { ...row, name: row.name ?? name, owner: { ...row.owner, name, sessionId: chat.session_id } }
 }
 
 export const readOne = (answer: unknown): ScheduleRow | null => rowOf(obj(answer)?.schedule)
@@ -107,13 +122,10 @@ export const whyOf = (run: Run, clock: Clock): string | null => (isBad(run.statu
  * The Last run column. Of a schedule written in code or made by the chat only the calls that went out are known, so it
  * says Sent, never that it passed.
  */
-export function lastOf(row: Schedule, window: Window, now: number): { tone: RunTone; word: string; at: number | null; why: string | null } | null {
+export function lastOf(row: Schedule, sent: ReadonlyMap<string, Run>): { tone: RunTone; word: string; at: number | null; why: string | null } | null {
   if (row.saved?.running.length) return { tone: 'running', word: 'Running', at: null, why: null }
-  const last = row.saved?.last
-  if (last) return { tone: toneOfRun(last.status), word: wentText(last), at: runAt(last), why: last.error }
-  if (row.saved || row.fires === 0) return null
-  const past = (window.fires.get(row.id)?.at ?? []).filter((at) => at <= now)
-  return { tone: 'sent', word: 'Sent', at: past[past.length - 1] ?? null, why: null }
+  const last = row.saved ? row.saved.last : sent.get(row.id)
+  return last ? { tone: toneOfRun(last.status), word: wentText(last), at: runAt(last), why: last.error } : null
 }
 
 // --- the day as a lane -----------------------------------------------------------------------------------
@@ -215,7 +227,7 @@ export function doesOf(row: Pick<Schedule, 'target' | 'owner'>): { word: string;
 export function ownerOf(row: Pick<Schedule, 'owner'>): { kind: 'you' | 'worker' | 'chat'; word: string } {
   const { kind, name } = row.owner
   if (kind === 'worker') return { kind: 'worker', word: name || 'A worker' }
-  return kind === 'person' ? { kind: 'you', word: 'You' } : { kind: 'chat', word: 'The chat' }
+  return kind === 'person' ? { kind: 'you', word: 'You' } : { kind: 'chat', word: name || 'A chat' }
 }
 
 export function splitHousekeeping(rows: readonly ScheduleRow[]): { rows: ScheduleRow[]; internal: ScheduleRow[] } {
