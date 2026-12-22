@@ -1,0 +1,215 @@
+/**
+ * The first page on a wide window (N18): every problem in a column, the one
+ * picked beside it, and what it stands on, its errors and its past in a third
+ * column where there is room for it.
+ */
+
+import {
+  Column,
+  createEffect,
+  createMemo,
+  createSignal,
+  Divider,
+  For,
+  iii,
+  ListRow,
+  Row,
+  Scroll,
+  Show,
+  StatusDot,
+  Text,
+} from '@iii-dev/native-ui'
+import type { Problem } from '../model/api'
+import { dailyOf, hoursOf } from '../model/hours'
+import { isLooking, type Card as ProblemCard } from '../model/problems'
+import { count } from '../model/time'
+import { heroOf, rowLine, silentLine } from '../model/words'
+import { clock, done, hueOf, month, now, view } from '../store'
+import { Section, SilenceSheet, Standing, silentCount } from '../ui'
+import { Tabs } from './beside'
+import { Actions, Body, History, hero as heroOfOne, LastErrors, Missing, useSubject } from './problem'
+import { Quiet } from './quiet'
+
+/** Where the third column has room, and the middle keeps enough to read. */
+const THREE = 1180
+
+const [picked, setPicked] = createSignal<string | null>(null)
+/** What was picked, else the first that needs a person. */
+export const shownId = (): string => {
+  const v = view()
+  const first = v.needs[0] ?? v.looking[0] ?? null
+  return picked() ?? first?.problem.id ?? ''
+}
+
+interface Group {
+  tag: string
+  title: string
+  rows: ProblemCard[]
+}
+
+/** The groups of the first page, or what was found; and those just decided on. */
+export function groupsOf(found: readonly ProblemCard[] | null): Group[] {
+  if (found) return [{ tag: 'found', title: 'FOUND', rows: [...found] }]
+  const v = view()
+  const just = new Set(done().map((d) => d.id))
+  const now_ = [...v.closed, ...v.silenced].filter((c) => just.has(c.problem.id))
+  return [
+    { tag: 'needs', title: 'NEEDS YOU', rows: v.needs },
+    { tag: 'looking', title: 'AN AGENT IS LOOKING', rows: v.looking },
+    ...v.with.map((w) => ({
+      tag: `with:${w.head.problem.id}`,
+      title: `CAME WITH “${w.head.problem.title}”`,
+      rows: w.rows,
+    })),
+    { tag: 'also', title: 'ALSO OPEN', rows: v.also },
+    { tag: 'just', title: 'JUST NOW', rows: now_ },
+    { tag: 'noise', title: 'NOT WORTH A LOOK', rows: v.noise },
+    { tag: 'silenced', title: 'SILENCED', rows: v.silenced.filter((c) => !just.has(c.problem.id)) },
+    { tag: 'closed', title: 'CLOSED', rows: v.closed.filter((c) => !just.has(c.problem.id)).slice(0, 20) },
+  ].filter((g) => g.rows.length)
+}
+
+/** Moves the pick to the next problem of the column, or the one before. */
+export function step(found: readonly ProblemCard[] | null, by: 1 | -1): void {
+  const all = groupsOf(found).flatMap((g) => g.rows.map((c) => c.problem.id))
+  if (!all.length) return
+  const at = all.indexOf(shownId())
+  setPicked(all[at < 0 ? 0 : Math.min(all.length - 1, Math.max(0, at + by))])
+}
+
+export function Desk(props: { found: readonly ProblemCard[] | null }) {
+  const subject = useSubject(shownId, setPicked)
+  const three = () => iii.env.width === 0 || iii.env.width >= THREE
+  const [tab, setTab] = createSignal(0)
+  const [piece, setPiece] = createSignal(0)
+  const [silencing, setSilencing] = createSignal<Problem | null>(null)
+  createEffect(() => {
+    shownId()
+    setTab(0)
+    setPiece(0)
+  })
+  const hero = createMemo(() => heroOf(view().needs, view().looking).title)
+  const said = () => heroOfOne(subject.card() as ProblemCard, subject.news())
+  return (
+    <Row weight={1} align="stretch" testTag="desk">
+      <Scroll width={three() ? 320 : 288}>
+        <Column gap={20} padding={[16, 0, 24, 0]} testTag="problems">
+          <Text role="heading" padding={[0, 16]} testTag="desk-hero">
+            {props.found
+              ? props.found.length
+                ? count(props.found.length, 'problem')
+                : 'No problem says that'
+              : hero()}
+          </Text>
+          <For each={groupsOf(props.found)}>
+            {(g) => (
+              <Section testTag={g.tag} title={g.title} rows>
+                <Column>
+                  <For each={g.rows}>{(c) => <DeskRow card={c} />}</For>
+                </Column>
+              </Section>
+            )}
+          </For>
+        </Column>
+      </Scroll>
+      <Divider vertical />
+      <Show
+        when={shownId()}
+        fallback={
+          <Scroll weight={1}>
+            <Quiet bare />
+          </Scroll>
+        }
+      >
+        <Show
+          when={subject.card()}
+          fallback={
+            <Column weight={1}>
+              <Missing subject={subject} />
+            </Column>
+          }
+        >
+          <Scroll weight={1}>
+            <Column gap={24} padding={[16, 4, 32, 4]} testTag="middle">
+              <Column gap={10} padding={[0, 16]}>
+                <Standing
+                  card={subject.card() as ProblemCard}
+                  end={
+                    <Text role="small" tone="muted" maxLines={1}>
+                      {[subject.card()?.problem.worker, subject.card()?.problem.fn].filter(Boolean).join(' · ')}
+                    </Text>
+                  }
+                />
+                <Text role="title" selectable testTag="desk-title">
+                  {subject.card()?.problem.title ?? ''}
+                </Text>
+                <Text tone="secondary" testTag="desk-says" visible={!isLooking(subject.card() as ProblemCard)}>
+                  {`${said().title}. ${said().line}`}
+                </Text>
+                <Actions subject={subject} inline onSilence={() => setSilencing(subject.card()?.problem ?? null)} />
+              </Column>
+              <Body
+                subject={subject}
+                bare
+                onPick={
+                  three()
+                    ? (i) => {
+                        setTab(0)
+                        setPiece(i)
+                      }
+                    : undefined
+                }
+              />
+              <Show when={!three()}>
+                <LastErrors subject={subject} />
+                <History subject={subject} />
+              </Show>
+            </Column>
+          </Scroll>
+          <Show when={three()}>
+            <Divider vertical />
+            <Column width={400}>
+              <Tabs subject={subject} tab={tab()} onTab={setTab} piece={piece()} />
+            </Column>
+          </Show>
+        </Show>
+      </Show>
+      <SilenceSheet of={silencing()} onClose={() => setSilencing(null)} />
+    </Row>
+  )
+}
+
+function DeskRow(props: { card: ProblemCard }) {
+  const p = () => props.card.problem
+  const silent = () => p().status === 'ignored'
+  const line = () => {
+    if (silent()) return silentLine(p())
+    if (p().status === 'resolved') return `${p().worker} · closed${p().untilVersion ? ' until a new version' : ''}`
+    if (props.card.going) return `${p().worker} · still going`
+    if (props.card.back) return `${p().worker} · came back`
+    const h = hoursOf(month(), p().id)
+    return rowLine(props.card, h, clock(), now(), dailyOf(h, clock(), now()))
+  }
+  return (
+    <ListRow
+      testTag={`pick:${p().id}`}
+      hue={hueOf(p().worker)}
+      title={p().title}
+      subtitle={line()}
+      selected={shownId() === p().id}
+      trailing={
+        <Row gap={8} align="center">
+          <Show when={props.card.going || props.card.back}>
+            <StatusDot tone={props.card.going ? 'alert' : 'warn'} pulse={props.card.going} />
+          </Show>
+          <Text role="code" tone={silent() && silentCount(p()).close ? 'warning' : 'muted'}>
+            {silent() ? silentCount(p()).text.replace(' of ', '/') : String(props.card.lately || p().count)}
+          </Text>
+        </Row>
+      }
+      onPress={() => setPicked(p().id)}
+    />
+  )
+}
+
+export { setPicked as pick }

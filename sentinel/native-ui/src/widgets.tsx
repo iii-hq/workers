@@ -1,0 +1,795 @@
+/**
+ * What sentinel puts on Home: how many problems need a person, one of them,
+ * the next thing to do, an agent at work, the day, what is silenced and what
+ * was found. They read what the pages read (one VM, one store), and nothing
+ * in them ticks: the host moves the clocks.
+ */
+
+import {
+  type Accessor,
+  Button,
+  Chart,
+  Column,
+  createMemo,
+  createSignal,
+  Divider,
+  defineWidget,
+  For,
+  HeatGrid,
+  iii,
+  type JSX,
+  ListRow,
+  Progress,
+  param,
+  Row,
+  Show,
+  Spinner,
+  StatusDot,
+  Text,
+  Timeline,
+  Timestamp,
+  useWidget,
+  Widget,
+} from '@iii-dev/native-ui'
+import { close, findOut, openProblem, silence, stopLooking, undo } from './actions'
+import type { Problem } from './model/api'
+import { heatOf, hoursOf } from './model/hours'
+import { laneCards, lanesHero, lanesOf, windowOf } from './model/lanes'
+import {
+  type Card,
+  gaveNothing,
+  isFound,
+  isLooking,
+  isOpen,
+  near,
+  quietSince,
+  silence as silenceOf,
+} from './model/problems'
+import { count, grouped } from './model/time'
+import { firstSentence, heroOf, labelOf, problemHero, SURE, sinceText } from './model/words'
+import { sinceBars } from './pages/look'
+import { useLastDay } from './pages/today'
+import {
+  card,
+  cards,
+  clock,
+  type Done,
+  day,
+  done,
+  health,
+  hueOf,
+  loadError,
+  month,
+  now,
+  reading,
+  useSentinel,
+  view,
+} from './store'
+import { silentCount } from './ui'
+
+/** What the problem parameter is when none was picked: whichever needs a person first. */
+const ANY = 'any'
+const params = { problem: param.from('sentinel::groups::options', { label: 'Problem', default: ANY }) }
+
+/** The widget's view once there is something to draw; before that, why not. */
+function Ready(props: { children: JSX.Element }) {
+  return (
+    <Show
+      when={reading()}
+      fallback={
+        <Column weight={1} justify="center" align="center">
+          <Show when={loadError()} fallback={<Spinner />}>
+            <Text testTag="widget-error" role="small" tone="muted" align="center" maxLines={4}>
+              {loadError()}
+            </Text>
+          </Show>
+        </Column>
+      }
+    >
+      {props.children}
+    </Show>
+  )
+}
+
+const Nothing = (props: { text: string }) => (
+  <Column weight={1} justify="center">
+    <Text testTag="widget-empty" tone="muted" align="center" maxLines={4}>
+      {props.text}
+    </Text>
+  </Column>
+)
+
+/** `still going`, `came back`: where one stands, in the badge's few words. */
+const standing = (c: Card): string => labelOf(c, clock(), now()).word.toLowerCase()
+const toneOf = (c: Card | null | undefined) => (c?.going ? 'danger' : c?.back ? 'warning' : 'default')
+
+/** Nothing needs a person: for how long. */
+function QuietFor(props: { small?: boolean }) {
+  const last = createMemo(() => quietSince(cards()))
+  return (
+    <Column weight={1} gap={2} testTag="widget-quiet">
+      <Show when={last()} fallback={<Text weight={1}>Nothing has failed since it began to watch</Text>}>
+        {(c: Accessor<Card>) => (
+          <Column weight={1}>
+            <Text role="small" tone="muted">
+              Quiet for
+            </Text>
+            <Timestamp at={c().problem.last} style="elapsed" role={props.small ? 'title' : 'display'} />
+          </Column>
+        )}
+      </Show>
+      <Row gap={8} align="center">
+        <StatusDot tone={health()?.on === false ? 'warn' : 'ok'} />
+        <Text role="small">{health()?.on === false ? 'Not watching' : 'Watching'}</Text>
+      </Row>
+    </Column>
+  )
+}
+
+// ── Need you ────────────────────────────────────────────────────────────────
+
+/** A row of the large one with its buttons, and the line under them. */
+const NEED = 108
+const FOOT = 40
+
+export const need = defineWidget({
+  title: 'Need you',
+  icon: 'radar',
+  blurb: 'How many problems need you now, and what to do about each',
+  sizes: ['S', 'L'],
+  size: 'S',
+  view: NeedView,
+})
+
+function NeedView() {
+  const w = useWidget<typeof need>()
+  useSentinel()
+  const n = () => view().needs.length
+  const parts = () => {
+    const all = view().needs
+    const going = all.filter((c) => c.going).length
+    const back = all.filter((c) => c.back && !c.going).length
+    const rest = all.length - going - back
+    return [
+      ...(going ? [{ text: `${going} still going`, tone: 'danger' as const }] : []),
+      ...(back ? [{ text: `${back} came back`, tone: 'warning' as const }] : []),
+      ...(rest ? [{ text: `${rest} to look at`, tone: 'secondary' as const }] : []),
+    ].slice(0, 2)
+  }
+  return (
+    <Widget testTag="need" badge={w.size() === 'L' && reading() ? String(n()) : null}>
+      <Ready>
+        <Show
+          when={n() || (w.size() === 'L' && done().length)}
+          fallback={
+            <Show when={view().looking.length} fallback={<QuietFor small={w.size() === 'S'} />}>
+              <Nothing text={heroOf([], view().looking).line} />
+            </Show>
+          }
+        >
+          <Show when={w.size() === 'L'} fallback={<Count n={n()} parts={parts()} />}>
+            <Needs room={Math.max(1, Math.floor((w.box().h - FOOT) / NEED))} />
+          </Show>
+        </Show>
+      </Ready>
+    </Widget>
+  )
+}
+
+function Count(props: { n: number; parts: { text: string; tone: 'danger' | 'warning' | 'secondary' }[] }) {
+  return (
+    <Column weight={1}>
+      <Text role="display" weight={1} testTag="need-count">
+        {String(props.n)}
+      </Text>
+      <For each={props.parts}>
+        {(p) => (
+          <Text role="small" tone={p.tone} maxLines={1}>
+            {p.text}
+          </Text>
+        )}
+      </For>
+    </Column>
+  )
+}
+
+function Needs(props: { room: number }) {
+  /** Those that wait, and in their place those just decided on, to take back. */
+  const rows = (): { c: Card; taken: Done | null }[] => [
+    ...view().needs.map((c) => ({ c, taken: null })),
+    ...done().flatMap((x) => {
+      const c = card(x.id)
+      return c ? [{ c, taken: x }] : []
+    }),
+  ]
+  const foot = () => {
+    const more = rows().length - props.room
+    if (more > 0) return `${more} more ${more === 1 ? 'needs' : 'need'} you`
+    const kin = view().with.reduce((n, g) => n + g.rows.length, 0)
+    const none = view().also.filter(gaveNothing).length
+    const said = [
+      ...(kin ? [`${kin} more came with ${view().with.length === 1 ? 'one of them' : 'them'}`] : []),
+      ...(none ? [`${none} ${none === 1 ? 'is' : 'are'} open with no cause`] : []),
+    ]
+    return said.join(', ')
+  }
+  return (
+    <Column weight={1}>
+      <Column weight={1}>
+        <For each={rows().slice(0, props.room)}>
+          {(r) => (
+            <Column gap={6} padding={[0, 0, 8, 0]}>
+              <NeedRow card={r.c} said={r.taken?.said ?? null} ids={r.taken?.ids ?? null} />
+              <Divider />
+            </Column>
+          )}
+        </For>
+      </Column>
+      <Text testTag="need-foot" role="small" tone="muted" maxLines={2} visible={!!foot()}>
+        {foot()}
+      </Text>
+    </Column>
+  )
+}
+
+function NeedRow(props: { card: Card; said: string | null; ids: readonly string[] | null }) {
+  const p = () => props.card.problem
+  const [busy, setBusy] = createSignal(false)
+  const go = async (act: () => Promise<unknown>) => {
+    if (busy()) return
+    setBusy(true)
+    try {
+      await act()
+    } finally {
+      setBusy(false)
+    }
+  }
+  const kin = () =>
+    view()
+      .with.find((w) => w.head === props.card)
+      ?.rows.map((c) => c.problem) ?? []
+  const second = () =>
+    props.ids
+      ? { text: 'Undo', run: () => undo(props.ids ?? []) }
+      : props.card.found
+        ? { text: 'Solved', run: () => close(p(), false, kin()) }
+        : { text: 'Silence', run: () => silence(p(), { kind: 'occurrences', count: 50 }) }
+  return (
+    <>
+      <ListRow
+        testTag={`need-row:${p().id}`}
+        time={props.card.stretch.since}
+        timeTone="muted"
+        zone={clock().timezone}
+        hue={hueOf(p().worker)}
+        title={p().title}
+        subtitle={
+          props.said ?? `${p().worker} · ${standing(props.card)}, ${count(props.card.lately || p().count, 'error')}`
+        }
+        onPress={() => openProblem(p().id)}
+      />
+      <Row gap={8}>
+        <Show when={!props.said}>
+          <Button
+            testTag={`need-go:${p().id}`}
+            kind="outline"
+            small
+            weight={1}
+            loading={busy()}
+            enabled={props.card.found || iii.env.online}
+            onPress={() =>
+              props.card.found ? openProblem(p().id) : void go(async () => (await findOut(p())) && openProblem(p().id))
+            }
+          >
+            {props.card.found ? (p().brief?.hasFix ? 'See why and fix it' : 'See why') : 'Find out why'}
+          </Button>
+        </Show>
+        <Button
+          testTag={`need-act:${p().id}`}
+          kind="outline"
+          small
+          weight={props.said ? 1 : undefined}
+          enabled={iii.env.online && !busy()}
+          onPress={() => void go(second().run)}
+        >
+          {second().text}
+        </Button>
+      </Row>
+    </>
+  )
+}
+
+// ── One problem ─────────────────────────────────────────────────────────────
+
+export const problem = defineWidget({
+  title: 'One problem',
+  icon: 'radar',
+  blurb: 'One problem: how often it comes, and when it came last',
+  sizes: ['S', 'M', 'L'],
+  size: 'S',
+  params,
+  view: ProblemView,
+})
+
+/** The one picked, else the first that needs a person, else the last that failed. */
+const theOne = (id: string): Card | null =>
+  id !== ANY
+    ? (card(id) ?? null)
+    : (view().needs[0] ?? view().looking[0] ?? view().also[0] ?? quietSince(cards()) ?? null)
+
+function ProblemView() {
+  const w = useWidget<typeof problem>()
+  useSentinel()
+  const id = () => w.params().problem || ANY
+  const it = createMemo(() => theOne(id()))
+  const heat = createMemo(() => {
+    const c = it()
+    // The month to the hour: what a heat map needs.
+    return c && heatOf(hoursOf(month(), c.problem.id), clock(), now(), c.going, isOpen(c.problem))
+  })
+  return (
+    <Widget
+      testTag="problem"
+      badge={it() && w.size() !== 'S' ? standing(it() as Card) : null}
+      tone={it() && isOpen((it() as Card).problem) ? toneOf(it()) : 'default'}
+      open={it() ? 'problem' : 'root'}
+      openParams={it() ? { id: it()?.problem.id ?? '' } : {}}
+    >
+      <Ready>
+        <Show
+          when={it()}
+          fallback={<Nothing text={id() === ANY ? 'No problem was ever seen' : 'This problem is not kept any more'} />}
+        >
+          {(c: Accessor<Card>) => (
+            <Show when={w.size() === 'L' && heat()} fallback={<Small card={c()} wide={w.size() !== 'S'} />}>
+              <Column weight={1} gap={8}>
+                <Column>
+                  <Text role="strong" maxLines={1}>
+                    {c().problem.title}
+                  </Text>
+                  <Text role="small" tone="secondary" maxLines={1}>
+                    {`${c().today ? `${count(c().today, 'error')} today` : 'None today'}, ${grouped(c().problem.count)} since ${sinceText(clock(), c().problem.first, now()).replace(/ \d\d:\d\d.*$/, '')}`}
+                  </Text>
+                </Column>
+                <Column weight={1}>
+                  <HeatGrid
+                    testTag="problem-heat"
+                    rows={heat()?.rows.slice(-rowsIn(w.box().h)) ?? []}
+                    columns={heat()?.columns ?? []}
+                    cells={lastRows(heat()?.cells ?? [], (heat()?.rows.length ?? 0) - rowsIn(w.box().h))}
+                    hue={hueOf(c().problem.worker)}
+                  />
+                </Column>
+                <Text role="small" maxLines={2} testTag="problem-says">
+                  {heat()?.tell(...(heat()?.latest ?? [0, 0])).text ?? ''}
+                </Text>
+              </Column>
+            </Show>
+          )}
+        </Show>
+      </Ready>
+    </Widget>
+  )
+}
+
+/** The days a heat map has room for: 44 dp each, under the hours, over two lines of words. */
+const rowsIn = (h: number) => Math.max(1, Math.floor((h - 44 - 24 - 48) / 48))
+/** The cells of the last rows, once `cut` rows were left out. */
+const lastRows = <T extends { r: number }>(cells: readonly T[], cut: number): T[] =>
+  cut > 0 ? cells.filter((c) => c.r >= cut).map((c) => ({ ...c, r: c.r - cut })) : [...cells]
+
+function Small(props: { card: Card; wide: boolean }) {
+  const c = () => props.card
+  const bars = createMemo(() => sinceBars(c(), hoursOf(day(), c().problem.id), now(), 18))
+  const some = () => bars().some((b) => b.n)
+  return (
+    <Column weight={1} gap={6}>
+      <Text role="strong" maxLines={props.wide ? 1 : 2}>
+        {c().problem.title}
+      </Text>
+      <Column weight={1} justify="end">
+        <Show when={some()}>
+          <Chart
+            testTag="problem-bars"
+            kind="bar"
+            height={props.wide ? 48 : 28}
+            min={0}
+            series={bars().map((b) => b.n)}
+            tones={bars().map((b) => (b.n ? (c().going ? 'danger' : c().back ? 'warning' : 'secondary') : 'faint'))}
+          />
+        </Show>
+      </Column>
+      <Row gap={4}>
+        <Text role="small" tone={toneOf(c())}>
+          {`${grouped(c().stretch.count)},`}
+        </Text>
+        <Text role="small" tone="secondary">
+          last
+        </Text>
+        <Timestamp at={c().problem.last} style="relative" role="small" tone="secondary" />
+      </Row>
+    </Column>
+  )
+}
+
+// ── An agent at work ────────────────────────────────────────────────────────
+
+export const looking = defineWidget({
+  title: 'Looking into it',
+  icon: 'radar',
+  blurb: 'The agent looking into a problem now, and for how long',
+  sizes: ['S'],
+  size: 'S',
+  view: LookingView,
+})
+
+function LookingView() {
+  useSentinel()
+  const it = () => view().looking[0]
+  /** The last one that ended, while none runs. */
+  const last = createMemo(() => {
+    const ended = cards().filter((c) => c.look && c.look.status !== 'running' && c.look.endedAt)
+    return ended.sort((a, b) => (b.look?.endedAt ?? 0) - (a.look?.endedAt ?? 0))[0]
+  })
+  const opened = () => (it() ?? last())?.problem.id
+  return (
+    <Widget testTag="looking" open={opened() ? 'problem' : 'root'} openParams={opened() ? { id: opened() ?? '' } : {}}>
+      <Ready>
+        <Show
+          when={it()}
+          fallback={
+            <Show when={last()} fallback={<Nothing text="No agent has looked into anything yet" />}>
+              {(c: Accessor<Card>) => (
+                <Column weight={1}>
+                  <Text role="strong" weight={1} testTag="looked">
+                    {c().look?.status === 'cancelled' ? 'You stopped it' : c().found ? 'Found it' : 'No cause found'}
+                  </Text>
+                  <Text role="small" maxLines={2}>
+                    {c().problem.title}
+                  </Text>
+                  <Timestamp at={c().look?.endedAt} style="relative" role="small" tone="muted" />
+                </Column>
+              )}
+            </Show>
+          }
+        >
+          <Column weight={1}>
+            <Column weight={1}>
+              <Timestamp testTag="look-for" at={it()?.look?.startedAt} style="elapsed" role="display" />
+            </Column>
+            <Text role="small" maxLines={2}>
+              {it()?.problem.title ?? ''}
+            </Text>
+            <Text role="small" tone="muted" visible={view().looking.length > 1}>
+              {`and ${view().looking.length - 1} more`}
+            </Text>
+          </Column>
+        </Show>
+      </Ready>
+    </Widget>
+  )
+}
+
+// ── The next step ───────────────────────────────────────────────────────────
+
+export const step = defineWidget({
+  title: 'Next step',
+  icon: 'radar',
+  blurb: 'One problem at a time, with the thing to do about it',
+  sizes: ['M'],
+  size: 'M',
+  view: StepView,
+})
+
+function StepView() {
+  useSentinel()
+  const all = () => [...view().needs, ...view().looking]
+  const [picked, setPicked] = createSignal<string | null>(null)
+  const [busy, setBusy] = createSignal(false)
+  const at = () =>
+    Math.max(
+      0,
+      all().findIndex((c) => c.problem.id === picked()),
+    )
+  const it = () => all()[at()] as Card | undefined
+  const say = (c: Card) => {
+    const files = c.problem.brief
+    if (isLooking(c)) return 'An agent is reading the code and the last error.'
+    if (c.found) return files?.hasFix ? 'The cause is found, with a fix.' : 'The cause is found.'
+    return `${problemHero(c, clock(), now()).title}. Nobody looked yet.`
+  }
+  const act = async (c: Card) => {
+    if (busy()) return
+    if (c.found) return openProblem(c.problem.id)
+    setBusy(true)
+    // It stays on this one while the agent looks.
+    setPicked(c.problem.id)
+    try {
+      if (isLooking(c)) {
+        if (c.look) await stopLooking(c.look)
+      } else await findOut(c.problem)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Widget
+      testTag="step"
+      badge={it() ? (isLooking(it() as Card) ? 'looking' : standing(it() as Card)) : null}
+      tone={it() && !isLooking(it() as Card) ? toneOf(it()) : 'default'}
+      open={it() ? 'problem' : 'root'}
+      openParams={it() ? { id: it()?.problem.id ?? '' } : {}}
+    >
+      <Ready>
+        <Show when={it()} fallback={<QuietFor />}>
+          {(c: Accessor<Card>) => (
+            <Column weight={1} gap={4}>
+              <Text role="strong" maxLines={1}>
+                {c().problem.title}
+              </Text>
+              <Text role="small" tone="secondary" maxLines={2} weight={1} testTag="step-says">
+                {say(c())}
+              </Text>
+              <Row gap={8}>
+                <Button
+                  testTag="step-go"
+                  kind={isLooking(c()) ? 'outline' : 'primary'}
+                  weight={1}
+                  loading={busy()}
+                  enabled={c().found || (iii.env.online && (!isLooking(c()) || c().look?.status === 'running'))}
+                  onPress={() => void act(c())}
+                >
+                  {isLooking(c())
+                    ? 'Stop'
+                    : c().found
+                      ? c().problem.brief?.hasFix
+                        ? 'See why and fix it'
+                        : 'See why'
+                      : 'Find out why'}
+                </Button>
+                <Button
+                  testTag="step-next"
+                  kind="outline"
+                  visible={all().length > 1}
+                  onPress={() => setPicked(all()[(at() + 1) % all().length].problem.id)}
+                >
+                  Next
+                </Button>
+              </Row>
+            </Column>
+          )}
+        </Show>
+      </Ready>
+    </Widget>
+  )
+}
+
+// ── The last 24 hours ───────────────────────────────────────────────────────
+
+export const hours = defineWidget({
+  title: 'Last 24 hours',
+  icon: 'radar',
+  blurb: 'The errors of each hour, and which problems they were of',
+  sizes: ['M'],
+  size: 'M',
+  view: HoursView,
+})
+
+function HoursView() {
+  useSentinel()
+  const { bars, total, selected, pick } = useLastDay()
+  const it = () => bars()[selected()]
+  const said = () => {
+    const [first, ...rest] = it()?.inIt ?? []
+    if (!first) return 'No errors'
+    const more = rest.reduce((n, r) => n + r.n, 0)
+    return `${first.c.problem.title} ${first.n}${more ? `, ${more} more` : ''}`
+  }
+  return (
+    <Widget testTag="hours" badge={reading() ? (total() ? count(total(), 'error') : 'No errors') : null} open="today">
+      <Ready>
+        <Column weight={1} gap={8}>
+          <Chart
+            testTag="hours-bars"
+            weight={1}
+            kind="bar"
+            min={0}
+            series={bars().map((b) => b.n)}
+            tones={bars().map((b) => b.tone)}
+            labels={bars().map((b) => b.slot.label)}
+            selected={total() ? selected() : undefined}
+            onSelect={(i: number) => pick(i)}
+          />
+          <Row gap={8} testTag="hours-says">
+            <Text role="codeSmall">{total() ? (it()?.slot.label ?? '') : ''}</Text>
+            <Text role="small" tone="secondary" maxLines={1} weight={1}>
+              {total() ? said() : 'A bar for each hour with errors'}
+            </Text>
+          </Row>
+        </Column>
+      </Ready>
+    </Widget>
+  )
+}
+
+// ── Silenced ────────────────────────────────────────────────────────────────
+
+export const silenced = defineWidget({
+  title: 'Silenced',
+  icon: 'bell',
+  blurb: 'What you silenced, and how far each is from coming back',
+  sizes: ['M'],
+  size: 'M',
+  view: SilencedView,
+})
+
+function SilencedView() {
+  const w = useWidget<typeof silenced>()
+  useSentinel()
+  const all = () => view().silenced
+  const room = () => Math.max(1, Math.floor((w.box().h - 24) / 44))
+  const next = () => {
+    const p = all()[0]?.problem
+    const s = p && silenceOf(p)
+    if (!p || !s) return 'Each is still counted'
+    return `${grouped(s.left)} more and ${p.title} comes back`
+  }
+  return (
+    <Widget testTag="silenced" badge={all().length ? String(all().length) : null} open="quiet">
+      <Ready>
+        <Show when={all().length} fallback={<Nothing text="Nothing is silenced" />}>
+          <Column weight={1} gap={10}>
+            <Column weight={1} gap={10}>
+              <For each={all().slice(0, room())}>{(c) => <Silent problem={c.problem} />}</For>
+            </Column>
+            <Text testTag="silenced-next" role="small" tone="muted" maxLines={1}>
+              {next()}
+            </Text>
+          </Column>
+        </Show>
+      </Ready>
+    </Widget>
+  )
+}
+
+function Silent(props: { problem: Problem }) {
+  const n = () => silentCount(props.problem)
+  return (
+    <Column gap={4}>
+      <Row gap={8}>
+        <Text weight={1} maxLines={1}>
+          {props.problem.title}
+        </Text>
+        <Text role="codeSmall" tone={n().close ? 'warning' : 'muted'}>
+          {n().text}
+        </Text>
+      </Row>
+      <Show when={silenceOf(props.problem)}>
+        <Progress value={near(props.problem)} tone={n().close ? 'warning' : 'muted'} />
+      </Show>
+    </Column>
+  )
+}
+
+// ── Found ───────────────────────────────────────────────────────────────────
+
+export const found = defineWidget({
+  title: 'Found',
+  icon: 'radar',
+  blurb: 'The last cause an agent found',
+  sizes: ['M'],
+  size: 'M',
+  view: FoundView,
+})
+
+function FoundView() {
+  useSentinel()
+  const it = createMemo(
+    () =>
+      cards()
+        .filter((c) => c.problem.brief && isFound(c.problem.brief))
+        .sort((a, b) => (b.problem.brief?.at ?? 0) - (a.problem.brief?.at ?? 0))[0],
+  )
+  const foot = (c: Card) => {
+    const b = c.problem.brief
+    const kin = b?.related.length ?? 0
+    const fix = c.problem.link
+      ? 'its fix is linked'
+      : c.taken
+        ? 'its fix is in a chat'
+        : b?.hasFix
+          ? 'with a fix'
+          : 'no fix proposed'
+    return `${kin ? `It explains ${count(kin, 'more problem')}, ` : ''}${fix}`.replace(/^./, (x) => x.toUpperCase())
+  }
+  return (
+    <Widget
+      testTag="found"
+      badge={it() ? SURE[it()?.problem.brief?.confidence ?? 'low'] : null}
+      open={it() ? 'problem' : 'root'}
+      openParams={it() ? { id: it()?.problem.id ?? '' } : {}}
+    >
+      <Ready>
+        <Show when={it()} fallback={<Nothing text="No agent has found a cause yet" />}>
+          {(c: Accessor<Card>) => (
+            <Column weight={1} gap={4}>
+              <Text role="strong" maxLines={1}>
+                {c().problem.title}
+              </Text>
+              <Text role="small" tone="secondary" maxLines={3} weight={1} testTag="found-says">
+                {firstSentence(c().problem.brief?.summary ?? '', 200)}
+              </Text>
+              <Text role="small" tone="muted" maxLines={1} testTag="found-foot">
+                {foot(c())}
+              </Text>
+            </Column>
+          )}
+        </Show>
+      </Ready>
+    </Widget>
+  )
+}
+
+// ── Today ───────────────────────────────────────────────────────────────────
+
+/** A dense lane's height, and what is kept under the last one for the words. */
+const LANE = 24
+const WORDS = 52
+
+export const today = defineWidget({
+  title: 'Today',
+  icon: 'radar',
+  blurb: 'Every problem of today on its hours, and which began together',
+  sizes: ['M', 'L', 'XL'],
+  size: 'L',
+  view: TodayView,
+})
+
+function TodayView() {
+  const w = useWidget<typeof today>()
+  useSentinel()
+  const lanes = createMemo(() =>
+    lanesOf({
+      cards: laneCards(view(), true).filter((c) => c.today > 0),
+      day: day(),
+      month: month(),
+      range: 1,
+      window: windowOf(1, clock(), now()),
+      clock: clock(),
+      now: now(),
+      hueOf,
+    }),
+  )
+  const words_ = () => (w.size() === 'M' ? 0 : WORDS)
+  const room = () => Math.max(1, Math.floor((w.box().h - words_()) / LANE))
+  const labelWidth = () => {
+    const longest = Math.max(0, ...lanes().tracks.map((t) => t.label.length))
+    return Math.round(Math.min(w.box().w * 0.4, Math.max(84, 24 + 7 * longest)))
+  }
+  return (
+    <Widget testTag="today" open="day">
+      <Ready>
+        <Show when={lanes().tracks.length} fallback={<Nothing text="No errors today" />}>
+          <Column weight={1} gap={8}>
+            <Timeline
+              testTag="today-lanes"
+              dense
+              now
+              from={lanes().window.from}
+              to={lanes().window.to}
+              zone={clock().timezone}
+              tracks={lanes().tracks.slice(0, room())}
+              labelWidth={labelWidth()}
+              highlights={lanes().highlights}
+            />
+            <Column weight={1} justify="end">
+              <Text testTag="today-says" role="strong" maxLines={2} visible={w.size() !== 'M'}>
+                {lanesHero(lanes(), view(), month(), clock(), now(), 1)}
+              </Text>
+            </Column>
+          </Column>
+        </Show>
+      </Ready>
+    </Widget>
+  )
+}

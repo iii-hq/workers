@@ -27,6 +27,7 @@ pub mod ingest;
 pub mod investigation;
 pub mod lifecycle;
 pub mod manifest;
+pub mod native_ui;
 pub mod normalize;
 pub mod observers;
 pub mod offload;

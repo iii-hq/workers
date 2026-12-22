@@ -43,6 +43,7 @@ packages:
   - worktree/ui
   - security-scan/ui
   - sentinel/ui
+  - sentinel/native-ui
   - github/ui
   - iii-cloud/ui
   - llm-router/ui

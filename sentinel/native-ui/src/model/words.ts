@@ -1,0 +1,300 @@
+/** What the pages say of a problem, in the person's words. */
+
+import type { Tone } from '@iii-dev/native-ui'
+import type { Hours, Look, Problem, Rule } from './api'
+import { likeLastWeek, paceText } from './hours'
+import { type Card, gaveNothing, isLooking, isOpen, silence } from './problems'
+import {
+  type Clock,
+  clockTime,
+  count,
+  DAY,
+  dateText,
+  daysAway,
+  grouped,
+  HOUR,
+  MINUTE,
+  MONTH_NAMES,
+  parts,
+  WEEKDAY_NAMES,
+} from './time'
+
+/** `today`, `yesterday`, `Monday` within a week, else `27 November`. */
+export function dayName(clock: Clock, at: number, now: number): string {
+  const days = daysAway(clock, at, now)
+  if (days === 0) return 'today'
+  if (days === -1) return 'yesterday'
+  const p = parts(clock, at)
+  if (days < 0 && days > -7) return WEEKDAY_NAMES[p.weekday]
+  if (days > 0 && days < 7) return days === 1 ? 'tomorrow' : `${WEEKDAY_NAMES[p.weekday]} ${p.day}`
+  const year = p.year === parts(clock, now).year ? '' : ` ${p.year}`
+  return `${p.day} ${MONTH_NAMES[p.month - 1]}${year}`
+}
+
+/** `13:11` today, else `Fri 14:22` within a week, else `27 Nov`. */
+export function sinceText(clock: Clock, at: number, now: number): string {
+  const days = daysAway(clock, at, now)
+  const time = clockTime(clock, at).slice(0, 5)
+  if (days === 0) return time
+  if (days > -7 && days < 0) return `${WEEKDAY_NAMES[parts(clock, at).weekday].slice(0, 3)} ${time}`
+  return dateText(clock, at, now)
+}
+
+/** The heading of the first page. */
+export const headerDay = (clock: Clock, now: number): string => {
+  const p = parts(clock, now)
+  return `${WEEKDAY_NAMES[p.weekday]} ${p.day} ${MONTH_NAMES[p.month - 1]}`
+}
+
+export interface Label {
+  word: string
+  tone: Tone
+  /** An icon in place of the dot. */
+  icon?: string
+  detail: string
+}
+
+/** Where a problem stands: red only while it goes on, amber when it came back. */
+export function labelOf(c: Card, clock: Clock, now: number): Label {
+  const p = c.problem
+  const closed = p.closedAt === null ? 'it came back' : `you closed it ${dayName(clock, p.closedAt, now)}`
+  const begun =
+    daysAway(clock, p.first, now) === 0
+      ? p.count > 1
+        ? `new today, since ${clockTime(clock, p.first).slice(0, 5)}`
+        : `new today, at ${clockTime(clock, p.first).slice(0, 5)}`
+      : `since ${sinceText(clock, c.stretch.since, now)}`
+  if (c.going) return { word: 'Still going', tone: 'danger', detail: c.back ? closed : begun }
+  if (c.back) return { word: 'Came back', tone: 'warning', icon: 'undo-2', detail: closed }
+  if (c.found) return { word: 'Cause found', tone: 'default', icon: 'circle-check', detail: begun }
+  return { word: 'New', tone: 'default', detail: begun.replace(/^new today, /, '') }
+}
+
+/** Under a problem's title, without the time that moves. */
+export function lineOf(c: Card, h: Hours, clock: Clock, now: number): string {
+  const p = c.problem
+  const pace = c.going ? paceText(c.stretch) : null
+  if (c.going) return [p.worker, pace].filter(Boolean).join(' · ')
+  const like = likeLastWeek(h, clock, now)
+  const quiet = `quiet since ${sinceText(clock, p.last, now)}${like ? `, ${like}` : ''}`
+  const why = c.found && p.brief ? `. The cause is found: ${firstSentence(p.brief.summary)}` : ''
+  return `${p.worker} · ${p.count === 1 && !c.back ? 'once' : quiet}${why}`
+}
+
+/** The first sentence of what an agent wrote, short enough for a card. */
+export function firstSentence(text: string, most = 120): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  const end = flat.search(/[.!?](\s|$)/)
+  const one = end > 0 ? flat.slice(0, end + 1) : flat
+  return one.length > most ? `${one.slice(0, most - 1).trimEnd()}…` : one
+}
+
+/** The row of one that does not need a person now. */
+export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: string | null): string {
+  const p = c.problem
+  const said = [p.worker]
+  if (c.taken) said.push(p.link ? 'its fix is linked' : 'its fix was sent to a chat')
+  else if (isLooking(c)) said.push('an agent is looking')
+  else if (daily) said.push(`${daily}${gaveNothing(c) ? ', no cause found' : ''}`)
+  else if (gaveNothing(c)) said.push('no cause found')
+  else if (c.going) said.push('still going')
+  else {
+    const [a, b] = [c.stretch.since, c.stretch.last].map((t) => clockTime(clock, t).slice(0, 5))
+    said.push(
+      daysAway(clock, p.last, now) !== 0
+        ? `last ${sinceText(clock, p.last, now)}`
+        : c.stretch.count > 1 && a === b
+          ? `all at ${a}`
+          : `stopped at ${b}`,
+    )
+  }
+  return said.join(' · ')
+}
+
+/** `2 problems need you`, and the line under it. */
+export function heroOf(needs: readonly Card[], looking: readonly Card[]): { title: string; line: string } {
+  const n = needs.length
+  if (!n) {
+    return looking.length
+      ? { title: 'Nothing needs you', line: `An agent is looking into ${count(looking.length, 'problem')}.` }
+      : { title: 'Nothing needs you', line: 'What you closed or silenced comes back by itself if it has to.' }
+  }
+  const going = needs.filter((c) => c.going).length
+  const back = needs.filter((c) => c.back && !c.going).length
+  const fixes = needs.filter((c) => !c.going && !c.back && c.found).length
+  const rest = n - going - back - fixes
+  if (n === 1) {
+    const line = going
+      ? 'It is still going.'
+      : back
+        ? 'It came back, and is quiet now.'
+        : fixes
+          ? 'Its cause is found, with a fix.'
+          : 'Nobody has looked into it yet.'
+    return { title: '1 problem needs you', line }
+  }
+  const some = (k: number, one: string, many: string) =>
+    k ? [`${k === n ? 'all' : words(k)} ${k > 1 ? many : one}`] : []
+  const said = [
+    ...some(going, 'is still going', 'are still going'),
+    ...some(back, 'came back', 'came back'),
+    ...some(fixes, 'has a fix', 'have a fix'),
+    ...some(rest, 'is new', 'are new'),
+  ].join(', ')
+  return { title: `${n} problems need you`, line: `${said[0].toUpperCase()}${said.slice(1)}.` }
+}
+
+const SMALL = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
+export const words = (n: number): string => SMALL[n] ?? String(n)
+
+// ── Silence ─────────────────────────────────────────────────────────────────
+
+/** `Silent until 50 more`, once it was asked for. */
+export function ruleSaid(rule: Rule, worker: string): string {
+  if (rule.kind === 'forever') return 'Silent for good'
+  if (rule.kind === 'version_change') return `Silent until a new version of ${worker}`
+  return `Silent until ${grouped(rule.count)} more`
+}
+
+/** `mailer · 7 more and you hear it`. */
+export function silentLine(p: Problem): string {
+  const s = silence(p)
+  if (s && s.done / s.of > 0.5) return `${p.worker} · ${grouped(s.left)} more and you hear it`
+  if (p.rule?.kind === 'occurrences') return `${p.worker} · until ${grouped(p.rule.count)} more`
+  if (p.rule?.kind === 'version_change') return `${p.worker} · until a new version runs`
+  return `${p.worker} · for good`
+}
+
+/** `About 7 hours, at its pace`: how long `errors` more take. */
+export function aboutText(ms: number): string {
+  if (ms < 90 * MINUTE) return `About ${count(Math.max(1, Math.round(ms / MINUTE)), 'minute')}`
+  if (ms < 36 * HOUR) return `About ${count(Math.round(ms / HOUR), 'hour')}`
+  if (ms < 60 * DAY) return `About ${count(Math.round(ms / DAY), 'day')}`
+  return `About ${count(Math.round(ms / (30 * DAY)), 'month')}`
+}
+
+export const sameRule = (a: Rule | null, b: Rule | null): boolean =>
+  a?.kind === b?.kind && (a?.kind !== 'occurrences' || a.count === (b as { count: number }).count)
+
+// ── A problem's own page ────────────────────────────────────────────────────
+
+/** `inventory · came back today`. */
+export function stateLine(c: Card, clock: Clock, now: number): string {
+  const p = c.problem
+  const state =
+    p.status === 'ignored'
+      ? 'silenced'
+      : p.status === 'resolved'
+        ? p.untilVersion
+          ? 'closed until a new version'
+          : 'closed'
+        : isLooking(c)
+          ? 'an agent is looking'
+          : c.back
+            ? `came back ${dayName(clock, p.backAt as number, now)}`
+            : daysAway(clock, p.first, now) === 0
+              ? 'new today'
+              : c.found
+                ? 'cause found'
+                : 'open'
+  return `${p.worker} · ${state}`
+}
+
+/** The big words of a problem's page. */
+export function problemHero(c: Card, clock: Clock, now: number): { title: string; line: string } {
+  const p = c.problem
+  const quiet = c.going ? 'It is still going.' : `Quiet since ${sinceText(clock, p.last, now)}.`
+  if (p.status === 'ignored') {
+    const s = silence(p)
+    return {
+      title: p.rule ? ruleSaid(p.rule, p.worker) : 'Silenced',
+      line: s ? `${s.done} of ${s.of} since then. It is still counted.` : 'It is still counted.',
+    }
+  }
+  if (p.status === 'resolved') {
+    return p.untilVersion
+      ? {
+          title: 'Closed until a new version',
+          line: `What ${p.closedOn ?? 'this version'} still does is counted, and stays quiet.`,
+        }
+      : { title: 'Closed', line: 'The next error opens it again.' }
+  }
+  const errors = c.today || p.count
+  if (c.back) {
+    const closed =
+      p.closedAt === null
+        ? ''
+        : `You closed it ${dayName(clock, p.closedAt, now)}${p.closedOn ? `, on ${p.closedOn}` : ''}. `
+    const since = daysAway(clock, p.backAt as number, now) === 0
+    const day = dayName(clock, p.backAt as number, now)
+    return {
+      title: `Came back ${day}${since && c.today ? `, ${count(c.today, 'time')}` : ''}`,
+      line: `${closed}${quiet}`,
+    }
+  }
+  if (daysAway(clock, p.first, now) === 0) {
+    return { title: `New today, ${count(errors, 'error')}`, line: quiet }
+  }
+  return { title: count(p.count, 'error'), line: `Since ${dayName(clock, p.first, now)}. ${quiet}` }
+}
+
+export const SURE = { high: 'sure', medium: 'fairly sure', low: 'not sure' } as const
+
+/** What a problem's history says happened. */
+export function moveText(
+  move: { from: string | null; to: string; reason: string | null; actor: string },
+  you: boolean,
+): string {
+  const who = you ? 'You' : 'Somebody'
+  switch (move.reason) {
+    case 'regression':
+      return 'Came back'
+    case 'ignore_expired':
+      return 'Its silence ended'
+    case 'resolved':
+      return `${who} closed it`
+    case 'ignored':
+      return move.from === 'ignored' ? `${who} changed its silence` : `${who} silenced it`
+    case 'diagnosed':
+      return 'An agent found the cause'
+    case 'reopened':
+      return move.from === 'ignored' ? `${who} asked to hear it again` : `${who} opened it again`
+    case 'investigating':
+      return 'An agent began to look'
+    case 'undone':
+      return `${who} took it back`
+    default:
+      return move.from === 'investigating' ? 'The agent stopped' : `It is ${move.to} now`
+  }
+}
+
+export const openOr = (p: Problem): 'open' | 'silenced' | 'closed' =>
+  isOpen(p) ? 'open' : p.status === 'ignored' ? 'silenced' : 'closed'
+
+/** The two last looks that ended: `The last two took 4 min.`; null before one did. */
+export function tookLine(looks: readonly Look[]): string | null {
+  const ended = looks
+    .filter((l) => l.status !== 'running' && l.status !== 'cancelled' && l.status !== 'failed' && l.tookMs)
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .slice(0, 2)
+    .map((l) => Math.max(1, Math.round((l.tookMs as number) / MINUTE)))
+  if (!ended.length) return null
+  const [a, b = a] = ended
+  const span = a === b ? `${a}` : `${Math.min(a, b)} to ${Math.max(a, b)}`
+  return ended.length > 1 ? `The last two took ${span} min.` : `The last one took ${span} min.`
+}
+
+/** The words of an error of the worker's, without its code. */
+export function why(e: unknown): string {
+  const { code, message } = (e ?? {}) as { code?: string; message?: string }
+  const said = String(message ?? e ?? '')
+  if (code === 'timeout') return 'the engine did not answer in time'
+  if (code === 'function_not_found') return 'this version of the sentinel worker cannot do it'
+  const known = /sentinel\/([a-z_]+): (.*)/s.exec(said)
+  if (!known) return said || 'it did not say why'
+  const [, kind, rest] = known
+  if (kind === 'no_model') return 'no model is set for it. Choose one in the sentinel worker’s configuration'
+  if (kind === 'harness_unavailable') return 'the harness worker is not running, and the agent runs in it'
+  if (kind === 'invalid_transition') return 'something else happened to it meanwhile'
+  return rest
+}

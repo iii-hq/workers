@@ -1,0 +1,468 @@
+/** What the worker answers, read entry by entry: one bad entry is left out, never the whole list. */
+
+import type { JsonObject } from '@iii-dev/native-ui'
+import { type Clock, UTC } from './time'
+
+export const STATUSES = ['new', 'investigating', 'diagnosed', 'resolved', 'regressed', 'ignored'] as const
+export type Status = (typeof STATUSES)[number]
+
+/** How long a silence lasts. */
+export type Rule = { kind: 'forever' } | { kind: 'occurrences'; count: number } | { kind: 'version_change' }
+
+export type Confidence = 'high' | 'medium' | 'low'
+
+/** The cause in short, as the list carries it. */
+export interface Brief {
+  investigationId: string
+  at: number
+  summary: string
+  category: string
+  confidence: Confidence
+  hasFix: boolean
+  /** The problems the agent says have the same cause. */
+  related: readonly string[]
+}
+
+export interface Problem {
+  id: string
+  title: string
+  worker: string
+  fn: string | null
+  status: Status
+  /** false: closed tabs, bad arguments and the like, which the worker keeps apart. */
+  relevant: boolean
+  count: number
+  first: number
+  last: number
+  version: string | null
+  firstVersion: string | null
+  /** When it came back after it was closed or its silence ended. */
+  backAt: number | null
+  closedAt: number | null
+  closedOn: string | null
+  /** Closed only until another version of its worker runs. */
+  untilVersion: boolean
+  rule: Rule | null
+  /** Where the silence counts from. */
+  from: { count: number; version: string | null } | null
+  hasCause: boolean
+  brief: Brief | null
+  link: { url: string; title: string; at: number } | null
+}
+
+export const LOOK_STATUSES = ['running', 'completed', 'failed', 'cancelled', 'open'] as const
+export type LookStatus = (typeof LOOK_STATUSES)[number]
+
+/** One time an agent looked into a problem. */
+export interface Look {
+  id: string
+  problemId: string
+  errorId: string
+  sessionId: string
+  status: LookStatus
+  error: string | null
+  repository: string | null
+  checkout: string | null
+  startedAt: number
+  endedAt: number | null
+  tookMs: number | null
+}
+
+export interface Evidence {
+  kind: 'code' | 'trace' | 'log'
+  path: string | null
+  line: number | null
+  spanId: string | null
+  excerpt: string
+  why: string
+}
+
+export interface Cause {
+  investigationId: string
+  sessionId: string
+  at: number
+  summary: string
+  category: string
+  confidence: Confidence
+  text: string
+  evidence: readonly Evidence[]
+  fix: { text: string; files: readonly string[]; risk: 'low' | 'medium' | 'high'; steps: readonly string[] } | null
+  missing: readonly string[]
+  related: readonly string[]
+}
+
+/** One error of a problem. */
+export interface Occurrence {
+  id: string
+  at: number
+  source: string
+  traceId: string | null
+  sessionId: string | null
+  version: string | null
+  message: string
+  /** Its spans and its log are kept. */
+  whole: boolean
+}
+
+export interface Details {
+  problem: Problem
+  message: string
+  latest: Occurrence | null
+  cause: Cause | null
+  look: Look | null
+}
+
+export interface Move {
+  id: string
+  from: Status | null
+  to: Status
+  reason: string | null
+  actor: string
+  at: number
+}
+
+export interface Hours {
+  problemId: string
+  /** Oldest first, only the hours with errors. */
+  hours: readonly { at: number; count: number }[]
+  /** The moment of each error, oldest first; null when there are too many of them. */
+  times: readonly number[] | null
+}
+
+export interface Activity {
+  clock: Clock
+  from: number
+  to: number
+  byProblem: ReadonlyMap<string, Hours>
+}
+
+export interface Health {
+  on: boolean
+  traces: boolean
+  logs: boolean
+  read: number
+  hidden: number
+  lost: number
+  pausedUntil: number | null
+  repositories: readonly { id: string; exists: boolean; workers: readonly string[] }[]
+  unread: readonly string[]
+  problem: string | null
+}
+
+export interface Span {
+  id: string
+  parent: string | null
+  name: string
+  worker: string
+  fn: string | null
+  from: number
+  to: number
+  failed: boolean
+  said: string | null
+  depth: number
+  attributes: JsonObject
+}
+
+export interface Bundle {
+  worker: string
+  version: string | null
+  originId: string
+  spans: readonly Span[]
+  logs: readonly { at: number; level: string; text: string; spanId: string | null }[]
+  /** Fields of the span that failed and of its trace. */
+  fields: JsonObject
+  cut: boolean
+}
+
+type Bag = Record<string, unknown>
+
+export const obj = (v: unknown): Bag | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Bag) : null)
+export const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
+export const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+const texts = (v: unknown): string[] => list(v).filter((t): t is string => typeof t === 'string' && t.trim() !== '')
+const among = <T extends string>(v: unknown, all: readonly T[]): T | null => all.find((x) => x === v) ?? null
+const each = <T>(v: unknown, read: (o: Bag) => T | null): T[] =>
+  list(v).flatMap((e) => {
+    const o = obj(e)
+    const one = o && read(o)
+    return one ? [one] : []
+  })
+const level = (v: unknown): 'low' | 'medium' | 'high' => among(v, ['low', 'medium', 'high'] as const) ?? 'low'
+
+export function readClock(v: unknown): Clock {
+  const o = obj(v)
+  const timezone = str(o?.timezone)
+  const offsets = each(o?.offsets, (e) => {
+    const from = num(e.from)
+    const seconds = num(e.seconds)
+    return from === null || seconds === null ? null : { from, seconds }
+  })
+  if (!timezone || !offsets.length) return UTC
+  return { timezone, now: num(o?.now) ?? 0, offsets }
+}
+
+function readRule(v: unknown): Rule | null {
+  const o = obj(v)
+  if (o?.kind === 'forever' || o?.kind === 'version_change') return { kind: o.kind }
+  const count = num(o?.count)
+  return o?.kind === 'occurrences' && count ? { kind: 'occurrences', count } : null
+}
+
+function readBrief(v: unknown): Brief | null {
+  const o = obj(v)
+  const summary = str(o?.summary)
+  if (!o || !summary) return null
+  return {
+    investigationId: str(o.investigation_id) ?? '',
+    at: num(o.created_ms) ?? 0,
+    summary,
+    category: str(o.category) ?? 'unknown',
+    confidence: level(o.confidence),
+    hasFix: o.has_fix === true,
+    related: texts(o.related_groups),
+  }
+}
+
+export function readProblem(v: unknown): Problem | null {
+  const o = obj(v)
+  const id = str(o?.id)
+  const status = among(o?.status, STATUSES)
+  if (!o || !id || !status) return null
+  const from = obj(o.ignore_baseline)
+  const link = obj(o.link)
+  const url = str(link?.url)
+  return {
+    id,
+    title: str(o.title) ?? 'An error without a message',
+    worker: str(o.service_name) ?? 'unknown',
+    fn: str(o.function_id),
+    status,
+    relevant: o.relevant !== false,
+    count: num(o.occurrence_count) ?? 0,
+    first: num(o.first_seen_ms) ?? 0,
+    last: num(o.last_seen_ms) ?? 0,
+    version: str(o.last_version),
+    firstVersion: str(o.first_version),
+    backAt: num(o.regressed_at_ms),
+    closedAt: num(o.resolved_at_ms),
+    closedOn: str(o.resolved_version),
+    untilVersion: o.resolve_until_version_change === true,
+    rule: readRule(o.ignore_rule),
+    from: from && { count: num(from.occurrence_count) ?? 0, version: str(from.worker_version) },
+    hasCause: o.has_diagnosis === true,
+    brief: readBrief(o.diagnosis),
+    link: url ? { url, title: str(link?.title) ?? url, at: num(link?.at_ms) ?? 0 } : null,
+  }
+}
+
+export function readProblems(v: unknown): { problems: Problem[]; total: number } {
+  const o = obj(v)
+  const problems = each(o?.groups, readProblem)
+  return { problems, total: num(o?.total) ?? problems.length }
+}
+
+export function readLook(v: unknown): Look | null {
+  const o = obj(v)
+  const id = str(o?.id)
+  const problemId = str(o?.group_id)
+  const status = among(o?.status, LOOK_STATUSES)
+  if (!o || !id || !problemId || !status) return null
+  const startedAt = num(o.created_ms) ?? 0
+  const endedAt = num(o.finished_ms)
+  return {
+    id,
+    problemId,
+    errorId: str(o.occurrence_id) ?? '',
+    sessionId: str(o.session_id) ?? '',
+    status,
+    error: str(o.error),
+    repository: str(o.repository_id),
+    checkout: str(o.checkout_ref),
+    startedAt,
+    endedAt,
+    tookMs: num(o.duration_ms) ?? (endedAt === null ? null : Math.max(0, endedAt - startedAt)),
+  }
+}
+
+export const readLooks = (v: unknown): Look[] => each(obj(v)?.investigations, readLook)
+
+function readCause(v: unknown): Cause | null {
+  const o = obj(v)
+  const d = obj(o?.diagnosis)
+  const summary = str(d?.summary)
+  // One that did not validate has nothing a person should read as a cause.
+  if (!o || !d || !summary || o.valid === false) return null
+  const root = obj(d.root_cause)
+  const fix = obj(d.proposed_fix)
+  return {
+    investigationId: str(o.investigation_id) ?? '',
+    sessionId: str(o.session_id) ?? '',
+    at: num(o.created_ms) ?? 0,
+    summary,
+    category: str(d.category) ?? 'unknown',
+    confidence: level(d.confidence),
+    text: str(root?.description) ?? '',
+    evidence: each(root?.evidence, (e) => {
+      const kind = among(e.kind, ['code', 'trace', 'log'] as const)
+      return (
+        kind && {
+          kind,
+          path: str(e.path),
+          line: num(e.line),
+          spanId: str(e.span_id),
+          excerpt: str(e.excerpt) ?? '',
+          why: str(e.why) ?? '',
+        }
+      )
+    }),
+    fix: fix && {
+      text: str(fix.description) ?? '',
+      files: texts(fix.files),
+      risk: level(fix.risk),
+      steps: texts(fix.steps),
+    },
+    missing: texts(d.missing_evidence),
+    related: texts(d.related_groups),
+  }
+}
+
+export function readOccurrence(v: unknown): Occurrence | null {
+  const o = obj(v)
+  const id = str(o?.id)
+  const at = num(o?.at_ms)
+  if (!o || !id || at === null) return null
+  return {
+    id,
+    at,
+    source: str(o.source) ?? '',
+    traceId: str(o.trace_id),
+    sessionId: str(o.session_id),
+    version: str(o.worker_version),
+    message: str(o.message) ?? 'It said nothing',
+    whole: o.has_evidence === true,
+  }
+}
+
+export function readOccurrences(v: unknown): { errors: Occurrence[]; total: number } {
+  const o = obj(v)
+  const errors = each(o?.occurrences, readOccurrence)
+  return { errors, total: num(o?.total) ?? errors.length }
+}
+
+export function readDetails(v: unknown): Details | null {
+  const o = obj(v)
+  const problem = readProblem(o?.group)
+  if (!o || !problem) return null
+  return {
+    problem,
+    message: str(o.message_sample) ?? '',
+    latest: readOccurrence(o.latest_occurrence),
+    cause: readCause(o.diagnosis),
+    look: readLook(o.active_investigation) ?? readLook(o.latest_investigation),
+  }
+}
+
+export const readMoves = (v: unknown): Move[] =>
+  each(obj(v)?.transitions, (o) => {
+    const id = str(o.id)
+    const to = among(o.to_status, STATUSES)
+    const at = num(o.at_ms)
+    if (!id || !to || at === null) return null
+    return { id, from: among(o.from_status, STATUSES), to, reason: str(o.reason), actor: str(o.actor) ?? '', at }
+  })
+
+/** The notes of a look, oldest first. */
+export const readNotes = (v: unknown): { at: number; text: string }[] =>
+  each(obj(v)?.notes, (o) => {
+    const text = str(o.text)
+    return text ? { at: num(o.at_ms) ?? 0, text } : null
+  })
+
+export function readActivity(v: unknown): Activity | null {
+  const o = obj(v)
+  const from = num(o?.from_ms)
+  const to = num(o?.to_ms)
+  if (!o || from === null || to === null) return null
+  const all = each(o.groups, (g): Hours | null => {
+    const problemId = str(g.group_id)
+    if (!problemId) return null
+    const times = Array.isArray(g.times) && g.times_cut !== true ? g.times.filter((t) => num(t) !== null) : null
+    return {
+      problemId,
+      hours: each(g.hours, (h) => {
+        const at = num(h.at_ms)
+        const count = num(h.count)
+        return at === null || !count ? null : { at, count }
+      }),
+      times: times ? (times as number[]).sort((a, b) => a - b) : null,
+    }
+  })
+  return { clock: readClock(o.clock), from, to, byProblem: new Map(all.map((h) => [h.problemId, h])) }
+}
+
+export function readHealth(v: unknown): Health | null {
+  const o = obj(v)
+  if (!o) return null
+  const [engine, sources, ingest] = [obj(o.engine), obj(o.sources), obj(o.ingest)]
+  const n = (key: string) => num(ingest?.[key]) ?? 0
+  return {
+    on: o.enabled === true,
+    traces: sources?.trace === true && engine?.trace_store !== 'disabled',
+    logs: sources?.log === true && engine?.logs !== false,
+    read: n('processed_total'),
+    hidden: n('redactions'),
+    lost: n('lost_before_capture') + n('tick_backlog_dropped') + n('dropped_failed'),
+    pausedUntil: num(ingest?.paused_until),
+    repositories: each(o.repositories, (r) => {
+      const id = str(r.id)
+      return id ? { id, exists: r.exists === true, workers: texts(r.workers) } : null
+    }),
+    unread: texts(o.ignore_services),
+    problem: str(o.config_error),
+  }
+}
+
+const NANO = 1_000_000
+
+export function readBundle(v: unknown): Bundle | null {
+  const o = obj(obj(v)?.evidence)
+  if (!o) return null
+  const origin = str(o.origin_span_id) ?? ''
+  const spans = each(o.spans, (s): (Span & { events: Bag[] }) | null => {
+    const id = str(s.span_id)
+    const from = num(s.start_time_unix_nano)
+    if (!id || from === null) return null
+    return {
+      id,
+      parent: str(s.parent_span_id),
+      name: str(s.name) ?? 'A call',
+      worker: str(s.service_name) ?? '',
+      fn: str(s.function_id),
+      from: from / NANO,
+      to: (num(s.end_time_unix_nano) ?? from) / NANO,
+      failed: /error/i.test(str(s.status) ?? ''),
+      said: str(s.status_description),
+      depth: num(s.depth) ?? 0,
+      attributes: (obj(s.attributes) ?? {}) as JsonObject,
+      events: each(s.events, (e) => e),
+    }
+  })
+  const failed = spans.find((s) => s.id === origin) ?? spans.find((s) => s.failed)
+  const cut = obj(o.truncated)
+  return {
+    worker: str(obj(o.worker)?.service_name) ?? '',
+    version: str(obj(o.worker)?.version),
+    originId: origin,
+    spans: spans.map(({ events: _, ...span }) => span),
+    logs: each(o.logs, (l) => {
+      const text = str(l.body)
+      const at = num(l.timestamp_unix_nano)
+      return text && at !== null
+        ? { at: at / NANO, level: str(l.severity_text) ?? '', text, spanId: str(l.span_id) }
+        : null
+    }),
+    fields: { ...((obj(o.trace_tags) ?? {}) as JsonObject), ...(failed?.attributes ?? {}) },
+    cut: Object.values(cut ?? {}).some((n) => (num(n) ?? 0) > 0),
+  }
+}

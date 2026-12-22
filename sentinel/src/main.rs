@@ -170,6 +170,8 @@ async fn main() -> Result<()> {
     // The page registers with the interface, before the durable claim: a
     // console that can see the worker must be able to see its page.
     sentinel::ui::register(&iii);
+    // Kept: the handle holds the function the iii app reads.
+    let _native_ui = sentinel::native_ui::register(&iii);
 
     let observers = Observers::default();
     // One extra pass closes the boot gap: an update that landed between the

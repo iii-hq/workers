@@ -1,0 +1,283 @@
+/** The pieces the pages share. */
+
+import {
+  type Accessor,
+  Button,
+  Column,
+  type Component,
+  createMemo,
+  createSignal,
+  EmptyState,
+  Icon,
+  iii,
+  type JSX,
+  type JsonObject,
+  ListRow,
+  Row,
+  Sheet,
+  Show,
+  Spinner,
+  StatusDot,
+  StatusPanel,
+  Text,
+  Timestamp,
+} from '@iii-dev/native-ui'
+import { silence } from './actions'
+import type { Problem, Rule } from './model/api'
+import { waitOf } from './model/hours'
+import { type Card, near, silence as silenceOf } from './model/problems'
+import { type Clock, zoneText } from './model/time'
+import { aboutText, type Label, labelOf, silentLine } from './model/words'
+import {
+  card,
+  cardFor,
+  clock,
+  health,
+  hoursError,
+  load,
+  loadError,
+  now,
+  OnScreen,
+  reading,
+  usePlace,
+  useSentinel,
+} from './store'
+
+/** A page: it follows the worker, and what is in it knows when another page covers it. */
+export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
+  useSentinel()
+  return (
+    <OnScreen.Provider value={usePlace()}>
+      <View params={props.params} />
+    </OnScreen.Provider>
+  )
+}
+
+export const isWide = (): boolean => iii.env.windowClass === 'wide'
+
+/**
+ * A small heading over a part of a page, with a few words at its end. Rows go
+ * from edge to edge, with the room the host gives them; the rest keeps 16.
+ */
+export function Section(props: {
+  title: string
+  aside?: string | null
+  /** In place of the words: a badge. */
+  end?: JSX.Element
+  /** What is under it is rows. */
+  rows?: boolean
+  testTag?: string
+  children?: JSX.Element
+}) {
+  return (
+    <Column gap={8} testTag={props.testTag}>
+      <Row gap={12} align="center" padding={[0, 16]}>
+        <Text role="micro" tone="muted" maxLines={1} weight={1} testTag={props.testTag && `${props.testTag}-title`}>
+          {props.title}
+        </Text>
+        <Text
+          role="small"
+          tone="muted"
+          maxLines={1}
+          visible={!!props.aside}
+          testTag={props.testTag && `${props.testTag}-aside`}
+        >
+          {props.aside ?? ''}
+        </Text>
+        {props.end}
+      </Row>
+      <Column gap={8} padding={props.rows ? 0 : [0, 16]}>
+        {props.children}
+      </Column>
+    </Column>
+  )
+}
+
+/** The clock every time on the screen is read on. */
+export const zoneLine = (c: Clock): string => (c.timezone === 'UTC' ? 'UTC' : `${zoneText(c.timezone)} time`)
+
+/** Before there is anything to show: reading, or why not. */
+export function Waiting(props: { what: string; error?: string; retry?: () => void }) {
+  const said = () => props.error || loadError()
+  return (
+    <Show when={said()} fallback={<Spinner testTag="loading" padding={32} />}>
+      {(message: Accessor<string>) => (
+        <EmptyState
+          testTag="error"
+          icon="radar"
+          title={`Couldn’t read ${props.what}`}
+          description={message()}
+          actions={
+            <Button
+              testTag="retry"
+              small
+              enabled={iii.env.online}
+              onPress={() => (props.retry ? props.retry() : void load())}
+            >
+              Retry
+            </Button>
+          }
+        />
+      )}
+    </Show>
+  )
+}
+
+/** What is wrong with what is on screen, over a page that still works. */
+export function Notice() {
+  const said = () => {
+    if (!reading()) return null
+    if (loadError()) return { headline: 'This may be out of date', detail: loadError() }
+    const h = health()
+    if (h?.problem) return { headline: 'Its configuration was refused', detail: h.problem }
+    if (h && !h.on) {
+      return { headline: 'It is not watching', detail: 'New errors are not read until it is turned on, or ready.' }
+    }
+    if (h?.pausedUntil && h.pausedUntil > now()) {
+      return {
+        headline: 'It stopped reading for a moment',
+        detail: 'Too many errors came at once. It goes on by itself.',
+      }
+    }
+    if (hoursError()) return { headline: 'The hours are missing', detail: hoursError() }
+    return null
+  }
+  return (
+    <Show when={said()}>
+      {(s: Accessor<{ headline: string; detail: string }>) => (
+        <StatusPanel testTag="notice" variant="warn" headline={s().headline} detail={s().detail} padding={[8, 12]} />
+      )}
+    </Show>
+  )
+}
+
+/** The dot or the icon of where a problem stands. */
+export function Mark(props: { label: Label }) {
+  const dot = () => (props.label.tone === 'danger' ? 'alert' : props.label.tone === 'warning' ? 'warn' : 'ink')
+  return (
+    <Show when={props.label.icon} fallback={<StatusDot tone={dot()} pulse={props.label.tone === 'danger'} />}>
+      {(icon: Accessor<string>) => <Icon name={icon()} size={16} tone={props.label.tone} />}
+    </Show>
+  )
+}
+
+/** Where a problem stands, in a word and why. */
+export function Standing(props: { card: Card; end?: JSX.Element }) {
+  const label = createMemo(() => labelOf(props.card, clock(), now()))
+  return (
+    <Row gap={8} align="center">
+      <Mark label={label()} />
+      <Text role="smallStrong" tone={label().tone} maxLines={1}>
+        {label().word}
+      </Text>
+      <Text role="small" tone="secondary" maxLines={1} weight={1}>
+        {label().detail}
+      </Text>
+      {props.end}
+    </Row>
+  )
+}
+
+/** `mailer · one every 9 min, the last one 4 min ago`: what moves is the host's. */
+export function LastOne(props: { card: Card; line: string }) {
+  return (
+    <Show
+      when={props.card.going}
+      fallback={
+        <Text role="small" tone="secondary" maxLines={3}>
+          {props.line}
+        </Text>
+      }
+    >
+      <Row gap={4} wrap>
+        <Text role="small" tone="secondary">
+          {`${props.line}, the last one`}
+        </Text>
+        <Timestamp at={props.card.problem.last} style="relative" role="small" tone="secondary" />
+      </Row>
+    </Show>
+  )
+}
+
+// ── Silence, in three choices ───────────────────────────────────────────────
+
+/** How many more errors a silence lasts, when it is not chosen. */
+const SOME = 50
+
+export function choices(c: Card): { rule: Rule; label: string; say: string; tag: string }[] {
+  const p = c.problem
+  const wait = waitOf(p, c.stretch, now())
+  const all: { rule: Rule; label: string; say: string; tag: string }[] = [
+    {
+      rule: { kind: 'occurrences', count: SOME },
+      label: `It happens ${SOME} more times`,
+      say: wait === null ? 'Too few to say when that is' : `${aboutText(wait * SOME)}, at its pace`,
+      tag: 'some',
+    },
+  ]
+  // Without a version there is nothing a new one would differ from.
+  if (p.version) {
+    all.push({
+      rule: { kind: 'version_change' },
+      label: `A new version of ${p.worker} runs`,
+      say: `Now it is ${p.version}`,
+      tag: 'version',
+    })
+  }
+  all.push({
+    rule: { kind: 'forever' },
+    label: 'For good',
+    say: 'You can still find it under Silenced',
+    tag: 'forever',
+  })
+  return all
+}
+
+/** The sheet with the three ways to keep a problem quiet. */
+export function SilenceSheet(props: { of: Problem | null; onClose: () => void; onDone?: () => void }) {
+  const it = () => (props.of ? (card(props.of.id) ?? cardFor(props.of)) : null)
+  const [busy, setBusy] = createSignal(false)
+  const pick = async (p: Problem, rule: Rule) => {
+    if (busy()) return
+    setBusy(true)
+    try {
+      if (!(await silence(p, rule))) return
+      props.onClose()
+      props.onDone?.()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Sheet testTag="silence-sheet" open={!!props.of} title="Silence it until" onDismiss={props.onClose}>
+      <Show when={it()}>
+        {(c: Accessor<Card>) => (
+          <Column padding={[0, 0, 12, 0]}>
+            <Text role="small" tone="muted" padding={[0, 16, 8, 16]}>
+              {`${c().problem.title}. It is still counted.`}
+            </Text>
+            {choices(c()).map((way) => (
+              <ListRow
+                testTag={`silence-${way.tag}`}
+                title={way.label}
+                subtitle={way.say}
+                enabled={!busy()}
+                onPress={() => void pick(c().problem, way.rule)}
+              />
+            ))}
+          </Column>
+        )}
+      </Show>
+    </Sheet>
+  )
+}
+
+/** `43 of 50`, and whether that is close. */
+export function silentCount(p: Problem): { text: string; close: boolean } {
+  const s = silenceOf(p)
+  if (s) return { text: `${s.done} of ${s.of}`, close: near(p) > 0.8 }
+  const since = Math.max(0, p.count - (p.from?.count ?? 0))
+  return { text: String(since).replace(/\B(?=(\d{3})+$)/g, ','), close: false }
+}
+
+export { silentLine }
