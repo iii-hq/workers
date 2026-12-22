@@ -9,16 +9,14 @@ export type { Step, StepState } from './render/data-pure'
 export {
   Avatar,
   type AvatarProps,
-  Gauge,
-  type GaugeProps,
-  hueOfName,
-  initialsOf,
   Meter,
   type MeterProps,
   type MeterSegment,
   StepMarker,
   Steps,
   type StepsProps,
+  StepTile,
+  type StepTileProps,
   Timestamp,
   type TimestampProps,
 } from './render/parts'

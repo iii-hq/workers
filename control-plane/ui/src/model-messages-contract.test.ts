@@ -17,7 +17,7 @@ const thread: ThreadAnswer = {
   where: { kind: 'dm' },
   project: { id: 'p1', name: 'my-app', how: { by: 'agent' } },
   context: { running: [{ id: 'a1', label: 'Agent session', state: 'running' }], tickets: [], changes: [{ kind: 'activity', ref: 'a2', label: 'Release (failed)', at: 5 }], unread: ['kanban'] },
-  brief: { text: 'b', facts: [{ kind: 'ticket', ref: 'KAN-1', label: 'Fix it' }] },
+  brief: { wants: 'Is my-app down?', matters: null, reply: 'Looking at it now.', risk: null, facts: [{ kind: 'ticket', ref: 'KAN-1', label: 'Fix it' }] },
   brief_state: 'ready',
   draft: null,
   draft_state: null,

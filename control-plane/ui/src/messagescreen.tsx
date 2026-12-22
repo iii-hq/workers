@@ -13,10 +13,8 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Eyebrow,
   IconButton,
   Kbd,
-  SegmentedControl,
   ShadcnTextarea,
   Skeleton,
   StatusDot,
@@ -24,11 +22,14 @@ import {
 } from '@iii-dev/console-ui'
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowLeft, Ban, Bot, Check, ExternalLink, LoaderCircle, PenLine, RefreshCw, Send, Sparkles, Square, Unplug } from '@iii-workers/icons'
+import { StepMarker, Steps } from '@iii-dev/native-ui-web/parts'
+import { Activity, ArrowLeft, Ban, Bot, Check, ChevronDown, ExternalLink, GitBranch, GitPullRequest, History, LoaderCircle, RefreshCw, Reply, Send, ShieldAlert, Sparkles, Square, Ticket, Unplug } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchThread, respond, sendToThread } from './api'
 import { fetchChannels } from './api-company'
 import { channelWord } from './company'
+import type { ProjectChip } from './first'
+import { StateRing } from './first-view'
 import { useRead } from './live'
 import { useWidth } from './media'
 import { ChannelGlyph, PersonAvatar, ProjectPicker } from './messages'
@@ -37,16 +38,18 @@ import {
   answerEvent,
   boxState,
   type BoxState,
-  briefLines,
+  type BriefState,
   briefState,
   bubbles,
   canSend,
   channelDown,
   contextState,
-  howWords,
   initialOf,
   isMessageChannel,
   lineText,
+  marked,
+  nowRows,
+  riskWords,
   isAnswered,
   isRefusal,
   placeholder,
@@ -54,13 +57,13 @@ import {
   refusalWords,
   sendsAsLine,
   sentFoot,
-  ticketColumnWord,
-  toMs,
-  waitWord,
   whereWords,
 } from './model-messages'
 import { LIVE_EVENTS } from './api'
-import type { ProjectRow, RefusalCode, ThreadAnswer } from './types'
+import { KIND_ICON } from './kinds'
+import { rowKindOf } from './model-work'
+import type { ActivitySummary, ProjectRow, RefusalCode, ThreadAnswer } from './types'
+import { Age } from './ui'
 
 export interface MessageScreenProps {
   host: Host
@@ -68,6 +71,9 @@ export interface MessageScreenProps {
   /** Start with the agent drafting (the Draft button of the row). */
   startDraft: boolean
   projects: readonly ProjectRow[]
+  /** The projects of the first screen, for the ring of the one it is about. */
+  chips: readonly ProjectChip[]
+  activities: readonly ActivitySummary[]
   now: number
   onBack: () => void
   /** The work list must read again (the item closed, the count changed). */
@@ -75,8 +81,6 @@ export interface MessageScreenProps {
   onOpenChannel: (threadActivityId: string | null) => void
   /** "Show in Work": the project's work. */
   onShowInWork: (projectId: string) => void
-  onOpenHistory: () => void
-  onOpenBoard: () => void
   /** Sharing › Channels, to link a Slack user. */
   onOpenChannels: () => void
 }
@@ -85,32 +89,38 @@ const POLL_MS = 1500
 
 // --- the thread ----------------------------------------------------------------------------------------------
 
-function ThreadHeader({ t, onOpenChannel, menu }: { t: ThreadAnswer; onOpenChannel: () => void; menu: React.ReactNode }) {
+/** Who wrote and where; on a phone it is the screen's own bar, with the way back. */
+function ThreadHeader({ t, onBack, onOpenChannel, menu }: { t: ThreadAnswer; onBack: (() => void) | null; onOpenChannel: () => void; menu: React.ReactNode }) {
   const channel = isMessageChannel(t.channel) ? t.channel : null
   const who = t.from?.label ?? 'Someone'
-  const where = whereWords(channel, t.where)
-  const about = t.project ? `about ${t.project.name}` : 'not about a project'
   const channelName = channel ? channelWord(channel) : 'the channel'
-  const place = channel === 'email' ? `Email · ${t.where?.label ?? ''}` : channel === 'slack' ? `In ${where} · Slack` : channelName
+  const where = channel === 'email' ? (t.where?.label ?? channelName) : whereWords(channel, t.where)
   return (
-    <header className="cp-ms-th">
-      <PersonAvatar name={who} channel={channel} size={36} />
+    <header className={`cp-ms-th ${onBack ? 'is-bar' : ''}`}>
+      {onBack && (
+        <IconButton label="Back to Work" size="md" variant="ghost" onClick={onBack}>
+          <ArrowLeft size={16} />
+        </IconButton>
+      )}
+      <PersonAvatar name={who} channel={channel} size={onBack ? 32 : 36} />
       <span className="cp-ms-th-t">
-        <b className="cp-ui-weight">{who}</b>
-        <span className="cp-ui-meta cp-ui-trunc">
-          {place} · {about}
-        </span>
+        <b className="cp-ui-trunc">{who}</b>
+        <span className="cp-ui-meta cp-ui-trunc">{onBack || where === channelName ? where : `${where} · ${channelName}`}</span>
       </span>
-      <Button className="cp-ui-sp" size="sm" variant="ghost" onClick={onOpenChannel}>
-        Open in {channelName}
-        <ExternalLink size={16} />
-      </Button>
+      <span className="cp-ui-sp" />
+      {!onBack && (
+        <Button size="sm" variant="ghost" onClick={onOpenChannel}>
+          Open in {channelName}
+          <ExternalLink size={16} />
+        </Button>
+      )}
       {menu}
     </header>
   )
 }
 
 function Thread({ t, now, pendingAgent }: { t: ThreadAnswer; now: number; pendingAgent: boolean }) {
+  const quotes = briefState(t) === 'ready' ? (t.brief?.risk?.quotes ?? []) : []
   const channel = isMessageChannel(t.channel) ? t.channel : null
   const list = bubbles(t.messages, t.item_id != null)
   const event = answerEvent(t.messages, channel, t.item_id != null)
@@ -124,12 +134,15 @@ function Thread({ t, now, pendingAgent }: { t: ThreadAnswer; now: number; pendin
       <span className="cp-ms-day">Today</span>
       {list.map((b) => (
         <div key={b.id} className={`cp-ms-b ${b.mine ? 'is-mine' : ''} ${b.earlier ? 'is-earlier' : ''}`}>
-          {b === waitsFrom && <span className="cp-ms-waits">Waits for your answer · {waitWord(b.at, now)}</span>}
+          {b === waitsFrom && <span className="iii-ui-eyebrow cp-ms-waits">Waits for your answer · <Age at={b.at} /></span>}
           <span className="cp-ms-b-h cp-ui-meta">
+            {!b.mine && <PersonAvatar name={b.who} channel={null} size={22} />}
             <b className="cp-ui-weight">{b.who}</b>
-            {b.at != null && <span>{waitWord(b.at, now)}</span>}
+            <Age at={b.at} />
           </span>
-          <span className={`cp-ms-bub ${b.mine ? 'is-mine' : ''} ${b.agent ? 'is-agent' : ''} ${b.waiting ? 'is-waiting' : ''}`}>{b.text}</span>
+          <span className={`cp-ms-bub ${b.mine ? 'is-mine' : ''} ${b.agent ? 'is-agent' : ''} ${b.waiting ? 'is-waiting' : ''}`}>
+            {b.mine || quotes.length === 0 ? b.text : marked(b.text, quotes).map((part, i) => (part.hit ? <mark key={i}>{part.text}</mark> : part.text))}
+          </span>
           {b.mine && (
             <span className="cp-ms-foot cp-ui-meta">
               <Check size={16} aria-hidden="true" />
@@ -176,6 +189,8 @@ function AnswerBox({
   onLinkSlack,
   onOpenChannel,
   draftFailed,
+  left,
+  narrow,
   who,
 }: {
   t: ThreadAnswer
@@ -195,6 +210,9 @@ function AnswerBox({
   onLinkSlack: () => void
   onOpenChannel: () => void
   draftFailed: boolean
+  /** The agent was asked to answer, and left its text here instead of sending it. */
+  left: boolean
+  narrow: boolean
   who: string
 }) {
   const channel = isMessageChannel(t.channel) ? t.channel : null
@@ -205,7 +223,7 @@ function AnswerBox({
   const ok = canSend(state, text, sending)
   const words = refusal?.code ? refusalWords(refusal.code, channel) : null
   const send = (
-    <Button size="sm" variant="primary" disabled={!ok} onClick={onSend}>
+    <Button size={narrow ? 'lg' : 'sm'} className={narrow ? 'cp-wk-t44' : undefined} variant="primary" disabled={!ok} onClick={onSend}>
       {sending ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Send size={16} />}
       Send
     </Button>
@@ -285,20 +303,16 @@ function AnswerBox({
           </div>
         )}
         {state === 'drafting' ? (
-          <ul className="cp-ms-steps" aria-label="What the agent is doing">
-            <li className="is-done">
-              <Check size={16} aria-hidden="true" />
-              Read the thread with {who}
-            </li>
-            <li className="is-now" aria-current="step">
-              <LoaderCircle size={16} className="iii-ui-spin" aria-hidden="true" />
-              Reading {t.project?.name ?? 'the project'}: its work, tickets and recent changes
-            </li>
-            <li className="is-next">
-              <PenLine size={16} aria-hidden="true" />
-              Write a draft for you to edit
-            </li>
-          </ul>
+          <Steps
+            className="cp-ms-steps"
+            aria-label="What the agent is doing"
+            steps={[
+              { title: `Read the thread with ${who}`, state: 'done' },
+              { title: `Reading ${t.project?.name ?? 'the project'}: its work, tickets and recent changes`, state: 'active' },
+              { title: 'Write a draft for you to edit', state: 'pending' },
+            ]}
+            marker={(step) => (step.state === 'active' ? <LoaderCircle size={20} className="iii-ui-spin" aria-hidden="true" /> : <StepMarker state={step.state} />)}
+          />
         ) : (
           <ShadcnTextarea
             className="cp-ms-ta"
@@ -332,7 +346,7 @@ function AnswerBox({
             <>
               <span className="cp-ms-draftchip">
                 <Sparkles size={16} aria-hidden="true" />
-                Draft by the agent · edit it like your own
+                {left ? 'The agent left this for you to send' : 'Draft by the agent · edit it like your own'}
               </span>
               <Button size="sm" variant="ghost" onClick={onDiscard}>
                 Discard
@@ -352,16 +366,29 @@ function AnswerBox({
             </>
           ) : (
             <>
-              <Button size="sm" variant="ghost" onClick={onDraft} disabled={!hasItem}>
-                <Sparkles size={16} />
-                Draft with agent
-              </Button>
-              <Button size="sm" variant="ghost" onClick={onAgent} disabled={!hasItem}>
-                <Bot size={16} />
-                Let the agent answer
-              </Button>
+              {narrow ? (
+                <>
+                  <Button size="lg" className="cp-wk-sq" variant="secondary" aria-label="Draft with agent" onClick={onDraft} disabled={!hasItem}>
+                    <Sparkles size={16} />
+                  </Button>
+                  <Button size="lg" className="cp-wk-sq" variant="secondary" aria-label="Let the agent answer" onClick={onAgent} disabled={!hasItem}>
+                    <Bot size={16} />
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button size="sm" variant="ghost" onClick={onDraft} disabled={!hasItem}>
+                    <Sparkles size={16} />
+                    Draft with agent
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={onAgent} disabled={!hasItem}>
+                    <Bot size={16} />
+                    Let the agent answer
+                  </Button>
+                </>
+              )}
               <span className="cp-ms-bf-r cp-ui-sp">
-                <Kbd>⌘↵</Kbd>
+                {!narrow && <Kbd>⌘↵</Kbd>}
                 {send}
               </span>
             </>
@@ -372,212 +399,180 @@ function AnswerBox({
   )
 }
 
-// --- the context column (2.1) ------------------------------------------------------------------------------------
+// --- what the agent says of it (guide 2.6) --------------------------------------------------------------------------
 
-function Section({ label, count, link, onLink, children }: { label: string; count?: number | null; link: string; onLink: () => void; children: React.ReactNode }) {
+/** The warning at the top of the thread. It folds to its first line, and blocks nothing. */
+function RiskBand({ words, reason }: { words: string; reason?: string }) {
+  const [open, setOpen] = useState(true)
   return (
-    <section className="cp-ms-sec" aria-label={label}>
-      <div className="cp-ms-sec-h">
-        <Eyebrow>
-          {label}
-          {count != null ? ` · ${count}` : ''}
-        </Eyebrow>
-        <button type="button" className="cp-wk-link cp-ui-sp" onClick={onLink}>
-          {link}
-        </button>
-      </div>
-      {children}
-    </section>
+    <div className="cp-ms-riskb" role="note">
+      <button type="button" aria-expanded={reason ? open : undefined} disabled={!reason} onClick={() => setOpen(!open)}>
+        <ShieldAlert size={16} aria-hidden="true" />
+        <span>{words}</span>
+        {reason && <ChevronDown size={16} aria-hidden="true" className={open ? 'is-open' : ''} />}
+      </button>
+      {reason && open && <p>{reason}</p>}
+    </div>
   )
 }
 
-const STATE_TONE: Record<string, 'accent' | 'warn' | 'alert' | 'ghost'> = { running: 'accent', waiting: 'warn', failed: 'alert' }
+const BRIEF_NOTE: Partial<Record<BriefState, string>> = {
+  failed: "The agent couldn't prepare a brief this time.",
+  skipped: "No brief this time: the agent isn't available, or the project's budget is used up.",
+}
 
-function ContextColumn({
+/** Three lines, each with its mark: what the person wants, what matters in the project now, what to answer. */
+function Brief({ t, who, chip, onUse }: { t: ThreadAnswer; who: string; chip: ProjectChip | null; onUse: ((reply: string) => void) | null }) {
+  const state = briefState(t)
+  const b = state === 'ready' ? t.brief : null
+  const avatar = <PersonAvatar name={who} channel={t.channel ?? null} size={32} />
+  if (state === 'preparing' || (state === 'none' && t.project != null && t.context == null)) {
+    return (
+      <div className="cp-ms-b3" role="status" aria-label="Preparing a brief">
+        {[84, 68, 52].map((w, i) => (
+          <div key={w}>
+            {i === 0 ? avatar : <Skeleton className="cp-ui-sk" style={{ width: 32, height: 32 }} />}
+            <Skeleton className="cp-ui-sk" style={{ width: `${w}%` }} />
+          </div>
+        ))}
+      </div>
+    )
+  }
+  if (!b) return BRIEF_NOTE[state] ? <p className="cp-ui-meta cp-ms-nob">{BRIEF_NOTE[state]}</p> : null
+  return (
+    <div className="cp-ms-b3" role="list" aria-label="Brief">
+      {b.wants && (
+        <div role="listitem">
+          {avatar}
+          <span>{b.wants}</span>
+        </div>
+      )}
+      {b.matters && (
+        <div role="listitem">
+          {chip ? (
+            <StateRing counts={chip.counts}>{chip.letter}</StateRing>
+          ) : (
+            <span className="cp-ms-mark" aria-hidden="true">
+              {t.project ? initialOf(t.project.name) : <Ban size={16} />}
+            </span>
+          )}
+          <span>
+            {marked(
+              b.matters,
+              b.facts?.map((f) => f.label),
+            ).map((part, i) => (part.hit ? <b key={i}>{part.text}</b> : part.text))}
+          </span>
+        </div>
+      )}
+      {b.reply && (
+        <div role="listitem">
+          <span className="cp-ms-b3-r" aria-hidden="true">
+            <Reply size={16} />
+          </span>
+          <span>{b.reply}</span>
+          {onUse && (
+            <Button size="sm" variant="secondary" className="cp-ms-use" onClick={() => onUse(b.reply ?? '')}>
+              Use
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const NOW_ICON = { work: Activity, ticket: Ticket, pr: GitPullRequest, worktree: GitBranch, ended: History } as const
+
+/** "Project X now": its work, its tickets and what changed, with a way to all of it. The name changes the project. */
+function ProjectNow({
   t,
   projects,
+  activities,
   now,
-  withSuggestion,
-  onUseDraft,
   onPick,
   onShowInWork,
-  onOpenHistory,
-  onOpenBoard,
   onRetry,
   moving,
 }: {
   t: ThreadAnswer
   projects: readonly ProjectRow[]
+  activities: readonly ActivitySummary[]
   now: number
-  withSuggestion: boolean
-  onUseDraft: (text: string) => void
   onPick: (projectId: string | null) => void
   onShowInWork: (projectId: string) => void
-  onOpenHistory: () => void
-  onOpenBoard: () => void
   onRetry: () => void
   moving: boolean
 }) {
   const state = contextState(t)
-  const brief = briefState(t)
   const project = t.project
-  const ctx = t.context
-  const dash = <p className="cp-ui-meta">—</p>
-  const header = (
-    <header className="cp-ms-ch">
-      <span className={`cp-ms-mark ${project ? '' : 'is-none'}`} aria-hidden="true">
-        {project ? initialOf(project.name) : <Ban size={16} />}
-      </span>
-      <b className="cp-ui-weight cp-ui-trunc">{project ? project.name : 'No project'}</b>
-      <span className="cp-ui-meta cp-ui-trunc">{project ? '· what this message is about' : ''}</span>
-      <span className="cp-ui-sp">
+  const rows = t.context ? nowRows(t.context, now) : []
+  const name = project?.name ?? 'the project'
+  return (
+    <section className="cp-ms-now" aria-label={project ? `${project.name} now` : 'The project'}>
+      <header>
         <ProjectPicker
           projects={projects}
           current={project ?? null}
-          title="Move this message to"
-          triggerLabel="Change the project"
+          title={project ? 'Move this message to' : 'What is this message about?'}
+          triggerLabel={project ? `${project.name} now. Change the project` : 'Pick a project'}
           triggerClass="cp-ms-change"
           onPick={onPick}
-          disabled={moving}
-          trigger={<>Change</>}
+          disabled={moving || t.item_id == null}
+          trigger={
+            <>
+              <span className="cp-ui-trunc">{project ? `${project.name} now` : 'Not about a project'}</span>
+              {t.item_id != null && <ChevronDown size={16} aria-hidden="true" />}
+            </>
+          }
         />
-      </span>
-    </header>
-  )
-  if (state === 'none') {
-    return (
-      <aside className="cp-ms-ctx" aria-label="The project">
-        {header}
-        <div className="cp-ms-cb">
-          <StatusPanel
-            variant="info"
-            icon={<Ban size={16} />}
-            headline="Not about a project"
-            detail="You answer without a project's context. Pick one if this is about a project after all."
-            action={
-              <ProjectPicker projects={projects} current={null} title="What is this message about?" triggerLabel="Pick a project" triggerClass="cp-ms-pickbtn" onPick={onPick} trigger={<>Pick a project</>} />
-            }
-          />
-        </div>
-      </aside>
-    )
-  }
-  const suggestion = t.draft ?? null
-  return (
-    <aside className="cp-ms-ctx" aria-label={`${project?.name ?? 'The project'}`}>
-      {header}
-      <div className="cp-ms-cb">
-        {state === 'unreadable' && (
-          <StatusPanel
-            variant="warn"
-            headline={`${project?.name}'s context can't be read now`}
-            detail="The thread is all here and you can answer. Its brief, runs and tickets come back when the project's workers answer."
-            action={
-              <Button size="sm" variant="secondary" onClick={onRetry}>
-                Try again
-              </Button>
-            }
-          />
+        {project && (
+          <Button size="sm" variant="ghost" onClick={() => onShowInWork(project.id)}>
+            Show in Work
+          </Button>
         )}
-        <div className="cp-ms-brief">
-          <p className="cp-ms-brief-h">
-            <Sparkles size={16} aria-hidden="true" />
-            Prepared by the agent when the message arrived
-          </p>
-          {brief === 'preparing' || (state === 'loading' && brief === 'none') ? (
-            <div role="status" aria-label="Preparing a brief">
-              <p className="cp-ui-meta">
-                <LoaderCircle size={16} className="iii-ui-spin" /> Preparing a brief from {project?.name ?? 'the project'}…
-              </p>
-              {[92, 78, 60].map((w) => (
-                <Skeleton key={w} className="cp-ui-sk" style={{ width: `${w}%`, margin: '8px 0' }} />
-              ))}
-            </div>
-          ) : brief === 'ready' && t.brief ? (
-            <ul className="cp-ms-bul">
-              {briefLines(t.brief).map((b) => (
-                <li key={b}>{b}</li>
-              ))}
-            </ul>
-          ) : brief === 'failed' ? (
-            <p className="cp-ui-meta">The agent couldn't prepare a brief this time. The thread and the project's work are below.</p>
-          ) : (
-            <p className="cp-ui-meta">No brief this time: the agent isn't available, or the project's budget is used up.</p>
-          )}
-          {withSuggestion && suggestion && (
-            <div className="cp-ms-sug">
-              <Eyebrow>Suggested answer</Eyebrow>
-              <p>{suggestion}</p>
-              <Button size="sm" variant="secondary" onClick={() => onUseDraft(suggestion)}>
-                <PenLine size={16} />
-                Use as draft
-              </Button>
-            </div>
-          )}
+      </header>
+      {state === 'none' ? (
+        <p className="cp-ui-meta">You answer without a project's context.</p>
+      ) : state === 'unreadable' ? (
+        <StatusPanel
+          variant="warn"
+          headline={`${name} can't be read now`}
+          detail="The conversation is all here and you can answer."
+          action={
+            <Button size="sm" variant="secondary" onClick={onRetry}>
+              Try again
+            </Button>
+          }
+        />
+      ) : state === 'loading' ? (
+        <div className="cp-ms-rows" role="status" aria-label={`Reading ${name}`}>
+          {[62, 48, 70].map((w) => (
+            <Skeleton key={w} className="cp-ui-sk" style={{ width: `${w}%`, margin: '11px 0' }} />
+          ))}
         </div>
-        {howWords(project?.how) && <p className="cp-ui-meta">{howWords(project?.how)}</p>}
-        <Section label="Running now" count={ctx?.running?.length ?? null} link="Show in Work" onLink={() => project && onShowInWork(project.id)}>
-          {state === 'loading' ? (
-            <Skeleton className="cp-ui-sk" style={{ width: '70%' }} />
-          ) : state === 'unreadable' || !ctx ? (
-            dash
-          ) : (ctx.running ?? []).length === 0 ? (
-            <p className="cp-ui-meta">Nothing runs in {project?.name} right now.</p>
-          ) : (
-            <ul className="cp-ms-rows">
-              {(ctx.running ?? []).map((r) => (
-                <li key={r.id}>
-                  <StatusDot tone={STATE_TONE[r.state] ?? 'accent'} />
-                  <span className="cp-ui-weight cp-ui-trunc">{r.label}</span>
-                  <span className="cp-ui-faint">{r.state === 'waiting' ? 'Waits for you' : r.state === 'failed' ? 'Failed' : 'Running'}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
-        <Section label="Tickets" count={ctx?.tickets?.length ?? null} link="Open board" onLink={onOpenBoard}>
-          {state === 'loading' ? (
-            <Skeleton className="cp-ui-sk" style={{ width: '60%' }} />
-          ) : state === 'unreadable' || !ctx || ctx.unread?.includes('kanban') ? (
-            dash
-          ) : (ctx.tickets ?? []).length === 0 ? (
-            <p className="cp-ui-meta">No ticket is open about it.</p>
-          ) : (
-            <ul className="cp-ms-rows">
-              {(ctx.tickets ?? []).map((k) => (
-                <li key={k.key}>
-                  <span className="cp-ui-mono cp-ui-faint">{k.key}</span>
-                  <span className="cp-ui-trunc">{k.title}</span>
-                  <span className="cp-ui-faint cp-ui-sp">{ticketColumnWord(k.status)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Section>
-        <Section label="Recent changes" link="Open History" onLink={onOpenHistory}>
-          {state === 'loading' ? (
-            <Skeleton className="cp-ui-sk" style={{ width: '80%' }} />
-          ) : state === 'unreadable' || !ctx ? (
-            dash
-          ) : (ctx.changes ?? []).length === 0 ? (
-            <p className="cp-ui-meta">{ctx.unread?.length ? 'Nothing could be read about changes.' : 'Nothing changed lately.'}</p>
-          ) : (
-            <ul className="cp-ms-rows">
-              {(ctx.changes ?? []).map((c) => {
-                const at = toMs(c.at)
-                return (
-                  <li key={`${c.kind}:${c.ref}`}>
-                    <span className="cp-ui-mono cp-ui-faint">{c.kind === 'pr' ? `PR ${c.ref}` : c.kind === 'worktree' ? 'Worktree' : 'Ended'}</span>
-                    <span className="cp-ui-trunc">{c.label}</span>
-                    {at != null && <span className="cp-ui-mono cp-ui-faint cp-ui-sp">{waitWord(at, now)}</span>}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </Section>
-      </div>
-    </aside>
+      ) : rows.length === 0 ? (
+        <p className="cp-ui-meta">Nothing runs in {name}, and nothing changed lately.</p>
+      ) : (
+        <ul className="cp-ms-rows">
+          {rows.map((r) => {
+            const work = r.id ? activities.find((a) => a.id === r.id) : null
+            const Icon = work ? KIND_ICON[rowKindOf(work, null)] : NOW_ICON[r.kind]
+            return (
+              <li key={r.key}>
+                <Icon size={16} aria-hidden="true" />
+                <b className="cp-ui-trunc">{r.label}</b>
+                {r.word && (
+                  <span>
+                    <StatusDot tone={r.tone} />
+                    {r.word}
+                  </span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
   )
 }
 
@@ -587,7 +582,6 @@ export function MessageScreen(props: MessageScreenProps) {
   const { host, threadId, projects, now, onBack, onChanged } = props
   const { ref, width } = useWidth()
   const wide = width >= 900
-  const [tab, setTab] = useState<'message' | 'project'>('message')
   const read = useCallback(() => fetchThread(host.iii, threadId), [host, threadId])
   const live = useRead(host, `thread:${threadId}`, read, LIVE_EVENTS)
   const t = live.data
@@ -595,6 +589,7 @@ export function MessageScreen(props: MessageScreenProps) {
 
   const [text, setText] = useState('')
   const [fromDraft, setFromDraft] = useState(false)
+  const [left, setLeft] = useState(false)
   const [stopped, setStopped] = useState(false)
   const [asked, setAsked] = useState<{ baseline: string | null; saw: boolean } | null>(null)
   const [agent, setAgent] = useState<'idle' | 'answering' | 'answered'>('idle')
@@ -614,7 +609,24 @@ export function MessageScreen(props: MessageScreenProps) {
     return t?.draft_state ?? null
   }, [asked, t?.draft_state, t?.draft])
 
-  // The draft lands in the box, once, unless the person stopped it.
+  const useText = (value: string) => {
+    // What the person already wrote stays above it.
+    setText((mine) => (mine.trim() ? `${mine.trimEnd()}\n${value}` : value))
+    setFromDraft(true)
+  }
+
+  // A draft written while the screen was closed waits in the box.
+  const opened = useRef(false)
+  useEffect(() => {
+    if (!t || opened.current) return
+    opened.current = true
+    if (!props.startDraft && t.item_id && t.draft_state === 'ready' && t.draft) {
+      setText(t.draft)
+      setFromDraft(true)
+    }
+  }, [t, props.startDraft])
+
+  // The draft lands in the box, once, unless the person stopped it. So does an answer the agent did not send.
   useEffect(() => {
     if (!asked) return
     if (t?.draft_state === 'preparing' && !asked.saw) setAsked({ ...asked, saw: true })
@@ -622,10 +634,12 @@ export function MessageScreen(props: MessageScreenProps) {
       if (!stopped) {
         setText(t.draft)
         setFromDraft(true)
+        setLeft(agent === 'answering')
       }
+      setAgent('idle')
       setAsked(null)
     } else if (draftState === 'failed') setAsked(null)
-  }, [asked, draftState, stopped, t?.draft, t?.draft_state])
+  }, [asked, agent, draftState, stopped, t?.draft, t?.draft_state])
 
   // While the agent works, the thread is read again.
   const busy = asked != null || agent === 'answering'
@@ -641,6 +655,7 @@ export function MessageScreen(props: MessageScreenProps) {
     const last = t.messages[t.messages.length - 1]
     if (t.messages.length > agentBase.current && last?.role === 'agent') {
       setAgent('answered')
+      setAsked(null)
       onChanged()
     }
   }, [agent, t, onChanged])
@@ -658,6 +673,7 @@ export function MessageScreen(props: MessageScreenProps) {
     setRefusal(null)
     setStopped(false)
     setFromDraft(false)
+    setLeft(false)
     setAsked({ baseline: t?.draft ?? null, saw: false })
     try {
       const answer = await respond(host.iii, itemId, 'draft')
@@ -683,15 +699,19 @@ export function MessageScreen(props: MessageScreenProps) {
     if (!itemId || !t) return
     setRefusal(null)
     agentBase.current = t.messages.length
+    setStopped(false)
+    setAsked({ baseline: t.draft ?? null, saw: false })
     setAgent('answering')
     try {
       const answer = await respond(host.iii, itemId, 'agent_reply')
       if (isRefusal(answer)) {
         setAgent('idle')
+        setAsked(null)
         setRefusal({ code: refusalCode(answer), text: answer.message || "The agent couldn't answer. Nothing was sent." })
       } else live.refresh()
     } catch (cause) {
       setAgent('idle')
+      setAsked(null)
       setRefusal({ code: null, text: errorMessage(cause) })
     }
   }
@@ -708,6 +728,7 @@ export function MessageScreen(props: MessageScreenProps) {
       } else {
         setText('')
         setFromDraft(false)
+        setLeft(false)
         setAgent('idle')
         live.refresh()
         onChanged()
@@ -750,7 +771,6 @@ export function MessageScreen(props: MessageScreenProps) {
   const state = boxState({ channelDown: down, agent, draftState, stopped, text, fromDraft })
   const who = t?.from?.label ?? 'Someone'
   const crumbs = [
-    { label: 'Work', onClick: onBack, key: 'work' },
     ...(t?.project ? [{ label: t.project.name, onClick: onBack, key: 'project' }] : []),
     { label: who, key: 'who' },
   ]
@@ -775,23 +795,16 @@ export function MessageScreen(props: MessageScreenProps) {
     </DropdownMenu>
   )
 
-  const left =
+  const risk = t && briefState(t) === 'ready' ? riskWords(t.brief?.risk?.kind) : null
+  const band = risk && <RiskBand words={risk.long} reason={t?.brief?.risk?.reason} />
+  const canUse = state === 'ready' || state === 'writing' || state === 'draft_ready'
+  const brief = t && <Brief t={t} who={who} chip={props.chips.find((c) => c.id === t.project?.id) ?? null} onUse={canUse ? useText : null} />
+  const thread =
     t == null ? null : (
       <section className="cp-ms-thread" aria-label={`Conversation with ${who}`}>
-        <ThreadHeader t={t} onOpenChannel={() => props.onOpenChannel(null)} menu={menu} />
-        {!wide && t.brief && briefState(t) === 'ready' && (
-          <div className="cp-ms-brief is-inline">
-            <p className="cp-ms-brief-h">
-              <Sparkles size={16} aria-hidden="true" />
-              Prepared by the agent when the message arrived
-            </p>
-            <ul className="cp-ms-bul">
-              {briefLines(t.brief).map((b) => (
-                <li key={b}>{b}</li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <ThreadHeader t={t} onBack={wide ? null : onBack} onOpenChannel={() => props.onOpenChannel(null)} menu={menu} />
+        {band}
+        {!wide && brief}
         <Thread t={t} now={now} pendingAgent={agent === 'answering'} />
         <AnswerBox
           t={t}
@@ -820,40 +833,25 @@ export function MessageScreen(props: MessageScreenProps) {
           onLinkSlack={props.onOpenChannels}
           onOpenChannel={() => props.onOpenChannel(null)}
           draftFailed={t.draft_state === 'failed' && asked == null}
+          left={left}
+          narrow={!wide}
           who={who}
         />
       </section>
     )
-  const right =
-    t == null ? null : (
-      <ContextColumn
-        t={t}
-        projects={projects}
-        now={now}
-        withSuggestion={wide || tab === 'project'}
-        onUseDraft={(v) => {
-          setText(v)
-          setFromDraft(true)
-          setTab('message')
-        }}
-        onPick={(id) => void move(id)}
-        onShowInWork={props.onShowInWork}
-        onOpenHistory={props.onOpenHistory}
-        onOpenBoard={props.onOpenBoard}
-        onRetry={live.refresh}
-        moving={moving}
-      />
-    )
+  const project = t && <ProjectNow t={t} projects={projects} activities={props.activities} now={now} onPick={(id) => void move(id)} onShowInWork={props.onShowInWork} onRetry={live.refresh} moving={moving} />
 
   return (
     <div className="cp-ms-screen" ref={ref}>
-      <div className="cp-ui-dt-bar">
-        <Button size="md" variant="ghost" onClick={onBack}>
-          <ArrowLeft size={16} />
-          Work
-        </Button>
-        <Breadcrumb items={crumbs} aria-label="Where it is" />
-      </div>
+      {(wide || !t) && (
+        <div className="cp-ui-dt-bar">
+          <Button size="md" variant="ghost" onClick={onBack}>
+            <ArrowLeft size={16} />
+            Work
+          </Button>
+          <Breadcrumb items={crumbs} aria-label="Where it is" />
+        </div>
+      )}
       {live.error && !t ? (
         <StatusPanel
           variant="alert"
@@ -875,22 +873,16 @@ export function MessageScreen(props: MessageScreenProps) {
         </div>
       ) : wide ? (
         <div className="cp-ms-cols">
-          {left}
-          {right}
+          {thread}
+          <aside className="cp-ms-side" aria-label={t.project?.name ?? 'The project'}>
+            {brief}
+            {project}
+          </aside>
         </div>
       ) : (
         <div className="cp-ms-one">
-          <SegmentedControl<'message' | 'project'>
-            aria-label="Message or project"
-            variant="radio"
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: 'message', label: 'Message', icon: false as const },
-              { value: 'project', label: t.project?.name ?? 'No project', icon: false as const },
-            ]}
-          />
-          {tab === 'message' ? left : right}
+          {thread}
+          {project}
         </div>
       )}
     </div>

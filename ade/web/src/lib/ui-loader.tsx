@@ -31,6 +31,7 @@ import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
+import { rememberPage } from '@/lib/remembered-pages'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
@@ -226,6 +227,7 @@ function makeHost(
           }),
         )
       },
+      remember: rememberPage,
     },
     commands: {
       register(pageId, commands) {

@@ -4,9 +4,11 @@
  * node chip and a fact list.
  */
 
+import { Meter, Timestamp } from '@iii-dev/native-ui-web/parts'
 import type { ReactNode } from 'react'
 import { glyphIcon, TILE_GLYPH } from './glyphs'
 import { type GlyphName, type Tone } from './model'
+import { minutesWord } from './model-work'
 
 /** The colour of a state, as the scoped class the stylesheet maps to a token. */
 export function toneClass(tone: Tone): string {
@@ -32,10 +34,15 @@ export function Sparkline({ values, label, width = 64, height = 18 }: { values: 
 
 export function MemBar({ fraction, warn }: { fraction: number | null; warn?: boolean }) {
   return (
-    <span className={`cp-ui-mbar ${warn ? 'is-warn' : ''}`} aria-hidden="true">
-      {fraction != null && <i style={{ width: `${Math.round(fraction * 100)}%` }} />}
+    <span className="nui-root cp-ui-mbar" aria-hidden="true">
+      <Meter segments={[{ value: fraction ?? 0, color: warn ? 'var(--color-warn)' : 'var(--color-ink-faint)' }]} max={1} thickness={6} />
     </span>
   )
+}
+
+/** How long ago, in the page's words ("3 min"), kept current by itself. The full moment shows on hover. */
+export function Age({ at }: { at: number | null | undefined }) {
+  return <Timestamp at={at ?? null} format={(from, now) => minutesWord(from, now) ?? ''} />
 }
 
 /** A dot per agent: filled while it works, hollow while it waits or idles. */
@@ -118,33 +125,5 @@ export function FactList({ rows }: { rows: { label: string; value: ReactNode; mo
         </div>
       ))}
     </dl>
-  )
-}
-
-/** One-sentence drawings for empty, loading and error states are the kit's EmptyState and StatusPanel; this is the small map drawing they sit on. */
-export function MapDrawing({ kind }: { kind: 'empty' | 'assembling' | 'broken' }) {
-  return (
-    // lint-allow no-inline-svg: a state drawing, not an icon
-    <svg className={`cp-ui-drawing is-${kind}`} viewBox="0 0 160 80" width={160} height={80} aria-hidden="true">
-      <rect className="cp-ui-d-rg" x={6} y={6} width={148} height={68} rx={12} />
-      {kind === 'broken' ? (
-        <>
-          <path className="cp-ui-d-ed" d="M34,40 L66,40" />
-          <path className="cp-ui-d-ed" d="M94,40 L126,40" />
-          <circle className="cp-ui-d-nd" cx={26} cy={40} r={8} />
-          <circle className="cp-ui-d-nd" cx={134} cy={40} r={8} />
-        </>
-      ) : (
-        <>
-          <path className="cp-ui-d-ed" d="M44,40 C60,40 64,24 80,24" />
-          <path className="cp-ui-d-ed" d="M44,40 C60,40 64,56 80,56" />
-          <path className="cp-ui-d-ed" d="M96,24 L116,24" />
-          <circle className="cp-ui-d-nd" cx={34} cy={40} r={10} />
-          <circle className="cp-ui-d-nd" cx={88} cy={24} r={8} />
-          <circle className="cp-ui-d-nd" cx={88} cy={56} r={8} />
-          <circle className="cp-ui-d-nd" cx={126} cy={24} r={6} />
-        </>
-      )}
-    </svg>
   )
 }

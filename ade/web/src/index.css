@@ -9,6 +9,8 @@
 @import "@fontsource/chivo-mono/500.css";
 @import "@fontsource/chivo-mono/600.css";
 @import "tailwindcss";
+@import "@iii-dev/native-ui-web/parts.css";
+@import "@iii-dev/native-ui-web/console.css";
 @import "./styles/ui-recipes.css";
 @import "./styles/icon-motion.css";
 @import "tw-animate-css";

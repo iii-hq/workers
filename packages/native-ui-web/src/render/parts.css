@@ -350,6 +350,58 @@
   color: var(--nui-muted);
 }
 
+/* The 44 px tiles: a step without its own icon keeps the 20 px marker above. */
+.nui-root .nui-step-tile {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--nui-radius-lg);
+  background: var(--nui-canvas);
+  box-shadow: inset 0 0 0 3px var(--nui-hairline);
+}
+.nui-root .nui-step-tile[data-state="active"] {
+  color: var(--nui-text);
+}
+.nui-root .nui-step-tile[data-state="done"] {
+  background: var(--nui-success);
+  box-shadow: none;
+}
+.nui-root .nui-step-tile .nui-step-mark {
+  fill: none;
+  stroke: var(--nui-canvas);
+}
+.nui-root .nui-step-fill {
+  position: absolute;
+  inset: 0;
+  fill: none;
+  stroke: var(--nui-success);
+  stroke-width: 3;
+}
+.nui-root .nui-hstep-track:has(> .nui-step-tile) > .nui-hstep-line {
+  height: 3px;
+}
+.nui-root .nui-hstep-track:has(> .nui-step-tile) > .nui-hstep-line[data-side="before"] {
+  margin-inline-end: 6px;
+}
+.nui-root .nui-hstep-track:has(> .nui-step-tile) > .nui-hstep-line[data-side="after"] {
+  margin-inline-start: 6px;
+}
+.nui-root .nui-hstep-track:has(> .nui-step-tile) ~ .nui-hstep-title {
+  padding-top: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: var(--font-weight-semibold);
+}
+.nui-root .nui-hstep-track:has(> .nui-step-tile) ~ .nui-hstep-detail {
+  color: var(--nui-text);
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0;
+}
+
 .nui-root .nui-step[role="button"]:hover .nui-step-title,
 .nui-root .nui-hstep[role="button"]:hover .nui-step-title {
   text-decoration-line: underline;

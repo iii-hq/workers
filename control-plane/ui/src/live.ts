@@ -78,6 +78,7 @@ export interface MachineLive {
   perCore: readonly number[] | null
   /** When the last sample arrived, in ms. */
   at: number | null
+  refresh: () => void
 }
 
 /** What the badge says (contract 5.8.3). */
@@ -87,7 +88,8 @@ export type LiveState = 'live' | 'reconnecting' | 'paused'
 export const QUIET_MS = 15_000
 
 /** `at` is null until something arrived: the page is not live yet, it is still connecting. */
-export function liveState(work: { connected: boolean; error: string | null; at: number | null }): LiveState {
+export function liveState(work: { connected: boolean; error: string | null; at: number | null }, gaveUp = false): LiveState {
+  if (gaveUp) return 'paused'
   if (!work.connected) return 'reconnecting'
   if (work.error) return 'paused'
   return work.at == null ? 'reconnecting' : 'live'
@@ -98,7 +100,10 @@ export function liveState(work: { connected: boolean; error: string | null; at: 
  * samples without a sign make the page read again by itself: an answer keeps
  * it live, a failure says paused until a read works.
  */
-export function useLiveState(work: Live<WorkSnapshot>, machine: MachineLive): { state: LiveState; at: number | null } {
+export function useLiveState(host: Host, work: Live<WorkSnapshot>, machine: MachineLive): { state: LiveState; at: number | null; gaveUp: boolean } {
+  // The client stops trying after a while: only loading the page again connects it.
+  const [gaveUp, setGaveUp] = useState(false)
+  useEffect(() => host.iii.addConnectionStateListener?.((state) => setGaveUp(state === 'failed')), [host])
   const at = Math.max(work.at ?? 0, machine.at ?? 0) || null
   const { refresh, loading, connected, error } = work
   // biome-ignore lint/correctness/useExhaustiveDependencies: each sign, and each failed read, starts the wait again
@@ -107,7 +112,7 @@ export function useLiveState(work: Live<WorkSnapshot>, machine: MachineLive): { 
     const timer = setTimeout(refresh, QUIET_MS)
     return () => clearTimeout(timer)
   }, [at, connected, loading, error, refresh])
-  return { state: liveState(work), at }
+  return { state: liveState(work, gaveUp), at, gaveUp }
 }
 
 /** The machine's numbers, live: re-read on each sample of the control plane. */
@@ -133,7 +138,10 @@ export function useMachine(host: Host): MachineLive {
       stale = true
     }
   }, [host, measured, sampled])
-  return { summary: live.data, perCore, at: live.at }
+  // The last numbers stay while a read fails: the page greys them out.
+  const last = useRef<ResourcesSummary | null>(null)
+  if (live.data) last.current = live.data
+  return { summary: live.data ?? last.current, perCore, at: live.at, refresh: live.refresh }
 }
 
 /** One activity's record, refetched when that activity changes. */

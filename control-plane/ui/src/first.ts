@@ -137,9 +137,10 @@ export function othersChip(o: OtherMachines | null | undefined): OthersChip | nu
   if (!o || o.machines <= 0) return null
   const offline = o.offline ?? 0
   const name = `${o.machines} ${o.machines === 1 ? 'machine' : 'machines'}`
-  const waits = o.needing_you > 0 ? [`${o.needing_you} ${o.needing_you === 1 ? 'waits' : 'wait'} for you`] : []
+  const waiting = o.waiting ?? o.needing_you
+  const waits = waiting > 0 ? [`${waiting} ${waiting === 1 ? 'waits' : 'wait'} for you`] : []
   const words = [...waits, ...(offline > 0 ? [`${offline} offline`] : [])]
-  return { name, sub: offline > 0 ? `${offline} offline` : 'iii cloud', waiting: o.needing_you, offline: offline > 0, label: `Your ${o.machines === 1 ? 'other machine' : `${o.machines} other machines`}${words.length ? `: ${words.join(', ')}` : ''}. Open in iii cloud` }
+  return { name, sub: offline > 0 ? `${offline} offline` : 'iii cloud', waiting, offline: offline > 0, label: `Your ${o.machines === 1 ? 'other machine' : `${o.machines} other machines`}${words.length ? `: ${words.join(', ')}` : ''}. Open in iii cloud` }
 }
 
 // --- the counts --------------------------------------------------------------------------------
