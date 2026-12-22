@@ -1342,6 +1342,63 @@ async fn cancelling_stops_the_turn_and_releases_the_group() {
     );
 }
 
+/// Looking again at a group that has a diagnosis: the second pass that is
+/// stopped, or fails, leaves it diagnosed, not investigating with nobody on
+/// it, where no one could resolve or ignore it any more.
+#[tokio::test]
+async fn a_second_look_that_ends_with_nothing_puts_the_group_back_to_diagnosed() {
+    let fixture = fixture(MODEL).await;
+    let (_, session_id) = open(&fixture).await;
+    fixture
+        .investigations
+        .record(
+            Caller {
+                session_id: Some(session_id.clone()),
+                turn_id: Some("turn-1".into()),
+            },
+            DiagnosisRecordRequestV1 {
+                group_id: fixture.group_id.clone(),
+                diagnosis: a_diagnosis("found it"),
+                _caller_worker_id: None,
+            },
+        )
+        .await
+        .expect("recorded");
+    fixture
+        .harness
+        .set_status("completed", None, Some("turn-1"));
+    assert!(ring(&fixture, &session_id, "turn-1").await);
+    assert_eq!(status_of(&fixture).await, GroupStatusV1::Diagnosed);
+
+    let (stopped, _) = open(&fixture).await;
+    assert_eq!(status_of(&fixture).await, GroupStatusV1::Investigating);
+    fixture
+        .investigations
+        .cancel(sentinel::InvestigationCancelRequestV1 {
+            investigation_id: stopped,
+            _caller_worker_id: None,
+        })
+        .await
+        .expect("cancelled");
+    assert_eq!(status_of(&fixture).await, GroupStatusV1::Diagnosed);
+
+    open(&fixture).await;
+    fixture
+        .harness
+        .set_status("failed", Some("no answer"), None);
+    fixture.investigations.reconcile().await;
+    assert_eq!(status_of(&fixture).await, GroupStatusV1::Diagnosed);
+
+    fixture
+        .service
+        .resolve(ResolveRequestV1 {
+            group_id: fixture.group_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("a person can still decide");
+}
+
 #[tokio::test]
 async fn a_cancel_that_loses_the_race_to_the_doorbell_announces_nothing() {
     let fixture = fixture(MODEL).await;

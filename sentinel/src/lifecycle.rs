@@ -200,13 +200,20 @@ pub fn on_record(state: &GroupState) -> Transition {
     }
 }
 
-/// The first pass ended. Without a diagnosis the group goes back where it
-/// came from, so a failed or empty pass leaves no trace in the lifecycle.
+/// The first pass ended. Without a diagnosis of its own the group goes back
+/// where it came from, so a failed or empty pass leaves no trace in the
+/// lifecycle. One recorded in this pass already moved the group out of
+/// `investigating`; an older one is no reason to stay there.
 pub fn on_first_pass_end(state: &GroupState, recorded: bool) -> Transition {
-    if state.status != Status::Investigating || recorded || state.has_diagnosis {
+    if state.status != Status::Investigating || recorded {
         return Transition::stay(state.status);
     }
-    let back_to = state.previous_status.unwrap_or(Status::New);
+    let unknown = if state.has_diagnosis {
+        Status::Diagnosed
+    } else {
+        Status::New
+    };
+    let back_to = state.previous_status.unwrap_or(unknown);
     Transition {
         status: back_to,
         reason: None,
@@ -448,6 +455,16 @@ mod tests {
 
         let no_previous = state(Status::Investigating);
         assert_eq!(on_first_pass_end(&no_previous, false).status, Status::New);
+
+        let diagnosed_before = GroupState {
+            has_diagnosis: true,
+            ..investigating
+        };
+        assert_eq!(
+            on_first_pass_end(&diagnosed_before, false).status,
+            Status::Regressed,
+            "an older diagnosis does not hold the group in `investigating`"
+        );
     }
 
     #[test]
