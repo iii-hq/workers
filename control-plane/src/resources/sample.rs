@@ -566,10 +566,15 @@ pub async fn tick(ctx: &Arc<Ctx>, observed: bool) {
             ctx,
             &parsed.top,
             parsed.machine.memory_total,
-            &settings.outside,
+            &settings.heavy,
+            settings.outside.max_rows,
         )
         .await;
     ctx.resources.containers.refresh(ctx).await;
+    // Last, when every row has this sample's numbers.
+    ctx.resources
+        .heavy
+        .refresh(ctx, parsed.machine.memory_total, &settings.heavy);
     ctx.send(vec![Emit {
         function: SAMPLED,
         payload: json!(SampledEvent { at: now }),

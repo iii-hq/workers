@@ -21,7 +21,7 @@ pub const CONFIG_DESCRIPTION: &str =
 pub const CONTRACT: u32 = 1;
 /// The defaults a stored entry was seeded with. 2: the ports nobody owns
 /// show by default (`resources.show_unmanaged_listeners`).
-pub const DEFAULTS: u32 = 2;
+pub const DEFAULTS: u32 = 3;
 pub const RELOAD_FN_ID: &str = "control-plane::on-config-change";
 
 /// The entry id of this process: `III_CONFIG_NAME` when a supervisor assigns
@@ -113,13 +113,29 @@ impl PolicyConfig {
     /// Brings an entry seeded with older defaults to today's where the
     /// defaults, not the person, chose (D-45): the entry is seeded whole, so
     /// before 2 a stored `show_unmanaged_listeners: false` is the old default
-    /// (nobody turned it off: it was off). Returns whether anything changed.
+    /// (nobody turned it off: it was off), and before 3 a stored
+    /// `resources.outside` limit is the person's only when it is not the old
+    /// default: that one now holds for everything (`resources.heavy`).
+    /// Returns whether anything changed.
     pub fn upgrade(&mut self) -> bool {
         if self.defaults >= DEFAULTS {
             return false;
         }
         if self.defaults < 2 {
             self.resources.show_unmanaged_listeners = true;
+        }
+        if self.defaults < 3 {
+            let resources = &mut self.resources;
+            let (cpu, memory) = (
+                resources.outside.cpu_percent.take(),
+                resources.outside.memory_percent.take(),
+            );
+            if let Some(cpu) = cpu.filter(|limit| *limit != 50.0) {
+                resources.heavy.cpu_percent = cpu;
+            }
+            if let Some(memory) = memory.filter(|limit| *limit != 10.0) {
+                resources.heavy.memory_percent = memory;
+            }
         }
         self.defaults = DEFAULTS;
         true
@@ -400,31 +416,56 @@ pub struct ResourceSettings {
     /// Where the day of the cost budgets starts, in minutes east of UTC.
     #[serde(default)]
     pub day_offset_minutes: i32,
-    /// When a process outside iii is shown as heavy (display only: nothing
-    /// acts on it).
+    /// When something is shown as heavy, of iii or outside it (display only:
+    /// nothing acts on it).
+    #[serde(default)]
+    pub heavy: HeavySettings,
+    /// The heavy processes outside iii.
     #[serde(default)]
     pub outside: OutsideSettings,
 }
 
-/// What makes a process outside iii "heavy", over the average of its last two
-/// samples. The control plane never acts on these numbers.
+/// What makes work, a process or a container "heavy": either limit, over the
+/// average of its last two samples. The control plane never acts on these
+/// numbers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct OutsideSettings {
+pub struct HeavySettings {
     /// Percent of one core.
-    #[serde(default = "outside_cpu")]
+    #[serde(default = "heavy_cpu")]
     pub cpu_percent: f64,
     /// Percent of the machine's memory.
-    #[serde(default = "outside_memory")]
+    #[serde(default = "heavy_memory")]
     pub memory_percent: f64,
+}
+fn heavy_cpu() -> f64 {
+    80.0
+}
+fn heavy_memory() -> f64 {
+    10.0
+}
+impl Default for HeavySettings {
+    fn default() -> Self {
+        Self {
+            cpu_percent: 80.0,
+            memory_percent: 10.0,
+        }
+    }
+}
+
+/// How the heavy processes outside iii are listed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OutsideSettings {
     /// At most this many rows, the heaviest first.
     #[serde(default = "outside_rows")]
     pub max_rows: u32,
-}
-fn outside_cpu() -> f64 {
-    50.0
-}
-fn outside_memory() -> f64 {
-    10.0
+    /// Limits of an entry from before `heavy`: read, never written
+    /// ([`PolicyConfig::upgrade`]).
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    cpu_percent: Option<f64>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    memory_percent: Option<f64>,
 }
 fn outside_rows() -> u32 {
     10
@@ -432,9 +473,9 @@ fn outside_rows() -> u32 {
 impl Default for OutsideSettings {
     fn default() -> Self {
         Self {
-            cpu_percent: 50.0,
-            memory_percent: 10.0,
             max_rows: 10,
+            cpu_percent: None,
+            memory_percent: None,
         }
     }
 }
@@ -454,6 +495,7 @@ impl Default for ResourceSettings {
             sample_interval_s: 30,
             sample_interval_observed_s: 5,
             day_offset_minutes: 0,
+            heavy: HeavySettings::default(),
             outside: OutsideSettings::default(),
         }
     }
@@ -746,9 +788,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.resources.outside.max_rows, 3);
-        assert_eq!(old.resources.outside.cpu_percent, 50.0);
-        assert_eq!(old.resources.outside.memory_percent, 10.0);
+        assert_eq!(old.resources.heavy, HeavySettings::default());
         assert_eq!(PolicyConfig::default().resources.outside.max_rows, 10);
+    }
+
+    /// 5.5: the limits were of the processes outside iii only. One the person
+    /// changed now holds for everything; the old default does not.
+    #[test]
+    fn a_limit_the_person_changed_moves_to_heavy() {
+        let upgraded = |outside: Value| {
+            let mut old = PolicyConfig::from_json(
+                &json!({ "contract": 1, "defaults": 2, "resources": { "outside": outside } }),
+            )
+            .unwrap();
+            assert!(old.upgrade());
+            let stored = old.to_json();
+            assert_eq!(stored["resources"]["outside"], json!({ "max_rows": 4 }));
+            assert_eq!(PolicyConfig::from_json(&stored).unwrap(), old);
+            old.resources.heavy
+        };
+        let seeded = json!({ "cpu_percent": 50.0, "memory_percent": 10.0, "max_rows": 4 });
+        assert_eq!(upgraded(seeded), HeavySettings::default());
+        let changed = json!({ "cpu_percent": 120.0, "memory_percent": 25.0, "max_rows": 4 });
+        assert_eq!(
+            upgraded(changed),
+            HeavySettings {
+                cpu_percent: 120.0,
+                memory_percent: 25.0
+            }
+        );
     }
 
     #[test]

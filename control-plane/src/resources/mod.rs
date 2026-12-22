@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 
 pub mod containers;
 pub mod feed;
+pub mod heavy;
 pub mod metrics;
 pub mod outside;
 pub mod ports;
@@ -142,6 +143,8 @@ pub struct Resources {
     pub processes: outside::ProcessesProvider,
     /// The internal provider of the containers outside iii.
     pub containers: containers::ContainersProvider,
+    /// Which trees are heavy, of iii or not.
+    pub heavy: heavy::State,
     /// Wakes the sampler (a setting changed).
     pub kick: Notify,
 }

@@ -168,16 +168,21 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
   the capabilities `stop` and `adopt` (stopping does not need adopting);
   `resources.show_unmanaged_listeners: false` hides them. A configuration stored before this default
   keeps the value it was stored with. Attributes: `port`, `name?`, `cwd?`.
+* **Heavy** (`resources::summary.heavy`, heaviest first): one rule for the work of iii and for what runs
+  outside it. Something is heavy when it uses at least `resources.heavy.cpu_percent` (80, of one core) or
+  `resources.heavy.memory_percent` (10, of the machine's memory), as the average of two samples; it enters
+  after two samples above and leaves after three below. A tree counts as its sum on the row of its root (the
+  highest row that still runs, when the root ended), so an agent with ten processes is one entry. Each entry
+  says `why` (`cpu` or `memory`), what the tree uses and the row's `capabilities`. This is for showing only:
+  nothing acts on it, and a `resource_warning` (a budget, idle time) is not heavy. A limit somebody changed
+  under `resources.outside`, where it was before, moved to `resources.heavy`.
 * **Outside iii** (one source in the Console; every row is `observed`):
   * **Heavy processes**: kind `process.outside`, provider `processes`, label "Process", capability
     `stop`. The same `usage` call of the tick asks the system for its heaviest processes (`top`), which
     leaves out the trees of the activities (so iii's workers and agents never show). Processes in a
     container are left out too (their weight is the container's). The unit is the app: the top process of
-    a name sums the processes of the same name below it. An app is heavy when the average of its last two
-    samples is at least `resources.outside.cpu_percent` (50, of one core) or `resources.outside.memory_percent`
-    (10, of the machine's memory); at most `resources.outside.max_rows` (10) rows, the heaviest first. A row
-    appears after two samples above and goes after three below. This is for showing only: nothing acts on it.
-    Attributes: `name`, `cwd?`, `cpu_percent`, `rss_bytes`, `process_count`.
+    a name sums the processes of the same name below it. An app has a row while it is heavy (below); at most
+    `resources.outside.max_rows` (10) rows, the heaviest first. Attributes: `name`, `cwd?`, `cpu_percent`, `rss_bytes`, `process_count`.
   * **Containers**: kind `container`, provider `containers`, label "Container", read with
     `system::containers::list`. A container with the label `dev.iii.worker` is iii's and is not listed.
     Capabilities `stop` and `restart` while it runs, `restart` alone once stopped; a stopped container

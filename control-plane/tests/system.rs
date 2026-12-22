@@ -326,7 +326,7 @@ async fn a_busy_program_outside_iii_shows_and_one_inside_never_does() {
     assert_eq!(shown["management"], "observed");
     assert_eq!(shown["capabilities"], json!(["stop"]));
     assert_eq!(shown["attributes"]["name"], "python3");
-    assert!(shown["attributes"]["cpu_percent"].as_f64().unwrap() >= 50.0);
+    assert!(shown["attributes"]["cpu_percent"].as_f64().unwrap() >= 80.0);
     assert!(shown["attributes"]["process_count"].as_u64().unwrap() >= 1);
     assert!(
         row_of_pid(&caller, "processes", &inside.id().to_string())
@@ -334,6 +334,22 @@ async fn a_busy_program_outside_iii_shows_and_one_inside_never_does() {
             .is_none(),
         "a program in an activity's tree is never heavy"
     );
+    // The job of iii is heavy by the same rule (5.5): both are in the summary.
+    let heavy = until(30, || async {
+        let summary = call(&caller, "control-plane::resources::summary", json!({}))
+            .await
+            .ok()?;
+        let heavy = summary["heavy"].as_array()?.clone();
+        let of = |kind: &str| heavy.iter().find(|h| h["kind"] == kind).cloned();
+        Some((of("process.outside")?, of("shell.job")?))
+    })
+    .await
+    .expect("both are heavy");
+    assert_eq!(heavy.0["activity_id"], shown["id"]);
+    assert_eq!(heavy.0["why"], "cpu");
+    assert_eq!(heavy.0["capabilities"], json!(["stop"]));
+    assert_eq!(heavy.1["name"], "busy-job");
+    assert!(heavy.1["cpu_percent"].as_f64().unwrap() > 50.0);
     // It stays while it is busy: it is not a target, so `top` keeps seeing it.
     stays_running(&caller, "processes", &outside.pid, 8).await;
 
