@@ -915,10 +915,7 @@ pub async fn remote_transcribe(
         .await
         .map_err(|e| format!("read {url}: {e}"))?;
     if !status.is_success() {
-        return Err(format!(
-            "{url} answered {status}: {}",
-            body.chars().take(300).collect::<String>()
-        ));
+        return Err(crate::refusal::service_error(&url, status, body.as_bytes()));
     }
     parse_remote_transcript(&body, duration_secs)
 }

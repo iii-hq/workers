@@ -85,13 +85,18 @@ pub async fn polish(iii: &IIIClient, cfg: &WorkerConfig, raw: &str) -> Result<Po
             timeout_ms: Some(remaining.as_millis() as u64),
         })
         .await
-        .map_err(|e| describe(&e))?;
+        .map_err(|e| match &e {
+            // Its message may repeat the transcript, and this goes to the log.
+            Error::Remote { code, .. } if !code.eq_ignore_ascii_case("function_not_found") => {
+                format!("router::complete: {code}")
+            }
+            _ => describe(&e),
+        })?;
     let message = &reply["message"];
     if message["stop_reason"] == "error" {
         return Err(format!(
-            "router::complete: provider error {}: {}",
+            "router::complete: provider error {}",
             message["error_kind"].as_str().unwrap_or("unknown"),
-            message["error_message"].as_str().unwrap_or("")
         ));
     }
     let text = extract_text(&content_text(message.get("content")));

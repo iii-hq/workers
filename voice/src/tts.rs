@@ -210,13 +210,12 @@ async fn synthesize_wav_with_timeout(
         let (_, output) = tokio::try_join!(write, child.wait_with_output())
             .map_err(|e| format!("synthesize speech: {e}"))?;
         if !output.status.success() {
+            let told = String::from_utf8_lossy(&output.stderr);
+            let told: String = told.chars().take(300).collect();
             return Err(format!(
                 "speech synthesizer failed ({}): {}",
                 output.status,
-                String::from_utf8_lossy(&output.stderr)
-                    .chars()
-                    .take(300)
-                    .collect::<String>()
+                crate::refusal::printed(&told, text)
             ));
         }
         let size = tokio::fs::metadata(&path)
@@ -307,7 +306,9 @@ impl Speaker {
                 })?;
                 let voice = voice.unwrap_or(&cfg.tts.voice);
                 let rate = rate_wpm.unwrap_or(cfg.tts.rate_wpm);
-                let audio = local_speech(&command, &text, voice, rate).await?;
+                let audio = local_speech(&command, &text, voice, rate)
+                    .await
+                    .map_err(|error| crate::refusal::printed(&error, voice))?;
                 Ok(Spoken {
                     backend: "host".into(),
                     speech_id,
@@ -417,13 +418,7 @@ async fn remote_speech(
         .await
         .map_err(|e| format!("read {url}: {e}"))?;
     if !status.is_success() {
-        return Err(format!(
-            "{url} answered {status}: {}",
-            String::from_utf8_lossy(&bytes)
-                .chars()
-                .take(300)
-                .collect::<String>()
-        ));
+        return Err(crate::refusal::service_error(&url, status, &bytes));
     }
     Ok((bytes.to_vec(), mime))
 }

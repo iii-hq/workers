@@ -136,6 +136,8 @@ pub async fn inspect_custom(
     .map_err(|e| format!("Cannot check custom voice model: {e}"))?
 }
 
+const UNKNOWN_MODEL: &str = "`id` is not a model; voice::models::list names the choices";
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct DownloadRequest {
     /// Model id from voice::models::list; omit for the active one.
@@ -155,8 +157,7 @@ pub struct DownloadResponse {
 pub async fn download(state: &AppState, req: DownloadRequest) -> Result<DownloadResponse, String> {
     let cfg = state.cfg.read().await.clone();
     let id = req.id.unwrap_or_else(|| cfg.stt.model.clone());
-    let spec = models::find(&id)
-        .ok_or_else(|| format!("unknown model `{id}`; voice::models::list names the choices"))?;
+    let spec = models::find(&id).ok_or(UNKNOWN_MODEL)?;
     let dir = cfg.models_path();
     let progress = progress_sink(state);
     let bytes = models::download(spec, &dir, Some(progress.clone())).await?;
@@ -200,12 +201,7 @@ pub struct RemoveResponse {
 
 pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveResponse, String> {
     let cfg = state.cfg.read().await.clone();
-    let spec = models::find(&req.id).ok_or_else(|| {
-        format!(
-            "unknown model `{}`; voice::models::list names the choices",
-            req.id
-        )
-    })?;
+    let spec = models::find(&req.id).ok_or(UNKNOWN_MODEL)?;
     let dir = cfg.models_path();
     let removed = spec.is_installed(&dir);
     models::remove(spec, &dir).await?;
