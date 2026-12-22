@@ -8,10 +8,11 @@ import { type Host, StatusPanel } from '@iii-dev/console-ui'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { type MemoryNotice, readNotice } from './memory-data'
 
-/** A turn recalls and extracts, so its end is when a call may have failed or
- * worked again: neither change is an event of its own. */
+/** Health changes are no event of their own: recall runs inside a turn, and
+ * extraction in a queued job after it, observed whether it succeeds or fails. */
 const SOURCES = [
   'harness::on-turn-completed',
+  { function_id: 'memory::extract-job', capture: ['output', 'error'] },
   'configuration::on-updated',
   'router::provider::on-changed',
   'router::models::on-changed',
