@@ -4,7 +4,18 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Avatar, Chart, Gauge, Meter, type Step, StepMarker, Steps, Timestamp, type ToneName } from '../src/parts'
+import {
+  Avatar,
+  Chart,
+  Gauge,
+  Meter,
+  type Step,
+  StepMarker,
+  Steps,
+  StepTile,
+  Timestamp,
+  type ToneName,
+} from '../src/parts'
 import { renderApp } from './render-helpers'
 
 let root: Root | null = null
@@ -93,6 +104,33 @@ describe('Steps', () => {
       expect($(el, 'b').textContent).toBe('B')
       expect(all(el, '.nui-step-marker')).toHaveLength(1)
     }
+  })
+
+  it('draws tiles as markers: a check when done, a ring that fills on the active one, the icon on the rest', () => {
+    const tiled: Step[] = [
+      { title: 'Engine', state: 'done' },
+      { title: 'Workers', state: 'active', detail: '3 of 4', progress: 0.75 },
+      { title: 'What runs', state: 'pending' },
+    ]
+    const el = draw(
+      <Steps
+        axis="horizontal"
+        reached
+        steps={tiled}
+        marker={(step, i) => <StepTile state={step.state} progress={step.progress} icon={<i data-icon={i} />} />}
+      />,
+    )
+    const tiles = all(el, '.nui-step-tile')
+    expect(tiles.map((t) => t.dataset.state)).toEqual(['done', 'active', 'pending'])
+    expect(tiles.map((t) => t.querySelector('[data-icon]') != null)).toEqual([false, true, true])
+    expect($(el, '.nui-step-fill rect').getAttribute('stroke-dasharray')).toBe('75 100')
+    expect(all(el, '.nui-step-fill')).toHaveLength(1)
+    // The line into the active step is reached; the one after it is not.
+    expect(all(el, '.nui-hstep-line[data-side="after"]').map((l) => l.style.background)).toEqual([
+      'var(--nui-success)',
+      'var(--nui-hairline)',
+      'transparent',
+    ])
   })
 })
 

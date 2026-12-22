@@ -19,6 +19,8 @@ export {
   StepMarker,
   Steps,
   type StepsProps,
+  StepTile,
+  type StepTileProps,
   Timestamp,
   type TimestampProps,
 } from './render/parts'

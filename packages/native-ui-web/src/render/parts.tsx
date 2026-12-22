@@ -294,6 +294,35 @@ export function StepMarker({ state }: { state: StepState }): ReactNode {
   )
 }
 
+export interface StepTileProps {
+  state: StepState
+  /** What the step is; a done step shows a check instead. */
+  icon: ReactNode
+  /** How far the active step is, 0..1: its ring fills. */
+  progress?: number | null
+}
+
+/** A step's 44 px tile, for `marker`: done, filled with a check; active, its icon in a ring that fills; else outlined. */
+export function StepTile({ state, icon, progress }: StepTileProps): ReactNode {
+  const part = state === 'active' ? clamp(progress ?? 0, 0, 1) * 100 : 0
+  return (
+    <span className="nui-step-tile" data-state={state} aria-hidden="true">
+      {part > 0 ? (
+        <svg className="nui-step-fill" viewBox="0 0 44 44" aria-hidden="true">
+          <rect x={1.5} y={1.5} width={41} height={41} rx={10.5} pathLength={100} strokeDasharray={`${part} 100`} />
+        </svg>
+      ) : null}
+      {state === 'done' ? (
+        <svg width={20} height={20} viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M5 10.5L8.5 14L15 6.5" className="nui-step-mark" />
+        </svg>
+      ) : (
+        icon
+      )}
+    </span>
+  )
+}
+
 export interface StepsProps extends PartProps {
   steps: readonly Step[]
   /** Default vertical. */
@@ -302,6 +331,8 @@ export interface StepsProps extends PartProps {
   compact?: boolean
   /** A step was tapped; with it each step is a button. */
   onSelect?: (index: number) => void
+  /** Horizontal: the line that leads to the active step is drawn as done, not only the ones between done steps. */
+  reached?: boolean
   /** Drawn instead of the 20 px `StepMarker`. */
   marker?: (step: Step, index: number) => ReactNode
 }
@@ -334,7 +365,13 @@ export function Steps(props: StepsProps): ReactNode {
       role={onSelect ? 'group' : 'list'}
     >
       {horizontal ? (
-        <HorizontalSteps steps={steps} compact={compact} onSelect={onSelect} marker={marker} />
+        <HorizontalSteps
+          steps={steps}
+          compact={compact}
+          reached={props.reached ?? false}
+          onSelect={onSelect}
+          marker={marker}
+        />
       ) : (
         steps.map((step, i) => {
           const last = i === steps.length - 1
@@ -380,16 +417,20 @@ export function Steps(props: StepsProps): ReactNode {
 function HorizontalSteps({
   steps,
   compact,
+  reached,
   onSelect,
   marker,
 }: {
   steps: readonly Step[]
   compact: boolean
+  reached: boolean
   onSelect: ((i: number) => void) | undefined
   marker: (step: Step, index: number) => ReactNode
 }): ReactNode {
   const scroller = useRef<HTMLDivElement | null>(null)
   const focus = focusStep(steps)
+  const link = (i: number) =>
+    doneLink(steps, i) || (reached && steps[i].state === 'done' && steps[i + 1]?.state === 'active')
   // When the steps do not fit, the active one in view: its slot as near the middle as the row allows.
   useLayoutEffect(() => {
     const el = scroller.current
@@ -403,9 +444,8 @@ function HorizontalSteps({
     <div className="nui-steps-row" ref={scroller}>
       {steps.map((step, i) => {
         const active = step.state === 'active'
-        const before = i === 0 ? 'transparent' : doneLink(steps, i - 1) ? 'var(--nui-success)' : 'var(--nui-hairline)'
-        const after =
-          i === steps.length - 1 ? 'transparent' : doneLink(steps, i) ? 'var(--nui-success)' : 'var(--nui-hairline)'
+        const before = i === 0 ? 'transparent' : link(i - 1) ? 'var(--nui-success)' : 'var(--nui-hairline)'
+        const after = i === steps.length - 1 ? 'transparent' : link(i) ? 'var(--nui-success)' : 'var(--nui-hairline)'
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: steps are positional
           <div key={i} className="nui-hstep" data-index={i} data-state={step.state} {...stepTap(onSelect, i)}>
