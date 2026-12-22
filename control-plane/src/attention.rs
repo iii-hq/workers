@@ -24,6 +24,19 @@ mod fix_ready;
 pub use fix_ready::fixes;
 pub(crate) use fix_ready::put_live;
 
+/// Whether an open item waits for the person, "Needs you": the one rule. The
+/// summary counts by it, `attention::list` and `attention::get` say it of each
+/// item (`waits`), and every screen reads it from them. Work that lost its
+/// owner and a failure are stuck: something to solve, not an answer to give. A
+/// message nothing could place waits in the Console's "Other messages" (Q13).
+pub fn waits(kind: &str, project_id: Option<&str>) -> bool {
+    match kind {
+        "approval" | "question" | "action_required" | "conflict" => true,
+        crate::messages::ITEM_KIND => project_id.is_some() || crate::messages::UNLINKED_NEEDS_YOU,
+        _ => false,
+    }
+}
+
 fn remote(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {
         code: code.into(),

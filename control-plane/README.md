@@ -208,7 +208,11 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 
 ## Attention (phase 5)
 
-`attention::list` is the one queue. Items come from two places:
+`attention::list` is the one queue. Each item says in `waits` whether it waits for the person: an approval, a
+question, an `action_required`, a conflict and a message of a project do. An orphan, a failure and a warning do
+not: they are stuck, something to solve. `open_count` counts the open items that wait, the number
+`waiting_on_you` of `summary::get` and of the shared view, and the rule is only in `attention::waits`: a screen
+reads the field and never decides by `kind`. Items come from two places:
 
 * **Providers** publish theirs (snapshot pages and `attention_set`/`attention_clear` events): the
   harness's approvals, questions, permissions and trust items. They close when the provider clears them, or
@@ -400,7 +404,7 @@ is deleted 30 days after the thread ends (no message for 24 hours and no open it
 **The project** is the first that answers: the thread's own, a conversation the person moved
 (`message_routes`), a ticket key in the text (`kanban::ticket::lookup`), a repository the text names, exactly
 one project name as a whole word, and last the agent's guess in the brief. A message nothing placed raises
-its item all the same, but Needs you and the bell do not count it (`UNLINKED_NEEDS_YOU`).
+its item all the same, but Needs you and the bell do not count it (`waits: false`).
 
 **The brief.** The context (what runs, the tickets, the recent changes) is built at once with no agent and
 stored. The brief is a session of the harness (`automation`, a child of the thread) that may call reads only:

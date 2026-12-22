@@ -359,22 +359,13 @@ pub fn counts(
             }
         }
     }
-    // Open items, by their kind; an orphan and a failure count as stuck. A failure
-    // leaves the count when its item closes: it ran again, or the person dismissed it.
-    // A message no project could be found for waits in the Console's "Other messages"
-    // and is not counted (Q13), unless the person's answer to Q13 says it is.
-    let unlinked = if crate::messages::UNLINKED_NEEDS_YOU {
-        ""
-    } else {
-        "AND (t.kind != 'message' OR a.project_id IS NOT NULL)"
-    };
-    let mut statement = conn.prepare(&format!(
-        "SELECT a.project_id, COALESCE(a.kind, ''), t.kind FROM attention t
-         LEFT JOIN activities a ON a.id = t.activity_id
-         WHERE t.state = 'open'
-           AND t.kind IN ('orphan','failure','approval','question','action_required','conflict','message')
-           {unlinked}"
-    ))?;
+    // Open items, by their kind. What waits for the person is `attention::waits`'s to
+    // say; an orphan and a failure are stuck. A failure leaves the count when its item
+    // closes: it ran again, or the person dismissed it.
+    let mut statement = conn.prepare(
+        "SELECT a.project_id, COALESCE(a.kind, ''), COALESCE(t.kind, '') FROM attention t
+         LEFT JOIN activities a ON a.id = t.activity_id WHERE t.state = 'open'",
+    )?;
     let items = statement
         .query_map([], |r| {
             Ok((
@@ -385,6 +376,10 @@ pub fn counts(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (project, kind, item) in items {
+        let stuck = matches!(item.as_str(), "orphan" | "failure");
+        if !stuck && !crate::attention::waits(&item, project.as_deref()) {
+            continue;
+        }
         if let Some(c) = bump(&mut out, scope, project, &kind) {
             match item.as_str() {
                 "orphan" => c.stuck.orphan += 1,

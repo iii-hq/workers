@@ -1299,4 +1299,13 @@ async fn a_message_of_a_project_needs_the_person_and_one_of_none_does_not_count(
         .unwrap_or_else(|| panic!("p1 is not in {summary}"));
     assert_eq!(waiting(project), 1, "{summary}");
     assert_eq!(waiting(&summary["other_work"]), 0, "{summary}");
+    // The list says the same of each one, and counts what the summary counts.
+    let listed = call(&w.person, "control-plane::attention::list", json!({}))
+        .await
+        .unwrap();
+    for item in listed["items"].as_array().unwrap() {
+        assert_eq!(item["waits"], item["project_id"] == "p1", "{item}");
+    }
+    assert_eq!(listed["open_count"], 1, "{listed}");
+    assert_eq!(summary["machine"]["waiting_on_you"], 1, "{summary}");
 }

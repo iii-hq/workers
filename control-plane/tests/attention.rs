@@ -6,6 +6,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::*;
+use iii_activity::testing::FakeProvider;
 use iii_activity::{
     ActivityRecord, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Handlers,
     KindManifest, ObservedState, ProviderManifest, ProviderRuntime, RespondRequest,
@@ -13,6 +14,74 @@ use iii_activity::{
 };
 use iii_sdk::Error;
 use serde_json::{Value, json};
+
+/// D-65: the Console's count, the projects' and iii cloud's were three sums. What waits for the
+/// person is one rule, said of each item; work without an owner and a failure are stuck.
+#[tokio::test]
+async fn what_waits_for_the_person_is_one_number_and_an_orphan_is_stuck() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "fake-worker").await;
+    let fake = FakeProvider::start(&client, "fake", 1);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let on = id_of("fake", &fake.external_ids()[0]);
+    let kinds = [
+        ("approval", true),
+        ("question", true),
+        ("action_required", true),
+        ("orphan", false),
+        ("failure", false),
+        ("resource_warning", false),
+    ];
+    for (kind, _) in kinds {
+        fake.ask(AttentionRecord {
+            id: format!("fake:{kind}"),
+            activity_id: Some(on.clone()),
+            project_id: None,
+            source: "fake".into(),
+            kind: kind.into(),
+            severity: AttentionSeverity::Warning,
+            title: kind.into(),
+            description: String::new(),
+            subject: None,
+            actions: vec![],
+            state: AttentionState::Open,
+            created_at: 1,
+            resolved_at: None,
+            resolved_by: None,
+        })
+        .await;
+    }
+    let read = async |function: &str, request: Value| {
+        call(&caller, &format!("control-plane::{function}"), request)
+            .await
+            .unwrap()
+    };
+    let listed = until(10, || async {
+        let listed = read("attention::list", json!({})).await;
+        (listed["items"].as_array()?.len() == kinds.len()).then_some(listed)
+    })
+    .await
+    .expect("the list brings every open item, stuck ones too");
+    for (kind, waits) in kinds {
+        let mut rows = listed["items"].as_array().unwrap().iter();
+        let row = rows.find(|i| i["kind"] == kind).unwrap();
+        assert_eq!(row["waits"], waits, "{row}");
+        let one = read("attention::get", json!({ "item_id": row["id"] })).await;
+        assert_eq!(one["waits"], waits, "{one}");
+    }
+    let summary = read("summary::get", json!({})).await;
+    assert_eq!(listed["open_count"], 3, "{listed}");
+    assert_eq!(summary["machine"]["waiting_on_you"], 3, "{summary}");
+    let stuck = &summary["other_work"]["stuck"];
+    assert_eq!((&stuck["orphan"], &stuck["failed"]), (&json!(1), &json!(1)));
+    let resolved = read("attention::list", json!({ "state": "resolved" })).await;
+    assert_eq!(resolved["open_count"], 0);
+}
 
 fn session(external: &str, key: &str, ancestors: &str) -> ActivityRecord {
     let mut r = ActivityRecord::new("default", "ag", "agent.session", external, external);

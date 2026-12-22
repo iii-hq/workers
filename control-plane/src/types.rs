@@ -348,7 +348,9 @@ pub struct AttentionListRequest {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AttentionListResponse {
+    /// Each says in `waits` whether it waits for the person, or is only something stuck.
     pub items: Vec<Value>,
+    /// The open ones that wait for the person: `waiting_on_you` of the summary.
     pub open_count: u32,
     pub cursor: Option<String>,
 }

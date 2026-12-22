@@ -258,15 +258,20 @@ pub fn history(
 
 fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let parse = |text: Option<String>| text.and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let (kind, project) = (
+        r.get::<_, Option<String>>(3)?,
+        r.get::<_, Option<String>>(14)?,
+    );
+    let waits = crate::attention::waits(kind.as_deref().unwrap_or_default(), project.as_deref());
     let mut item = json!({
         "id": r.get::<_, String>(0)?, "activity_id": r.get::<_, Option<String>>(1)?,
-        "source": r.get::<_, Option<String>>(2)?, "kind": r.get::<_, Option<String>>(3)?,
+        "source": r.get::<_, Option<String>>(2)?, "kind": kind, "waits": waits,
         "severity": r.get::<_, Option<String>>(4)?, "title": r.get::<_, Option<String>>(5)?,
         "description": r.get::<_, Option<String>>(6)?, "subject": parse(r.get(7)?),
         "actions": parse(r.get(8)?).unwrap_or(json!([])), "state": r.get::<_, Option<String>>(9)?,
         "created_at": r.get::<_, Option<i64>>(10)?, "resolved_at": r.get::<_, Option<i64>>(11)?,
         "resolved_by": parse(r.get(12)?), "cp_rev": r.get::<_, Option<i64>>(13)?,
-        "project_id": r.get::<_, Option<String>>(14)?, "activity_kind": r.get::<_, Option<String>>(15)?,
+        "project_id": project, "activity_kind": r.get::<_, Option<String>>(15)?,
         "activity_label": r.get::<_, Option<String>>(16)?,
     });
     // What a message's brief warns of, so its row says it unopened (5.6.3).
@@ -340,7 +345,8 @@ pub fn attention_list(
                 })
             })
             .collect();
-        let open = visible.iter().filter(|i| i["state"] == "open").count() as u32;
+        let waiting = |i: &&Value| i["state"] == "open" && i["waits"] == json!(true);
+        let open = visible.iter().filter(waiting).count() as u32;
         let next = (visible.len() > offset + limit).then(|| (offset + limit).to_string());
         let mut page: Vec<Value> = visible.into_iter().skip(offset).take(limit).collect();
         for item in &mut page {
