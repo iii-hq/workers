@@ -104,7 +104,7 @@ async fn local_speech(
     voice: &str,
     rate: u32,
 ) -> Result<Vec<u8>, String> {
-    synthesize_wav(command.program, text, |path| {
+    synthesize_wav(command.program, text, voice, |path| {
         let mut args = file_output_args(command.kind, path);
         args.extend(
             host_args(command.kind, voice, rate)
@@ -175,14 +175,16 @@ where
 async fn synthesize_wav(
     program: impl AsRef<std::ffi::OsStr>,
     text: &str,
+    voice: &str,
     args: impl FnOnce(&std::path::Path) -> Vec<std::ffi::OsString>,
 ) -> Result<Vec<u8>, String> {
-    synthesize_wav_with_timeout(program, text, args, SYNTHESIS_TIMEOUT).await
+    synthesize_wav_with_timeout(program, text, voice, args, SYNTHESIS_TIMEOUT).await
 }
 
 async fn synthesize_wav_with_timeout(
     program: impl AsRef<std::ffi::OsStr>,
     text: &str,
+    voice: &str,
     args: impl FnOnce(&std::path::Path) -> Vec<std::ffi::OsString>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
@@ -210,12 +212,10 @@ async fn synthesize_wav_with_timeout(
         let (_, output) = tokio::try_join!(write, child.wait_with_output())
             .map_err(|e| format!("synthesize speech: {e}"))?;
         if !output.status.success() {
-            let told = String::from_utf8_lossy(&output.stderr);
-            let told: String = told.chars().take(300).collect();
             return Err(format!(
                 "speech synthesizer failed ({}): {}",
                 output.status,
-                crate::refusal::printed(&told, text)
+                crate::refusal::printed(&output.stderr, &[text, voice])
             ));
         }
         let size = tokio::fs::metadata(&path)
@@ -306,9 +306,7 @@ impl Speaker {
                 })?;
                 let voice = voice.unwrap_or(&cfg.tts.voice);
                 let rate = rate_wpm.unwrap_or(cfg.tts.rate_wpm);
-                let audio = local_speech(&command, &text, voice, rate)
-                    .await
-                    .map_err(|error| crate::refusal::printed(&error, voice))?;
+                let audio = local_speech(&command, &text, voice, rate).await?;
                 Ok(Spoken {
                     backend: "host".into(),
                     speech_id,
@@ -327,6 +325,7 @@ impl Speaker {
                         synthesize_wav_with_timeout(
                             command,
                             text,
+                            "",
                             |path| piper_args(model, path, cuda),
                             timeout,
                         )
