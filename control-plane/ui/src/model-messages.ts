@@ -475,8 +475,9 @@ export function waitWord(at: number | null, now: number): string {
   return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`
 }
 
+/** The first letter of a name, past what leads it ("@bob" is B); a phone number gives its first digit. */
 export function initialOf(name: string): string {
-  return (name.trim()[0] ?? '?').toUpperCase()
+  return (/\p{L}/u.exec(name)?.[0] ?? /\p{N}/u.exec(name)?.[0] ?? '?').toUpperCase()
 }
 
 /** The column of a ticket in words, from the kanban status the context carries. */

@@ -11,6 +11,7 @@ import {
   contextState,
   groupMessages,
   howWords,
+  initialOf,
   lineText,
   type MessageRowModel,
   messagePart,
@@ -294,5 +295,17 @@ describe('the result of a resolved message', () => {
   it('keeps the closings of the control plane and of other items as they read', () => {
     expect(say(message({ type: 'system', reason: 'activity_ended' }))).toBe('closed on its own')
     expect(say(message({ origin: 'local', actor: { type: 'user' } }, { kind: 'approval' }))).toBe('by you · here')
+  })
+})
+
+describe('the initial of an avatar', () => {
+  it('is the first letter, past the @ of a Telegram name', () => {
+    expect(initialOf('@bob')).toBe('B')
+    expect(initialOf(' #érica')).toBe('É')
+    expect(initialOf('Alex')).toBe('A')
+  })
+  it('takes a digit when there is no letter, and ? when there is neither', () => {
+    expect(initialOf('+55 11 99999')).toBe('5')
+    expect(initialOf('  ')).toBe('?')
   })
 })
