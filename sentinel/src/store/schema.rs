@@ -30,6 +30,11 @@ pub const META_TABLE: &str =
 
 pub const SCHEMA_VERSION_KEY: &str = "schema_version";
 
+/// When a version that takes secrets out whole first started on this store.
+/// An older row can hold what the redactor of its time left behind the mark
+/// (the rest of a value after a space or a quote); a later one can't.
+pub const WHOLE_VALUES_SINCE_KEY: &str = "whole_values_since_ms";
+
 /// Statements for one version, applied in order inside a single transaction.
 pub fn migrations() -> Vec<(u32, Vec<&'static str>)> {
     vec![(1, v1()), (2, v2()), (3, v3())]
