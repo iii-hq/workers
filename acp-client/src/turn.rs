@@ -16,7 +16,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
-use crate::config::AgentEntry;
+use crate::config::{AgentEntry, AutoAllow};
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
@@ -414,14 +414,15 @@ impl Turn {
     /// Keeps the process the last turn left in `slot` when it can serve
     /// this one; else it is stopped.
     async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
+        let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
         let fits = slot.as_ref().is_some_and(|left| {
             // Two agents can share a launch, hence a fingerprint.
             left.key == self.entry.key
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
-                // `cwd` still leads to the folder the process started in.
-                && left.folder == ChatFolder::at(Path::new(cwd))
+                // At `edits` that folder decides: `cwd` still leads to it.
+                && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)

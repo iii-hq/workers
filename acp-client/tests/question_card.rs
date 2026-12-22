@@ -1199,6 +1199,39 @@ async fn at_edits_a_folder_that_leads_elsewhere_starts_the_agent_again() {
     );
 }
 
+/// At another level no folder decides anything, so a chat's process stays
+/// up when its folder leads elsewhere.
+#[cfg(unix)]
+#[tokio::test]
+async fn at_another_level_a_folder_that_leads_elsewhere_keeps_the_agent() {
+    use std::os::unix::fs::symlink;
+    let s = boot_with(json!({}), json!({}), json!({}), fast_run(), None).await;
+    let (alias, other) = (
+        s.uploads.path().join("chat"),
+        s.uploads.path().join("other"),
+    );
+    symlink(s.folder.path(), &alias).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    s.agent
+        .rewrite(json!({"prompts": [{"updates": []}, {"updates": []}]}));
+    let at = json!({"cwd": alias});
+    s.turn("s1", "t1", at.clone()).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    s.turn("s1", "t2", at).await.unwrap();
+    assert_eq!(s.completed("s1", "t2").await["status"], "completed");
+    let opened =
+        |m: &&String| ["session/new", "session/load", "session/resume"].contains(&m.as_str());
+    assert_eq!(
+        s.methods().iter().filter(opened).count(),
+        1,
+        "{:?}",
+        s.methods()
+    );
+}
+
 /// An edit tool call named `c1`, with `lists` as its `locations` and `content`.
 fn edit_call(lists: Value) -> Value {
     let mut call = json!({"toolCallId": "c1", "kind": "edit", "title": "Edit a.txt"});

@@ -19,9 +19,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   folder that leads into it, and a request that offers no `allow_once`
   option. The folder is the one the agent's process started in: while it is
   renamed away or another folder has its path (seen on Linux and macOS;
-  elsewhere only a missing folder is), each file change gets a card. A turn
-  starts the agent again when the chat's folder leads elsewhere than where
-  its process started. A chat where a mode was picked still asks for every request.
+  elsewhere only a missing folder is), each file change gets a card. At this
+  level a turn starts the agent again when the chat's folder leads elsewhere
+  than where its process started. A chat where a mode was picked still asks for every request.
   `true` and `false` keep their meaning, and any other value still reads as
   `false`. The options view has a new `auto_allow_level`: `true`, `"edits"`
   or `false`. Its `auto_allow` stays a boolean, true for `"edits"` too, so
