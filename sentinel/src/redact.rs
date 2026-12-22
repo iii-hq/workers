@@ -25,10 +25,6 @@ use std::ops::Range;
 use regex::Regex;
 use serde_json::Value;
 
-/// Goes up with every shape or name the redactor learns: what an older one let
-/// into the store is then gone through once more ([`crate::rescan`]).
-pub const RULES_VERSION: u32 = 2;
-
 /// Attribute-key fragments whose value is dropped outright. Shared with the
 /// evidence filter so both halves agree on what "sensitive" means.
 pub const SENSITIVE_KEY_FRAGMENTS: [&str; 8] = [
@@ -42,20 +38,30 @@ pub const SENSITIVE_KEY_FRAGMENTS: [&str; 8] = [
     "private_key",
 ];
 
+/// The names whose value goes in a sentence too: `password: expired`. A group
+/// is known by its redacted message, and these always read like that.
+macro_rules! always_names {
+    () => {
+        r"authorization|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|pwd|token"
+    };
+}
+
 #[derive(Debug)]
 enum Rule {
     /// A value known by its shape, and what is written in its place.
     Shape { pattern: Regex, replacement: String },
-    /// A value known by the name it is assigned to.
-    Named { assignment: Regex },
+    /// A value known by the name it is assigned to; `always` are the names
+    /// whose value goes even in the middle of a sentence.
+    Named { assignment: Regex, always: Regex },
 }
 
 /// One thing to take out of a text, and what is written in its place.
 type Find = (Range<usize>, String);
 
 impl Rule {
-    /// In the order of the text, and never overlapping.
-    fn finds(&self, text: &str) -> Vec<Find> {
+    /// In the order of the text, and never overlapping. In `prose` a colon
+    /// may begin a sentence; in a file it assigns.
+    fn finds(&self, text: &str, prose: bool) -> Vec<Find> {
         match self {
             Self::Shape {
                 pattern,
@@ -70,7 +76,9 @@ impl Rule {
                 // A mark an earlier pass left can match its own shape again.
                 .filter(|(range, written)| &text[range.clone()] != written)
                 .collect(),
-            Self::Named { assignment } => named_values(assignment, text),
+            Self::Named { assignment, always } => {
+                named_values(assignment, prose.then_some(always), text)
+            }
         }
     }
 }
@@ -109,6 +117,8 @@ impl Redactor {
             rules.push(if kind == NAMED {
                 Rule::Named {
                     assignment: pattern,
+                    always: Regex::new(concat!(r"(?i)(?:^|-)(?:", always_names!(), ")$"))
+                        .expect("static pattern"),
                 }
             } else {
                 Rule::Shape {
@@ -132,7 +142,7 @@ impl Redactor {
         let mut current = value.to_string();
         let mut hits = 0;
         for rule in &self.rules {
-            let finds = rule.finds(&current);
+            let finds = rule.finds(&current, true);
             if finds.is_empty() {
                 continue;
             }
@@ -145,8 +155,8 @@ impl Redactor {
     /// Source reads need whole-file context before selecting a line window.
     /// Preserve newline positions even when a multiline secret is removed.
     pub fn redact_source(&self, value: &str) -> Result<(String, u64), String> {
-        let markers =
-            Regex::new(r"----+(BEGIN|END) ([A-Z ]*PRIVATE KEY)-*").expect("static marker regex");
+        let markers = Regex::new(r"----+(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-*")
+            .expect("static marker regex");
         let mut opened: Option<String> = None;
         for captures in markers.captures_iter(value) {
             let full = captures.get(0).unwrap().as_str();
@@ -166,7 +176,7 @@ impl Redactor {
         let mut current = value.to_string();
         let mut hits = 0;
         for rule in &self.rules {
-            let mut finds = rule.finds(&current);
+            let mut finds = rule.finds(&current, false);
             hits += finds.len() as u64;
             for (range, written) in &mut finds {
                 // A source excerpt needs the position of each original line,
@@ -309,6 +319,10 @@ const ABOUT_A_TOKEN: [&str; 14] = [
     "endpoint",
 ];
 
+/// What a name that says what went wrong ends in: `TokenExpiredError: jwt
+/// expired` assigns nothing.
+const WHAT_WENT_WRONG: [&str; 6] = ["error", "errors", "exception", "failed", "failure", "fault"];
+
 /// `AWS_SECRET_ACCESS_KEY`, `accessToken` and `x-api-key` as words.
 fn words(name: &str) -> Vec<String> {
     let mut words = vec![String::new()];
@@ -337,6 +351,14 @@ fn words(name: &str) -> Vec<String> {
 /// Whether what is assigned to `name` is a secret.
 fn names_a_secret(name: &str) -> bool {
     let words = words(name);
+    let last = words.last().map(String::as_str).unwrap_or_default();
+    if WHAT_WENT_WRONG.contains(&last) {
+        return false;
+    }
+    // `DB_PASS`, and neither `bypass` nor `first_pass_turn`.
+    if last == "pass" {
+        return true;
+    }
     words.iter().enumerate().any(|(at, word)| {
         let next = words.get(at + 1).map(String::as_str).unwrap_or_default();
         let secret = SECRET_WORDS.iter().any(|secret| word.ends_with(secret));
@@ -346,8 +368,8 @@ fn names_a_secret(name: &str) -> bool {
 }
 
 /// Values assigned to the name of a secret, with the part of the name that
-/// says so.
-fn named_values(assignment: &Regex, text: &str) -> Vec<Find> {
+/// says so. In prose, `always` are the names a sentence is taken after too.
+fn named_values(assignment: &Regex, always: Option<&Regex>, text: &str) -> Vec<Find> {
     let mut finds = Vec::new();
     let mut from = 0;
     while let Some(found) = assignment.captures_at(text, from) {
@@ -355,11 +377,22 @@ fn named_values(assignment: &Regex, text: &str) -> Vec<Find> {
         // Only the name and its sign are read: a value may hold the next name.
         from = whole.end();
         let name = found.name("name").expect("always there");
-        let path = &found["sign"] == ":" && text[whole.end()..].starts_with(':');
+        let sign = found.name("sign").expect("always there");
+        let colon = sign.as_str() == ":";
+        let gap = sign.end() < whole.end();
+        let prose = always.is_some_and(|always| !always.is_match(name.as_str()));
+        // `acme::secret::read`, and `arn:aws:secretsmanager:…:secret:db-main`.
+        let path = colon
+            && (text[whole.end()..].starts_with(':')
+                || prose && !gap && text[..whole.start()].ends_with(':'));
         if path || !names_a_secret(name.as_str()) {
             continue;
         }
-        let Some(end) = value_end(text, whole.end(), &words(name.as_str())) else {
+        let parts = words(name.as_str());
+        // `refresh token: connection reset` and `password: hunter2` look the
+        // same: a colon and a space begin a sentence as well as a value.
+        let sentence = colon && gap && prose;
+        let Some(end) = value_end(text, whole.end(), &parts, sentence) else {
             continue;
         };
         // The shortest end of the name that still names a secret goes with
@@ -381,46 +414,99 @@ fn named_values(assignment: &Regex, text: &str) -> Vec<Find> {
 }
 
 /// Where the value that starts at `at` ends, or `None` when there is nothing
-/// left in it to hide.
-fn value_end(text: &str, at: usize, name: &[String]) -> Option<usize> {
-    let (inner, end) = match quoted(text, at) {
-        Some(quoted) => quoted,
-        None => {
-            // A cookie is a list, and some schemes sign with one: `a=1; b=2`.
-            let value = &text[at..];
-            let named = |word: &str| name.iter().any(|part| part == word);
-            let first = value.split_whitespace().next().unwrap_or_default();
-            let scheme = named("authorization")
-                && [
-                    "basic",
-                    "bearer",
-                    "digest",
-                    "negotiate",
-                    "ntlm",
-                    "token",
-                    "apikey",
-                    "key",
-                ]
-                .iter()
-                .chain(&SIGNED_SCHEMES)
-                .any(|scheme| first.eq_ignore_ascii_case(scheme));
-            let list = scheme && SIGNED_SCHEMES.iter().any(|s| first.eq_ignore_ascii_case(s))
-                || (named("cookie") || named("cookies")) && first.contains('=');
-            let end = if list {
-                unquoted_end(text, at, true)
-            } else if scheme {
-                let rest = at + first.len();
-                let gap = text[rest..].len() - text[rest..].trim_start_matches([' ', '\t']).len();
-                unquoted_end(text, rest + gap, false)
-            } else {
-                unquoted_end(text, at, false)
-            };
-            (at..end, end)
+/// left in it to hide. Where it may be a `sentence` instead, only what is
+/// quoted or looks like a secret is a value.
+fn value_end(text: &str, at: usize, name: &[String], sentence: bool) -> Option<usize> {
+    let named = |word: &str| name.iter().any(|part| part == word);
+    let (value, end) = if let Some((inner, end)) = quoted(text, at) {
+        (&text[inner], end)
+    } else {
+        // A cookie is a list, and some schemes sign with one: `a=1; b=2`.
+        let rest = &text[at..];
+        let first = rest.split_whitespace().next().unwrap_or_default();
+        let scheme = named("authorization")
+            && [
+                "basic",
+                "bearer",
+                "digest",
+                "negotiate",
+                "ntlm",
+                "token",
+                "apikey",
+                "key",
+            ]
+            .iter()
+            .chain(&SIGNED_SCHEMES)
+            .any(|scheme| first.eq_ignore_ascii_case(scheme));
+        let cookies = (named("cookie") || named("cookies")) && first.contains('=');
+        let list =
+            cookies || scheme && SIGNED_SCHEMES.iter().any(|s| first.eq_ignore_ascii_case(s));
+        let end = if list {
+            unquoted_end(text, at, true)
+        } else if scheme {
+            let after = at + first.len();
+            let gap = text[after..].len() - text[after..].trim_start_matches([' ', '\t']).len();
+            unquoted_end(text, after + gap, false)
+        } else {
+            unquoted_end(text, at, false)
+        };
+        let value = &text[at..end];
+        let (sentence, inside) = match value.split_once('(') {
+            // `api_key: Some("…")` holds a value, `token: Ident("…")` a word.
+            Some((wrapper, inside)) if inside.contains(QUOTES) => {
+                (wrapper != "Some", inside.trim_end_matches(')'))
+            }
+            _ => (sentence, value),
+        };
+        if sentence && !list && !scheme && !looks_like_a_secret(inside) {
+            return None;
         }
+        (value, end)
     };
     // What another rule took already, and the full stop after it.
-    let left = inner_left(&text[inner]);
-    left.chars().any(|c| !c.is_whitespace()).then_some(end)
+    let left = inner_left(value);
+    // `pass=14 fail=2` counts, and `pass=yes` answers.
+    let counts = name.len() == 1
+        && named("pass")
+        && (left.len() < 4 || left.len() < 6 && left.chars().all(|c| c.is_ascii_digit()));
+    (!says_nothing(left) && !counts).then_some(end)
+}
+
+/// Whether what is assigned holds nothing to hide: no letter and no digit, a
+/// word for nothing, or a number too short to be a secret.
+fn says_nothing(value: &str) -> bool {
+    !value.contains(char::is_alphanumeric)
+        || ["true", "false", "null", "none", "nil", "undefined"]
+            .iter()
+            .any(|word| value.eq_ignore_ascii_case(word))
+        || value.len() <= 3 && value.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether a word looks made up by a machine or chosen as a password, rather
+/// than written in a sentence: letters among digits, capitals where no word
+/// has them, a sign inside it, or no end to it.
+fn looks_like_a_secret(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let (letters, digits) = word.chars().fold((0, 0), |(letters, digits), c| {
+        (
+            letters + usize::from(c.is_alphabetic()),
+            digits + usize::from(c.is_ascii_digit()),
+        )
+    });
+    // An address or a path says where a secret is, and no key has both signs.
+    if word.contains("://") || word.starts_with("arn:") || word.contains('/') && word.contains('.')
+    {
+        return false;
+    }
+    if digits > 0 {
+        return letters + digits >= 6;
+    }
+    if word.contains(['!', '@', '#', '$', '%', '^', '*', '+', '=']) {
+        return letters >= 4;
+    }
+    let runs = word.split(|c: char| !c.is_alphabetic());
+    runs.map(|run| (run.len(), words(run).len()))
+        .any(|(length, humps)| length >= 24 && humps == 1 || length >= 8 && length < humps * 3)
 }
 
 /// Schemes of an `Authorization` header that carry a list of parameters.
@@ -463,8 +549,10 @@ fn quoted(text: &str, at: usize) -> Option<(Range<usize>, usize)> {
     Some((inner..text.len(), text.len()))
 }
 
+const QUOTES: [char; 3] = ['"', '\'', '`'];
+
 fn is_quote(c: &char) -> bool {
-    matches!(c, '"' | '\'' | '`')
+    QUOTES.contains(c)
 }
 
 /// Where a value with no quote around it ends: at a space, at a quote that
@@ -514,8 +602,27 @@ fn builtin_rules() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         (
             "pem",
-            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+            r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----",
             "[redacted:pem]",
+        ),
+        (
+            // One that was cut before its end: the lines of the key that are
+            // there, and not what is said about a key with none.
+            "pem_cut",
+            concat!(
+                r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----",
+                r"(?:(?:\s|\\+[rn])*(?:Proc-Type|DEK-Info):[^\r\n\\]*)*",
+                r"(?:(?:\s|\\+[rn])+[A-Za-z0-9+/=]{16,})+",
+                // The line it was cut in: a word there is prose again.
+                r"(?:(?:\r?\n|\\+[rn])+(?:[A-Za-z]*[0-9+/=][A-Za-z0-9+/=]*|[A-Za-z]+(?:\z|…|\.\.\.)))?",
+            ),
+            "[redacted:pem]",
+        ),
+        (
+            // Azure, Google and CloudFront sign an address with one of these.
+            "address_signature",
+            r#"(?i)((?:[?&]|&amp;)(?:x-goog-)?sig(?:nature)?=)[^&\s"'`<>()\[\]]+"#,
+            "${1}[redacted:signature]",
         ),
         (
             "url_credentials",
@@ -571,7 +678,11 @@ fn builtin_rules() -> Vec<(&'static str, &'static str, &'static str)> {
             // What the rule above leaves to it: `password::reset`. Kept as it
             // was, since a group is known by its redacted message.
             "key_value",
-            r#"(?i)"?\b(?:authorization|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|pwd|token)\b"?\s*[:=]\s*"?[^\s,;"'&\[]+"?"#,
+            concat!(
+                r#"(?i)"?\b(?:"#,
+                always_names!(),
+                r#")\b"?\s*[:=]\s*"?[^\s,;"'&\[]+"?"#
+            ),
             "[redacted:key_value]",
         ),
         (
