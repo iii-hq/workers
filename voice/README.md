@@ -436,9 +436,12 @@ them; filter on `input.session_id` to follow one session.
 Sessions idle for `session_idle_secs` are closed by the worker.
 
 `seq` counts the chunks, one by one. Chunks that overtake each other on the way
-are put back in order, so a caller need not wait for one push before the next;
-one that comes more than 250 ms after its place is refused. A sentence whose
-second pass hears nothing is dropped, whatever the live words were.
+are put back in order, but one that comes more than 250 ms after its place is
+refused, and its sound is lost. To lose nothing, send one push at a time, with
+all that was recorded since the last one (at most 64 KiB, two seconds; the size
+changes nothing in the words), and send the same chunk again when no answer
+came: refused then, it had arrived. A sentence whose second pass hears nothing
+is dropped, whatever the live words were.
 
 `language` names what is spoken, as a BCP-47 tag (`en`, `pt-BR`). The live
 model writes English only, so in any other language `live_words` answers
@@ -699,6 +702,9 @@ page observes `voice::on-model-progress` and `voice::on-hotkey`, and
 - A call works in side chats of the harness only, needs harness and
   session-manager up to date, and relies on the app for echo cancellation:
   without it the agent hears itself.
+- Live words can miss the first sound of a sentence ("Ve tries" for "Why five
+  tries"), depending on where it falls in the live model's window of a third of
+  a second. With a second-pass model, as by default, the final text has it.
 - Zipformer live words and Parakeet v2 are English-only. Parakeet v3 and Orukeet
   produce final transcripts in 25 European languages, including Portuguese.
   Whisper and remote backends offer additional transcription languages. Piper
