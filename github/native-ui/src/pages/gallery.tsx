@@ -26,7 +26,7 @@ import {
 } from '@iii-dev/native-ui'
 import { approve, approveAsking } from '../actions'
 import { Body, Film } from '../body'
-import type { Artifact, ArtifactCard, Artifacts, Entry, Item, Ref } from '../model/api'
+import { type Artifact, type ArtifactCard, type Artifacts, type Entry, type Item, type Ref, urlOf } from '../model/api'
 import { count, why } from '../model/say'
 import { type Frame, fileOf, framesOf } from '../model/text'
 import { useSeen } from '../seen'
@@ -125,7 +125,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
       <Row weight={1} align="stretch">
         <Scroll width={tight() ? 240 : 288}>
           <LateLine of={all} />
-          <Show when={all.value()} fallback={<Waiting of={all} />}>
+          <Show when={all.value()} fallback={<Waiting of={all} on={urlOf(props.at)} />}>
             {(a: Accessor<Artifacts>) => (
               <Column testTag="artifacts" padding={[8, 0]}>
                 <For each={a().artifacts}>
@@ -147,7 +147,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
         </Scroll>
         <Divider vertical />
         <Column weight={1}>
-          <Show when={of.shown()} fallback={<Waiting of={of.reading} />}>
+          <Show when={of.shown()} fallback={<Waiting of={of.reading} on={urlOf(props.at)} />}>
             {(a: Accessor<Artifact>) => (
               <Show when={a().kind === 'report'} fallback={<Report at={props.at} artifact={a()} />}>
                 <Stage at={props.at} of={of} artifact={a()} url={props.url} />

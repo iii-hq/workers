@@ -228,7 +228,7 @@ pub(crate) async fn overview(cfg: &Config, r: &OverviewRequest) -> Result<Overvi
     let words = r.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if words.is_some_and(|w| w.chars().count() > SEARCH_CHARS) {
         return Err(failure(
-            "too_big",
+            "invalid_search",
             format!("a search has {SEARCH_CHARS} characters at most"),
         ));
     }

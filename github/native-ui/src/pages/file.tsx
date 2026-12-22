@@ -33,7 +33,7 @@ import {
 } from '@iii-dev/native-ui'
 import { approve, approveAsking, askForChanges, commentLine, commentReview, setViewed, toast } from '../actions'
 import type { ChangedFile, Files, Item, Ref, Remark, Thread } from '../model/api'
-import { keyOf, text } from '../model/api'
+import { keyOf, text, urlOf } from '../model/api'
 import { type Draft, finder, type Row as Line, partsOf, placeOf, rowsFor, rowsOf, settle } from '../model/diff'
 import { ROOM, ROW, threadWeight } from '../model/much'
 import { count, fileName, folderOf, isMe } from '../model/say'
@@ -183,7 +183,7 @@ function Narrow(props: { of: Reading }) {
       }
     >
       <LateLine of={of.files} />
-      <Show when={of.files.value()} fallback={<Waiting of={of.files} />}>
+      <Show when={of.files.value()} fallback={<Waiting of={of.files} on={urlOf(of.at)} />}>
         <Show
           when={of.file()?.path}
           keyed
@@ -406,7 +406,7 @@ function Desk(props: { of: Reading }) {
           </Column>
           <Scroll weight={1}>
             <LateLine of={of.files} />
-            <Show when={of.files.value()} fallback={<Waiting of={of.files} />}>
+            <Show when={of.files.value()} fallback={<Waiting of={of.files} on={urlOf(of.at)} />}>
               <Column testTag="files">
                 <Some each={of.all()} by={(f) => f.path} weigh={() => 2 * ROW} at={of.index()}>
                   {(f) => (
@@ -439,7 +439,7 @@ function Desk(props: { of: Reading }) {
         </Column>
         <Divider vertical />
         <Column weight={1}>
-          <Show when={of.file()?.path} keyed fallback={<Waiting of={of.files} />}>
+          <Show when={of.file()?.path} keyed fallback={<Waiting of={of.files} on={urlOf(of.at)} />}>
             {(path: string) => (
               <>
                 <Row gap={12} align="center" padding={[8, 20]}>

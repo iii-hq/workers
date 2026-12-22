@@ -661,6 +661,14 @@ describe('what is too much for one answer', () => {
     expect(host.opened).toEqual(['https://github.com/acme/shop/issues/477'])
   })
 
+  it('and so do the files', async () => {
+    const w = world()
+    w.broken[FILES] = new HostError('too_big', 'GitHub’s answer is over 24 MB')
+    await open('file', { repo: SHOP, number: 482, path: 'inventory/src/sync.ts' }, w)
+    await press('on-github')
+    expect(host.opened).toEqual(['https://github.com/acme/shop/issues/482'])
+  })
+
   it('leads from a long thread to the rest of it', async () => {
     const w = world()
     const entry = itemOf(w, 482).talk.find((e: Json) => e.threads?.length)

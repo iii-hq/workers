@@ -30,7 +30,7 @@ import {
 import { answer, approve, giveToAgent, open, runAgain, type Went } from '../actions'
 import { Body } from '../body'
 import type { Card, Check, Entry, Files, Item, Pending, Person, Ref } from '../model/api'
-import { keyOf } from '../model/api'
+import { keyOf, urlOf } from '../model/api'
 import { rowsOf } from '../model/diff'
 import { ROW } from '../model/much'
 import { count, kindIcon, nameOf, sayCard, standing, why } from '../model/say'
@@ -565,7 +565,7 @@ function AllOfIt(props: { at: Ref }) {
     return v && (!seen || v.head === seen.sha() || v.head === seen.newest()) ? v : null
   }
   return (
-    <Show when={files.value()} fallback={<Waiting of={files} />}>
+    <Show when={files.value()} fallback={<Waiting of={files} on={urlOf(props.at)} />}>
       <Show when={ofIt()}>
         {(v: Accessor<Files>) => (
           <Column gap={12} testTag="all-of-it">

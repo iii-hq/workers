@@ -51,6 +51,7 @@ import {
 } from '../actions'
 import { Body, openPicture } from '../body'
 import type { ArtifactCard, Artifacts, ChangedFile, Check, Files, Item, Pull, PullFacts, Ref, Tie } from '../model/api'
+import { urlOf } from '../model/api'
 import { ROW } from '../model/much'
 import {
   brokenRuns,
@@ -349,7 +350,7 @@ export const freshness = (behind: number | null): { text: string; late: boolean 
 
 export function ArtifactList(props: { at: Ref; of: Reading<Artifacts> }) {
   return (
-    <Show when={props.of.value()} fallback={<Waiting of={props.of} />}>
+    <Show when={props.of.value()} fallback={<Waiting of={props.of} on={urlOf(props.at)} />}>
       {(a: Accessor<Artifacts>) => (
         <Show
           when={a().available}
@@ -572,7 +573,7 @@ export function FileList(props: { at: Ref; item: Reading<Item> }) {
   const go = (f: ChangedFile) =>
     void iii.nav.push('file', { repo: props.at.repo, number: props.at.number, path: f.path })
   return (
-    <Show when={files.value()} fallback={<Waiting of={files} />}>
+    <Show when={files.value()} fallback={<Waiting of={files} on={urlOf(props.at)} />}>
       {(v: Accessor<Files>) => (
         <Column testTag="files">
           <Show when={v().files.some((f) => f.viewed)}>
