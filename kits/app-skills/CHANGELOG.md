@@ -4,9 +4,10 @@
 
 - **`iii-native-ui`** knows catalogue 6, media and gestures: `Video`, `HtmlView`, pictures the iii app fetches from the
   worker by itself (`Image.file`, with a region, a pointer and zoom, and a `Markdown`'s), `Scroll.snap`,
-  `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`, buttons that are held, a page's shortcuts, `iii.chat` and
-  `iii.mic`. It says how a worker serves a file (parts, in any order, a path checked against its folder) instead of
-  base64 through the script.
+  `Text.size`, `TextField.role`, `ListRow`'s `subtitleTone` and `titleLines`, `CodeView.numbers`, `Timestamp.size`, a
+  `Timeline`'s muted tracks, `DataGrid.checked`, `Diff kind="words"`, `Chart`'s `ahead` and `zeros`, `Meter.tones`,
+  buttons that are held, a page's shortcuts, `iii.chat` and `iii.mic`. It says how
+  a worker serves a file (parts, in any order, a path checked against its folder) instead of base64 through the script.
   - It says which catalogues the SDK it copies has (`catalogVersion` in `vendor/native-ui/catalog.json`), and to take a
     newer commit for a piece of a later one.
   - The check's list of icons is the catalogue's, 51 names longer: it noted as missing icons the iii apps draw.

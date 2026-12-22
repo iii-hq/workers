@@ -15,10 +15,12 @@ import {
   createSignal,
   type JSX,
 } from 'solid-js'
-import { CATALOG_VERSION, FEATURES, IN, LIMITS, OP, ROOT_PAGE } from './generated/catalog'
+import { CATALOG_VERSION, FEATURES, IN, OP, ROOT_PAGE } from './generated/catalog'
+import { EVENTS } from './generated/events'
+import * as LIMITS from './generated/limits'
 import { appCatalog, clearPage, ElementNode, hasPageRoot, nodeById, setPageRoot, warnOnce } from './runtime/tree'
 import { widgetSupport } from './runtime/widget-support'
-import { isVmStop, onEntry, push, reportError, run } from './runtime/wire'
+import { isVmStop, onEntry, onFlush, push, reportError, run } from './runtime/wire'
 import type { JsonObject } from './types'
 import { SDK_VERSION } from './version'
 import type { WidgetDeclaration, WidgetDefinition, WidgetHandle } from './widget'
@@ -252,23 +254,50 @@ onEntry(IN.params, ([, page, params]) => instances.get(page as number)?.widget?.
 
 onEntry(IN.unmount, ([, page]) => unmount(page as number))
 
+/** The buttons held now (media.hold): who hears it, the item of the row it is in, and whether that row is there. */
+const holds = new Map<ElementNode, { handler: Handler; item: unknown[]; there: () => boolean }>()
+
+type Handler = (...args: any[]) => void
+
+/** Runs the handler of an event of `node`; `item` comes first when it is of a List's row. */
+function tell(node: ElementNode, event: unknown, args: unknown[], item: unknown[] = [], there = () => true): void {
+  const handler = node.handlers?.get(event as number)
+  if (!handler) return
+  if (event === EVENTS.hold) {
+    const [phase] = args
+    // The touch goes on after the end that the SDK said by itself, below.
+    if (phase !== 'start' && !holds.has(node)) return
+    if (phase === 'release' || phase === 'cancel') holds.delete(node)
+    else holds.set(node, { handler, item, there })
+  }
+  run(() => handler(...item, ...args))
+}
+
+// Every start of a hold has an end: no touch says it when the button was destroyed, stopped listening or lost its row.
+onFlush(() => {
+  for (const [node, { handler, item, there }] of holds) {
+    const now = node.handlers?.get(EVENTS.hold)
+    if (now && node.live && there()) continue
+    holds.delete(node)
+    // After this batch: what the script does with it goes in the next one.
+    queueMicrotask(() => run(() => (now ?? handler)(...item, 'cancel')))
+  }
+})
+
 onEntry(IN.event, ([, id, event, args]) => {
   const node = nodeById(id)
   if (!node) return // destroyed meanwhile (design §5.6)
   const list = Array.isArray(args) ? args : []
-  const handler = node.handlers?.get(event as number)
-  if (handler) run(() => handler(...list))
+  tell(node, event, list)
   node.afterEvent?.(event as number, list)
 })
 
 onEntry(IN.itemEvent, ([, listId, key, id, event, args]) => {
-  const list = nodeById(listId)
-  const handler = nodeById(id)?.handlers?.get(event as number)
-  if (!list?.list || !handler) return
-  const item = list.list.get(key)
-  if (item === undefined) return
-  const rest = Array.isArray(args) ? args : []
-  run(() => handler(item, ...rest))
+  const data = nodeById(listId)?.list
+  const node = nodeById(id)
+  const item = data?.get(key)
+  if (!data || !node || item === undefined) return
+  tell(node, event, Array.isArray(args) ? args : [], [item], () => data.get(key) !== undefined)
 })
 
 onEntry(IN.text, ([, id, count, text]) => {

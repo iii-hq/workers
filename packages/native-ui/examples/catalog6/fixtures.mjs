@@ -44,6 +44,24 @@ export const files = Object.fromEntries(
 // The start of a picture, as if it were all of it.
 files['torn.png'] = { mime: 'image/png', bytes: files['cart-after.png'].bytes.subarray(0, 3000) }
 
+/**
+ * The page that tries to get out, what a test writes over in it (the address
+ * it serves, the end of the host names: outside.mjs, README.md), and the
+ * headers a host sends with every page (catalog.json › media.sealed).
+ */
+export const sealed = {
+  path: 'sealed.html',
+  placeholder: '__OUT__',
+  names: '__NAMES__',
+  headers: {
+    'content-security-policy':
+      "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; " +
+      "img-src data: blob:; media-src data: blob:; font-src data:; worker-src blob:; form-action 'none'; " +
+      "base-uri 'none'; sandbox allow-scripts",
+    'connection-allowlist': '()',
+  },
+}
+
 /** Paths the function throws at. */
 export const errors = { 'missing.png': { code: 'not_found', message: 'There is no missing.png' } }
 /** Paths with one answer, whatever part is asked. */

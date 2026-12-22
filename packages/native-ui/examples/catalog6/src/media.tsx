@@ -69,6 +69,27 @@ export function ImagePage() {
       <Section title="A PART WITH NO HEIGHT: AS TALL AS THE PART ASKS">
         <Image testTag="im-region-free" file={file('delivery.jpg', 'delivery-1')} region={[0.02, 0.45, 0.45, 0.15]} />
       </Section>
+      <Section title="A PHONE’S SCREEN IN A SMALL FRAME: ITS MIDDLE, ITS TOP">
+        <Row gap={12}>
+          <Image
+            testTag="im-cover"
+            file={file('cart-after.png', 'after-1')}
+            fit="cover"
+            width={140}
+            height={100}
+            radius={8}
+          />
+          <Image
+            testTag="im-top"
+            file={file('cart-after.png', 'after-1')}
+            fit="cover"
+            anchor="top"
+            width={140}
+            height={100}
+            radius={8}
+          />
+        </Row>
+      </Section>
       <Section title="PRESSED, WITH BARS AT ITS SIDES">
         <Image
           testTag="im-press"
@@ -119,11 +140,11 @@ export function ImagePage() {
   )
 }
 
-/** One picture, all of the page: `path` in the params says which. */
+/** One picture, all of the page: `path` in the params says which. The same button again goes back to the same place. */
 export function ZoomPage() {
   const { params } = usePage()
   const path = typeof params.path === 'string' ? params.path : 'delivery.jpg'
-  const [region, setRegion] = createSignal<PictureRegion | null>(null)
+  const [region, setRegion] = createSignal<PictureRegion | null>(null, { equals: false })
   const [last, setLast] = createSignal('none')
   const near = PLACES[1].region
   return (
@@ -143,7 +164,7 @@ export function ZoomPage() {
         <Text testTag="zm-last" weight={1} role="code" tone="secondary">
           {last()}
         </Text>
-        <Button testTag="zm-near" small onPress={() => setRegion([...(near as PictureRegion)] as const)}>
+        <Button testTag="zm-near" small onPress={() => setRegion(near)}>
           The button
         </Button>
         <Button testTag="zm-whole" small onPress={() => setRegion(null)}>
@@ -168,7 +189,7 @@ const WIRE = {
 }
 
 export function ScreenPage() {
-  const [region, setRegion] = createSignal<PictureRegion | null>(null)
+  const [region, setRegion] = createSignal<PictureRegion | null>(null, { equals: false })
   const [pointer, setPointer] = createSignal(false)
   const [last, setLast] = createSignal('none')
   return (
@@ -188,7 +209,7 @@ export function ScreenPage() {
         <Text testTag="rs-last" role="code" tone="secondary">
           {last()}
         </Text>
-        <Button testTag="rs-near" small onPress={() => setRegion([0, 0.4, 0.4, 0.3] as const)}>
+        <Button testTag="rs-near" small onPress={() => setRegion([0, 0.4, 0.4, 0.3])}>
           Near
         </Button>
         <Button testTag="rs-whole" small onPress={() => setRegion(null)}>
@@ -237,7 +258,8 @@ export function MarkdownPage() {
 
 export function VideoPage() {
   const [last, setLast] = createSignal('none')
-  const [at, setAt] = createSignal<number | null>(null)
+  // The mark picked last can be picked again.
+  const [at, setAt] = createSignal<number | null>(null, { equals: false })
   const failed = (name: string) => (message: string) => setLast(`${name}: ${message}`)
   return (
     <Sheet title="Video" tag="vd" last={last()}>

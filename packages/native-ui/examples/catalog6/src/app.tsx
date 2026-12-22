@@ -13,13 +13,16 @@ import { ArtifactBoard, ComputerBoard } from './boards'
 import {
   BarsPage,
   ChatPage,
+  DetailsPage,
   FeedPage,
   HoldPage,
   KeysPage,
   lastClick,
   MicPage,
+  PatchPage,
   RowsPage,
   SnapPage,
+  TimePage,
   WordsPage,
 } from './doing'
 import { HtmlPage, ImagePage, MarkdownPage, ReportPage, ScreenPage, VideoPage, ZoomPage } from './media'
@@ -36,8 +39,11 @@ const PAGES = [
   ['report', 'HtmlView, a report', ReportPage],
   ['html', 'HtmlView, small ones', HtmlPage],
   ['words', 'Diff, words', WordsPage],
+  ['patch', 'CodeView, a patch', PatchPage],
   ['rows', 'DataGrid, marked rows', RowsPage],
   ['bars', 'Chart, what is ahead', BarsPage],
+  ['time', 'A clock, and a muted track', TimePage],
+  ['details', 'A figure, a name, tones', DetailsPage],
   ['hold', 'Hold', HoldPage],
   ['keys', 'Page shortcuts', KeysPage],
   ['chat', 'The Chat', ChatPage],

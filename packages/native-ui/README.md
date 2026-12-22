@@ -111,9 +111,12 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `DataGrid`, `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`,
 `Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
 `Divider` and `Meter`), `catalog: 6` for catalogue 6 (`Video`, `HtmlView`,
-`Image.file`, `region`, `point` and `zoom`, `Scroll.snap`,
-`Markdown.images`, `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`,
-`Waveform.source`, `onHold`, `Page.shortcuts`, `iii.chat` and `iii.mic`),
+`Image.file`, `region`, `point`, `zoom` and `anchor`, `Scroll.snap`,
+`Markdown.images`, `Text.size`, `TextField.role`, `ListRow.subtitleTone` and
+`titleLines`, `CodeView.numbers`, `Timestamp.size`, `DataGrid.checked`,
+`Diff kind="words"`, `Chart.ahead` and `zeros`, `Meter.tones`,
+`Timeline.nowLabel`, `Waveform.source`, `onHold`, `Button.keys`,
+`Page.shortcuts`, `iii.chat` and `iii.mic`),
 and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
@@ -296,11 +299,23 @@ sends `true`); `strike` crosses a checked label out (a to-do).
 <Timestamp at={run.started_at} style="elapsed" role="code" />
 ```
 
+With `elapsed`, `size` (catalogue 6) makes it a clock: the size of its
+digits, 16 to 120, shrunk to fit, as `Countdown`'s.
+
 **`CodeView`** shows code (the children or `text`) in the app's code theme:
 `language` colours what the host knows, `diff` colours added and removed
 lines; `lineNumbers` from `startLine`, `highlight` marks lines or ranges
 (`[12, [20, 24]]`), `wrap` or a sideways scroll; `onSelect(line)` gets a tap
 on a line. Past `limits.maxCodeChars` the host draws the start and a note.
+`numbers` (catalogue 6) are the ones to show instead, one per line, null for
+none: the file's own in a pull request's patch. `onSelect` and `highlight`
+still count from `startLine`, so look the line up in your list:
+
+```tsx
+<CodeView language="diff" lineNumbers numbers={own} onSelect={(line) => comment(own[line - 1])}>
+  {patch}
+</CodeView>
+```
 
 **`Stat`** is a dashboard tile: `label`, `value` (formatted by the script)
 with a `unit`, an `icon` in a `hue`, a `delta` in a `deltaTone`, a `detail`
@@ -427,7 +442,9 @@ their marks, a `now` line and `highlights` (a span across the lanes). A mark
 turns by itself; `state` says `failed`, `running` or `missed`. A lane too
 frequent to draw takes a `band: { every }` with only its exceptions as
 marks. `onSelect(track, mark)`; `mark` is null off a mark. `labelWidth` is
-the width of the names, so a Chart can line up under the hours.
+the width of the names, so a Chart can line up under the hours. A track that
+is silenced or switched off is `muted` (catalogue 6), in grey whatever its
+`hue`: say it in its `detail` too.
 
 ```tsx
 <Timeline from={day.start} to={day.end} now zone={zone()} selected={job()} onSelect={setJob}
@@ -551,7 +568,10 @@ person without passing through the script: the prop is a `HostFile`,
 namespace) for the bytes, part by part, in any order:
 
 ```tsx
-<Image file={{ fn: 'github::artifact::file', payload: { id, path: 'after.png' }, key: sha }} aspect={390 / 844} />
+<Image
+  file={{ fn: 'github::artifact::file', payload: { id: 482, path: 'after.png' }, key: 'sha256:9f2c1ab…' }}
+  aspect={390 / 844}
+/>
 ```
 
 ```
@@ -560,20 +580,30 @@ github::artifact::file  { id, path, offset, length }  →  { data, size, mime }
 
 `data` is the base64 of at most `length` bytes from `offset` (fewer is fine,
 none before the end is a failure), `size` the whole file's, the same every
-time, `mime` its type. `key` names the bytes: with one, the app keeps them
-on the device and never asks again, so it must change when they do (a hash,
-or a commit and a path). In a test, `host.readFile('shot')` reads it as the
-app does and throws at an answer the app could not use.
+time, `mime` its type. With a `key` the app keeps the bytes on the device
+and doesn't ask again: `fn`, `payload` and `key` together name them, so the
+same three must be the same bytes for ever (as `key`, a hash or a commit).
+They go after 7 days (`limits.fileKeepDays`), or with the worker or the
+environment. **Give no `key` to a picture that shows private things**
+(somebody's screen, a document): without one nothing is kept. In a test,
+`host.readFile('shot')` reads it as the app does and throws at an answer the
+app could not use.
 
 **`Image`** takes `file` besides `src` (with both, `src` is drawn until the
 file is there: a small one first, then the sharp one) and `aspect`, the
-room it takes meanwhile. `region` shows a part of it, `[x, y, w, h]` in
-fractions of the whole; `regionAround(x, y, w, h?)` makes one around a
-point, kept inside the picture. `point` draws a pointer on it
+whole picture's, the room it takes meanwhile. When `file` changes, the
+picture it has stays until the new one is there: for something else's
+picture (another order's) draw a new Image, inside a `<Show keyed>`. `region`
+shows a part of it, `[x, y, w, h]` in fractions of the whole;
+`regionAround(x, y, w, h?)` makes one around a point, kept inside the
+picture. Without `zoom` the Image then takes the part's own shape. `point`
+draws a pointer on it
 (`{ x, y, tone?, hue? }`), and `zoom` lets the person enlarge and move it:
 `onRegion(x, y, w, h)` says what is in view. `onPress(x, y)` is where in the
 picture it was pressed; in a List template the place comes after the item:
-wrap the handler in `itemHandler`. **`RemoteScreen`** has the same `region`, `point` and `zoom`.
+wrap the handler in `itemHandler`. **`RemoteScreen`** has the same `region`,
+`point` and `zoom`; with `mode="view"` and no `zoom` it takes no touch at
+all, so a Card around it gets the tap.
 
 ```tsx
 <Image
@@ -585,15 +615,42 @@ wrap the handler in `itemHandler`. **`RemoteScreen`** has the same `region`, `po
 />
 ```
 
+**Going back to a place.** The person moves the picture and presses "The
+button" again: the region is the one it had, and it has to go out again. Two
+things make that work: `onRegion`, so that the SDK hears that the picture
+moved, and a signal of your own that holds the region and says so each time
+it is set (`equals: false`):
+
+```tsx
+const [region, setRegion] = createSignal<PictureRegion | null>(null, { equals: false })
+
+<Image file={shot().file} region={region()} zoom onRegion={() => {}} />
+<Button onPress={() => setRegion(regionAround(click.x, click.y, 0.24))}>The button</Button>
+```
+
+A region that is computed (in the JSX, in a memo, out of what a poll
+brought) goes out only when it changes: a render never pulls the picture
+back while the person moves it. `Video`'s `at` is the same, with `onTime`.
+
 **`Video`** plays a recording in the page: `src` (a `HostFile`), `poster` (a
 data URI), `label`, `seconds` and `marks`, the moments worth going to.
-Nothing is fetched before the person taps it. `at` goes to a moment: give it
-the mark that was picked, never what `onTime(seconds, playing)` says, or the
-bar pulls against the person. **`HtmlView`** shows a page somebody published
-(a report with a slider), from `html` or from a file, in a sealed box: its
-own script runs, but it reaches no network, keeps nothing and sees nothing
-of the app. `onLink(href)` is a link the person pressed; it goes nowhere by
-itself. With neither `height` nor `weight` it is 400 dp high.
+Nothing is fetched before the person taps it, or before `at` asks for a
+moment: then it loads and stays at that frame, also when it is there from
+the start. Give `at` the mark that was picked, never what
+`onTime(seconds, playing)` says, or the bar pulls against the person.
+**`HtmlView`** shows a page somebody published (a report with a slider),
+from `html` or from a file, at most 2,000,000 characters either way
+(`limits.maxHtmlChars`), in a sealed box: its own script runs, but it opens
+no connection, keeps nothing and sees nothing of the app. The box is the
+host's work, not only a policy in the page's header (`media.sealed` in
+`catalog.json`). On Android a page can still have a name looked up, which
+says a few words to whoever answers for it; so there it takes no text from
+the person. Never count on typing in it, on any device: a filter by taps is
+fine, and what the person writes goes in a `TextField`. `onLink(href)`
+is a link the person pressed; it goes nowhere by itself, and any other way
+the page tries to leave says nothing. `onError` may also say `stopped` (the
+page doesn't answer) or `crashed`. With neither `height` nor `weight` it is
+400 dp high.
 
 **`Markdown`** draws the pictures you give it in `images`, by the address
 written in the text; the others keep their alt text. `onOpen(address)` makes
@@ -608,6 +665,27 @@ What catalogue 6 adds to older pieces:
 - **`Scroll`**: `snap="start"` or `"center"`, so that a drag comes to rest at
   a child, and `onSelect(index)` says which. `at` moves it there from the
   script; the index `onSelect` gave can go straight back into it.
+- **`Text`**: `size`, in dp (16 to 120), for a figure larger than `display`.
+  It grows with the person's text size as the roles do, wraps and is cut by
+  `maxLines`, and never shrinks to fit: leave it room.
+- **`Image`**: `anchor="top"` with `fit="cover"` keeps the top of a phone's
+  screen in a small frame.
+- **`ListRow`**: `subtitleTone`, for the reason under a name ("1 check
+  failed" in `danger`). The words say it too, never the colour alone.
+  `titleLines` lets a title that is a sentence take two lines, or three.
+- **`TextField`**: `role`, for a name written in place (a title, the text of a
+  note): the text in that role over a line, with no box.
+- **A tone, for the one that is wrong**: `tone` in a hint of `ValueView`; a
+  `DataGrid` column's `tone(row)`, from the row alone as `value` is (one that
+  depends on more needs a new array of columns when that changes);
+  `Meter`'s `tones`, over a segment's hue; `detailTone` on a `Timeline`'s
+  track. The words around it say what is wrong, never the colour alone.
+- **`CodeView`**: `numbers`, the lines' own instead of counted ones (above).
+- **`Timestamp`**: `size`, a large clock that counts up. **`Timeline`**:
+  `muted` on a track, for one that is silenced or switched off, and
+  `nowLabel`, the words in now's chip in place of the time.
+- **`Steps`**: `end` in an item, a few words at the end of its title's line
+  (`14:22`), in the vertical form that isn't `compact`.
 - **`DataGrid`**: `checked`, the keys of the rows marked (an array; without
   it there are no boxes), and `onCheck(keys)` with all of them, those of rows
   a filter hides too. Marking shows at once; set `checked` to what you keep.
@@ -615,21 +693,34 @@ What catalogue 6 adds to older pieces:
   size: what stayed, what went and what came, word by word.
 - **`Chart`** (bars): `ahead`, the points still to come, drawn hollow after a
   line at now. `onSelect` counts them after the ones of `series`; with
-  `live`, one turns solid when its time comes.
+  `live`, one turns solid when its time comes. `zeros` draws a point of 0 as
+  a small tick, so that "none" and "not read" (null) don't look the same.
 - **`Waveform`**: `source="mic"` draws the recording that runs, with nothing
   from the script.
 - **`Button`** and **`IconButton`**: `onHold(phase)`, for a button that works
   while it is held: `start`, `out` (the finger slid away: letting go
-  cancels), `back`, and at the end `release` or `cancel`. A short press is
-  still `onPress`.
+  cancels), `back`, and at the end `release` or `cancel`. Every `start` has
+  its end: when the button leaves the page, or its row the List, the SDK
+  itself calls the handler with `cancel`. A short press is still `onPress`.
+  The app's question about the microphone ends the hold with `cancel` too:
+  the first time, the person holds it again to talk.
 - **`Page`**: `shortcuts={[{ id, keys, label }]}` and `onShortcut(id)`; keys
-  as `j`, `shift+j`, `mod+enter` (`mod` is Cmd on Apple's, Ctrl elsewhere).
-  A phone shows nothing of them: never the only way to do something.
-- **`iii.nav.push` from a widget** opens the app with the page on top.
+  as `j`, `shift+j`, `mod+enter` (`mod` is Cmd on Apple's, Ctrl elsewhere),
+  each the character it writes in the person's layout. Put a ListDetail
+  inside the Page, never a Page in its `list`: side by side the shortcuts of
+  the Page around it and of the detail's Page both work, the detail's first.
+  A phone shows nothing of them: never the only way to do something. `keys`
+  on a `Button` writes the key small at its end, on the desktop only; it is
+  a hint, and the shortcut does the work.
+- **`iii.nav.push` from a widget** opens the app with the page on top, within
+  5 s of a touch on a widget of the app; else `forbidden`, as
+  `iii.chat.start` and `iii.chat.open` from one.
 
 **The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a
 new conversation's field (the person sends it), `iii.chat.open(session)` one
-that exists. Both resolve false when there is none to open.
+that exists. Both resolve false when there is none to open. The text is
+words and nothing else: a `#file(…)`, an `@database(…)` or a `/` command in
+it attaches and runs nothing, so what a stranger wrote can go in it.
 
 **The microphone.** The app records and sends the sound to a function of
 the worker; the script never has it:
@@ -653,10 +744,12 @@ let recording: Promise<MicRecording> | undefined
 ```
 
 It is 16-bit mono PCM at 16,000 samples a second, a call each `chunkMs` (200
-by default); in `args`, `$seq` is the chunk's number, `$pcm` its base64,
+by default); in `args`, `$seq` is the call's number, `$pcm` its base64,
 `$last` true in the last one. `start` works only within 5 s of something the
-person did in the app, and rejects with `denied` when they or the system say
-no, `busy` when a recording runs already. Without `to`, the app keeps up to
+person did in the app. The app asks them once per environment and worker,
+before the first recording: it rejects with `denied` when they or the system
+say no (the next `start` asks again), and with `busy` when a recording runs
+already. Without `to`, the app keeps up to
 10 s until `sendTo` says where it goes, which covers a worker that has to
 open a session first. `done` always resolves, with `reason`: `stopped`,
 `limit`, `left`, `interrupted` or `failed`. The app shows the person that the
@@ -832,12 +925,12 @@ the host checks:
 | `iii.app` | `{ key: 'worker:<ns>', ns }` |
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
-| `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. From a widget, `push` opens the app with the page on top (catalogue 6). |
+| `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
 | `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. |
 | `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. |
-| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters; `open(session)`: one that exists. Resolve true when the Chat opened. |
-| `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). |
+| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, words only (nothing in it attaches or runs); `open(session)`: one that exists. Resolve true when the Chat opened. From a widget: as `iii.nav.push`. |
+| `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). The app asks the person the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
 
@@ -920,7 +1013,12 @@ for it:
 
 - **Give bytes to the app, not to the script.** A screenshot read with
   `iii.call` and put in `src` passes through the VM as text and is capped at
-  512 KiB; `file` is fetched by the app, cached, and up to 8 MiB.
+  512 KiB; `file` is fetched by the app, up to 8 MiB, and kept for some
+  days when it has a `key`.
+- **The same `region` or `at` again needs its event and its own signal.**
+  Without `onRegion` (`onTime`) the SDK doesn't know that the person moved
+  it, and a plain signal set to what it holds says nothing: use
+  `createSignal(null, { equals: false })` (above).
 - **A finger can let go before `iii.mic.start` answers.** Keep the promise,
   and stop when it resolves (above); a flag set after `await` misses it.
 - **Never write a time of day in the script.** `new Date(at).getHours()`
@@ -1103,7 +1201,7 @@ null, `undefined` is not set), as they travel.
 The catalogue 6 ones:
 
 ```ts
-await host.press('shot', 0.25, 0.8)                // an Image: press [x, y]; its middle when not said
+await host.press('shot', 0.25, 0.8)                // an Image: press [x, y]; its middle when not said. It needs a picture
 await host.region('shot', [0.25, 0.25, 0.5, 0.5])  // the person enlarged it: region [x, y, w, h]
 await host.select('pictures', 2)                   // a Scroll with snap came to rest at a child
 await host.open('body', 'shots/after.png')         // a picture of a Markdown's images: open [address]
@@ -1116,16 +1214,28 @@ await host.shortcut('mod+enter')                   // on the Page on screen that
 const { bytes, mime } = await host.readFile('shot') // its file through calls, each answer checked
 ```
 
+In an app of catalogue 6 the harness throws where a host would send nothing:
+a press of a control that is off (`enabled`, `loading`) or held, of an Image
+without a picture, a shortcut under a Sheet, a hold that ends twice. For what
+was on its way when the control went off there is `host.emit(target,
+'press')`. A held button that goes gets its `cancel` from the SDK, and
+`host.env({ visible: false })` cancels a hold as leaving the app does.
+
 `iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
-`iii.mic.start` asks `ui.mic(args)` (false: `denied`; throw
-`new HostError('unsupported', …)` for no microphone), and the recording runs
-on the fake clock:
+From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
+touch of the last 5 s. `iii.mic.start` asks `ui.mic(args)` until it says yes,
+which the host remembers (false: `denied`; throw
+`new HostError('unsupported', …)` for no microphone). As on a device, the
+question ends a hold with `cancel`: the first hold only asks, the second
+records. A test about something else starts with the yes given,
+`createTestHost({ micAllowed: true })`. The recording runs on the fake clock:
 
 ```ts
+await host.hold('talk', 'start')                   // the question: the handler gets start, then cancel
 await host.hold('talk', 'start')
 await host.speak(1200)                             // sound for 1.2 s; tick records silence
 await host.hold('talk', 'release')
-host.recordings[0].chunks                          // [{ seq, ms, last, args }], as calls got them
+host.recordings.at(-1).chunks                      // [{ seq, ms, last, args }], as calls got them
 await host.endRecording('interrupted')             // it ends from outside: a call, the app's own Stop
 ```
 
@@ -1196,7 +1306,7 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog6-rows.json` | Catalogue 6: a Diff by words, a DataGrid's marks kept through a filter and refused by a script, a Chart's bar ahead picked |
 | `catalog6-gestures.json` | Catalogue 6: buttons held, a page's shortcuts, a Scroll that stops at a child |
 | `catalog6-media.json` | Catalogue 6: a Video that plays, goes to a moment and stops; an HtmlView's link, ready and error |
-| `catalog6-voice.json` | Catalogue 6: a recording started, sent, stopped, one denied; the Chat started and opened |
+| `catalog6-voice.json` | Catalogue 6: a recording denied, then one allowed, sent and stopped; the Chat started and opened |
 
 Two more files are vectors, for a host's own tests of rules it writes itself:
 `vectors/words.json` (`[{ name, before, after, segments }]`, the words of a

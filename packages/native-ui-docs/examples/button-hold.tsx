@@ -1,7 +1,8 @@
 /**
  * `onHold(phase)` is for a button that works while it is held: `start`, `out`
  * when the finger slides away (letting go now cancels), `back`, and always one
- * `release` or `cancel` at the end. A short press is still `onPress`.
+ * `release` or `cancel` at the end, also when the button leaves the page. A
+ * short press is still `onPress`.
  */
 import { Button, Column, createSignal, defineApp, type HoldPhase, IconButton, Page, Text } from '@iii-dev/native-ui'
 
