@@ -233,7 +233,10 @@ working without object events and is reported as `notifications_error`.
 
 The native-local listener stays transactional: the worker binds a new
 `bind_address` before publishing anything, and a port that is taken rejects the
-whole update, leaving the previous configuration serving requests.
+whole update, leaving the previous configuration serving requests. Where there is no
+loopback interface (a sealed guest), a loopback `bind_address` starts no
+server: the store works, and local signed URLs answer `PRESIGN_UNSUPPORTED`.
+Bind `0.0.0.0` to have them.
 
 A fresh install with no configured buckets runs with zero backends until a
 bucket is configured.
