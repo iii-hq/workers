@@ -10,14 +10,22 @@ returned; `sessions::list` and `displays` are the two that do not.
 | Function | In | Out |
 |---|---|---|
 | `computer::sessions::start` | `image?`, `endpoint?`, `os?`, `monitor?`, `native?` (this machine despite configured defaults) | `session_id`, `endpoint`, `os`, `screen`, `semantic` |
-| `computer::sessions::list` | — | `sessions[]` with endpoint, os, screen, timestamps, screencast state, `semantic` |
+| `computer::sessions::list` | — | `sessions[]` with endpoint, os, screen, timestamps, screencast state, `semantic`, `computer` (its id in the journal), `name?`, `hold?` (a person has the wheel), `run?` (the last `computer::run`); `now_ms` |
+| `computer::sessions::rename` | `session_id`, `name` (empty takes it away) | `ok`, `name?` |
+| `computer::sessions::hold` | `session_id`, `seconds` (0-60; 0 gives it back), `holder?` | `hold?` (`since_ms`, `until_ms`, `holder?`) |
 | `computer::sessions::stop` | `session_id` | `ok`, `was_running` (idempotent) |
 | `computer::displays` | — | local `displays[]`; empty off a desktop host |
 | `computer::screenshot` | `session_id` | image + text content blocks, `details.width/height/mime` |
 | `computer::observe` | `session_id`, `include_image?` (true), `include_a11y?` (false), `app_pid?`/`app_name?`/`root_ref?`, `max_nodes?` (≤256), `max_depth?` (≤12) | image (optional) + text content; with `include_a11y`, the tree as `[ref=…]` lines |
 | `computer::find` | `session_id`, `selector`, `app_pid?`/`app_name?`/`root_ref?`, `max_nodes?`, `max_depth?`, `timeout_ms?` (≤30000) | `tree`, `matches`, `truncated`, `waited_ms` |
-| `computer::act` | `session_id`, `action`, coordinates / `text` / `keys`, or `ref` | `ok`, `detail` |
+| `computer::act` | `session_id`, `action`, coordinates / `text` / `keys` / `scroll_px`, or `ref` | `ok`, `detail` |
 | `computer::run` | `session_id`, `goal`, `app_name?`/`app_pid?` (one required), `inputs?`, `max_steps?` (≤60), `timeout_ms?` (≤240000) | `status`, `reason?`, `steps[]`, `needs_text?`, `tree`, `judge_requests`, `elapsed_ms` |
+| `computer::run::status` | `session_id` | `run?`: goal, app, stage (`running` \| `asking` \| `ended`), what it asks for, how it ended |
+| `computer::run::stop` | `session_id` | `ok`, `was_running` |
+| `computer::journal::list` | `computer?`, `session_id?`, `since?`, `until?`, `before?`, `limit?` (≤500) | `acts[]` (newest first), `computers[]`, `more`, `keeps`, `now_ms` |
+| `computer::journal::picture` | `id`, `offset?`, `length?` | `data` (base64), `size`, `mime`; `not_found` once no longer kept |
+| `computer::journal::keep` | `enabled?`, `picture_days?` | what is kept: `enabled`, `days`, `picture_days`, `picture_mb` |
+| `computer::look` | `session_id`, `max_age_ms?` | `picture?` (its bytes come from `journal::picture`) |
 
 `act` actions: `click` (`left_click`), `right_click`, `double_click`, `move`,
 `drag` (`to_x`/`to_y`), `scroll` (`scroll_x`/`scroll_y`), `type` (`text`),
@@ -60,9 +68,16 @@ re-check with it. Remote and sandbox sessions no longer return a tree:
 `a11y tree unavailable: unsupported_session` (or fails with that code when
 `include_image` is false).
 
-`computer::screencast::start` / `stop` and `computer::frame` are console
-plumbing (flagged internal, denied in `iii-permissions.yaml`). Agents use
-`screenshot`.
+`computer::screencast::start` / `stop`, `computer::frame` and `computer::look`
+are plumbing of the console and the iii app (flagged internal, denied in
+`iii-permissions.yaml`). Agents use `screenshot`. `sessions::hold`,
+`run::stop`, `journal::picture` and `journal::keep` are for people and denied
+to agents too.
+
+**While a person has the wheel** (`hold` in `sessions::list`), `act` and `run`
+from a conversation fail with `busy: a person has the wheel of this computer`.
+Wait until `hold` is gone, then read the screen again: they may have changed
+it. A call without a conversation counts as a person's.
 
 ## Observable functions
 
@@ -75,6 +90,11 @@ called.
 | `computer::on-session-started` | A session connected and probed | `session_id`, `endpoint`, `os`, `screen`, `timestamp` |
 | `computer::on-session-stopped` | A session ended | `session_id`, `reason` (`stopped` \| `idle`), `timestamp` |
 | `computer::on-activity` | A `computer::act` call reached a session, or a `computer::run` started on it | `session_id`, `function`, `timestamp` |
+| `computer::on-acted` | An action was made, by `act` or by a step of a run: once as it lands, once the screen settled (same `id`) | an act of `journal::list`; typed text only as `characters` |
+| `computer::on-session-changed` | What `sessions::list` tells of a session changed | `session_id`, `what` (`hold` \| `run` \| `name`), `timestamp` |
+
+`computer::act` and `computer::run` cannot be observed (`NOT_OBSERVABLE`): what
+they are called with can be a password. Observe `computer::on-acted`.
 
 None takes args; select a session with a filter on `input.session_id`
 (`{ "input.session_id": { "$eq": "c1" } }`). Observe them instead of polling
@@ -83,9 +103,12 @@ None takes args; select a session with a filter on `input.session_id`
 | Function | Called when | Event |
 |---|---|---|
 | `computer::on-frame-changed` | The stored newest frame of a session changed: `change` is `updated` (new frame) or `cleared` (screencast/session stopped, capture failed) | `session_id`, `epoch`, `frame_seq`, `change`, `width`, `height`, `mime?`, `bytes?`, `timestamp` |
+| `computer::on-frame-event` | The same, only for new frames | `session_id`, `epoch`, `frame_seq`, `frame` (base64), `mime`, `width`, `height`, `timestamp` |
 
-Args `{ "session_id": "..." }` are required; unknown keys are rejected
-(`INVALID_ARGS`); at most 64 observers (`OBSERVER_LIMIT`). The worker delivers
+Args `{ "session_id": "..." }` are required by both; unknown keys are rejected
+(`INVALID_ARGS`). `on-frame-event` is delivered by the engine: observe it with
+`max_in_flight: 1`, so a slow viewer skips frames. The rest is about
+`on-frame-changed`: at most 64 observers (`OBSERVER_LIMIT`). The worker delivers
 each change itself, to the observers of its session whose filters match, and
 its target receives the notification as is. The notification carries no
 image: read it with `computer::frame` (`since_frame` = the `frame_seq` you

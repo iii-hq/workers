@@ -227,6 +227,26 @@ failure stops the pump rather than looping on a broken driver;
 and a capture failure clear the slot and call it with `change: "cleared"`, so a
 stopped session never leaves a multi-megabyte image resident.
 
+## What is typed, and the journal
+
+`typed.rs` reads `text` and `keys` so that no message names a character: a
+wrong type says what was expected, never what came. `ActInput` and `RunInput`
+print counts. `computer::act`, `computer::run` and the functions that carry a
+goal are registered `observable(false)`, which also keeps their payload out of
+the engine's traces. `tests/typed_text.rs` types a marked text by every way in
+and looks for it in everything an observer, a trace exporter, the log and the
+journal's folder get.
+
+`journal.rs` files an act when it starts and completes it once the screen
+settled: a picture from before (the newest frame when one is fresh, else a
+capture), and one from after, compared byte by byte for `changed` (the same
+pixels encode to the same bytes). It is absent, never false, when there was
+nothing to compare with. Repeated moves
+and scrolls of one gesture are one act. Acts go to `data_dir` by day (0600, the
+folder 0700), and pictures stay in a 64 MB ring in memory unless
+`journal_picture_days` says otherwise. An act is told twice by
+`computer::on-acted`, with one `id`.
+
 ## macOS permission gates
 
 macOS degrades both capabilities silently, which is worse than failing:

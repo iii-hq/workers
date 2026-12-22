@@ -137,7 +137,9 @@ async fn main() -> anyhow::Result<()> {
 The rest of the surface: `computer::act` — pointer actions addressed by
 coordinate (click, right_click, double_click, move, drag, scroll) and keyboard
 actions that land wherever the desktop's focus is (`type` with `text`,
-`press` / `hotkey` with `keys`, e.g. `["cmd","c"]`) —
+`press` / `hotkey` with `keys`, e.g. `["cmd","c"]`); a finger's drag scrolls
+with `scroll_px: [x, y]`, in pixels of the screen, instead of `scroll_x` /
+`scroll_y` —
 `computer::observe` (a screenshot and, with `include_a11y`, an app's
 accessibility tree), `computer::find`, `computer::displays`,
 `computer::sessions::list` and `computer::sessions::stop`.
@@ -175,9 +177,29 @@ tree with live refs. Text comes only from `inputs`, keyed by field label.
 Without a judge worker it returns `judge_unavailable` and the tree; with a
 dialog already open it returns `blocked` and touches nothing. The judge
 it asks is `judge_provider` in this worker's configuration when set, else the
-calling session's pick, else the judge hub's default. `computer::run` cannot
-be observed (`NOT_OBSERVABLE`): its `inputs` carry what is typed into fields,
-passwords included.
+calling session's pick, else the judge hub's default. A run that stops at a
+field no input was given for returns `needs_text`, and the person can answer
+it in the [native app](#native-app): the answer starts the run again from
+where the screen is, with the inputs it had.
+
+## What is typed stays private
+
+What `computer::act` types (`text`, and the characters among `keys`) and what
+`computer::run` carries (`goal`, `inputs`) reach the desktop and nothing else
+of this worker: no observer, trace, log or journal. They tell how many
+characters were typed, never which.
+
+**`computer::act` can no longer be observed.** Who observes it is refused with
+`NOT_OBSERVABLE`, as with `computer::run`: an observer received every text
+typed, passwords included. Observe
+[`computer::on-acted`](#observable-functions) instead, which tells the action,
+where, for which conversation, and whether the screen changed.
+
+What this does not cover: traces recorded by an older version of this worker
+keep what they hold, a chat keeps the arguments its agent called with, a
+picture of the screen shows what the screen shows, and `computer::run` sends
+the app's tree to the judge, where a filled field that is not a password shows
+its value.
 
 ## Console
 
@@ -222,6 +244,38 @@ acting, until two quiet minutes pass or a new `computer::run` starts. Nothing
 pops for a session the page already shows in that window, or one without a
 picture (Wayland).
 
+## Who has the wheel
+
+A person who opens a computer in the iii app can take the wheel
+(`computer::sessions::hold`): until it is given back, what a conversation asks
+of that computer is refused with `busy: a person has the wheel of this
+computer`. Nothing a person does is refused, on the console or elsewhere, and
+a call without a conversation counts as a person's. The hold ends by itself: at
+most 60 seconds, renewed while the screen that took it is open.
+`computer::sessions::list` says who has it, and
+`computer::on-session-changed` when that changes.
+
+## The journal
+
+The worker remembers what was done on each computer: the action, where, for
+which conversation, and whether the screen changed; of typed text, only how
+many characters. `computer::journal::list` answers it, and the native app shows
+it. It keeps 7 days (`journal_days`), in files under `data_dir` that only the
+worker's user can read (0600).
+
+With each action go a picture from before it and one from after it
+(`computer::journal::picture`). **They stay in memory**, 64 MB of them, and are
+gone when the worker stops. Only when somebody turns on "Keep for 3 days" in
+the native app (`computer::journal::keep`, or `journal_picture_days` in the
+configuration) are they written to disk, in the same folder, for that many days
+and at most `journal_picture_mb`; turned off again, those files are deleted.
+
+A phone keeps a copy of the kept pictures it has shown, for up to 7 days.
+Clearing or turning off the journal does not reach those copies: they last
+until their days pass.
+
+`journal: false` remembers nothing, and deletes what there is.
+
 ## Configuration
 
 Stored in the `configuration` worker under the `computer` key; every field is
@@ -250,6 +304,11 @@ computer:
   sandbox_idle_timeout_secs: 86400 # idle_timeout_secs for sandbox::create; kept high, the worker owns teardown
   screen_capture_preflight: true # macOS: ask for Screen Recording at native start, fail loud if denied
   judge_provider: ''         # judge-<provider> computer::run asks (clef, decider, typesafe…); empty = the session's pick, then the judge default
+  journal: true              # remember what was done on each computer; false deletes it and takes no pictures
+  journal_days: 7            # days the actions are kept (1-90)
+  journal_picture_days: 0    # days the before/after pictures are kept on disk (0-30); 0 = in memory only
+  journal_picture_mb: 512    # most those pictures take on disk; the oldest leave first
+  data_dir: ./data/computer  # the journal's folder, relative to the project or absolute; read when the worker starts
 ```
 
 ## Sandbox desktop image
@@ -279,6 +338,42 @@ and size the VM (memory, CPUs); a new OCI image goes into `custom_images`
 first, since iii-sandbox only boots names from its catalog.
 iii-sandbox boots on macOS Apple Silicon (libkrun) and Linux (`/dev/kvm`).
 
+## Native app
+
+The worker publishes a native app for the iii app, `computer::native-ui`: a
+bundle built from [`native-ui/`](native-ui) by `build.rs`, embedded in the
+binary. It needs catalogue 6 of the app's components; an older iii app says it
+needs a newer one.
+
+- **Every screen**: the computer in use, large, with what was last done on it
+  and by whom, the others under it, and what was done on all of them. The ones
+  that need the person come with a word about why: a task that asks for a text,
+  or clicks that change nothing.
+- **One computer**: its screen live, with the last action marked where it was
+  made, and the actions as they come.
+- **At the wheel**: tap, press and hold, drag, scroll and type on the screen;
+  held upright or sideways. Taking it from somebody else asks first and says
+  what it does to them.
+- **What it did**: each action with the picture from before and from after it,
+  and the part of the screen it touched. On a wide window, the last 24 hours as
+  a lane per computer.
+- **A task**: a goal and an app for `computer::run`, its steps, and the
+  question it stops at.
+- **Open a computer**: a sandbox, a desktop by its address, or this machine,
+  which it says is the real one.
+- **Widgets for Home**: the computer in use, who needs you, what they did,
+  every computer, and the last 5 minutes.
+
+On a wide window the computers, one of them and the actions stand side by side.
+The app follows `computer::on-acted`, `computer::on-session-*` and the frames
+of the screen it shows, while it is on screen. A widget reads a picture a
+minute at most. Functions an older worker doesn't have hide their controls.
+
+For hot reload, run `pnpm --dir computer/native-ui watch` and start the worker
+with `III_COMPUTER_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir
+computer/native-ui test`) run the bundle against a fake worker. How a worker
+ships such an app is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+
 ## Observable functions
 
 Sibling workers (and the console page) observe session activity instead of
@@ -291,7 +386,10 @@ nobody observes costs nothing: the event is never built.
 | `computer::on-session-started` | none; filter on `input.session_id` | iii's default | `{ session_id, endpoint, os, screen, timestamp }` when a session connected and is ready |
 | `computer::on-session-stopped` | none; filter on `input.session_id` | iii's default | `{ session_id, reason: "stopped" \| "idle", timestamp }` when a session ended |
 | `computer::on-activity` | none; filter on `input.session_id` | iii's default | `{ session_id, function, timestamp }` when a `computer::act` call reached a session, or a `computer::run` started on it |
+| `computer::on-acted` | none; filter on `input.session_id` | iii's default | one action: `{ id, session_id, computer, function, action, x?, y?, characters?, keys?, conversation?, run?, before?, after?, ok, settled, changed?, timestamp, … }`. Told twice with the same `id`: as it lands, and once the screen settled (`settled: true`, with `changed`). What to observe instead of `computer::act` |
+| `computer::on-session-changed` | none; filter on `input.session_id` | iii's default | `{ session_id, what: "hold" \| "run" \| "name", timestamp }` when what `computer::sessions::list` tells of it changed |
 | `computer::on-frame-changed` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp }` |
+| `computer::on-frame-event` | `{ session_id }` (required) | iii's default | `{ session_id, epoch, frame_seq, frame, mime, width, height, timestamp }`: each new frame with the picture inside (base64), for a viewer that wants no second call. Observe with `max_in_flight: 1`, so a slow viewer skips frames |
 
 ```ts
 // each target receives the Observed envelope; the event is its `output`
@@ -330,7 +428,9 @@ result of a click shows without waiting for the next tick.
 Each viewer (the page, a corner preview, in any console window) calls `start`
 when it opens and `stop` when it closes; the capture runs while one remains,
 and one nobody follows any more (a window closed without a `stop`) stops by
-itself after 10 seconds.
+itself after 10 seconds. A viewer that may vanish without a word (a phone)
+gives itself an id and a lease instead (`viewer_id`, `lease_ms`): it renews it
+while it watches, and the capture stops once the last lease ran out.
 
 `computer::on-frame-changed` is called when a new frame was stored
 (`change: "updated"`), or when the frame was dropped because the screencast or
