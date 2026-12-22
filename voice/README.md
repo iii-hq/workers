@@ -588,4 +588,3 @@ VOICE_TEST_WHISPER_MODELS_DIR=/path/to/models VOICE_TEST_WAV=./portuguese.wav \
   VOICE_TEST_WHISPER_EXPECT=governador cargo test --locked --test engine_live \
   embedded_whisper_transcribes_portuguese_without_cli -- --nocapture
 ```
-
