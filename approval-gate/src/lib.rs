@@ -35,6 +35,7 @@ pub mod observed;
 pub mod pending;
 pub mod permissions;
 pub mod policy;
+pub mod project_read;
 pub mod redact;
 pub mod session;
 pub mod settings;

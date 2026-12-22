@@ -112,7 +112,30 @@ implementation):
 8. no rule matched: ask the configured **`policy`** function —
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
-   **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
+   **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
+   unless the call only reads the conversation's own project (below)
+
+**Reading the project does not ask.** The person sent the agent to work in
+that folder, so with no rule and no `policy` that decides it, in every mode,
+`coder::read-file` and `shell::fs::read` pass, and so do the listings
+(`coder::list-folder`, `coder::tree`, `shell::fs::ls`, `shell::fs::stat`),
+when the conversation belongs to a project and every path is inside the
+folder the harness stamped on the call. These still ask:
+
+- a file whose name says it holds a key (`.env`, `prod.env`, `*.pem`,
+  `*.key`, `id_rsa`, `credentials.json`, `secrets/…`, `*.tfstate`, …);
+- a hidden file or folder, but for `.github`, `.gitignore`,
+  `.gitattributes`, `.editorconfig` and `.dockerignore`;
+- anything in a `config` or `data` folder: iii keeps its workers' settings
+  and what they store there, keys in plain text among them;
+- a search (`coder::search`, `shell::fs::grep`), which may print a line of
+  any of those;
+- a conversation with no project, whose folder is the one iii runs in, and
+  a call to another namespace.
+
+The gate goes by the names; the `ide` worker resolves links, refuses what
+leaves the folder and keeps its own list of protected files. To be asked
+about every read, list the functions in `always_ask`.
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).

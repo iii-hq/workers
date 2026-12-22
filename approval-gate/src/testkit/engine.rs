@@ -314,6 +314,11 @@ pub type CallLog = Arc<Mutex<Vec<Value>>>;
 /// the hold's session-context budget.
 pub const SLOW_SESSION_ID: &str = "s_slow_session";
 
+/// A session of a project, for the fake `session::get`.
+pub const PROJECT_SESSION_ID: &str = "s_project_session";
+/// A session a person took out of every project.
+pub const NO_PROJECT_SESSION_ID: &str = "s_no_project_session";
+
 /// How the booted stack's inline permission `rules` are set. The gate
 /// evaluates `WorkerConfig::rules` directly (no policy worker), so a test
 /// drives it by overriding that list in the config snapshot.
@@ -619,11 +624,17 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
                 if session_id == SLOW_SESSION_ID {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 }
+                let mut metadata = json!({ "owner": "u_1" });
+                match session_id {
+                    PROJECT_SESSION_ID => metadata["project_id"] = json!("prj_1"),
+                    NO_PROJECT_SESSION_ID => metadata["project_id"] = json!("none"),
+                    _ => {}
+                }
                 Ok::<_, iii_sdk::errors::Error>(json!({ "meta": {
                     "session_id": session_id,
                     "title": "Integration session",
                     "description": "",
-                    "metadata": { "owner": "u_1" }
+                    "metadata": metadata
                 }}))
             }),
         );

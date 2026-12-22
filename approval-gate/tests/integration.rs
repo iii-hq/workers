@@ -4,7 +4,8 @@
 use serde_json::json;
 
 use approval_gate::testkit::{
-    BootOpts, call, hook_input, log_snapshot, settle, wait_for, with_stack,
+    BootOpts, NO_PROJECT_SESSION_ID, PROJECT_SESSION_ID, TestStack, call, hook_input, log_snapshot,
+    settle, wait_for, with_stack,
 };
 use approval_gate::types::PermissionMode;
 
@@ -264,5 +265,62 @@ async fn human_only_targets_are_denied_through_the_full_stack() {
         .unwrap();
         assert_eq!(out["decision"], json!("deny"));
     })
+    .await;
+}
+
+/// What the gate answers to a read of `path` with the folder the harness
+/// stamps on it, and whether the call waits in the inbox.
+async fn read_of(stack: &TestStack, session_id: &str, path: &str) -> (String, bool) {
+    let call_id = format!("c_{}", path.replace(['/', '.'], "_"));
+    let mut input = hook_input(session_id, &call_id, "coder::read-file");
+    input["call"]["arguments"] = json!({
+        "path": path,
+        "fs_scope": { "root": "/work/site", "grants": [], "boundary": "workspace" }
+    });
+    let out = call(&stack.iii, "approval::gate", input).await.unwrap();
+    let record = call(
+        &stack.iii,
+        "state::get",
+        json!({ "scope": "approval_pending", "key": format!("{session_id}/{call_id}") }),
+    )
+    .await
+    .unwrap();
+    let decision = out["decision"].as_str().unwrap().to_string();
+    (decision, !record.is_null())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_the_projects_own_file_does_not_ask() {
+    let passes = ("continue".to_string(), false);
+    let asks = ("hold".to_string(), true);
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let read = |session, path| read_of(&stack, session, path);
+        assert_eq!(read(PROJECT_SESSION_ID, "README.md").await, passes);
+        // A secret, iii's own settings and what is outside the folder ask.
+        for path in [".env", "config/llm-router.yaml", "/work/other/README.md"] {
+            assert_eq!(read(PROJECT_SESSION_ID, path).await, asks, "{path}");
+        }
+        // With no project the folder is iii's own, which nobody chose.
+        for session in ["s_1", NO_PROJECT_SESSION_ID] {
+            assert_eq!(read(session, "README.md").await, asks, "{session}");
+        }
+        // The deployment's own word stands: here, to be asked about reads.
+        let mut cfg = stack.config.read().await.as_ref().clone();
+        cfg.always_ask = vec!["coder::read-file".into()];
+        *stack.config.write().await = cfg.into();
+        assert_eq!(read(PROJECT_SESSION_ID, "docs/a.md").await, asks);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_that_denies_reads_denies_the_projects_own_too() {
+    with_stack(
+        BootOpts::deny_function("coder::read-file"),
+        |stack| async move {
+            let (decision, held) = read_of(&stack, PROJECT_SESSION_ID, "README.md").await;
+            assert_eq!((decision.as_str(), held), ("deny", false));
+        },
+    )
     .await;
 }
