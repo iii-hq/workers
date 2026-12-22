@@ -294,8 +294,8 @@ export interface TestHost {
   /**
    * Catalogue 6. A Button or an IconButton held: one phase or several, in an order a finger can make (`['start',
    * 'out', 'cancel']`). A hold goes on between calls until `release` or `cancel`, until the app leaves the screen
-   * (`env({ visible: false })`, which cancels it), until the app asks for the microphone (`ui.mic`), or until the button goes or stops listening: then the SDK itself
-   * calls the handler with `cancel`.
+   * (`env({ visible: false })`, which cancels it), until the app asks for the microphone (`ui.mic`), or until the button
+   * goes, hides or stops listening: then the SDK itself calls the handler with `cancel`.
    */
   hold(target: Target, phases: HoldPhase | HoldPhase[]): Promise<void>
   /**
@@ -344,6 +344,10 @@ export interface TestHost {
   keys(target: Target): (string | number)[]
   /** A Lanes as the host has it: titles, counts (null for none), the selected lane and the lanes' nodes. */
   lanes(target: Target): { titles: string[]; counts: (string | null)[]; selected: number; lanes: NodeView[] }
+  /**
+   * An event of the row `key` of a List: `node` inside its template, or the template's root. For an app of catalogue 6
+   * on it throws where `press`, `hold`, `link`, `region` and `time` do; `hold` takes one phase a call.
+   */
   itemEmit(list: Target, key: string | number, node: Target | undefined, event: string, args?: Json[]): Promise<void>
   itemPress(list: Target, key: string | number, node?: Target): Promise<void>
   itemLongPress(list: Target, key: string | number, node?: Target): Promise<void>

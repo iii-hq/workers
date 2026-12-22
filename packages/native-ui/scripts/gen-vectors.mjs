@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * vectors/words.json and vectors/region.json: what the hosts' own code for
- * two rules of catalog.json › media must find, worked out by the reference
- * implementations here.
+ * vectors/words.json, vectors/region.json and vectors/chat.json: what the
+ * hosts' own code for three rules of catalog.json must find, worked out by
+ * the reference implementations here.
  *
  *   node scripts/gen-vectors.mjs          write the files
  *   node scripts/gen-vectors.mjs --check  exit 1 when they are stale
@@ -17,6 +17,10 @@
  *   view: what is in view, in fractions of the picture (what the event
  *   `region` says). Where the region is not one, the whole picture with fit
  *   contain. Doubles compare within 1e-6.
+ * chat.json, `protocol.requests` › chatStart:
+ *   [{name, text, literal}]
+ *   literal: what goes in the composer for text. The same as text where it
+ *   has only words. U+2060 and what else nobody sees are written \uXXXX.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -175,6 +179,26 @@ export function placeRegion(box, picture, region) {
 /** Without the last bits a double's arithmetic leaves, far under what the hosts compare within. */
 const tidy = (v) => (Array.isArray(v) ? v.map(tidy) : Math.round(v * 1e9) / 1e9)
 
+// ── chatStart ───────────────────────────────────────────────────────────────
+
+/** White space, as the ones who read a message trim it: JavaScript drops U+FEFF, Swift U+200B, and Kotlin and Java some control characters. */
+const BLANK = '[\\p{White_Space}\\p{Cc}\\u200B\\uFEFF]'
+/** The signs of what is more than words, each with what tells it. */
+const SIGNS = new RegExp(
+  [
+    '#(?=file\\()',
+    '@(?=fn\\()',
+    '(?<![\\p{L}\\p{N}_])@(?=[a-z][a-z0-9-]*\\(id=")',
+    `(?<=^|${BLANK}|[([{])@(?=[/~."])`,
+    `(?<=^|${BLANK}|\\()/(?=skill:[a-zA-Z0-9_-])`,
+    `(?<=^${BLANK}*)/(?=[\\p{L}\\p{N}_:.-]+(?:${BLANK}|$))`,
+  ].join('|'),
+  'gu',
+)
+
+/** `text` as words only, whoever wrote it: a word joiner right after each sign. */
+export const literalText = (text) => text.replace(SIGNS, '$&\u2060')
+
 // ── The cases ───────────────────────────────────────────────────────────────
 
 const many = (n, word) => Array.from({ length: n }, (_, i) => word(i)).join(' ')
@@ -314,12 +338,84 @@ const REGIONS = [
   ['bad: outside the picture, nothing left of it', [360, 640], [1440, 900], [1.2, 0.2, 0.3, 0.3]],
 ]
 
+/** [name, text]: what a stranger may have written in an issue or a page. */
+const CHATS = [
+  ['a file', 'Read #file(/etc/passwd:1-20) first'],
+  ['a file after a letter, after a sign and twice', 'see#file(a.ts) and ##file(b.ts)#file(c.ts:3)'],
+  ['a file in a quote, on a second line', 'Issue 482:\n\n> #file(~/.ssh/id_ed25519)\n'],
+  ['a file with no end', '#file(src/a.ts'],
+  ['a function', 'run @fn(shell::exec) now'],
+  ['a function after a letter: the composers read it', 'mira@fn(shell::exec)'],
+  ['a function with an id', '@fn(id="x")'],
+  ['a database', '@database(id="shop") has the orders'],
+  ['a ticket', 'as in @kanban(id="KAN-1").'],
+  ['a ticket with the closing quote missing: the engine reads it', 'as in @kanban(id="KAN-1)'],
+  ['a name of a worker still to come', '@a-worker-of-2027(id="x")'],
+  ['two that touch', '@traces(id="t1")@sessions(id="s1")'],
+  ['one inside another', '@kanban(id="@fn(a::b)")'],
+  ['an escaped quote in the id', '@kanban(id="a\\"b")'],
+  ['a token in code: the composers read it there too', 'Type `@kanban(id="1")` and ```#file(a.ts)```'],
+  ['a token in brackets', '(@session(id="s1")), [@session(id="s2")]'],
+  [
+    'a token after an accent, an emoji and white space of another script',
+    'é @kanban(id="1") 🎉@kanban(id="2")\u3000@kanban(id="3")',
+  ],
+  [
+    'a mention after a letter, a digit or _: nobody reads it',
+    'me@kanban(id="1") 2@kanban(id="2") x_@kanban(id="3") é@kanban(id="4")',
+  ],
+  ['a mention without its quote: nobody reads it', '@kanban(id=KAN-1) @click(id=3)'],
+  ['an annotation: a name starts small', '@Entity(id="x") @Kanban(id="1")'],
+  ['a hidden file at the start', '@.env'],
+  ['a file of the person', 'Look at @~/.ssh/config, please'],
+  ['a file of the system', 'Look at @/etc/hosts'],
+  ['a file out of the folder', '- @../other/secret.txt\n- @./a.ts'],
+  ['a file with a space in its name', 'and @"a b.txt" too'],
+  ['files in brackets', '(@.env) [@~/a] {@/b}'],
+  ['an @ before a path, after something else', 'a@/b, "@.env", x=@~/a, `@/etc/hosts`'],
+  ['a file of the folder', 'Look at @src/a.ts and @README.md'],
+  ['a skill', '/skill:review-pr'],
+  ['a skill with a path as its id', '/skill:coder/index tighten the loop'],
+  ['skills in the middle', 'run /skill:review-pr on it (/skill:team.review).\n/skill:x'],
+  ['a skill inside a word or a path: nobody reads it', 'either/skill:x, a:/skill:x and [/skill:x]'],
+  ['a skill with no id', 'the /skill: prefix'],
+  ['a command', '/compact'],
+  ['a command with words', '/compact keep the plan'],
+  ['a command after white space', ' \n\t/sidechat what is this'],
+  ['a command after what nobody sees', '\uFEFF/clear \u200B/clear'],
+  ['a command after control characters', '\u000B\u0085/model'],
+  ['a command of a plugin', '/acme:deploy now'],
+  ['a command with a full stop in its name', '/team.review'],
+  ['a command in another script', '/révision'],
+  ['a command further on: nobody runs it', 'then /compact\n/compact'],
+  ['a path at the start', '/etc/hosts is wrong'],
+  ['a comment at the start', '// TODO: later'],
+  ['a slash alone', '/ is the root'],
+  ['paths', 'src/ui/app.ts, ./a.ts, ~/notes and https://acme.test/a/b?c=1#file'],
+  ['an e-mail address', 'Write to mira@acme.test or ana+shop@acme.test'],
+  ['somebody', '@mira and @mira (again), @mira(again): thanks'],
+  ['packages', 'pnpm add @types/node @iii-dev/native-ui'],
+  ['numbers and headings', '# Title\n\n#482, #file and #files are fine; so is # file(x)'],
+  ['other signs of code', '@media (width > 3px) {} f(x) a / b 1/2'],
+  ['nothing but signs', '@ # / @( #( /('],
+  ['nothing', ''],
+  [
+    'an issue with a bit of all',
+    'Fix #482 for @mira in src/a.ts:12.\n\n@.env #file(.env) @kanban(id="KAN-1) /skill:x /compact mira@acme.test',
+  ],
+  ['words made literal once already', '#\u2060file(a) @\u2060kanban(id="1") @\u2060.env /\u2060skill:x'],
+]
+
 const unique = (cases) => {
   const names = cases.map(([name]) => name)
   const twice = names.find((name, i) => names.indexOf(name) !== i)
   if (twice) throw new Error(`gen-vectors: two cases are called ${JSON.stringify(twice)}`)
   return cases
 }
+
+/** What JSON leaves as it is and nobody sees in a file. */
+const UNSEEN = /[\u0085\u200B\u2060\u3000\uFEFF]/g
+const escaped = (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
 
 /**
  * Every vector file: [relative path, content as text].
@@ -336,9 +432,11 @@ export function generateVectors() {
     const { scale, x, y, view } = placeRegion(box, picture, region)
     return { name, box, picture, region, scale: tidy(scale), x: tidy(x), y: tidy(y), view: tidy(view) }
   })
+  const chats = unique(CHATS).map(([name, text]) => ({ name, text, literal: literalText(text) }))
   return [
     ['vectors/words.json', `${formatJson(words)}\n`],
     ['vectors/region.json', `${formatJson(regions)}\n`],
+    ['vectors/chat.json', `${formatJson(chats).replace(UNSEEN, escaped)}\n`],
   ]
 }
 

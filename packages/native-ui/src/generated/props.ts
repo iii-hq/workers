@@ -680,7 +680,7 @@ export interface MeterProps extends CommonProps {
 export interface StepsProps extends CommonProps {
   /** [{title, detail?, state?, progress?, end?}], at most limits.maxStepsItems: state a stepState name (default pending); progress 0..1, a thin bar under an active step; end (catalogue 6) a few words at the end of the title's line, in codeSmall and muted (14:22), vertical and not compact only: the title wraps before it. */
   items?: Prop<readonly StepItem[]>
-  /** vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them, at least 88 dp a step where any step has a detail, 64 otherwise (scrolls sideways when they do not fit). */
+  /** vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them, at least 88 dp a step (from catalogue 6 on: 88 where any step shows a detail, 64 otherwise, so 64 with compact); scrolls sideways when they do not fit. */
   axis?: Prop<Axis>
   /** Titles only: no details and no progress. */
   compact?: Prop<boolean>
@@ -903,7 +903,7 @@ export interface RemoteScreenProps extends CommonProps {
   session?: Prop<string>
   wire?: Prop<JsonValue>
   enabled?: Prop<boolean>
-  /** interact: what the person does goes to the remote. view: it is only shown. Catalogue 6: with view and no zoom it takes no touch at all: a drag scrolls what holds it, and a tap is its Card's press. */
+  /** interact: what the person does goes to the remote. view: it is only shown. longPress is sent in either mode, whatever the app's catalogue. In apps of catalogue 6 on, with view and no zoom it takes no touch, unless longPress is subscribed: a drag scrolls what holds it, and a tap is its Card's press. */
   mode?: Prop<RemoteMode>
   mobile?: Prop<boolean>
   keyboard?: Prop<boolean>

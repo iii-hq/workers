@@ -207,7 +207,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   RemoteScreen: `
 - Configured only from the script: frames and gestures go between the worker and the native view, never through the VM. \`wire\` names the functions (\`frames\` is the one the host observes); each must be in the app's namespace.
 - \`region\`, \`point\` and \`zoom\` (catalogue 6) are the [Image](/image)'s, on the device only: the remote notices nothing. A tap still goes to the place it touches.
-- With \`mode="view"\` and no \`zoom\` it takes no touch at all: a drag scrolls the page and a tap is its Card's press.
+- With \`mode="view"\` and no \`zoom\`, in an app of catalogue 6 on, it takes no touch unless it has \`onLongPress\`: a drag scrolls the page and a tap is its Card's press.
 - **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
 `,
   Slider: `
@@ -229,7 +229,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - **A compact window has no header**: each row is a card with the first three columns. Put the sort and the filters above the grid (a Meter, a menu) when \`iii.env.windowClass\` is \`compact\`.
 - Not for a List template.
 - \`checked\` (catalogue 6) has the keys of the rows marked: give an array, empty at first, and each row has a box. A box shows at once, then \`onCheck(keys)\` has all of them, also those a filter hides: set \`checked\` to what you keep. Shift and a click mark a range; the header's box marks what is loaded (a wide window).
-- \`tone(row)\` in a column (catalogue 6) gives the cell a colour, from the row alone as \`value\` does. When it depends on more, a limit the person sets or the time, give a new array of columns when that changes: every row is asked again and only the ones that changed go out. The cell's words say what is wrong, never the colour alone.
+- \`tone(row)\` in a column (catalogue 6) gives the cell a colour, from the row alone as \`value\` does. When it depends on more, a limit the person sets or the time, give a new function when that changes: every row is asked again and only the ones that changed go out. Columns made anew with the same functions ask no row. The cell's words say what is wrong, never the colour alone.
 `,
   Countdown: `
 - **Send the moment, not the text.** \`until\` is epoch ms; the host counts down on its own clock, only while the node is on screen and the app in front, and works it out again when the app comes back.
@@ -280,7 +280,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Button: `
 - \`onHold(phase)\` (catalogue 6) is for a button that works while it is held: \`start\` after 250 ms, \`out\` when the finger slides away (letting go now cancels), \`back\`, and at the end \`release\` or \`cancel\`, always one of them. A shorter press is \`onPress\`, as always; a held one sends neither \`onPress\` nor \`onLongPress\`.
 - With a keyboard, Enter or Space held does the same, and Escape cancels; a screen reader has Hold, then Let go and Cancel, as actions.
-- When the button leaves the page while it is held, or stops listening, the handler gets its \`cancel\` all the same.
+- When the button leaves the page while it is held, hides (\`visible\`), loses its row or stops listening, the handler gets its \`cancel\` all the same.
 - \`keys\` (catalogue 6) writes the key that does the same at the button's end, on the desktop only. It is a hint: the Page's [shortcuts](/page) do the work.
 `,
   IconButton: `

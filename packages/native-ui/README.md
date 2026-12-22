@@ -602,8 +602,9 @@ draws a pointer on it
 `onRegion(x, y, w, h)` says what is in view. `onPress(x, y)` is where in the
 picture it was pressed; in a List template the place comes after the item:
 wrap the handler in `itemHandler`. **`RemoteScreen`** has the same `region`,
-`point` and `zoom`; with `mode="view"` and no `zoom` it takes no touch at
-all, so a Card around it gets the tap.
+`point` and `zoom`; with `mode="view"` and no `zoom`, in an app of catalogue
+6 on, it takes no touch unless it has `onLongPress`, so a Card around it gets
+the tap.
 
 ```tsx
 <Image
@@ -677,7 +678,7 @@ What catalogue 6 adds to older pieces:
   note): the text in that role over a line, with no box.
 - **A tone, for the one that is wrong**: `tone` in a hint of `ValueView`; a
   `DataGrid` column's `tone(row)`, from the row alone as `value` is (one that
-  depends on more needs a new array of columns when that changes);
+  depends on more needs a new function when that changes);
   `Meter`'s `tones`, over a segment's hue; `detailTone` on a `Timeline`'s
   track. The words around it say what is wrong, never the colour alone.
 - **`CodeView`**: `numbers`, the lines' own instead of counted ones (above).
@@ -700,8 +701,9 @@ What catalogue 6 adds to older pieces:
 - **`Button`** and **`IconButton`**: `onHold(phase)`, for a button that works
   while it is held: `start`, `out` (the finger slid away: letting go
   cancels), `back`, and at the end `release` or `cancel`. Every `start` has
-  its end: when the button leaves the page, or its row the List, the SDK
-  itself calls the handler with `cancel`. A short press is still `onPress`.
+  its end: when the button leaves the page or hides (`visible`), or its row
+  leaves the List or goes to another template, the SDK itself calls the
+  handler with `cancel`. A short press is still `onPress`.
   The app's question about the microphone ends the hold with `cancel` too:
   the first time, the person holds it again to talk.
 - **`Page`**: `shortcuts={[{ id, keys, label }]}` and `onShortcut(id)`; keys
@@ -719,8 +721,9 @@ What catalogue 6 adds to older pieces:
 **The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a
 new conversation's field (the person sends it), `iii.chat.open(session)` one
 that exists. Both resolve false when there is none to open. The text is
-words and nothing else: a `#file(…)`, an `@database(…)` or a `/` command in
-it attaches and runs nothing, so what a stranger wrote can go in it.
+words and nothing else: a `#file(…)`, an `@database(…)`, an `@fn(…)`, a
+`/skill:…` or a `/` command in it attaches and runs nothing, so what a
+stranger wrote can go in it.
 
 **The microphone.** The app records and sends the sound to a function of
 the worker; the script never has it:
@@ -1219,7 +1222,9 @@ a press of a control that is off (`enabled`, `loading`) or held, of an Image
 without a picture, a shortcut under a Sheet, a hold that ends twice. For what
 was on its way when the control went off there is `host.emit(target,
 'press')`. A held button that goes gets its `cancel` from the SDK, and
-`host.env({ visible: false })` cancels a hold as leaving the app does.
+`host.env({ visible: false })` cancels a hold as leaving the app does. In a
+List's row `host.itemEmit('jobs', 'j1', 'talk', 'hold', ['start'])` throws at
+the same things, a phase a call.
 
 `iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
 From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
@@ -1308,12 +1313,14 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog6-media.json` | Catalogue 6: a Video that plays, goes to a moment and stops; an HtmlView's link, ready and error |
 | `catalog6-voice.json` | Catalogue 6: a recording denied, then one allowed, sent and stopped; the Chat started and opened |
 
-Two more files are vectors, for a host's own tests of rules it writes itself:
+Three more files are vectors, for a host's own tests of rules it writes itself:
 `vectors/words.json` (`[{ name, before, after, segments }]`, the words of a
-Diff, `media.words`) and `vectors/region.json` (`[{ name, box, picture,
+Diff, `media.words`), `vectors/region.json` (`[{ name, box, picture,
 region, scale, x, y, view }]`, where a region puts a picture,
-`media.region`; compare within 1e-6). `scripts/gen-vectors.mjs` writes them
-from its own implementation of both rules.
+`media.region`; compare within 1e-6) and `vectors/chat.json` (`[{ name, text,
+literal }]`, what goes in the Chat's composer for a stranger's words,
+`chatStart`). `scripts/gen-vectors.mjs` writes them from its own
+implementation of the rules.
 
 ## The wire, as this SDK writes it
 
@@ -1342,7 +1349,7 @@ pnpm -F @iii-dev/native-ui test          # vitest: units, catalog, harness, runt
 pnpm -F @iii-dev/native-ui typecheck     # the VM code (no DOM, no Node) and the Node code
 pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generated/ after a catalog.json change
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
-node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words or media.region
+node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words, media.region or chatStart
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
 pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5 and 6 too)
 ```
