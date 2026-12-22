@@ -906,6 +906,59 @@ async fn waiting_for_a_version_is_refused_where_there_is_none_to_wait_for() {
     assert_eq!(closed.status, GroupStatusV1::Resolved);
 }
 
+/// Taking a silence back and opening again ask nobody, so the history is what
+/// says whether a person did it or an agent.
+#[tokio::test]
+async fn an_agent_that_opens_a_problem_again_is_not_taken_for_a_person() {
+    use sentinel::functions::{reopen, unignore};
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = create(&store, &write("fp", "a", "queue", NOW)).await;
+    let action = || GroupActionRequestV1 {
+        group_id: group.clone(),
+        _caller_worker_id: None,
+    };
+    let called = |metadata: Value| iii_sdk::InvocationCtx {
+        function_id: "sentinel::groups::unignore".into(),
+        invocation_id: "call_1".into(),
+        caller: None,
+        activation: None,
+        observe_depth: 0,
+        metadata: Some(metadata),
+        traceparent: None,
+        baggage: None,
+    };
+    let by_agent = || called(json!({ "__harness_session": "s_1" }));
+    let silence = || service.ignore(ignore(&group, IgnoreRuleV1::Forever));
+
+    silence().await.expect("ignore");
+    let taken = iii_sdk::scope(by_agent(), unignore(&service, action())).await;
+    taken.expect("unignore");
+    silence().await.expect("ignore");
+    let taken = iii_sdk::scope(called(json!({})), unignore(&service, action())).await;
+    taken.expect("unignore");
+    silence().await.expect("ignore");
+    let taken = iii_sdk::scope(by_agent(), reopen(&service, action())).await;
+    taken.expect("reopen");
+    silence().await.expect("ignore");
+    reopen(&service, action()).await.expect("reopen");
+
+    let history = service.history(GroupHistoryRequestV1 {
+        group_id: group.clone(),
+        ..Default::default()
+    });
+    let history = history.await.expect("history");
+    let who: Vec<_> = history
+        .transitions
+        .iter()
+        .rev()
+        .filter(|row| row.from_status == Some(GroupStatusV1::Ignored))
+        .map(|row| (row.actor.as_str(), row.asked_in.as_deref()))
+        .collect();
+    let agent = ("agent", Some("s_1"));
+    let person = ("console", None);
+    assert_eq!(who, [agent, person, agent, person]);
+}
+
 #[tokio::test]
 async fn the_history_says_which_agent_asked_and_whether_a_person_approved() {
     let (store, service) = fixture(Arc::new(AlwaysGone)).await;

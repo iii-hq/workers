@@ -34,14 +34,6 @@ const BRIEF_CHARS: usize = 400;
 const LINK_TITLE_CHARS: usize = 200;
 const LINK_URL_BYTES: usize = 2000;
 const DECISION_ATTEMPTS: usize = 5;
-/// A group's title for a person: `<n>` and the like, which stand where its
-/// errors differ, become an ellipsis, and a type that is only `Error` goes.
-fn readable_title(title: &str) -> String {
-    let said = title.strip_prefix("Error: ").unwrap_or(title);
-    ["<n>", "<id>", "<hex>", "<path>", "<str>"]
-        .iter()
-        .fold(said.to_string(), |text, mark| text.replace(mark, "…"))
-}
 
 /// The columns a person's decision replaces: what an undo puts back.
 const RESTORED: [&str; 8] = [
@@ -138,7 +130,7 @@ impl<D: Db> Service<D> {
         };
         let groups = listed.groups.into_iter().map(|group| GroupOptionV1 {
             value: group.id,
-            label: readable_title(&group.title),
+            label: crate::normalize::readable(&group.title),
             detail: Some(group.service_name),
         });
         Ok(GroupOptionsResponseV1 {

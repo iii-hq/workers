@@ -314,6 +314,27 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         }
     }
 
+    /// A job as the queue hands it over: refused until the store and the queue
+    /// are claimed, and held until the stored groups have been read again.
+    pub async fn take(
+        &self,
+        job: IngestJob,
+        config: &crate::ConfigCell,
+    ) -> Result<IngestReport, SentinelError> {
+        if !self.counters.is_ready() {
+            self.counters.add_dropped_not_ready(1);
+            // The queue redelivers rather than dropping it.
+            return Err(SentinelError::NotReady(
+                "the store and queue are not claimed yet".into(),
+            ));
+        }
+        // Waited for here and not refused: the queue tries a refused job three
+        // more times within seconds, and gives one that waits half an hour.
+        self.counters.jobs_may_go().await;
+        let config = config.read().await.clone();
+        self.handle(job, &config).await
+    }
+
     pub async fn handle(
         &self,
         job: IngestJob,

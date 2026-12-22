@@ -773,6 +773,10 @@ pub struct StoredPassV1 {
     /// failures now. `sentinel::groups::get` says which one, as `same_as`.
     #[serde(default)]
     pub groups_same_as_another: u64,
+    /// New failures wait in the queue until the groups are through, for ten
+    /// minutes at most after a start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failures_wait: bool,
     /// When a pass last ended well. Absent: none has since this worker started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<i64>,

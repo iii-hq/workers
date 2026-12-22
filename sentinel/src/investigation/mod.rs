@@ -59,6 +59,8 @@ const STOP_TRIES: u32 = 3;
 const HOUR_MS: i64 = 3_600_000;
 /// What a person may add to an investigation, one group or several.
 const MAX_HYPOTHESIS_BYTES: usize = 2000;
+/// Of the problem's title in its conversation's: what a list of chats shows.
+const CHAT_TITLE_CHARS: usize = 60;
 
 /// What a turn looked like when the harness was last asked.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -358,7 +360,9 @@ impl<D: Db> Investigations<D> {
                 reads_code,
             )
             .await?;
-        let title = format!("Sentinel: {}", message::inline(&context.title));
+        let title = message::inline(&crate::normalize::readable(&context.title));
+        let title = crate::normalize::shorten(&title, CHAT_TITLE_CHARS);
+        let title = format!("Sentinel: {title}");
         let metadata = json!({
             "sentinel": true,
             "sentinel_group_id": request.group_id,

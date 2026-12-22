@@ -101,7 +101,35 @@ pub fn title(exception_type: Option<&str>, function_id: Option<&str>, normalized
         Some(prefix) => format!("{prefix}: {normalized}"),
         None => normalized.to_string(),
     };
-    truncate_chars(&title, 120)
+    truncate_chars(&title, TITLE_CHARS)
+}
+
+const TITLE_CHARS: usize = 120;
+
+/// A title for a person. `<n>` and the like, which stand where the errors of a
+/// group differ, and what was taken out for being a secret become an ellipsis;
+/// a type that is only `Error` goes. The iii app has the same rule
+/// (`titleText`), so a conversation is called what its page is.
+pub fn readable(title: &str) -> String {
+    // One as long as that was cut, in the middle of a word or of a mark.
+    let whole = shorten(title, TITLE_CHARS - 1);
+    let said = whole.strip_prefix("Error: ").unwrap_or(&whole);
+    let said = mark_re().replace_all(said, "…");
+    ellipses_re().replace_all(&said, "…").trim().to_string()
+}
+
+/// Cut at a word, with an ellipsis, when it is longer than `max` characters.
+pub fn shorten(text: &str, max: usize) -> String {
+    let Some((end, _)) = text.char_indices().nth(max) else {
+        return text.to_string();
+    };
+    let head = &text[..end];
+    let head = match head.rfind(char::is_whitespace) {
+        Some(space) if !text[end..].starts_with(char::is_whitespace) => &head[..space],
+        _ => head,
+    };
+    let said = head.trim_end_matches(|c: char| c.is_whitespace() || ",:;.…".contains(c));
+    format!("{said}…")
 }
 
 fn placeholder(index: usize) -> String {
@@ -197,6 +225,18 @@ fn path_re() -> &'static Regex {
 fn quoted_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r#"'[^']*'|"[^"]*""#).expect("quoted pattern compiles"))
+}
+
+fn mark_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"<(?:n|id|hex|path|str)>|\[redacted:[^\]\s]*\]").expect("mark pattern compiles")
+    })
+}
+
+fn ellipses_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"…(?:[\s.,:;/-]*…)+").expect("ellipses pattern compiles"))
 }
 
 fn number_re() -> &'static Regex {
@@ -334,5 +374,46 @@ mod tests {
             title(Some("E"), None, &"x".repeat(200)).chars().count(),
             120
         );
+    }
+
+    #[test]
+    fn a_title_reads_without_the_marks_of_the_worker() {
+        for (title, said) in [
+            (
+                "Error: no reply in <n> s for <str>",
+                "no reply in … s for …",
+            ),
+            (
+                "TypeError: <str> is not a function",
+                "TypeError: … is not a function",
+            ),
+            (
+                "SmtpError: <n> <n>.<n> too many connections from <n>",
+                "SmtpError: … too many connections from …",
+            ),
+            ("login of [redacted:email] failed", "login of … failed"),
+            ("a <b> and [x]", "a <b> and [x]"),
+        ] {
+            assert_eq!(readable(title), said);
+        }
+        // The worker cuts one at 120 characters, here within a mark.
+        let long = format!("E: {}", "word <id> ".repeat(20));
+        let cut = title(None, None, &long);
+        assert!(cut.ends_with("<i"), "{cut}");
+        assert!(
+            readable(&cut).ends_with("word … word…"),
+            "{}",
+            readable(&cut)
+        );
+    }
+
+    #[test]
+    fn a_text_is_cut_at_a_word() {
+        assert_eq!(shorten("too many connections", 20), "too many connections");
+        assert_eq!(shorten("too many connections", 19), "too many…");
+        assert_eq!(shorten("too many, connections", 9), "too many…");
+        assert_eq!(shorten("too many connections", 8), "too many…");
+        assert_eq!(shorten("connections", 4), "conn…");
+        assert_eq!(shorten("ação longa demais", 10), "ação longa…");
     }
 }

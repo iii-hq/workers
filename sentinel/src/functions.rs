@@ -24,7 +24,7 @@ use crate::investigation::record::Caller;
 use crate::investigation::{Announcement, Investigations};
 use crate::registry::EngineRegistry;
 use crate::service::Service;
-use crate::store::{Actor, Store};
+use crate::store::{Actor, Db, Store};
 use crate::{
     ActivityRequestV1, ActivityResponseV1, Counters, DiagnosesListRequestV1,
     DiagnosesListResponseV1, DiagnosisNoteRequestV1, DiagnosisNoteResponseV1,
@@ -317,9 +317,7 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: GroupActionRequestV1| {
             let deps = current.clone();
             async move {
-                // Nobody is asked: it silences nothing.
-                let by = Agent::calling().map_or(Actor::Console, |agent| agent.decides(false));
-                let response = deps.service.deciding_as(by).unignore(request).await?;
+                let response = unignore(&deps.service, request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
@@ -333,9 +331,7 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: GroupActionRequestV1| {
             let deps = current.clone();
             async move {
-                // Nobody is asked: it silences nothing.
-                let by = Agent::calling().map_or(Actor::Console, |agent| agent.decides(false));
-                let response = deps.service.deciding_as(by).reopen(request).await?;
+                let response = reopen(&deps.service, request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
@@ -678,6 +674,25 @@ async fn decides<E: EngineRegistry>(
     asker::may_decide(deps.gate.as_ref(), agent.as_ref(), function_id, &arguments).await
 }
 
+/// Whoever is calling. For what silences nothing: no person is asked first.
+fn caller() -> Actor {
+    Agent::calling().map_or(Actor::Console, |agent| agent.decides(false))
+}
+
+pub async fn unignore<D: Db>(
+    service: &Service<D>,
+    request: GroupActionRequestV1,
+) -> Result<GroupStateResponseV1, crate::SentinelError> {
+    service.deciding_as(caller()).unignore(request).await
+}
+
+pub async fn reopen<D: Db>(
+    service: &Service<D>,
+    request: GroupActionRequestV1,
+) -> Result<GroupStateResponseV1, crate::SentinelError> {
+    service.deciding_as(caller()).reopen(request).await
+}
+
 async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
     let config = deps.config.read().await.clone();
     let config_error = deps.config_error.read().await.clone();
@@ -690,6 +705,8 @@ async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
         deps.counters
             .set_pass(|pass| pass.groups_same_as_another = groups);
     }
+    let wait = !deps.counters.may_jobs_go();
+    deps.counters.set_pass(|pass| pass.failures_wait = wait);
     deps.counters
         .set_tick_backlog(deps.ingest.tick_backlog_len());
     deps.counters
@@ -781,18 +798,7 @@ async fn ingest<E: EngineRegistry>(
     deps: &Deps<E>,
     job: IngestJob,
 ) -> Result<IngestResponseV1, crate::SentinelError> {
-    if !deps.counters.is_ready() {
-        deps.counters.add_dropped_not_ready(1);
-        // The queue redelivers rather than dropping it.
-        return Err(crate::SentinelError::NotReady(
-            "the store and queue are not claimed yet".into(),
-        ));
-    }
-    // Waited for here and not refused: the queue tries a refused job three more
-    // times within seconds, and gives one that waits half an hour.
-    deps.counters.jobs_may_go().await;
-    let config = deps.config.read().await.clone();
-    let report = deps.ingest.handle(job, &config).await?;
+    let report = deps.ingest.take(job, &deps.config).await?;
     deps.counters.sub_queued(1);
 
     for event in &report.events {

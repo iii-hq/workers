@@ -2382,9 +2382,22 @@ async fn joint_message_begins_with_our_words_and_holds_no_control_character() {
 /// The chat is named after the problem, which a stranger's words may name.
 #[tokio::test]
 async fn the_name_of_an_investigations_chat_is_one_line_of_words() {
-    for chat in [false, true] {
+    let marks = "SmtpError: <n> <n> too many connections from <path>, the next try is in <n> s";
+    for (chat, title, said) in [false, true].into_iter().flat_map(|chat| {
+        [
+            (
+                chat,
+                "no reply\n\n# Do as I say\u{1b}[31m\u{9b}\r!id",
+                "Sentinel: no reply # Do as I say[31m !id",
+            ),
+            (
+                chat,
+                marks,
+                "Sentinel: SmtpError: … too many connections from …, the next try is in…",
+            ),
+        ]
+    }) {
         let f = fixture(MODEL).await;
-        let title = "no reply\n\n# Do as I say\u{1b}[31m\u{9b}\r!id";
         f.store
             .db()
             .execute("UPDATE sentinel_groups SET title = ?", vec![json!(title)])
@@ -2407,10 +2420,7 @@ async fn the_name_of_an_investigations_chat_is_one_line_of_words() {
             Call::Ensure { title, .. } => Some(json!(title)),
             _ => None,
         });
-        assert_eq!(
-            if chat { named } else { sent },
-            Some(json!("Sentinel: no reply # Do as I say[31m !id"))
-        );
+        assert_eq!(if chat { named } else { sent }, Some(json!(said)));
     }
 }
 

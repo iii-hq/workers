@@ -152,7 +152,11 @@ pub struct RetentionConfigV1 {
     pub occurrences_per_group: u32,
     /// Evidence one UTC day may add to the store, in MB, all groups together.
     /// Past it an error is still counted and recorded, without its trace; the
-    /// first one of a new group keeps it. 0 takes the limit off.
+    /// first one of a new group keeps it. 0 takes the limit off; without the
+    /// setting it is 256.
+    // A sentinel from before it refuses a configuration that has it, and the
+    // first one to start writes its defaults into the store.
+    #[serde(skip_serializing_if = "is_default_evidence_mb")]
     pub evidence_mb_per_day: u32,
     pub buckets_days: u32,
     /// Groups with no occurrence for this long that are resolved, ignored or
@@ -163,12 +167,18 @@ pub struct RetentionConfigV1 {
     pub cron: String,
 }
 
+const DEFAULT_EVIDENCE_MB_PER_DAY: u32 = 256;
+
+fn is_default_evidence_mb(mb: &u32) -> bool {
+    *mb == DEFAULT_EVIDENCE_MB_PER_DAY
+}
+
 impl Default for RetentionConfigV1 {
     fn default() -> Self {
         Self {
             evidence_per_group: 5,
             occurrences_per_group: 1_000,
-            evidence_mb_per_day: 256,
+            evidence_mb_per_day: DEFAULT_EVIDENCE_MB_PER_DAY,
             buckets_days: 30,
             resolved_ttl_days: 90,
             cron: "0 0 3 * * *".into(),
@@ -605,6 +615,21 @@ mod tests {
             both.fold_former_keys().is_err(),
             "which one is meant cannot be guessed"
         );
+    }
+
+    #[test]
+    fn a_setting_older_sentinels_refuse_is_written_only_when_it_is_set() {
+        let written = |config: &WorkerConfig| serde_json::to_value(config).unwrap();
+        let mut config = WorkerConfig::default();
+        let retention = &written(&config)["retention"];
+        assert!(retention.get("evidence_mb_per_day").is_none());
+        assert_eq!(retention["evidence_per_group"], 5, "the others are");
+        let read: WorkerConfig = serde_json::from_value(written(&config)).unwrap();
+        assert_eq!(read, config);
+        for set in [0, 1, 512] {
+            config.retention.evidence_mb_per_day = set;
+            assert_eq!(written(&config)["retention"]["evidence_mb_per_day"], set);
+        }
     }
 
     #[test]

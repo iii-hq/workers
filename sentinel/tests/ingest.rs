@@ -1424,6 +1424,98 @@ async fn a_full_day_keeps_counting_and_keeps_the_evidence_of_what_is_new() {
     );
 }
 
+/// The first evidence of a problem nobody has seen is kept in any case, and
+/// takes room from the day like the rest.
+#[tokio::test]
+async fn the_first_evidence_of_new_problems_counts_for_the_day() {
+    let mut telemetry = FakeEngineTelemetry::default();
+    let jobs: Vec<_> = ["one", "two", "one again"]
+        .into_iter()
+        .map(|trace| {
+            let (mut summary, mut tree) = cas_trace();
+            summary.trace_id = trace.into();
+            let kind = trace.trim_end_matches(" again");
+            tree[0]["children"][0]["children"][0]["events"][0]["attributes"] = json!([
+                ["exception.type", format!("Failure {kind}")],
+                ["exception.message", kind],
+            ]);
+            let logs = (0..200).map(|n| {
+                json!({
+                    "timestamp_unix_nano": NOW_NANOS + n,
+                    "severity_text": "WARN",
+                    "body": "x".repeat(4_000),
+                    "attributes": {},
+                    "trace_id": trace,
+                    "span_id": "leaf",
+                    "service_name": "harness",
+                })
+            });
+            telemetry.logs.insert(trace.into(), logs.collect());
+            telemetry.summaries.insert(trace.into(), summary);
+            telemetry.trees.insert(trace.into(), tree);
+            IngestJob::Trace {
+                trace_id: trace.into(),
+            }
+        })
+        .collect();
+    let mut harness = harness(telemetry).await;
+    harness.config.retention.evidence_mb_per_day = 1;
+    for job in &jobs[..2] {
+        harness
+            .ingest
+            .handle(job.clone(), &harness.config)
+            .await
+            .unwrap();
+        let now = vec![json!(sentinel::ids::now_ms())];
+        let today = "UPDATE sentinel_occurrences SET at_ms = ?";
+        harness.store.db().execute(today, now).await.unwrap();
+    }
+    let groups = "SELECT COUNT(*) FROM sentinel_groups";
+    assert_eq!(count(&harness.store, groups).await, 2);
+    let bytes = "SELECT CAST(SUM(evidence_bytes) AS BIGINT) FROM sentinel_occurrences";
+    assert!(count(&harness.store, bytes).await > 1024 * 1024);
+    let last = harness.ingest.handle(jobs[2].clone(), &harness.config);
+    last.await.unwrap();
+    assert_eq!(count(&harness.store, groups).await, 2);
+    assert_eq!(harness.counters.ingest_snapshot(0).evidence_left_out, 1);
+}
+
+/// The queue's step: nothing before the store is claimed, nothing beside the
+/// pass over the stored groups, and then with the settings of that moment.
+#[tokio::test]
+async fn a_job_waits_for_the_stored_groups_and_takes_the_settings_of_then() {
+    let mut telemetry = FakeEngineTelemetry::default();
+    let [job, again] = [0, 1].map(|n| failing(&mut telemetry, n));
+    let harness = harness(telemetry).await;
+    let config: sentinel::ConfigCell =
+        Arc::new(tokio::sync::RwLock::new(Arc::new(harness.config.clone())));
+    let refused = harness.ingest.take(job.clone(), &config).await;
+    assert!(
+        matches!(refused, Err(SentinelError::NotReady(_))),
+        "{refused:?}"
+    );
+    assert_eq!(harness.counters.ingest_snapshot(0).dropped_not_ready, 1);
+
+    harness.counters.mark_ready();
+    let groups = "SELECT COUNT(*) FROM sentinel_groups";
+    let mut taken = std::pin::pin!(harness.ingest.take(job, &config));
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut taken).await;
+    assert!(early.is_err(), "it waits");
+    assert_eq!(count(&harness.store, groups).await, 0);
+
+    let mut without = harness.config.clone();
+    without.ignore_services = vec!["harness".into()];
+    *config.write().await = Arc::new(without);
+    harness.counters.let_jobs_go();
+    let report = tokio::time::timeout(Duration::from_secs(10), taken).await;
+    assert_eq!(report.expect("it goes on").unwrap().recorded, 0);
+    assert_eq!(count(&harness.store, groups).await, 0, "as set by now");
+
+    *config.write().await = Arc::new(harness.config.clone());
+    let report = harness.ingest.take(again, &config).await.unwrap();
+    assert_eq!(report.recorded, 1, "with nothing to wait for");
+}
+
 /// What a re-read adds to the evidence is the day's too.
 #[tokio::test]
 async fn evidence_that_grows_takes_room_from_the_day() {
