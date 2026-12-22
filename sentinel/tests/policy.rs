@@ -6,7 +6,7 @@
 //! this worker later must not become reachable from inside an investigation
 //! just because nobody thought about it.
 
-use sentinel::functions::{INVESTIGATION_ALLOW, INVESTIGATION_DENY, catalog};
+use sentinel::functions::{INVESTIGATION_ALLOW, INVESTIGATION_DENY, catalog, investigation_allow};
 
 fn matches(patterns: &[&str], id: &str) -> bool {
     patterns
@@ -65,10 +65,11 @@ fn deny_wins_over_allow_so_nothing_allowed_may_also_be_denied() {
 }
 
 #[test]
-fn the_allow_list_is_reads_its_own_record_and_the_web() {
-    // Everything an investigation may call is a read, this worker's own
-    // record of the diagnosis and of the notes on the way, or the web, whose
-    // fetch takes any method. A new entry has to be one of these on purpose.
+fn the_allow_list_is_reads_and_its_own_record() {
+    // Everything an investigation may call is a read, or this worker's own
+    // record of the diagnosis and of the notes on the way. A new entry has to
+    // be one of these on purpose. A pattern is none: it lets in what the
+    // other worker adds next.
     for id in INVESTIGATION_ALLOW {
         let is_read = id.starts_with("coder::")
             || id.starts_with("engine::functions::")
@@ -79,13 +80,13 @@ fn the_allow_list_is_reads_its_own_record_and_the_web() {
             .strip_prefix("github::")
             .and_then(|rest| rest.rsplit("::").next())
             .is_some_and(|last| GITHUB_READS.contains(&last));
+        assert!(!id.contains('*'), "{id} is a pattern");
         assert!(
             is_read
                 || github_read
-                || id == "web::*"
                 || id == "sentinel::diagnosis::record"
                 || id == "sentinel::diagnosis::note",
-            "{id} is neither a read, its own record, nor the web"
+            "{id} is neither a read nor its own record"
         );
     }
 }
@@ -153,6 +154,41 @@ fn an_investigation_cannot_open_or_steer_another_one() {
             "{id} must not be reachable from an investigation"
         );
     }
+}
+
+/// Whatever the evidence says, what the agent read has no way out: a GET
+/// carries a file in its address as well as a POST does in its body.
+#[test]
+fn nothing_it_can_call_carries_what_it_read_out_of_the_machine() {
+    for id in [
+        "web::fetch",
+        "web::search",
+        "web::anything-new",
+        "github::exec",
+        "github::api",
+        "github::issue::create",
+        "github::issue::comment",
+        "github::pr::create",
+        "github::pr::comment",
+        "github::pr::merge",
+        "github::release::create",
+        "github::workflow::run",
+        "email::send",
+    ] {
+        assert!(!INVESTIGATION_ALLOW.contains(&id), "{id}");
+    }
+    assert!(denied("web::fetch"), "not even by somebody else's list");
+}
+
+#[test]
+fn there_is_no_code_to_read_without_a_checkout_to_be_held_to() {
+    let without = investigation_allow(false);
+    assert!(without.iter().all(|id| !id.starts_with("coder::")));
+    let with = investigation_allow(true);
+    assert_eq!(with, INVESTIGATION_ALLOW);
+    let code: Vec<_> = with.iter().filter(|id| !without.contains(id)).collect();
+    assert!(!code.is_empty());
+    assert!(code.iter().all(|id| id.starts_with("coder::")), "{code:?}");
 }
 
 #[test]

@@ -70,6 +70,8 @@ struct FakeHarnessState {
     next_turn: u64,
     send_fails: bool,
     append_fails: bool,
+    /// A harness from before a session could ask to be held to its folder.
+    cannot_hold: bool,
     /// `stop` closes the pass as the stopped turn's doorbell would.
     doorbell_during_stop: bool,
     /// Rows observed inside the `send` call, to prove the store was written
@@ -139,6 +141,9 @@ impl Harness for FakeHarness {
             { "id": "nobody", "display_name": "No provider" },
             { "id": " ", "provider": "acme" },
         ] }))
+    }
+    async fn holds_to_a_folder(&self) -> bool {
+        !self.state.lock().unwrap().cannot_hold
     }
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         self.state.lock().unwrap().calls.push(Call::Grant {
@@ -492,6 +497,88 @@ async fn the_first_pass_carries_the_evidence_and_the_group_it_must_record_agains
     assert!(
         body.contains("git:abc1234"),
         "the checkout read is named: {body}"
+    );
+}
+
+/// What the agent may read in the turn `payload` opens: the folder it is held
+/// to, and whether it has the functions that read code.
+fn reach(payload: &Value) -> (Value, bool) {
+    let options = &payload["options"];
+    let reads = options["functions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id.as_str().unwrap().starts_with("coder::"));
+    (options["metadata"]["fs_scope"].clone(), reads)
+}
+
+fn compose_checkout() -> Vec<RepositoryConfigV1> {
+    vec![RepositoryConfigV1 {
+        id: "workers".into(),
+        path: "/home/dev/workers".into(),
+        workers: vec!["compose".into()],
+    }]
+}
+
+/// The first pass and its nudge, as the harness hears them.
+async fn both_turns(fixture: &Fixture) -> Vec<Value> {
+    open(fixture).await;
+    fixture
+        .harness
+        .set_status("completed", None, Some("turn-1"));
+    fixture.investigations.reconcile().await;
+    fixture.harness.state.lock().unwrap().requests.clone()
+}
+
+#[tokio::test]
+async fn an_investigation_is_held_to_the_checkout_of_the_worker_that_failed() {
+    let fixture = fixture_with(MODEL, compose_checkout()).await;
+    let turns = both_turns(&fixture).await;
+    assert_eq!(turns.len(), 2, "the pass and its nudge");
+    for turn in &turns {
+        // `root` alone is only where relative paths start.
+        let held = json!({ "root": "/home/dev/workers", "boundary": "workspace" });
+        assert_eq!(reach(turn), (held, true));
+    }
+}
+
+#[tokio::test]
+async fn an_investigation_with_no_checkout_mapped_reads_no_code_at_all() {
+    let fixture = fixture(MODEL).await;
+    let turns = both_turns(&fixture).await;
+    assert_eq!(turns.len(), 2, "the pass and its nudge");
+    for turn in &turns {
+        assert_eq!(reach(turn), (Value::Null, false));
+    }
+    let message = turns[0]["message"].as_str().unwrap();
+    assert!(message.contains("there is no source to read"), "{message}");
+}
+
+#[tokio::test]
+async fn an_older_harness_that_cannot_hold_a_session_gets_no_code_to_read() {
+    let fixture = fixture_with(MODEL, compose_checkout()).await;
+    fixture.harness.state.lock().unwrap().cannot_hold = true;
+    let turns = both_turns(&fixture).await;
+    assert_eq!(turns.len(), 2, "the pass and its nudge");
+    for turn in &turns {
+        assert_eq!(reach(turn), (Value::Null, false));
+    }
+    assert!(
+        !fixture
+            .harness
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Grant { .. })),
+        "nothing to grant either"
+    );
+    let message = turns[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("can't hold an investigation to one folder"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("is readable with the `coder::*`"),
+        "{message}"
     );
 }
 

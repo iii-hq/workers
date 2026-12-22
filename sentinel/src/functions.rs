@@ -990,19 +990,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
 pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 
 /// Function ids an investigation session may call. There is no approval gate
-/// in this design, so this list is the whole permission model: it holds the
-/// reads an investigation needs, and this worker's own record of the
-/// diagnosis and of the notes on the way to it.
+/// in this design, so this list is the whole permission model.
 ///
 /// The agent reads error text that a stranger may have written, so what it
-/// may do is what that text could talk it into. GitHub is therefore its reads
-/// one by one (an issue or a PR can explain a failure), never `github::*`,
-/// which also holds `github::exec`, `github::api` and the merge. A new read
-/// there has to be added here.
-///
-/// The web is the one limit left: `web::fetch` takes any method, and an id
-/// cannot say otherwise. An investigation can send a POST to an address.
-pub const INVESTIGATION_ALLOW: [&str; 32] = [
+/// may do is what that text could talk it into. It reads the code of one
+/// checkout ([`investigation_allow`]), and nothing here can carry what it
+/// read out of the machine: no `web::*`, where a plain GET can hold a file in
+/// its address, and GitHub as its reads one by one, never `github::*`, which
+/// also holds `github::exec`, `github::api`, the comments and the merge. A
+/// new read there has to be added here.
+pub const INVESTIGATION_ALLOW: [&str; 31] = [
     "coder::info",
     "coder::read-file",
     "coder::search",
@@ -1034,8 +1031,18 @@ pub const INVESTIGATION_ALLOW: [&str; 32] = [
     "github::repo::view",
     "github::repo::list",
     "github::workflow::list",
-    "web::*",
 ];
+
+/// What one investigation is allowed. `coder::*` only when it `reads_code`:
+/// a checkout is mapped to the worker that failed, and the harness holds the
+/// session to it. Without both, those functions reach whatever folders the
+/// machine has open to them.
+pub fn investigation_allow(reads_code: bool) -> Vec<&'static str> {
+    INVESTIGATION_ALLOW
+        .into_iter()
+        .filter(|id| reads_code || !id.starts_with("coder::"))
+        .collect()
+}
 
 /// Denied outright. Deny wins over allow in the harness policy, so a function
 /// added to this worker later is refused until somebody decides otherwise.
@@ -1051,6 +1058,7 @@ pub const INVESTIGATION_DENY: [&str; 23] = [
     "database::*",
     "engine::traces::*",
     "engine::logs::*",
+    "web::*",
     "session::*",
     "router::*",
     "sentinel::groups::*",

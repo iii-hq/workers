@@ -135,6 +135,7 @@ fn context() -> MessageContext {
             },
         ],
         hypothesis: None,
+        reads_code: true,
     }
 }
 
