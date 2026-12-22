@@ -1,0 +1,131 @@
+{
+  "description": "List the voices router::speak can use: {provider?, model?, language?} to {voices: [{provider, model?, id, name, languages, gender?, description?}], errors?}, gathered from provider::<id>::voices on providers that declare supports_voice_listing.",
+  "function_id": "router::voices::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "language": {
+        "default": null,
+        "description": "Only voices that speak this BCP-47 language (`de` matches `de-DE`). Voices that declare no languages are kept.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "default": null,
+        "description": "Only voices for this `tts` model (`provider::model` also works).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "default": null,
+        "description": "Only this provider's voices. Without it, every provider that lists voices is asked.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "VoicesListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Voice": {
+        "description": "One voice `router::speak` can be given as `voice` (with this `provider`).",
+        "properties": {
+          "description": {
+            "description": "The provider's own description of the voice.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gender": {
+            "description": "As the provider labels it, e.g. `female`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Pass as `voice` to `router::speak`.",
+            "type": "string"
+          },
+          "languages": {
+            "default": [],
+            "description": "BCP-47 tags; empty when the provider does not say.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "model": {
+            "description": "The `tts` model the voice belongs to: the provider's, else the requested one. Absent when the voice is not tied to one model.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Display name; the id when the provider gives none.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider that serves the voice; pass it to `router::speak` too.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "provider"
+        ],
+        "type": "object"
+      },
+      "VoiceListingFailure": {
+        "description": "A provider whose voices are missing from the list: it was asked and failed, or it serves the requested model but was not asked (not connected, or not listing voices). The other voices are still listed.",
+        "properties": {
+          "message": {
+            "description": "Why, starting with an error code when one is known (`router/...`, or the provider's own, e.g. `provider/not_configured`).",
+            "type": "string"
+          },
+          "provider": {
+            "description": "The provider id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "provider"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "errors": {
+        "description": "Providers whose voices are missing; see [`VoiceListingFailure`].",
+        "items": {
+          "$ref": "#/definitions/VoiceListingFailure"
+        },
+        "type": "array"
+      },
+      "voices": {
+        "description": "Sorted by provider, then name, then id.",
+        "items": {
+          "$ref": "#/definitions/Voice"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "voices"
+    ],
+    "title": "VoicesListResponse",
+    "type": "object"
+  }
+}
