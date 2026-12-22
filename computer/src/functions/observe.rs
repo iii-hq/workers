@@ -135,6 +135,7 @@ pub(crate) async fn handle(
     session: &Arc<Session>,
     req: ObserveInput,
 ) -> Result<ObserveOutput, Error> {
+    session.refuse_without_control(None)?;
     let include_image = req.include_image.unwrap_or(true);
     let include_a11y = req.include_a11y.unwrap_or(false);
     if !include_image && !include_a11y {
@@ -156,12 +157,15 @@ pub(crate) async fn handle(
     } else {
         None
     };
+    // The size of the picture, else the desktop's now.
+    let screen = shot.as_ref().map_or_else(|| session.screen(), |(_, s)| *s);
+    let shot = shot.map(|(shot, _)| shot);
     let mut text = match &shot {
         Some(shot) => format!(
             "Desktop of session {} ({}x{}, {} bytes)",
             session.id,
-            session.screen.width,
-            session.screen.height,
+            screen.width,
+            screen.height,
             shot.byte_len()
         ),
         None => format!("Accessibility tree of session {}", session.id),
@@ -210,7 +214,7 @@ pub(crate) async fn handle(
         content,
         details: ObserveDetails {
             session_id: session.id.clone(),
-            screen: session.screen,
+            screen,
             mime: shot.map(|s| s.mime),
             truncated,
         },

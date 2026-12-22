@@ -1,0 +1,67 @@
+{
+  "description": "Internal: a person takes control of a desktop, or renews it with the current token. While the lease lasts, agents are refused with PERSON_IN_CONTROL. CONTROL_HELD: somebody else has it. For the app's live view; not an agent function.",
+  "function_id": "computer::control::take",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "lease_ms": {
+        "default": null,
+        "description": "How long the lease lasts without a renewal, in ms (default 60000, clamped to 5000-120000).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "token": {
+        "default": null,
+        "description": "The token of the lease to renew; omit to take control.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "TakeInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "height": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "token": {
+        "description": "Pass it as `control_token` to act, and here to renew.",
+        "type": "string"
+      },
+      "until_ms": {
+        "description": "When the lease lapses unless renewed (ms since the epoch).",
+        "format": "int64",
+        "type": "integer"
+      },
+      "width": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "height",
+      "token",
+      "until_ms",
+      "width"
+    ],
+    "title": "TakeOutput",
+    "type": "object"
+  }
+}

@@ -31,6 +31,10 @@
       },
       "SessionInfo": {
         "properties": {
+          "controlled": {
+            "description": "A person is in control: agents are refused until they give it back.",
+            "type": "boolean"
+          },
           "coordinates": {
             "allOf": [
               {
@@ -53,6 +57,10 @@
           "os": {
             "type": "string"
           },
+          "resizable": {
+            "description": "The desktop can take another size (computer::resize).",
+            "type": "boolean"
+          },
           "screen": {
             "$ref": "#/definitions/Screen"
           },
@@ -73,11 +81,13 @@
           }
         },
         "required": [
+          "controlled",
           "coordinates",
           "created_ms",
           "endpoint",
           "last_used_ms",
           "os",
+          "resizable",
           "screen",
           "screencast_active",
           "semantic",

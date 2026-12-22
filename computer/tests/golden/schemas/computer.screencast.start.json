@@ -6,6 +6,14 @@
     "properties": {
       "session_id": {
         "type": "string"
+      },
+      "viewer_id": {
+        "default": null,
+        "description": "Names this viewer: starting again with the same id counts it once, and only a stop with that id removes it.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

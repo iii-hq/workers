@@ -688,6 +688,8 @@ fn interrupted(why: impl Into<String>) -> End {
     (RunStatus::Interrupted, Some(why.into()), None)
 }
 
+const TAKEN_OVER: &str = "a person took control of this desktop; the run acted no further";
+
 const OUTSIDE_INPUT: &str =
     "input from outside this run (a click or keys on this desktop) invalidated its refs";
 
@@ -721,6 +723,7 @@ where
     Fut: Future<Output = Result<(BTreeMap<String, Value>, u64), JudgeError>>,
     S: Future<Output = ()>,
 {
+    session.refuse_without_control(None)?;
     if req.goal.trim().is_empty() {
         return Err(invalid("run needs a goal"));
     }
@@ -797,6 +800,9 @@ where
     let mut done_rechecked = false;
     let (status, reason, needs_text) = loop {
         // Re-asking after a stale choice costs a request, never an action.
+        if session.controlled() {
+            break interrupted(TAKEN_OVER);
+        }
         if steps.len() >= max_steps || judge_requests as usize >= 2 * max_steps {
             break (RunStatus::MaxSteps, None, None);
         }
@@ -821,6 +827,9 @@ where
             "computer::run asked the judge"
         );
         session.touch();
+        if session.controlled() {
+            break interrupted(TAKEN_OVER);
+        }
         if layer.invalidations() != quiet {
             break interrupted(OUTSIDE_INPUT);
         }
@@ -930,6 +939,10 @@ where
         }
         let acted = {
             let _guard = session.act_lock.lock().await;
+            // Checked under the lock a take waits for: never both.
+            if session.controlled() {
+                break interrupted(TAKEN_OVER);
+            }
             session.touch();
             layer.act(snap.rows[j].r#ref.clone(), verb, text).await
         };
@@ -1727,6 +1740,48 @@ mod tests {
         assert!(out.reason.unwrap().contains("stopped"));
         assert_eq!(out.steps.len(), 1);
         assert_eq!(t.actions(), ["press:Salvar"]);
+    }
+
+    #[tokio::test]
+    async fn a_person_taking_control_ends_the_run_before_its_next_action() {
+        let (s, t) = form();
+        react(&t);
+        let (emitter, _) = crate::test_support::recording_emitter();
+        let session = s.clone();
+        let calls = AtomicUsize::new(0);
+        let out = handle(
+            &s,
+            req(json!({"session_id":"c1","app_name":"App","goal":"saved","timeout_ms":5000})),
+            |e, _| {
+                let a = reply(&e, "CLICK", Some("Salvar"), 0.0);
+                let take = calls.fetch_add(1, Ordering::SeqCst) == 1;
+                let (session, emitter) = (session.clone(), emitter.clone());
+                async move {
+                    if take {
+                        session.take_control(&emitter, None, None).await.unwrap();
+                    }
+                    ok(a)
+                }
+            },
+        )
+        .await
+        .unwrap();
+        *t.on_fetch.lock().unwrap() = None;
+        assert_eq!(out.status, RunStatus::Interrupted);
+        assert!(out.reason.unwrap().contains("person took control"));
+        assert_eq!(out.steps.len(), 1);
+        assert_eq!(t.actions(), ["press:Salvar"]);
+
+        // And the next run does not start.
+        let e = handle(
+            &s,
+            req(json!({"session_id":"c1","app_name":"App","goal":"saved"})),
+            |_, _| async { panic!("no judge call while a person is in control") },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(e), "PERSON_IN_CONTROL");
+        s.shutdown().await;
     }
 
     #[tokio::test]

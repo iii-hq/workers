@@ -3,10 +3,12 @@
 //! registration lives here so `register_all` reads as the product surface.
 
 pub mod act;
+pub mod control;
 pub mod displays;
 pub mod find;
 pub mod frame;
 pub mod observe;
+pub mod resize;
 pub mod run;
 pub mod screenshot;
 pub mod sessions;
@@ -50,7 +52,8 @@ pub const ACT_DESC: &str = "Drive the desktop. By coordinates (pixels of the lat
      double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or \
      computer::find (native sessions): invoke, set_value (with text), toggle, select — no \
      mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. \
-     A coordinate action invalidates refs.";
+     A coordinate action invalidates refs. PERSON_IN_CONTROL means a person is driving: nothing was \
+     done, wait and try again later.";
 pub const RUN_ID: &str = "computer::run";
 pub const RUN_DESC: &str = "Drive one app toward a goal in one call, with the judge worker choosing each step by element \
      (invoke, set_value, toggle or select by ref; no mouse, keyboard, scrolling or menus). Needs a \
@@ -68,6 +71,16 @@ pub const SCREENCAST_START_DESC: &str = "Internal: join the live desktop capture
 pub const SCREENCAST_STOP_ID: &str = "computer::screencast::stop";
 pub const SCREENCAST_STOP_DESC: &str = "Internal: leave the live frame capture; the last viewer out stops it and clears the stored \
      frame, and a capture nobody follows stops by itself. Idempotent. Not an agent function.";
+pub const CONTROL_TAKE_ID: &str = "computer::control::take";
+pub const CONTROL_TAKE_DESC: &str = "Internal: a person takes control of a desktop, or renews it with the current token. While \
+     the lease lasts, agents are refused with PERSON_IN_CONTROL. CONTROL_HELD: somebody else has \
+     it. For the app's live view; not an agent function.";
+pub const CONTROL_RELEASE_ID: &str = "computer::control::release";
+pub const CONTROL_RELEASE_DESC: &str = "Internal: give control of a desktop back; a resized desktop returns to its own size. A \
+     wrong or stale token releases nothing. Not an agent function.";
+pub const RESIZE_ID: &str = "computer::resize";
+pub const RESIZE_DESC: &str = "Internal: give the desktop the shape of the view of the person in control (needs their \
+     control_token; sandbox desktops, others answer resized: false). Not an agent function.";
 pub const FRAME_ID: &str = "computer::frame";
 pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No capture \
      round-trip; read it on each computer::on-frame-changed notification. Not an agent function.";
@@ -121,6 +134,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
             SCREENCAST_STOP_DESC,
         ),
         spec::<frame::FrameInput, frame::FrameOutput>(FRAME_ID, FRAME_DESC),
+        spec::<control::TakeInput, control::TakeOutput>(CONTROL_TAKE_ID, CONTROL_TAKE_DESC),
+        spec::<control::ReleaseInput, control::ReleaseOutput>(
+            CONTROL_RELEASE_ID,
+            CONTROL_RELEASE_DESC,
+        ),
+        spec::<resize::ResizeInput, resize::ResizeOutput>(RESIZE_ID, RESIZE_DESC),
     ]
 }
 
@@ -137,6 +156,9 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_screencast_start(iii, sessions);
     register_screencast_stop(iii, sessions);
     register_frame(iii, sessions);
+    register_control_take(iii, sessions);
+    register_control_release(iii, sessions);
+    register_resize(iii, sessions);
 }
 
 // ---------------------------------------------------------------------------
@@ -169,13 +191,12 @@ pub(crate) fn require_coordinates(session: &Session) -> Result<(), Error> {
 /// Capture the desktop, refusing anything that is not a real image. An
 /// undetectable encoding would otherwise reach the model inside an image
 /// content block, where it renders as nothing with no explanation.
-async fn capture(session: &Arc<Session>) -> Result<crate::driver::Shot, Error> {
+async fn capture(
+    session: &Arc<Session>,
+) -> Result<(crate::driver::Shot, crate::driver::Screen), Error> {
+    session.refuse_without_control(None)?;
     require_coordinates(session)?;
-    let shot = session
-        .driver()
-        .screenshot()
-        .await
-        .map_err(Error::Handler)?;
+    let (shot, screen) = session.capture().await.map_err(Error::Handler)?;
     if shot.mime == "application/octet-stream" {
         return Err(Error::Handler(format!(
             "session {} returned {} bytes that are neither PNG nor JPEG; the desktop's capture \
@@ -184,7 +205,7 @@ async fn capture(session: &Arc<Session>) -> Result<crate::driver::Shot, Error> {
             shot.byte_len()
         )));
     }
-    Ok(shot)
+    Ok((shot, screen))
 }
 
 async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
@@ -248,7 +269,8 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     session_id: session.id.clone(),
                     endpoint: session.endpoint.clone(),
                     os: session.os.clone(),
-                    screen: session.screen,
+                    screen: session.screen(),
+                    resizable: session.driver().resizable(),
                     semantic: sessions::Support::semantic(&session, bus.as_ref()),
                     coordinates: sessions::Support::coordinates(&session),
                 })
@@ -273,7 +295,9 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         session_id: s.id.clone(),
                         endpoint: s.endpoint.clone(),
                         os: s.os.clone(),
-                        screen: s.screen,
+                        screen: s.screen(),
+                        controlled: s.controlled(),
+                        resizable: s.driver().resizable(),
                         created_ms: s.created_ms,
                         last_used_ms: s.last_used_ms(),
                         screencast_active: s.screencast_active(),
@@ -315,20 +339,20 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             async move {
                 let session = get_session(&sessions, &req.session_id).await?;
                 session.touch();
-                let shot = capture(&session).await?;
+                let (shot, screen) = capture(&session).await?;
                 let bytes = shot.byte_len();
                 Ok::<_, Error>(screenshot::ScreenshotOutput {
                     content: vec![
                         screenshot::ContentBlock::image(shot.mime.clone(), shot.to_base64()),
                         screenshot::ContentBlock::text(format!(
                             "Desktop of session {} ({}x{}, {bytes} bytes)",
-                            session.id, session.screen.width, session.screen.height
+                            session.id, screen.width, screen.height
                         )),
                     ],
                     details: screenshot::ScreenshotDetails {
                         session_id: session.id.clone(),
-                        width: session.screen.width,
-                        height: session.screen.height,
+                        width: screen.width,
+                        height: screen.height,
                         mime: shot.mime,
                     },
                 })
@@ -376,8 +400,18 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sessions = sessions.clone();
             async move {
                 let session = get_session(&sessions, &req.session_id).await?;
-                sessions.activity(&session.id, ACT_ID).await;
-                act::handle(&session, req).await
+                // A refused caller is not shown as driving.
+                session.refuse_without_control(req.control_token.as_deref())?;
+                // A scroll by distance comes many times a second and often
+                // moves nothing: it is announced only when it reaches the
+                // desktop.
+                if req.scroll_px_x.is_none() && req.scroll_px_y.is_none() {
+                    sessions.activity(&session.id, ACT_ID).await;
+                    act::handle(&session, req).await
+                } else {
+                    let started = sessions.activity(&session.id, ACT_ID);
+                    act::announced(&session, req, started).await
+                }
             }
         })
         .description(ACT_DESC),
@@ -422,7 +456,10 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         SCREENCAST_START_ID,
         RegisterFunction::new_async(move |req: frame::ScreencastStartInput| {
             let sessions = sessions.clone();
-            async move { start_screencast(&get_session(&sessions, &req.session_id).await?).await }
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                start_screencast(&session, req.viewer_id.as_deref()).await
+            }
         })
         .description(SCREENCAST_START_DESC)
         .metadata(serde_json::json!({ "internal": true })),
@@ -430,9 +467,16 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 }
 
 /// A screencast is a stream of screenshots: refused where they are.
-async fn start_screencast(session: &Arc<Session>) -> Result<frame::AckOutput, Error> {
+async fn start_screencast(
+    session: &Arc<Session>,
+    viewer_id: Option<&str>,
+) -> Result<frame::AckOutput, Error> {
     require_coordinates(session)?;
-    session.acquire_screencast().await;
+    let viewer_id = frame::viewer(viewer_id)?;
+    session
+        .acquire_screencast(viewer_id)
+        .await
+        .map_err(Error::Handler)?;
     Ok(frame::AckOutput { ok: true })
 }
 
@@ -443,8 +487,9 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: frame::ScreencastStopInput| {
             let sessions = sessions.clone();
             async move {
+                let viewer_id = frame::viewer(req.viewer_id.as_deref())?;
                 if let Some(session) = sessions.get(&req.session_id).await {
-                    session.release_screencast().await;
+                    session.release_screencast(viewer_id).await;
                 }
                 Ok::<_, Error>(frame::AckOutput { ok: true })
             }
@@ -467,6 +512,62 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         })
         .description(FRAME_DESC)
         .metadata(serde_json::json!({ "internal": true })),
+    );
+}
+
+// The three functions below carry the control token: nobody may observe them.
+
+fn register_control_take(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sessions = sessions.clone();
+    iii.register_function(
+        CONTROL_TAKE_ID,
+        RegisterFunction::new_async(move |req: control::TakeInput| {
+            let sessions = sessions.clone();
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                control::take(&session, sessions.emitter(), req).await
+            }
+        })
+        .description(CONTROL_TAKE_DESC)
+        .metadata(serde_json::json!({ "internal": true }))
+        .observable(false),
+    );
+}
+
+fn register_control_release(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sessions = sessions.clone();
+    iii.register_function(
+        CONTROL_RELEASE_ID,
+        RegisterFunction::new_async(move |req: control::ReleaseInput| {
+            let sessions = sessions.clone();
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                let was_held = session
+                    .release_control(sessions.emitter(), &req.token)
+                    .await;
+                Ok::<_, Error>(control::ReleaseOutput { ok: true, was_held })
+            }
+        })
+        .description(CONTROL_RELEASE_DESC)
+        .metadata(serde_json::json!({ "internal": true }))
+        .observable(false),
+    );
+}
+
+fn register_resize(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sessions = sessions.clone();
+    iii.register_function(
+        RESIZE_ID,
+        RegisterFunction::new_async(move |req: resize::ResizeInput| {
+            let sessions = sessions.clone();
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                resize::handle(&session, req).await
+            }
+        })
+        .description(RESIZE_DESC)
+        .metadata(serde_json::json!({ "internal": true }))
+        .observable(false),
     );
 }
 
@@ -512,7 +613,7 @@ mod tests {
         let mut errors = vec![
             capture(&s).await.unwrap_err(),
             require_coordinates(&s).unwrap_err(),
-            start_screencast(&s).await.unwrap_err(),
+            start_screencast(&s, None).await.unwrap_err(),
         ];
         assert!(!s.screencast_active(), "a refused screencast never starts");
         // The defaults capture: still refused, never silently tree-only.
@@ -577,5 +678,45 @@ mod tests {
     async fn a_coordinate_session_passes_the_gate() {
         let (s, _) = session_with(None);
         require_coordinates(&s).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_agent_neither_looks_nor_reads_while_a_person_is_in_control() {
+        let t = FakeTree::new("App", 1);
+        t.add(0, Role::Window, "W");
+        let t = Arc::new(t);
+        let (s, d) = session_with(Some(SemanticSession::new(t.factory())));
+        let (emitter, _) = crate::test_support::recording_emitter();
+        s.take_control(&emitter, None, None).await.unwrap();
+        let find = serde_json::from_value(json!({"session_id":"c1","selector":"button"})).unwrap();
+        let observe = serde_json::from_value(
+            json!({"session_id":"c1","include_image":false,"include_a11y":true}),
+        )
+        .unwrap();
+        for e in [
+            capture(&s).await.unwrap_err(),
+            observe::handle(&s, observe).await.unwrap_err(),
+            find::handle(&s, find).await.unwrap_err(),
+        ] {
+            let Error::Remote { code, message, .. } = e else {
+                panic!("expected Error::Remote");
+            };
+            assert_eq!(code, "PERSON_IN_CONTROL");
+            assert!(message.starts_with("PERSON_IN_CONTROL:"), "{message}");
+        }
+        assert_eq!(d.shots.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(t.children_calls(), 0);
+        // The viewer's own reads stay open.
+        start_screencast(&s, Some("phone")).await.unwrap();
+        frame::read_latest(&s, None);
+        s.stop_screencast().await;
+    }
+
+    #[test]
+    fn viewer_ids_are_trimmed_optional_and_bounded() {
+        assert_eq!(frame::viewer(None).unwrap(), None);
+        assert_eq!(frame::viewer(Some("  ")).unwrap(), None);
+        assert_eq!(frame::viewer(Some(" a ")).unwrap(), Some("a"));
+        assert!(frame::viewer(Some(&"x".repeat(129))).is_err());
     }
 }

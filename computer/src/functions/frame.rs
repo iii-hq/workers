@@ -9,20 +9,43 @@
 //! surface — agents read the desktop with `computer::screenshot` and
 //! `computer::observe`.
 
+use iii_sdk::errors::Error;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::invalid;
 use crate::session::Session;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScreencastStartInput {
     pub session_id: String,
+    /// Names this viewer: starting again with the same id counts it once, and
+    /// only a stop with that id removes it.
+    #[serde(default)]
+    pub viewer_id: Option<String>,
 }
 
 /// Stopping the screencast on an unknown session succeeds.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScreencastStopInput {
     pub session_id: String,
+    /// The `viewer_id` given to start.
+    #[serde(default)]
+    pub viewer_id: Option<String>,
+}
+
+/// Longest `viewer_id` kept.
+const MAX_VIEWER_ID_CHARS: usize = 128;
+
+/// The id a start or stop names, if any: blank is none.
+pub(crate) fn viewer(viewer_id: Option<&str>) -> Result<Option<&str>, Error> {
+    let id = viewer_id.map(str::trim).filter(|id| !id.is_empty());
+    if id.is_some_and(|id| id.chars().count() > MAX_VIEWER_ID_CHARS) {
+        return Err(invalid(format!(
+            "viewer_id is longer than {MAX_VIEWER_ID_CHARS} characters"
+        )));
+    }
+    Ok(id)
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -85,8 +108,8 @@ pub fn read_latest(session: &Session, since_frame: Option<u64>) -> FrameOutput {
         None => FrameOutput {
             frame: None,
             mime: "image/png".to_string(),
-            width: session.screen.width,
-            height: session.screen.height,
+            width: session.screen().width,
+            height: session.screen().height,
             frame_seq: 0,
             epoch: session.epoch,
             timestamp: 0,

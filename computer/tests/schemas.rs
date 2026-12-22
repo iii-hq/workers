@@ -1,4 +1,4 @@
-//! Wire-schema snapshots for the twelve `computer::*` functions.
+//! Wire-schema snapshots for the fifteen `computer::*` functions.
 //!
 //! `computer::functions::catalog()` is the single source of truth for each
 //! function's id, registration description, and schemars-derived
@@ -31,7 +31,7 @@ fn spec_to_pretty_json(spec: &FunctionSpec) -> String {
     pretty
 }
 
-/// The catalog must cover exactly the twelve registered functions, in
+/// The catalog must cover exactly the fifteen registered functions, in
 /// registration order (kept in lockstep with `register_all`).
 #[test]
 fn catalog_lists_all_functions_in_registration_order() {
@@ -51,6 +51,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "computer::screencast::start",
             "computer::screencast::stop",
             "computer::frame",
+            "computer::control::take",
+            "computer::control::release",
+            "computer::resize",
         ]
     );
 }
@@ -93,14 +96,15 @@ fn every_function_has_typed_request_and_response_schemas() {
     }
 }
 
-/// The four observable functions this worker provides (the console
+/// The five observable functions this worker provides (the console
 /// observes them): each one's args (`null`: it takes none) and the event its handler
 /// returns, which observers observe, are wire surface too.
 #[test]
 fn event_functions_match_golden() {
     use computer::events::{
-        ACTIVITY_DESC, ActivityEvent, ON_ACTIVITY_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN,
-        SESSION_STARTED_DESC, SESSION_STOPPED_DESC, SessionStartedEvent, SessionStoppedEvent,
+        ACTIVITY_DESC, ActivityEvent, CONTROL_CHANGED_DESC, ControlChangedEvent, ON_ACTIVITY_FN,
+        ON_CONTROL_CHANGED_FN, ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN, SESSION_STARTED_DESC,
+        SESSION_STOPPED_DESC, SessionStartedEvent, SessionStoppedEvent,
     };
     use computer::frames::{FrameArgs, FrameChange, ON_FRAME_CHANGED_DESC, ON_FRAME_CHANGED_FN};
 
@@ -127,6 +131,12 @@ fn event_functions_match_golden() {
             ACTIVITY_DESC,
             serde_json::Value::Null,
             schema::<ActivityEvent>(),
+        ),
+        (
+            ON_CONTROL_CHANGED_FN,
+            CONTROL_CHANGED_DESC,
+            serde_json::Value::Null,
+            schema::<ControlChangedEvent>(),
         ),
         (
             ON_FRAME_CHANGED_FN,

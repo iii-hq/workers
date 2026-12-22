@@ -54,8 +54,12 @@ after every action.
   the local machine when nothing is configured; an `image` boots a sandboxed
   desktop through the iii-sandbox worker; an `endpoint` connects to a desktop
   somebody else booted.
-- `computer::screencast::*` and `computer::frame` are console-UI plumbing, not
-  agent surface.
+- `computer::screencast::*`, `computer::frame`, `computer::control::*` and
+  `computer::resize` are plumbing for the console and the app, not agent
+  surface.
+- `PERSON_IN_CONTROL` from `computer::act`, `run`, `screenshot`, `observe` or
+  `find` means a person has taken control of that desktop and nothing was done.
+  Wait and try again later; do not open another session to get around it.
 - Coordinates are integer pixels, top-left origin, in the space of the most
   recent screenshot. Re-screenshot after the screen changes before acting.
 - Acting by element (refs) is native only; remote and sandbox sessions act by
@@ -168,7 +172,7 @@ step is one cheap classification, not a model turn.
 | `done` | the judge's reading, not proof: confirm with `computer::find` |
 | `needs_text` | `set_value` on `needs_text.ref`, or run again with that `inputs` key |
 | `blocked`, `stalled`, `max_steps`, `deadline` | read `reason` and `steps[].error`, then continue by hand with the refs in `tree` |
-| `interrupted` | observe again before acting: the refs in `tree` may be stale |
+| `interrupted` | observe again before acting: the refs in `tree` may be stale; if a person took control, wait first |
 | `judge_unavailable` | drive with `computer::find` + `computer::act`; `tree` is current |
 
 ## Keeping context small
@@ -183,7 +187,9 @@ not reflexively after each action; a `computer::act` returns a short confirming
 Observe a `computer::*` event function when another function should react to
 session activity instead of polling. The functions:
 `computer::on-session-started` (the event carries `endpoint`, `os`, `screen`),
-`computer::on-session-stopped` (the event carries `reason`) and
+`computer::on-session-stopped` (the event carries `reason`),
+`computer::on-control-changed` (a person took or gave back control; the event
+carries `controlled`) and
 `computer::on-activity` (a `computer::act` call reached the session, or a
 `computer::run` started on it; the event carries `function`). None takes args;
 select a session with a filter on `input.session_id`.

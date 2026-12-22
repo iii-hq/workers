@@ -1,0 +1,30 @@
+{
+  "args_format": null,
+  "description": "A person took or gave back control of a desktop session (a lapsed lease counts as given back). No args; filter on input.session_id.",
+  "event_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What `computer::on-control-changed` returns.",
+    "properties": {
+      "controlled": {
+        "description": "Whether a person is in control now.",
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "timestamp": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "controlled",
+      "session_id",
+      "timestamp"
+    ],
+    "title": "ControlChangedEvent",
+    "type": "object"
+  },
+  "function_id": "computer::on-control-changed",
+  "private": true
+}

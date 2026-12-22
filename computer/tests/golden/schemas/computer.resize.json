@@ -1,0 +1,79 @@
+{
+  "description": "Internal: give the desktop the shape of the view of the person in control (needs their control_token; sandbox desktops, others answer resized: false). Not an agent function.",
+  "function_id": "computer::resize",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "control_token": {
+        "default": null,
+        "description": "The token from computer::control::take.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "height": {
+        "default": null,
+        "description": "The view's height in points. Required unless `restore`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "restore": {
+        "default": false,
+        "description": "Return to the size the session started with.",
+        "type": "boolean"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "width": {
+        "default": null,
+        "description": "The view's width in points. Required unless `restore`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "ResizeInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "height": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "resized": {
+        "description": "False when this desktop cannot change its size.",
+        "type": "boolean"
+      },
+      "width": {
+        "description": "The desktop's size now.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "height",
+      "ok",
+      "resized",
+      "width"
+    ],
+    "title": "ResizeOutput",
+    "type": "object"
+  }
+}

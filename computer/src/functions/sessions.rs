@@ -114,6 +114,8 @@ pub struct StartOutput {
     pub semantic: Support,
     /// Screenshots and coordinate actions (pointer, keyboard) on this session.
     pub coordinates: Support,
+    /// The desktop can take another size (computer::resize).
+    pub resizable: bool,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -133,6 +135,10 @@ pub struct SessionInfo {
     pub semantic: Support,
     /// Screenshots and coordinate actions (pointer, keyboard) on this session.
     pub coordinates: Support,
+    /// A person is in control: agents are refused until they give it back.
+    pub controlled: bool,
+    /// The desktop can take another size (computer::resize).
+    pub resizable: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

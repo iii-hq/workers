@@ -10,6 +10,7 @@ pub mod frames;
 pub mod functions;
 pub mod judge;
 pub mod manifest;
+pub mod native_ui;
 pub mod semantic;
 pub mod session;
 pub mod ui;

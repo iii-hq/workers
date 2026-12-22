@@ -23,6 +23,15 @@ pub(crate) struct FakeDesktop {
     pub inputs: AtomicU64,
     pub hold: AtomicBool,
     pub fail_input: AtomicBool,
+    /// Whether it takes another size; `sizes` records the ones asked for.
+    pub resizable: AtomicBool,
+    pub sizes: std::sync::Mutex<Vec<(u32, u32)>>,
+    /// Keeps each capture pending until cleared.
+    pub hold_shot: AtomicBool,
+    /// Where each click and drag end landed.
+    pub points: std::sync::Mutex<Vec<(i64, i64)>>,
+    /// The notches of each scroll.
+    pub scrolls: std::sync::Mutex<Vec<(i64, i64)>>,
 }
 
 impl FakeDesktop {
@@ -51,6 +60,9 @@ impl Driver for FakeDesktop {
             return Err("display went away".to_string());
         }
         let n = self.shots.fetch_add(1, Ordering::SeqCst);
+        while self.hold_shot.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
         let n = if self.still.load(Ordering::SeqCst) {
             0
         } else {
@@ -60,7 +72,8 @@ impl Driver for FakeDesktop {
         bytes.extend(std::iter::repeat_n((n % 251) as u8, 64 * 1024));
         Ok(Shot::new(bytes))
     }
-    async fn left_click(&self, _: i64, _: i64) -> Result<(), String> {
+    async fn left_click(&self, x: i64, y: i64) -> Result<(), String> {
+        self.points.lock().unwrap().push((x, y));
         self.input().await
     }
     async fn right_click(&self, _: i64, _: i64) -> Result<(), String> {
@@ -72,10 +85,12 @@ impl Driver for FakeDesktop {
     async fn move_cursor(&self, _: i64, _: i64) -> Result<(), String> {
         self.input().await
     }
-    async fn scroll(&self, _: i64, _: i64, _: i64, _: i64) -> Result<(), String> {
+    async fn scroll(&self, _: i64, _: i64, sx: i64, sy: i64) -> Result<(), String> {
+        self.scrolls.lock().unwrap().push((sx, sy));
         self.input().await
     }
-    async fn drag(&self, _: (i64, i64), _: (i64, i64), _: &str) -> Result<(), String> {
+    async fn drag(&self, from: (i64, i64), to: (i64, i64), _: &str) -> Result<(), String> {
+        self.points.lock().unwrap().extend([from, to]);
         self.input().await
     }
     async fn type_text(&self, _: &str) -> Result<(), String> {
@@ -87,6 +102,54 @@ impl Driver for FakeDesktop {
     async fn close(&self) -> Result<(), String> {
         Ok(())
     }
+    fn resizable(&self) -> bool {
+        self.resizable.load(Ordering::SeqCst)
+    }
+    async fn resize(&self, screen: Screen) -> Result<(), String> {
+        self.sizes
+            .lock()
+            .unwrap()
+            .push((screen.width, screen.height));
+        Ok(())
+    }
+}
+
+/// The events a session's lease emitted, every function observed.
+#[derive(Default)]
+pub(crate) struct Events(pub std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+
+#[async_trait]
+impl crate::events::EventSink for Events {
+    fn observed(&self, _: &str) -> bool {
+        true
+    }
+    async fn call(&self, function_id: &str, payload: serde_json::Value) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((function_id.to_string(), payload));
+    }
+}
+
+impl Events {
+    /// The `controlled` of each control change, in order.
+    pub fn controlled(&self) -> Vec<bool> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(f, _)| f == crate::events::ON_CONTROL_CHANGED_FN)
+            .map(|(_, p)| p["controlled"].as_bool().unwrap())
+            .collect()
+    }
+}
+
+pub(crate) fn recording_emitter() -> (Arc<crate::events::Emitter>, Arc<Events>) {
+    let events = Arc::new(Events::default());
+    (
+        Arc::new(crate::events::Emitter::new(events.clone())),
+        events,
+    )
 }
 
 pub(crate) fn session_on(
@@ -125,6 +188,11 @@ fn session_built(
         inputs: AtomicU64::new(0),
         hold: AtomicBool::new(false),
         fail_input: AtomicBool::new(false),
+        resizable: AtomicBool::new(false),
+        sizes: Default::default(),
+        hold_shot: AtomicBool::new(false),
+        points: Default::default(),
+        scrolls: Default::default(),
     });
     let cfg = crate::config::WorkerConfig {
         screencast_fps: 200, // 5 ms frames keep the tests fast

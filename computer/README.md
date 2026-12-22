@@ -255,7 +255,8 @@ computer:
 ## Sandbox desktop image
 
 The sandbox driver runs `Xvfb`, `xdpyinfo`, `setsid`, `pgrep`, `xdotool`,
-ImageMagick's `import` and `base64` inside the guest, then the image's own
+ImageMagick's `import` and `base64` inside the guest, `xrandr` when the image
+has it (without it the display keeps one size), then the image's own
 desktop, the first it has: XFCE (`startxfce4`), mutter with a `tint2` panel, or
 `openbox`. An image with none shows a black screen and frameless windows. Any
 image with those tools, for arm64 (Apple Silicon) and amd64, works as is:
@@ -291,7 +292,8 @@ nobody observes costs nothing: the event is never built.
 | `computer::on-session-started` | none; filter on `input.session_id` | iii's default | `{ session_id, endpoint, os, screen, timestamp }` when a session connected and is ready |
 | `computer::on-session-stopped` | none; filter on `input.session_id` | iii's default | `{ session_id, reason: "stopped" \| "idle", timestamp }` when a session ended |
 | `computer::on-activity` | none; filter on `input.session_id` | iii's default | `{ session_id, function, timestamp }` when a `computer::act` call reached a session, or a `computer::run` started on it |
-| `computer::on-frame-changed` | `{ session_id }` (required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp }` |
+| `computer::on-control-changed` | none; filter on `input.session_id` | iii's default | `{ session_id, controlled, timestamp }` when a person took control, released it, or their lease lapsed |
+| `computer::on-frame-changed` | `{ session_id, include_image? }` (`session_id` required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp, frame? }` |
 
 ```ts
 // each target receives the Observed envelope; the event is its `output`
@@ -330,7 +332,16 @@ result of a click shows without waiting for the next tick.
 Each viewer (the page, a corner preview, in any console window) calls `start`
 when it opens and `stop` when it closes; the capture runs while one remains,
 and one nobody follows any more (a window closed without a `stop`) stops by
-itself after 10 seconds.
+itself after 10 seconds. A viewer may name itself with `viewer_id`: repeating
+`start` with that id counts it once, one `stop` with it removes it, and a
+session keeps at most 64 ids. Calls without an id are counted one by one.
+
+With `include_image: true` in its args, an observer's notification also
+carries `frame`, the base64 picture, attached when it is delivered: a slow
+viewer gets the newest one, once, and every field describes that picture. Such
+an observer gets no `cleared`, so it keeps the last picture on screen; a
+`screencast::start` sends it the stored picture if it has not had it. The
+picture never travels in the call of the function itself.
 
 `computer::on-frame-changed` is called when a new frame was stored
 (`change: "updated"`), or when the frame was dropped because the screencast or
@@ -360,3 +371,58 @@ or restores the session. Observe first, then read `computer::frame` once for
 the current frame; read it again after each notification (pass `since_frame`
 to skip an unchanged image) and after a reconnect. These are internal console
 plumbing rather than agent surface, and stay out of agent function lists.
+
+## In the iii app
+
+The worker also publishes a native app, `computer::native-ui`: a bundle built
+from [`native-ui/`](native-ui) by `build.rs` (next to the console UI), embedded
+in the binary and served by its hash. The iii app shows it as Computer, on a
+phone, a tablet or a Mac:
+
+- the open desktops, each with its picture and what agents did on it. An action
+  after which the picture stayed the same says so, and three in a row warn that
+  the agent may be stuck;
+- one desktop live, and every action with the picture before and after it;
+- taking control: the agent waits (see [A person in control](#a-person-in-control))
+  while taps click, drags scroll and a long press offers the other clicks. A
+  sandbox takes the shape of the screen, upright or on its side. The row of keys
+  is the person's own, and can be put away;
+- opening this machine, a sandbox or another computer, and one-sentence tasks
+  (`computer::run`) that stop to ask for what they need.
+
+What agents did is kept by the app only while it is open. How a worker ships
+such an app is in [`docs/sops/native-ui.md`](../docs/sops/native-ui.md).
+
+## A person in control
+
+The app's live view lets a person drive a desktop. These are internal
+functions, not agent surface, and calls of them cannot be observed (they carry
+the control token).
+
+| Function | Input | Output |
+|---|---|---|
+| `computer::control::take` | `{ session_id, token?, lease_ms? }` | `{ token, until_ms, width, height }` |
+| `computer::control::release` | `{ session_id, token }` | `{ ok, was_held }` |
+| `computer::resize` | `{ session_id, width, height, restore?, control_token }` | `{ ok, width, height, resized }` |
+
+A lease lasts `lease_ms` (default 60000, clamped to 5000-120000) and is renewed
+by calling `take` with its `token`; while somebody else holds it, `take` fails
+with `CONTROL_HELD:`. It waits for an act in flight before it is granted. While
+it lives, `computer::act`, `run`, `screenshot`, `observe` and `find` fail with
+`PERSON_IN_CONTROL:` and touch nothing, unless an act carries the token as
+`control_token`; a run already going ends as `interrupted`. A held lease counts
+as use for the idle sweep. It is kept in memory: a worker restart frees every
+desktop. The lock is per session: native sessions share one physical desktop,
+so a lease on one does not stop another.
+
+`computer::resize` gives a sandbox desktop the shape of the person's view
+(`width` and `height` in points): the shorter side is at least 784 px, the
+longer at most 2048, within 4:1. It needs the lease (`CONTROL_REQUIRED:`
+without one), and the desktop returns to its own size on release, on lapse, or
+with `restore: true`. Desktops that cannot resize answer `resized: false`;
+`sessions::start` and `list` say so as `resizable`.
+
+A live view also sends fractional `x`/`y` (rounded to the pixel) and scrolls by
+distance: `scroll_px_x`/`scroll_px_y` on `action: "scroll"`, about 50 px a
+notch, at most 20 notches a call, with the rest carried to the next call of
+the same drag.

@@ -6,11 +6,12 @@
 # on session start. This image only needs the tools present on the filesystem.
 #
 # The worker drives the guest with:
-#   - Xvfb           the virtual display (fixed resolution, e.g. 1280x800)
+#   - Xvfb           the virtual display (e.g. 1280x800)
 #   - openbox        a minimal window manager
 #   - xdotool        pointer + keyboard injection (DISPLAY=:0)
 #   - imagemagick    `import` grabs the X root to JPEG for screenshots
 #   - x11-utils      `xdpyinfo` for the display-readiness probe
+#   - x11-xserver-utils `xrandr`, so computer::resize can reshape the display
 #   - procps         `pgrep` used by the bootstrap
 #   - util-linux     `setsid` to detach Xvfb into its own session
 #
@@ -36,6 +37,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       xvfb \
       x11-utils \
+      x11-xserver-utils \
       xdotool \
       imagemagick \
       openbox \

@@ -106,6 +106,10 @@
       "os": {
         "type": "string"
       },
+      "resizable": {
+        "description": "The desktop can take another size (computer::resize).",
+        "type": "boolean"
+      },
       "screen": {
         "allOf": [
           {
@@ -131,6 +135,7 @@
       "coordinates",
       "endpoint",
       "os",
+      "resizable",
       "screen",
       "semantic",
       "session_id"

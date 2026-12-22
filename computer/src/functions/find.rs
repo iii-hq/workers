@@ -57,6 +57,7 @@ fn output(out: SnapshotOut, start: Instant) -> FindOutput {
 }
 
 pub(crate) async fn handle(session: &Arc<Session>, req: FindInput) -> Result<FindOutput, Error> {
+    session.refuse_without_control(None)?;
     let timeout_ms = req.timeout_ms.unwrap_or(0);
     if timeout_ms > MAX_FIND_TIMEOUT_MS {
         return Err(invalid(format!(
@@ -84,6 +85,8 @@ pub(crate) async fn handle(session: &Arc<Session>, req: FindInput) -> Result<Fin
     let mut busy = None;
     let mut app_missing = false;
     loop {
+        // A wait ends when a person takes over.
+        session.refuse_without_control(None)?;
         session.touch();
         match layer.snapshot(query.clone(), false).await {
             Ok(out) if out.matches > 0 => return Ok(output(out, start)),

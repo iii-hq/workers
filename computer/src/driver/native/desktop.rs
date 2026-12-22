@@ -583,6 +583,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_key_the_app_sends_is_known() {
+        let keys = [
+            "Enter",
+            "Tab",
+            "Escape",
+            "Backspace",
+            "Delete",
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowLeft",
+            "ArrowRight",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+        ];
+        for key in keys {
+            for name in [key.to_string(), key.to_lowercase(), key.to_uppercase()] {
+                assert!(key_for(&name).is_ok(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn key_for_rejects_unknown_multi_char_names() {
         assert!(matches!(key_for("enter"), Ok(Key::Return)));
         assert!(matches!(key_for("a"), Ok(Key::Unicode('a'))));

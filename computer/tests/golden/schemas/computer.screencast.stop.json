@@ -7,6 +7,14 @@
     "properties": {
       "session_id": {
         "type": "string"
+      },
+      "viewer_id": {
+        "default": null,
+        "description": "The `viewer_id` given to start.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

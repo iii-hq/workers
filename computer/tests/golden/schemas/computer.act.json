@@ -1,5 +1,5 @@
 {
-  "description": "Drive the desktop. By coordinates (pixels of the latest screenshot): click, right_click, double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or computer::find (native sessions): invoke, set_value (with text), toggle, select — no mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. A coordinate action invalidates refs.",
+  "description": "Drive the desktop. By coordinates (pixels of the latest screenshot): click, right_click, double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or computer::find (native sessions): invoke, set_value (with text), toggle, select — no mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. A coordinate action invalidates refs. PERSON_IN_CONTROL means a person is driving: nothing was done, wait and try again later.",
   "function_id": "computer::act",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -11,6 +11,14 @@
       "button": {
         "default": null,
         "description": "Mouse button for `drag` (`left`, `right`, `middle`). Default `left`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "control_token": {
+        "default": null,
+        "description": "The control token of the person driving the desktop. Only the app that took control has one; agents leave it out.",
         "type": [
           "string",
           "null"
@@ -32,6 +40,24 @@
         "description": "Element ref from `computer::observe` (include_a11y) or `computer::find`, for invoke/set_value/toggle/select. Refs die when a newer observe/find replaces them or a coordinate action runs.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "scroll_px_x": {
+        "default": null,
+        "description": "`scroll` by distance instead of notches, in pixels: positive scrolls right. About 50 px make a notch; what is left over counts toward the next call of the same drag. Exclusive with scroll_x/scroll_y.",
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "scroll_px_y": {
+        "default": null,
+        "description": "Like `scroll_px_x`, positive scrolls down.",
+        "format": "double",
+        "type": [
+          "number",
           "null"
         ]
       },
@@ -67,36 +93,36 @@
       "to_x": {
         "default": null,
         "description": "Drag end x (with `to_y`), for `action=drag`.",
-        "format": "int64",
+        "format": "double",
         "type": [
-          "integer",
+          "number",
           "null"
         ]
       },
       "to_y": {
         "default": null,
         "description": "Drag end y.",
-        "format": "int64",
+        "format": "double",
         "type": [
-          "integer",
+          "number",
           "null"
         ]
       },
       "x": {
         "default": null,
-        "description": "Target x (pixels). Required for click/right_click/double_click/move and the drag start; the scroll anchor defaults to screen center.",
-        "format": "int64",
+        "description": "Target x (pixels; a fraction is rounded to the nearest). Required for click/right_click/double_click/move and the drag start; the scroll anchor defaults to screen center.",
+        "format": "double",
         "type": [
-          "integer",
+          "number",
           "null"
         ]
       },
       "y": {
         "default": null,
         "description": "Target y (pixels).",
-        "format": "int64",
+        "format": "double",
         "type": [
-          "integer",
+          "number",
           "null"
         ]
       }

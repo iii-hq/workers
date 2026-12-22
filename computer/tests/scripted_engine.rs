@@ -13,7 +13,7 @@ use computer::frames::{
     self, FrameChange, FrameChangeKind, MAX_FRAME_OBSERVERS, ON_FRAME_CHANGED_FN,
 };
 use computer::functions::{self, catalog};
-use computer::session::Sessions;
+use computer::session::{LatestFrame, Sessions};
 use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -406,6 +406,65 @@ async fn frame_changes_reach_the_matching_observers_of_their_session() {
     iii.shutdown_async().await;
 }
 
+/// `include_image` beside `session_id` in an observer's args still files it
+/// under its session, and its target gets the picture, which never travels in
+/// the call of the function.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_observer_gets_the_picture_in_its_own_delivery() {
+    let (address, wire, mut captured) = engine().await;
+    let iii = register_worker(&address, InitOptions::default());
+    let notifier = frames::register(&iii);
+    next_matching(&mut captured, |v| v["type"] == "registerfunction").await;
+    wire.send(json!({
+        "type": "functionregistered",
+        "id": ON_FRAME_CHANGED_FN,
+        "revision": 1,
+        "local_dispatch": true,
+        "observers": [],
+    }))
+    .unwrap();
+    wire.send(json!({
+        "type": "observeradded",
+        "function_id": ON_FRAME_CHANGED_FN,
+        "revision": 2,
+        "observer": {
+            "id": "phone",
+            "args": { "session_id": "c1", "include_image": true },
+            "filters": {},
+            "target": "viewer::phone",
+        },
+    }))
+    .unwrap();
+    let ack = ack(&mut captured, "phone").await;
+    assert!(ack["error"].is_null(), "{ack}");
+    assert!(notifier.watching("c1") && !notifier.watching("c2"));
+
+    notifier.publish(
+        "c1",
+        7,
+        Arc::new(LatestFrame {
+            data_b64: "cGljdHVyZQ==".to_string(),
+            mime: "image/jpeg".to_string(),
+            width: 1280,
+            height: 800,
+            frame_seq: 1,
+            bytes: 7,
+            digest: 1,
+            timestamp: 3,
+        }),
+    );
+    let seen = frames_until(&mut captured, |f| !deliveries(f).is_empty()).await;
+    assert_eq!(deliveries(&seen), vec![delivered("phone", "updated", 1)]);
+    let delivery = seen
+        .iter()
+        .find(|f| f["activation"]["observer_id"] == "phone")
+        .unwrap();
+    assert_eq!(delivery["data"]["frame"], "cGljdHVyZQ==");
+    assert_eq!(delivery["data"]["session_id"], "c1");
+
+    iii.shutdown_async().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn computer_run_cannot_be_observed() {
     let (address, _wire, mut captured) = engine().await;
@@ -435,7 +494,15 @@ async fn computer_run_cannot_be_observed() {
 
     for id in ids {
         let registration = &registrations[id];
-        if id == functions::RUN_ID {
+        // `run` carries typed text; the others the control token.
+        if [
+            functions::RUN_ID,
+            functions::CONTROL_TAKE_ID,
+            functions::CONTROL_RELEASE_ID,
+            functions::RESIZE_ID,
+        ]
+        .contains(&id)
+        {
             assert_eq!(registration["observable"], false, "{registration}");
         } else {
             assert!(registration.get("observable").is_none(), "{registration}");

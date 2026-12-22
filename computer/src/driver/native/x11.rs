@@ -1016,6 +1016,30 @@ mod tests {
     }
 
     #[test]
+    fn every_key_the_app_sends_has_a_keysym() {
+        let keys = [
+            "Enter",
+            "Tab",
+            "Escape",
+            "Backspace",
+            "Delete",
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowLeft",
+            "ArrowRight",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+        ];
+        for key in keys {
+            for name in [key.to_string(), key.to_lowercase(), key.to_uppercase()] {
+                assert!(keysym_for(&name).is_ok(), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn held_input_is_released_even_when_a_send_fails() {
         let log = RefCell::new(Vec::new());
         let send = |kind: u8, detail: u8| {

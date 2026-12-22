@@ -26,11 +26,16 @@ pub const SESSION_STOPPED_DESC: &str =
 pub const ACTIVITY_DESC: &str = "A caller drove a desktop session (computer::act or computer::run); the console's live \
      preview shows that session. No args; filter on input.session_id.";
 
+pub const ON_CONTROL_CHANGED_FN: &str = "computer::on-control-changed";
+pub const CONTROL_CHANGED_DESC: &str = "A person took or gave back control of a desktop session (a lapsed lease counts as given \
+     back). No args; filter on input.session_id.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
     SessionStarted,
     SessionStopped,
     Activity,
+    ControlChanged,
 }
 
 impl EventKind {
@@ -39,6 +44,7 @@ impl EventKind {
             EventKind::SessionStarted => ON_SESSION_STARTED_FN,
             EventKind::SessionStopped => ON_SESSION_STOPPED_FN,
             EventKind::Activity => ON_ACTIVITY_FN,
+            EventKind::ControlChanged => ON_CONTROL_CHANGED_FN,
         }
     }
 
@@ -47,14 +53,16 @@ impl EventKind {
             EventKind::SessionStarted => SESSION_STARTED_DESC,
             EventKind::SessionStopped => SESSION_STOPPED_DESC,
             EventKind::Activity => ACTIVITY_DESC,
+            EventKind::ControlChanged => CONTROL_CHANGED_DESC,
         }
     }
 
-    pub fn all() -> [EventKind; 3] {
+    pub fn all() -> [EventKind; 4] {
         [
             EventKind::SessionStarted,
             EventKind::SessionStopped,
             EventKind::Activity,
+            EventKind::ControlChanged,
         ]
     }
 }
@@ -87,6 +95,15 @@ pub struct ActivityEvent {
     pub timestamp: i64,
 }
 
+/// What `computer::on-control-changed` returns.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ControlChangedEvent {
+    pub session_id: String,
+    /// Whether a person is in control now.
+    pub controlled: bool,
+    pub timestamp: i64,
+}
+
 /// What `computer::on-session-stopped` returns: a session ended; see
 /// `reason`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -101,7 +118,7 @@ pub struct SessionStoppedEvent {
 // Registration
 // ---------------------------------------------------------------------------
 
-/// Register the three event functions. Runs before `functions::register_all`
+/// Register the four event functions. Runs before `functions::register_all`
 /// so every emit has its function.
 pub fn register(iii: &IIIClient) {
     iii.register_function(
@@ -120,6 +137,12 @@ pub fn register(iii: &IIIClient) {
         ON_ACTIVITY_FN,
         RegisterFunction::new(|event: ActivityEvent| Ok::<_, Error>(event))
             .description(ACTIVITY_DESC)
+            .private(),
+    );
+    iii.register_function(
+        ON_CONTROL_CHANGED_FN,
+        RegisterFunction::new(|event: ControlChangedEvent| Ok::<_, Error>(event))
+            .description(CONTROL_CHANGED_DESC)
             .private(),
     );
     for kind in EventKind::all() {
@@ -242,7 +265,12 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec![ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN, ON_ACTIVITY_FN]
+            vec![
+                ON_SESSION_STARTED_FN,
+                ON_SESSION_STOPPED_FN,
+                ON_ACTIVITY_FN,
+                ON_CONTROL_CHANGED_FN
+            ]
         );
         for kind in EventKind::all() {
             assert!(kind.function_id().starts_with("computer::on-"));

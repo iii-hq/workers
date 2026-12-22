@@ -13,7 +13,10 @@
 //!   `computer::on-frame-changed` after each one (see [`crate::frames`]);
 //!   viewers read the frame with `computer::frame`.
 
-use std::collections::HashMap;
+pub mod control;
+pub mod size;
+
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -28,7 +31,10 @@ use crate::config::SharedConfig;
 use crate::driver::{Driver, RemoteClient, Screen};
 use crate::events::{Emitter, EventKind, SessionStartedEvent, SessionStoppedEvent};
 use crate::frames::{FrameChange, FrameChangeKind, FrameNotifier};
+use crate::functions::act::ScrollCarry;
 
+/// Named screencast viewers per session at most.
+pub const MAX_VIEWER_IDS: usize = 64;
 /// State scope for persisted session records.
 const STATE_SCOPE: &str = "computer_sessions";
 /// Bus RPC timeout for the state side-writes.
@@ -144,6 +150,14 @@ fn desktop_for(endpoint: &str) -> (Arc<Mutex<()>>, Option<crate::semantic::Seman
     }
 }
 
+/// Who watches the live screen: viewers that only count, and named ones,
+/// which may say start again and again and still count once.
+#[derive(Default)]
+struct Viewers {
+    anonymous: usize,
+    ids: HashSet<String>,
+}
+
 /// The newest screencast frame, handed to `computer::frame` without a capture
 /// round-trip.
 #[derive(Clone)]
@@ -176,7 +190,18 @@ pub struct Session {
     pub id: String,
     pub endpoint: String,
     pub os: String,
-    pub screen: Screen,
+    /// The desktop's size now; read it with [`Session::screen`].
+    screen: StdMutex<Screen>,
+    /// The size the session started with: persisted, and returned to.
+    original: Screen,
+    /// A resize was applied (or tried) since the last return to `original`.
+    reshaped: AtomicBool,
+    /// Read by captures, written by a resize (see [`size`]).
+    size_lock: tokio::sync::RwLock<()>,
+    /// The remainder of a scroll by distance (see `functions::act`).
+    scroll: StdMutex<ScrollCarry>,
+    /// A person's control lease (see [`control`]).
+    control: StdMutex<control::Control>,
     pub created_ms: i64,
     /// When this worker process created (or restored) this session object;
     /// `frame_seq` restarts with it.
@@ -187,7 +212,7 @@ pub struct Session {
     /// Console viewers of the live screen (the page and the corner previews,
     /// in any window): the pump runs while one remains. A mutex, not an
     /// atomic, so a leave and a join never interleave around start/stop.
-    screencast_viewers: Mutex<usize>,
+    screencast_viewers: Mutex<Viewers>,
     frame_seq: AtomicU64,
     /// The ONLY frame storage: the newest frame, replaced on every capture.
     latest_frame: StdMutex<Option<Arc<LatestFrame>>>,
@@ -227,13 +252,18 @@ impl Session {
             id,
             endpoint,
             os,
-            screen,
+            screen: StdMutex::new(screen),
+            original: screen,
+            reshaped: AtomicBool::new(false),
+            size_lock: Default::default(),
+            scroll: Default::default(),
+            control: Default::default(),
             created_ms,
             epoch: now_ms(),
             last_used_ms: AtomicI64::new(now_ms()),
             driver,
             screencast_active: AtomicBool::new(false),
-            screencast_viewers: Mutex::new(0),
+            screencast_viewers: Default::default(),
             frame_seq: AtomicU64::new(0),
             latest_frame: StdMutex::new(None),
             screencast_task: Mutex::new(None),
@@ -244,6 +274,10 @@ impl Session {
             act_lock,
             run_lock: Mutex::new(()),
         })
+    }
+
+    pub(crate) fn scroll_carry(&self) -> std::sync::MutexGuard<'_, ScrollCarry> {
+        self.scroll.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn driver(&self) -> &Arc<dyn Driver> {
@@ -272,6 +306,11 @@ impl Session {
         self.last_used_ms.load(Ordering::Relaxed)
     }
 
+    /// Unused since `cutoff`, with nobody watching or in control.
+    fn idle_since(&self, cutoff: i64) -> bool {
+        self.last_used_ms() < cutoff && !self.screencast_active() && !self.controlled()
+    }
+
     pub fn screencast_active(&self) -> bool {
         self.screencast_active.load(Ordering::Relaxed)
     }
@@ -288,8 +327,8 @@ impl Session {
             session_id: self.id.clone(),
             endpoint: self.endpoint.clone(),
             os: self.os.clone(),
-            width: self.screen.width,
-            height: self.screen.height,
+            width: self.original.width,
+            height: self.original.height,
             created_ms: self.created_ms,
         }
     }
@@ -310,21 +349,46 @@ impl Session {
 
     /// A viewer joins the live screen (`computer::screencast::start`): the
     /// pump starts with the first, and restarts if a capture error ended it.
-    pub async fn acquire_screencast(self: &Arc<Self>) {
+    /// A `viewer_id` already watching is counted once. Image observers that
+    /// have not seen the stored frame get it now: a still screen would send
+    /// them nothing else.
+    pub async fn acquire_screencast(
+        self: &Arc<Self>,
+        viewer_id: Option<&str>,
+    ) -> Result<(), String> {
         let mut viewers = self.screencast_viewers.lock().await;
-        *viewers += 1;
+        match viewer_id {
+            None => viewers.anonymous += 1,
+            Some(id) if viewers.ids.contains(id) => {}
+            Some(id) => {
+                if viewers.ids.len() >= MAX_VIEWER_IDS {
+                    return Err(format!(
+                        "viewer limit ({MAX_VIEWER_IDS}) reached on session {}",
+                        self.id
+                    ));
+                }
+                viewers.ids.insert(id.to_string());
+            }
+        }
         self.start_screencast().await;
+        self.frames.show(&self.id, self.epoch);
+        Ok(())
     }
 
     /// A viewer leaves (`computer::screencast::stop`): the last one out stops
-    /// the pump and clears the frame. Never underflows.
-    pub async fn release_screencast(&self) {
+    /// the pump and clears the frame. An unknown id, or a nameless stop with
+    /// no nameless viewer, changes nothing.
+    pub async fn release_screencast(&self, viewer_id: Option<&str>) {
         let mut viewers = self.screencast_viewers.lock().await;
-        if *viewers == 0 {
-            return;
-        }
-        *viewers -= 1;
-        if *viewers == 0 {
+        let left = match viewer_id {
+            Some(id) => viewers.ids.remove(id),
+            None if viewers.anonymous > 0 => {
+                viewers.anonymous -= 1;
+                true
+            }
+            None => false,
+        };
+        if left && viewers.anonymous == 0 && viewers.ids.is_empty() {
             self.stop_screencast().await;
         }
     }
@@ -369,7 +433,7 @@ impl Session {
                 // Never wait here: a leaving viewer may hold the count while
                 // it awaits this very task.
                 if let Ok(mut viewers) = self.screencast_viewers.try_lock() {
-                    *viewers = 0;
+                    *viewers = Viewers::default();
                 }
                 self.clear_frame();
                 break;
@@ -390,10 +454,15 @@ impl Session {
                 break;
             }
             last_capture = Some(tokio::time::Instant::now());
+            // Held until the frame is stored, so no resize comes between.
+            let _size = self.size_lock.read().await;
             match self.driver.screenshot().await {
                 Ok(shot) => {
+                    let screen = self.screen();
                     let digest = digest(&shot.bytes);
-                    if self.latest_frame().is_some_and(|f| f.digest == digest) {
+                    if self.latest_frame().is_some_and(|f| {
+                        (f.digest, f.width, f.height) == (digest, screen.width, screen.height)
+                    }) {
                         // The same screen as the stored frame: viewers
                         // already have it, so nothing is stored or sent.
                         continue;
@@ -403,8 +472,8 @@ impl Session {
                     self.store_frame(Arc::new(LatestFrame {
                         data_b64: shot.to_base64(),
                         mime: shot.mime,
-                        width: self.screen.width,
-                        height: self.screen.height,
+                        width: screen.width,
+                        height: screen.height,
                         frame_seq: seq,
                         bytes,
                         digest,
@@ -428,19 +497,8 @@ impl Session {
     /// that reads after the notification always finds this frame or a newer
     /// one.
     fn store_frame(&self, frame: Arc<LatestFrame>) {
-        let change = FrameChange {
-            session_id: self.id.clone(),
-            epoch: self.epoch,
-            frame_seq: frame.frame_seq,
-            change: FrameChangeKind::Updated,
-            width: frame.width,
-            height: frame.height,
-            mime: Some(frame.mime.clone()),
-            bytes: Some(frame.bytes),
-            timestamp: frame.timestamp,
-        };
-        *self.latest_frame.lock().unwrap_or_else(|p| p.into_inner()) = Some(frame);
-        self.frames.notify(&change);
+        *self.latest_frame.lock().unwrap_or_else(|p| p.into_inner()) = Some(frame.clone());
+        self.frames.publish(&self.id, self.epoch, frame);
     }
 
     /// Drop the stored frame (frees its buffer) and, when there was one, tell
@@ -468,10 +526,11 @@ impl Session {
 
     /// Tear down: stop the screencast pump (clearing the stored frame), then
     /// close the driver. Idempotent.
-    async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         if let Some(semantic) = &self.semantic {
             semantic.close();
         }
+        self.close_control();
         self.stop_screencast().await;
         if let Err(e) = self.driver.close().await {
             tracing::warn!(session = %self.id, error = %e, "driver close failed");
@@ -665,6 +724,10 @@ impl Sessions {
             .await;
     }
 
+    pub fn emitter(&self) -> &Arc<Emitter> {
+        &self.emitter
+    }
+
     pub async fn get(&self, id: &str) -> Option<Arc<Session>> {
         self.map.lock().await.get(id).cloned()
     }
@@ -719,13 +782,14 @@ impl Sessions {
             return;
         }
         let cutoff = now_ms() - idle_ms as i64;
-        // A live screencast is somebody watching, so it counts as use: the
+        // A person's control lease counts as use too. A live screencast is
+        // somebody watching, so it does as well: the
         // console viewport would otherwise have the desktop stopped under it
         // for the crime of not clicking anything.
         let stale: Vec<String> = {
             let map = self.map.lock().await;
             map.values()
-                .filter(|s| s.last_used_ms() < cutoff && !s.screencast_active())
+                .filter(|s| s.idle_since(cutoff))
                 .map(|s| s.id.clone())
                 .collect()
         };
@@ -1214,19 +1278,19 @@ mod tests {
         let notifier = FrameNotifier::detached();
         let (s, _) = session("c1", &notifier);
         observe(&notifier, &viewers, "page", "c1");
-        s.acquire_screencast().await; // the page
-        s.acquire_screencast().await; // a corner preview in another window
+        s.acquire_screencast(None).await.unwrap(); // the page
+        s.acquire_screencast(None).await.unwrap(); // a corner preview in another window
         wait_until("a frame", || s.latest_frame().is_some()).await;
-        s.release_screencast().await;
+        s.release_screencast(None).await;
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert!(s.screencast_active(), "the page still watches");
         assert!(s.latest_frame().is_some());
-        s.release_screencast().await;
+        s.release_screencast(None).await;
         assert!(!s.screencast_active());
         assert!(s.latest_frame().is_none());
         // A stray leave never underflows into a stop of the next viewer.
-        s.release_screencast().await;
-        s.acquire_screencast().await;
+        s.release_screencast(None).await;
+        s.acquire_screencast(None).await.unwrap();
         assert!(s.screencast_active());
         s.shutdown().await;
     }
@@ -1237,14 +1301,14 @@ mod tests {
         let notifier = FrameNotifier::detached();
         let (s, _) = session("c1", &notifier);
         // A window joined, then closed: no frame observer, no stop.
-        s.acquire_screencast().await;
+        s.acquire_screencast(None).await.unwrap();
         wait_until("pump stopped", || !s.screencast_active()).await;
         assert!(s.latest_frame().is_none());
         // Its count went with it: the next viewer's leave stops the pump.
         observe(&notifier, &viewers, "page", "c1");
-        s.acquire_screencast().await;
+        s.acquire_screencast(None).await.unwrap();
         assert!(s.screencast_active());
-        s.release_screencast().await;
+        s.release_screencast(None).await;
         assert!(!s.screencast_active());
     }
 
@@ -1342,5 +1406,146 @@ mod tests {
         );
         assert!(target(some("cua"), None, true, &cfg).is_err());
         assert!(target(None, some("guest:7000"), true, &cfg).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_named_viewer_counts_once_and_only_its_own_stop_removes_it() {
+        let notifier = FrameNotifier::detached();
+        let viewers = Arc::new(Viewers::default());
+        let (s, desktop) = session("c1", &notifier);
+        observe(&notifier, &viewers, "page", "c1");
+        // The app says start every few seconds with the same id.
+        for _ in 0..3 {
+            s.acquire_screencast(Some("phone")).await.unwrap();
+        }
+        s.acquire_screencast(None).await.unwrap();
+        s.release_screencast(Some("nobody")).await;
+        s.release_screencast(None).await;
+        s.release_screencast(None).await; // no nameless viewer left
+        assert!(s.screencast_active(), "the phone still watches");
+        // A pump that died starts again with a known id.
+        desktop.fail.store(true, Ordering::SeqCst);
+        wait_until("pump stopped", || !s.screencast_active()).await;
+        desktop.fail.store(false, Ordering::SeqCst);
+        s.acquire_screencast(Some("phone")).await.unwrap();
+        assert!(s.screencast_active());
+        s.release_screencast(Some("phone")).await;
+        assert!(!s.screencast_active(), "one stop for many starts");
+    }
+
+    #[tokio::test]
+    async fn named_viewers_are_capped_and_the_unwatched_stop_forgets_them() {
+        let notifier = FrameNotifier::detached();
+        let (s, _) = session("c1", &notifier);
+        for i in 0..MAX_VIEWER_IDS {
+            s.acquire_screencast(Some(&format!("v{i}"))).await.unwrap();
+        }
+        let err = s.acquire_screencast(Some("one more")).await.unwrap_err();
+        assert!(err.contains("viewer limit"), "{err}");
+        s.acquire_screencast(Some("v0")).await.unwrap();
+        wait_until("pump stopped", || !s.screencast_active()).await;
+        let viewers = s.screencast_viewers.lock().await;
+        assert!(viewers.ids.is_empty() && viewers.anonymous == 0);
+    }
+
+    #[tokio::test]
+    async fn a_lease_or_a_viewer_keeps_a_session_from_the_idle_sweep() {
+        let (s, _) = session("c1", &FrameNotifier::detached());
+        let later = now_ms() + 60_000;
+        assert!(s.idle_since(later));
+        let (emitter, _) = crate::test_support::recording_emitter();
+        let grant = s.take_control(&emitter, None, None).await.unwrap();
+        assert!(!s.idle_since(later));
+        assert!(s.release_control(&emitter, &grant.token).await);
+        assert!(s.idle_since(later));
+    }
+
+    #[tokio::test]
+    async fn a_still_screen_is_stored_again_at_a_new_size() {
+        let (s, desktop) = session("c1", &FrameNotifier::detached());
+        desktop.still.store(true, Ordering::SeqCst);
+        desktop.resizable.store(true, Ordering::SeqCst);
+        s.start_screencast().await;
+        wait_until("a frame", || s.latest_frame().is_some()).await;
+        {
+            let _act = s.act_lock.lock().await;
+            s.resize(Screen {
+                width: 784,
+                height: 1014,
+            })
+            .await
+            .unwrap();
+        }
+        wait_until("a frame of the new size", || {
+            s.latest_frame()
+                .is_some_and(|f| (f.width, f.height) == (784, 1014))
+        })
+        .await;
+        assert_eq!(s.record().width, 1280, "the record keeps the original size");
+        s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_resize_waits_for_the_capture_in_flight() {
+        let (s, desktop) = session("c1", &FrameNotifier::detached());
+        desktop.hold_shot.store(true, Ordering::SeqCst);
+        let bg = s.clone();
+        let capture = tokio::spawn(async move { bg.capture().await.unwrap().1 });
+        wait_until("the capture", || desktop.shots.load(Ordering::SeqCst) == 1).await;
+        let bg = s.clone();
+        let resize = tokio::spawn(async move {
+            let _act = bg.act_lock.lock().await;
+            bg.resize(Screen {
+                width: 784,
+                height: 1014,
+            })
+            .await
+            .unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(desktop.sizes.lock().unwrap().is_empty());
+        desktop.hold_shot.store(false, Ordering::SeqCst);
+        assert_eq!(capture.await.unwrap().width, 1280);
+        resize.await.unwrap();
+        assert_eq!(s.screen().width, 784);
+    }
+
+    #[tokio::test]
+    async fn an_image_observer_joining_a_still_screen_gets_the_picture_once() {
+        let viewers = Arc::new(Viewers::default());
+        let notifier = FrameNotifier::detached();
+        let (s, desktop) = session("c1", &notifier);
+        desktop.still.store(true, Ordering::SeqCst);
+        observe(&notifier, &viewers, "page", "c1");
+        s.acquire_screencast(None).await.unwrap();
+        wait_until("a frame", || s.latest_frame().is_some()).await;
+        notifier
+            .open_with(
+                "c1".to_string(),
+                true,
+                Arc::new(Viewer {
+                    id: "phone".to_string(),
+                    viewers: viewers.clone(),
+                }),
+            )
+            .unwrap();
+        for _ in 0..3 {
+            s.acquire_screencast(Some("phone")).await.unwrap();
+        }
+        wait_until("the picture", || !viewers.for_observer("phone").is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let got = viewers.for_observer("phone");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["frame"], s.latest_frame().unwrap().data_b64);
+        // Stopping: the phone keeps its picture, and no image stays alive.
+        let resident = Arc::downgrade(&s.latest_frame().unwrap());
+        s.shutdown().await;
+        wait_until("frame released", || resident.upgrade().is_none()).await;
+        assert!(
+            viewers
+                .for_observer("phone")
+                .iter()
+                .all(|p| p["change"] == "updated")
+        );
     }
 }

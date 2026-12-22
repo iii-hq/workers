@@ -1,0 +1,39 @@
+{
+  "description": "Internal: give control of a desktop back; a resized desktop returns to its own size. A wrong or stale token releases nothing. Not an agent function.",
+  "function_id": "computer::control::release",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "token": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "token"
+    ],
+    "title": "ReleaseInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "was_held": {
+        "description": "False when the token held no live lease: nothing was released.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok",
+      "was_held"
+    ],
+    "title": "ReleaseOutput",
+    "type": "object"
+  }
+}
