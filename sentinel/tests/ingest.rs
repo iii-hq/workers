@@ -1496,6 +1496,12 @@ async fn a_re_read_stays_with_its_own_failure() {
     let evidence = one(&harness.store, evidence).await;
     let evidence: Value = serde_json::from_str(evidence.as_str().unwrap()).unwrap();
     assert_eq!(evidence["origin_span_id"], "later");
+
+    // One of them has none any more: the other is what is left to read again.
+    let pruned = "UPDATE sentinel_occurrences SET evidence = NULL, settled = 0 WHERE settled = 1";
+    harness.store.db().execute(pruned, vec![]).await.unwrap();
+    settle(&harness.ingest, "t1", &harness.config).await;
+    assert_eq!(one(&harness.store, settled).await, json!("leaf"));
 }
 
 /// Of a trace too big to read whole the engine hands over its first errors.

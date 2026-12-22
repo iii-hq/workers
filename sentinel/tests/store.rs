@@ -1149,3 +1149,33 @@ async fn a_late_failure_does_not_say_which_version_runs() {
         [json!("1.3.0"), json!("1.3.0"), json!("1.3.0"), Value::Null]
     );
 }
+
+/// The re-read of a trace comes seconds later, and the prune can come between
+/// its look at the store and its write.
+#[tokio::test]
+async fn evidence_that_was_let_go_is_not_written_back() {
+    let store = store().await;
+    store.record_occurrence(&write("a", NOW)).await.unwrap();
+    let id = column(&store, "SELECT id FROM sentinel_occurrences", vec![]).await;
+    let id = id.as_str().unwrap();
+    let evidence = "SELECT evidence FROM sentinel_occurrences";
+
+    assert!(
+        store
+            .replace_evidence(id, r#"{"a":1}"#, true)
+            .await
+            .unwrap()
+    );
+    let now = column(&store, evidence, vec![]).await;
+    assert_eq!(now, json!(r#"{"a":1}"#));
+
+    let prune = "UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0";
+    store.db().execute(prune, vec![]).await.unwrap();
+    assert!(
+        !store
+            .replace_evidence(id, r#"{"a":2}"#, true)
+            .await
+            .unwrap()
+    );
+    assert_eq!(column(&store, evidence, vec![]).await, Value::Null);
+}
