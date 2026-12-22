@@ -31,3 +31,14 @@ export function shortEndpoint(endpoint: string): string {
     return endpoint
   }
 }
+
+/**
+ * A worker's reason as a sentence of its own: capitalized and ending in a
+ * full stop, so it reads before the page's next sentence.
+ */
+export function asSentence(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed) return trimmed
+  const capital = trimmed[0].toUpperCase() + trimmed.slice(1)
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`
+}
