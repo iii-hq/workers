@@ -25,7 +25,15 @@ describe('ages and keys', () => {
       description: 'It can chat with this machine and read the names of your work again, with the same key.',
       blocked: false,
     })
-    expect(keyAction({ label: 'Chrome on Linux', blocked_at: null }).blocked).toBe(true)
+  })
+
+  it('calls blocking by one word, and says everything it closes', () => {
+    expect(keyAction({ label: 'Chrome on Linux', blocked_at: null })).toEqual({
+      label: 'Block',
+      title: 'Block Chrome on Linux?',
+      description: 'It can no longer chat with this machine or read the names of your work. You can allow it again here.',
+      blocked: true,
+    })
   })
 
   it('turns the chat on and off by its own switch', () => {

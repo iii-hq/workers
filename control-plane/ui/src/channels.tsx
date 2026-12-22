@@ -23,7 +23,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Ban, Check, ChevronDown, ChevronRight, Globe, Hash, KeyRound, Lock, Mail, MessageCircle, Plug, RefreshCw, Send } from '@iii-workers/icons'
+import { Ban, Check, ChevronDown, ChevronRight, Globe, Hash, Lock, Mail, MessageCircle, Plug, RefreshCw, Send } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LIVE_EVENTS } from './api'
 import { fetchChannels, sendTest, setChannel, unpair } from './api-company'
@@ -468,7 +468,7 @@ export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; fede
                 <span className="cp-ui-meta cp-ui-mono">{keyLine(k, fingerprintText(k.fingerprint), now)}</span>
               </span>
               <Button acts size="sm" variant="secondary" aria-label={`${keyAction(k).label} ${k.label}`} onClick={() => void change(k)}>
-                {!k.blocked_at && <KeyRound size={16} />}
+                {!k.blocked_at && <Ban size={16} />}
                 {keyAction(k).label}
               </Button>
             </li>
