@@ -235,7 +235,7 @@ describe('a worker that reads nothing', () => {
     w.status = { ...STATUS, ignore_services: ['inventory', 'mailer', 'checkout'] }
     const said = await words('problem', wh)
     expect(said).toContain('The last one at 11:30, its worker is ignored now.')
-    expect(said).toContain('inventory, ignored now · cause found')
+    expect(said).toContain('inventory, ignored now · came back today')
     expect(said).not.toMatch(/quiet since|stopped/i)
     const first = await words('root')
     expect(first).toContain('inventory · the last one at 11:30, as last Friday, its worker is ignored now')
