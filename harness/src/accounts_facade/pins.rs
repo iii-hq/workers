@@ -193,7 +193,7 @@ async fn pin_conversation(
             source: match source {
                 AccountSource::Session => EffectiveSource::Conversation,
                 AccountSource::Project => EffectiveSource::Project,
-                AccountSource::Global => EffectiveSource::Default,
+                AccountSource::Global | AccountSource::Fallback => EffectiveSource::Default,
             },
             project_id: pin.project_id,
         },

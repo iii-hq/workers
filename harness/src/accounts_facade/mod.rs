@@ -237,6 +237,17 @@ struct HubInner {
     feed: feed::Feed,
     runs: Mutex<RunsCache>,
     schemas: Mutex<Schemas>,
+    /// What each family's owner listed last, by family id (D479).
+    listed: Mutex<std::collections::BTreeMap<String, Listed>>,
+}
+
+/// What a family's owner listed last: its default account and its built-in
+/// one (id, name). A turn whose owner is gone runs on the built-in account
+/// as before, and says so when the default was another one (D479).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub default: Option<String>,
+    pub builtin: Option<(String, String)>,
 }
 
 /// tmux's request schemas the engine described, for the registry as it was
@@ -281,6 +292,27 @@ impl Hub {
 
     fn owners(&self) -> &owners::Owners {
         &self.0.owners
+    }
+
+    /// Keeps what `family`'s owner listed now.
+    fn remember(&self, family: &wire::Family) {
+        // A listing its owner couldn't read says nothing of its default.
+        if unreadable_family(family).is_some() {
+            return;
+        }
+        let builtin = family.accounts.iter().find(|account| account.builtin);
+        let listed = Listed {
+            default: family.default.clone(),
+            builtin: builtin.map(|account| (account.id.clone(), account.name.clone())),
+        };
+        let mut all = self.0.listed.lock().unwrap_or_else(|p| p.into_inner());
+        all.insert(family.id.clone(), listed);
+    }
+
+    /// What `family`'s owner listed last, while this harness runs.
+    pub(crate) fn last_listed(&self, family: &str) -> Option<Listed> {
+        let all = self.0.listed.lock().unwrap_or_else(|p| p.into_inner());
+        all.get(family).cloned()
     }
 }
 
@@ -484,6 +516,42 @@ async fn served(deps: &Deps, harness: &str, what: &str) -> Result<Served, Harnes
         None if harness == tmux::CODEX => Err(not_supported("Codex", what)),
         None => Err(unknown_harness(harness)),
     }
+}
+
+/// A family's accounts as the worker that holds it lists them now, for a
+/// turn of a harness that runs on them (harness-hub W8): `Ok(None)` when no
+/// worker holds it, `Err` (why, in words) when the one that does can't say,
+/// also when it answers that its accounts can't be read (`unavailable`):
+/// that listing names no default, and the turn would run on another
+/// account. `claude-code` is tmux's, and never asked here.
+pub(crate) async fn owner_family(
+    deps: &Deps,
+    family: &str,
+) -> Result<Option<wire::Family>, String> {
+    let Some(owned) = owners::find(deps, family).await else {
+        return Ok(None);
+    };
+    match owners::read(deps, &owned, Instant::now()).await {
+        Ok(listed) => match unreadable_family(&listed) {
+            Some(why) => Err(why),
+            None => Ok(Some(listed)),
+        },
+        Err(error) => Err(handlers::told(&error).1),
+    }
+}
+
+/// Why a listing whose owner couldn't read its accounts can't decide a
+/// turn: the owner's words, else ours.
+fn unreadable_family(family: &wire::Family) -> Option<String> {
+    let failed = family.state == wire::FamilyState::Unavailable || family.error.is_some();
+    if !failed {
+        return None;
+    }
+    let said = family.error.as_ref().map(|error| error.message.clone());
+    let said = said
+        .or_else(|| family.detail.clone())
+        .filter(|said| !said.trim().is_empty());
+    Some(said.unwrap_or_else(|| format!("{} can't read its accounts now", family.owner)))
 }
 
 /// Whether `id` can name an account family.

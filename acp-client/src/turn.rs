@@ -201,6 +201,13 @@ struct Turn {
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
+    /// The account and folder the turn's agent runs on (harness-hub W8).
+    placed: crate::account::Placed,
+    /// Why the turn runs on the built-in account, still to be said (D479).
+    fallback_notice: Option<String>,
+    /// The failure the turn's report carries, when its words alone don't
+    /// say it may be tried again.
+    failure: Option<crate::report::Failure>,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -256,6 +263,9 @@ pub(crate) async fn run(
         held_notice: None,
         early_stop: None,
         said_before_prompt: 0,
+        placed: Default::default(),
+        fallback_notice: None,
+        failure: None,
         manager,
         entry,
         req,
@@ -337,6 +347,8 @@ impl Turn {
             return Err(Failure::Other(missing.to_string()));
         }
         let cwd = self.folder()?;
+        self.placed = self.place().await?;
+        self.fallback_notice = self.placed.fell_back.clone();
         // The process the task hands back stays in `conv.live` until it is
         // in `slot`, so a shutdown finds it in one or the other.
         let answered = lock(&conv.live).as_mut().map(Parked::wake);
@@ -357,6 +369,32 @@ impl Turn {
                 None => return Ok(StopReason::Aborted),
             },
         };
+        if let Some(family) = crate::builtin::account_family(builtins, &self.entry) {
+            let host = self.manager.host().clone();
+            let own_folder = crate::builtin::account_home(family)
+                .is_some_and(|variable| self.entry.env.contains_key(variable));
+            let account = crate::account::in_use(&live.placed, family, own_folder);
+            let due = live.in_use_due.clone();
+            crate::account::write_in_use(
+                host,
+                &self.manager.in_use,
+                &self.req.session_id,
+                account.as_deref(),
+                due,
+            );
+        } else if crate::builtin::replaces_family(builtins, &self.entry) {
+            // A person's own entry runs on what its `env` says: nobody knows
+            // its account, so the built-in's is no longer said to be in use.
+            let host = self.manager.host().clone();
+            let due = live.in_use_due.clone();
+            crate::account::write_in_use(
+                host,
+                &self.manager.in_use,
+                &self.req.session_id,
+                None,
+                due,
+            );
+        }
         if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {
                 self.lose(live).await;
@@ -369,6 +407,47 @@ impl Turn {
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
         self.prompt(slot, events).await
+    }
+
+    /// The account the turn's agent runs on, when its row runs on an
+    /// account family; the words the turn fails with when it can't, and a
+    /// failure that may be tried again when its owner didn't answer.
+    async fn place(&mut self) -> Result<crate::account::Placed, Failure> {
+        let family = crate::builtin::account_family(self.manager.options.builtins, &self.entry);
+        let host = self.manager.host().as_ref();
+        let account = self.req.account.as_ref();
+        let placed = crate::account::place(host, family, account, &self.entry.name).await;
+        placed.map_err(|unplaced| {
+            if unplaced.retryable {
+                self.failure = Some(crate::report::Failure {
+                    code: crate::account::UNAVAILABLE_CODE.to_string(),
+                    retryable: true,
+                });
+            }
+            Failure::Other(unplaced.words)
+        })
+    }
+
+    /// The account the turn runs on, for its reports, when it fell back from
+    /// the one it was given to the built-in one (D479).
+    fn ran_on(&self) -> Option<crate::report::RanOn> {
+        let why = self.placed.fell_back.clone()?;
+        let id = self.placed.account_id()?;
+        let given = self.req.account.as_ref().map(|account| account.id.as_str());
+        (given != Some(id)).then(|| crate::report::RanOn {
+            id: id.to_string(),
+            why: Some(why),
+        })
+    }
+
+    /// Says the turn runs on the built-in account, once (D479).
+    async fn write_fallback(&mut self) {
+        let Some(message) = self.fallback_notice.take() else {
+            return;
+        };
+        let data = json!({"reason": "account_fallback", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("account_fallback", data);
+        self.writer.apply(writes).await;
     }
 
     /// A stale turn writes and saves nothing more.
@@ -421,6 +500,10 @@ impl Turn {
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
+                // Another account is another agent process (harness-hub
+                // W8, D466); how the account was chosen changes nothing.
+                && left.placed.home == self.placed.home
+                && left.placed.account_id() == self.placed.account_id()
                 // At `edits` that folder decides: `cwd` still leads to it.
                 && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
@@ -462,6 +545,11 @@ impl Turn {
         let refused = self.manager.v2_refused(&self.entry.key);
         let mut offer = wire::offer(self.entry.protocol, refused);
         self.sign_ins = self.manager.sign_in_count(&self.entry.key);
+        // The account's folder over the entry's own: the person chose it (D465).
+        let mut env = self.entry.env.clone();
+        if let Some((variable, folder)) = &self.placed.home {
+            env.insert(variable.to_string(), folder.clone());
+        }
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The
@@ -476,7 +564,7 @@ impl Turn {
             let spec = SpawnSpec {
                 command: &entry.command,
                 args: &entry.args,
-                env: &entry.env,
+                env: &env,
                 engine_url: engine_url.as_deref(),
                 iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
                 // A process serves one conversation for its whole life.
@@ -548,6 +636,8 @@ impl Turn {
                     builtin: self.entry.builtin,
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
+                    placed: self.placed.clone(),
+                    in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     folder,
                     note_owed,
                     iii_note,
@@ -621,6 +711,29 @@ impl Turn {
                 );
                 None
             }
+            // Another account's agent keeps its sessions in another folder
+            // and finds none of this one's (harness-hub W8, measured with
+            // Codex): a new session there gets the earlier messages, and no
+            // account's history or usage is copied into another's (D467).
+            Some(_) if self.row.home.as_deref() != self.placed.folder() => {
+                let (name, account) = (&self.entry.name, self.placed.account.as_ref());
+                // A fallen-back turn's built-in account may have no name.
+                let account = account.filter(|account| account.name.is_some());
+                let why = match account {
+                    Some(account) => format!(
+                        "This conversation now runs on the {name} account {}, so {name} starts a new agent session there",
+                        account.named()
+                    ),
+                    None => format!(
+                        "This conversation now runs on {name}'s own account, so {name} starts a new agent session there"
+                    ),
+                };
+                self.no_resume(
+                    format!("{why}, which does not remember the earlier messages."),
+                    format!("{why}, which gets the earlier messages as text."),
+                );
+                None
+            }
             // Resumed in another folder, an agent may keep the session in
             // its first one, or refuse.
             Some(_) if self.moved(cwd) => {
@@ -651,6 +764,9 @@ impl Turn {
                 (id.to_string(), Some(session))
             }
         };
+        // On an added account the agent's own sign-in stays as it was found
+        // (D470).
+        let own = !self.placed.added();
         self.manager
             .record_outcome(&key, self.sign_ins, |c| {
                 if let Some(session) = &new {
@@ -660,8 +776,10 @@ impl Turn {
                 }
                 // A session opened, so the agent works now, whatever the
                 // last probe found.
-                c.status = ProbeStatus::Ready;
-                c.detail = None;
+                if own {
+                    c.status = ProbeStatus::Ready;
+                    c.detail = None;
+                }
             })
             .await;
         if new.is_some() {
@@ -672,6 +790,7 @@ impl Turn {
             let entry_id = &self.req.user_entry_id;
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
+            self.row.home = self.placed.folder().map(str::to_string);
             self.save().await;
         } else if self.row.cwd != cwd {
             // Resumed in another folder: the next turn compares with this one.
@@ -1167,6 +1286,7 @@ impl Turn {
             None => (None, None),
         };
         self.write_no_resume(earlier.is_some()).await;
+        self.write_fallback().await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -1973,7 +2093,8 @@ impl Turn {
         }
         self.last_progress = Some(Instant::now());
         let host = self.manager.host().clone();
-        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context);
+        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context)
+            .ran_on(self.ran_on());
         let events = self.events.clone();
         tokio::spawn(async move {
             match report::send_once(host.as_ref(), &report).await {
@@ -1992,6 +2113,7 @@ impl Turn {
     async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
         use TurnOutcome::{Cancelled, Completed, Failed};
         self.write_no_resume(false).await;
+        self.write_fallback().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;
@@ -2003,6 +2125,17 @@ impl Turn {
         let (end, status, reason, error_kind) = match result {
             Ok(StopReason::Aborted) => (End::Stop(StopReason::Aborted), Cancelled, None, None),
             Ok(stop) => (End::Stop(stop), Completed, None, None),
+            // An added account that isn't signed in says nothing of the
+            // agent's own sign-in, which the harness's state shows (D470).
+            Err(Failure::SignIn) if self.placed.added() => {
+                let name = &self.entry.name;
+                let account = self.placed.account.as_ref().map_or("", |a| a.named());
+                let text = format!(
+                    "The {name} account {account} isn't signed in: sign in to it in Agents › Harnesses, or choose another account for this conversation."
+                );
+                let kind = Some(ErrorKind::AuthRequired);
+                (End::Error(text.clone()), Failed, Some(text), kind)
+            }
             Err(Failure::SignIn) => {
                 let key = &self.entry.key;
                 let cache = self.manager.cache(key).await;
@@ -2050,6 +2183,7 @@ impl Turn {
         self.writer.flush().await;
         self.delete_unused_pictures();
         let (session_id, turn_id) = (&self.req.session_id, &self.req.turn_id);
+        let failure = self.failure.take().filter(|_| status == Failed);
         Report::completed(
             session_id,
             turn_id,
@@ -2058,6 +2192,8 @@ impl Turn {
             error_kind,
             self.context,
         )
+        .failing(failure)
+        .ran_on(self.ran_on())
     }
 
     /// The pictures parked this turn that no write holds go, in the

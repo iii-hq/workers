@@ -3169,3 +3169,280 @@ async fn incognito_tab_through_its_own_proxy() {
 
     client.shutdown_async().await;
 }
+
+/// Letter pages with different top and bottom bands, inset 12 points.
+fn marked_letter_pdf() -> Vec<u8> {
+    let page = |contents| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << >> /Contents {contents} 0 R >>"
+        )
+    };
+    let fill = |top, bottom| {
+        let stream = format!("{top} rg 12 744 588 36 re f {bottom} rg 12 12 588 36 re f");
+        format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        )
+    };
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_string(),
+        page(4),
+        fill("1 0 0", "0 0 1"),
+        page(6),
+        fill("0 1 0", "1 0 1"),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+/// A loopback listener that counts the connections it is offered, to show
+/// that nothing reached it.
+fn counting_listener() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counter = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(stream);
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+fn assert_pdf_page(out: &serde_json::Value, page: u32) -> Vec<u8> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    assert_eq!(out["content"][0]["type"], "image", "{out}");
+    assert_eq!(out["content"][0]["mime"], "image/png", "{out}");
+    let png = STANDARD
+        .decode(out["content"][0]["data"].as_str().expect("image data"))
+        .expect("image is base64");
+    assert_eq!(out["details"]["page"], page);
+    assert!(out["details"]["requests_fulfilled"].as_u64() >= Some(1));
+    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        .expect("a decodable PNG")
+        .into_rgb8();
+    // Ignore the thumbnail strip. Each band must span the centre of
+    // the main page and appear in the expected top or bottom third.
+    let (width, height) = image.dimensions();
+    let bands = if page == 1 {
+        [[255, 0, 0], [0, 0, 255]]
+    } else {
+        [[0, 255, 0], [255, 0, 255]]
+    };
+    for (colour, rows) in bands
+        .into_iter()
+        .zip([0..height / 3, 2 * height / 3..height])
+    {
+        let matches = rows
+            .filter(|&y| (width / 2..width * 3 / 5).all(|x| image.get_pixel(x, y).0 == colour))
+            .count();
+        assert!(
+            matches >= 8,
+            "page {page} missing band {colour:?} ({matches} rows)"
+        );
+    }
+    png
+}
+
+async fn pdf_harness() -> Option<Harness> {
+    if required::required(which::which("iii").ok(), "`iii` on PATH").is_none()
+        || !chromium_present()
+    {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return None;
+    }
+    if !private_home::in_child() {
+        return None;
+    }
+    Some(
+        boot_seeded("browser:\n  allowed_schemes: [http, https]\n  render_pdf_max_bytes: 100000\n")
+            .await
+            .expect("start the PDF test harness"),
+    )
+}
+
+#[tokio::test]
+async fn render_pdf_page_two_has_both_markers_after_a_short_settle() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let Some(h) = pdf_harness().await else {
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let out = client.call(CallRequest {
+        function_id: "browser::render-pdf-page".to_string(),
+        payload: json!({"pdf": STANDARD.encode(marked_letter_pdf()), "page": 2, "format": "png", "settle_ms": 200}),
+        action: None,
+        timeout_ms: Some(90_000),
+    }).await.expect("page 2 renders");
+    assert_pdf_page(&out, 2);
+    client.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn render_pdf_page_draws_bytes_without_file_urls_or_network() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    // `file` is off: the render must not need it.
+    let Some(h) = pdf_harness().await else {
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+
+    let try_call = |payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(90),
+                client.call(CallRequest {
+                    function_id: "browser::render-pdf-page".to_string(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(90_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let pdf = STANDARD.encode(marked_letter_pdf());
+    let first = try_call(json!({ "pdf": pdf, "page": 1, "format": "png" }))
+        .await
+        .expect("page 1 renders");
+    assert_pdf_page(&first, 1);
+    let second = try_call(json!({ "pdf": pdf, "page": 2, "format": "png" }))
+        .await
+        .expect("page 2 renders");
+    let last = assert_pdf_page(&second, 2);
+
+    let past_end = try_call(json!({ "pdf": pdf, "page": 5, "format": "png" }))
+        .await
+        .expect("a page past the end renders");
+    assert!(
+        assert_pdf_page(&past_end, 5) == last,
+        "page 5 should repeat page 2"
+    );
+
+    // Bytes that are not a PDF still go out as one: the page they describe
+    // never runs, and nothing it names is fetched.
+    let (leak_url, leaks) = counting_listener();
+    let html = format!(
+        "<html><body><img src=\"{leak_url}/img\"><script>fetch('{leak_url}/fetch')</script>\
+         <iframe src=\"{leak_url}/frame\"></iframe></body></html>"
+    );
+    let invalid = try_call(json!({ "pdf": STANDARD.encode(html), "page": 1, "format": "png" }))
+        .await
+        .expect_err("invalid bytes must not return a screenshot of the viewer");
+    assert!(format!("{invalid:?}").contains("PDF viewer"), "{invalid:?}");
+    let again = try_call(json!({ "pdf": pdf, "page": 1, "format": "png" }))
+        .await
+        .expect("page 1 still renders");
+    assert_pdf_page(&again, 1);
+    assert_eq!(
+        leaks.load(Ordering::SeqCst),
+        0,
+        "a request left the render context"
+    );
+
+    let zero = try_call(json!({ "pdf": pdf, "page": 0 })).await;
+    let error = format!("{:?}", zero.expect_err("page 0 refused"));
+    assert!(error.contains("1-based"), "{error}");
+
+    let large = STANDARD.encode(vec![b'x'; 200_000]);
+    let over = try_call(json!({ "pdf": large, "page": 1 })).await;
+    let error = format!("{:?}", over.expect_err("over the limit"));
+    assert!(error.contains("render_pdf_max_bytes"), "{error}");
+
+    // A session is not involved: the tab list stays empty.
+    let listed = timeout(
+        Duration::from_secs(30),
+        client.call(CallRequest {
+            function_id: "browser::sessions::list".to_string(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(30_000),
+        }),
+    )
+    .await
+    .expect("list timed out")
+    .expect("list");
+    assert_eq!(
+        listed["sessions"].as_array().map(Vec::len),
+        Some(0),
+        "{listed}"
+    );
+
+    client.shutdown_async().await;
+}
+
+/// Exercise the context alone. No Fetch handler can mask a proxy bypass here.
+#[tokio::test]
+async fn render_pdf_context_rejects_requests_without_page_interception() {
+    use browser::chromium;
+    use browser::pdf_render::RenderProxy;
+    use chromiumoxide::browser::{Browser, BrowserConfig};
+    use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
+    use futures::StreamExt;
+
+    if !chromium_present() || !private_home::in_child() {
+        return;
+    }
+    let resolved = chromium::resolve_executable(&Default::default()).unwrap();
+    let mut config = BrowserConfig::builder()
+        .chrome_executable(&resolved.path)
+        .user_data_dir(PathBuf::from(std::env::var_os("HOME").unwrap()).join("profile"))
+        .new_headless_mode();
+    if chromium::needs_no_sandbox(&resolved) {
+        config = config.no_sandbox();
+    }
+    let (mut browser, mut handler) = Browser::launch(config.build().unwrap()).await.unwrap();
+    let driver = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
+    let proxy = RenderProxy::reserve().unwrap();
+    let context = browser
+        .create_browser_context(proxy.context_params().unwrap())
+        .await
+        .unwrap();
+    let (local, hits) = counting_listener();
+    // TEST-NET-1 is reserved for documentation. Require the specific proxy
+    // error, since an unreachable destination alone proves nothing.
+    for url in [local, "https://192.0.2.1/".to_string()] {
+        let mut params = CreateTargetParams::new("about:blank");
+        params.browser_context_id = Some(context.clone());
+        params.new_window = Some(true);
+        let page = browser.new_page(params).await.unwrap();
+        let error = page.goto(url).await.expect_err("proxy refused").to_string();
+        assert!(error.contains("ERR_PROXY_CONNECTION_FAILED"), "{error}");
+    }
+    browser.dispose_browser_context(context).await.unwrap();
+    browser.close().await.unwrap();
+    browser.wait().await.unwrap();
+    driver.await.unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
