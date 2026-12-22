@@ -5,7 +5,7 @@
 //! browser alone. Nothing the person wrote or the agent answered is stored in
 //! this machine's database or written to the log.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -71,7 +71,12 @@ pub struct State {
     observer: Mutex<Option<ObserverHandle>>,
     /// The `(key, item)` pairs already sent as `item` frames.
     sent_items: Mutex<HashSet<(String, String)>>,
+    /// The messages after the cursor of each watch that were already sent, by `(key, conversation)`.
+    sent_messages: Mutex<HashMap<(String, String), Sent>>,
 }
+
+/// A digest of each message as it was last sent, by its id: never its text.
+type Sent = HashMap<String, u64>;
 
 impl State {
     pub(crate) fn wake(&self) {
@@ -80,6 +85,10 @@ impl State {
 
     fn sent(&self) -> std::sync::MutexGuard<'_, HashSet<(String, String)>> {
         self.sent_items.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sent_messages(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Sent>> {
+        self.sent_messages.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -1051,6 +1060,10 @@ fn watch_row(asked: &Asked<'_>, id: &str, after: Option<&str>) -> Done {
             "INSERT OR REPLACE INTO chat_watches (key_id, conversation, cursor, expires_at) VALUES (?1, ?2, ?3, ?4)",
             params![asked.key.id, id, after, now + WATCH_MS],
         )?;
+        // It starts over: nothing was sent to it yet.
+        ctx.chat
+            .sent_messages()
+            .remove(&(asked.key.id.clone(), id.clone()));
         Ok(true)
     });
     match kept {
@@ -1397,6 +1410,7 @@ async fn tick(ctx: &Arc<Ctx>) {
             .store
             .with_conn(|c| c.execute("DELETE FROM chat_watches", []).map(|_| ()));
         ctx.chat.sent().clear();
+        ctx.chat.sent_messages().clear();
         return;
     }
     if !ctx.iii.is_observed(FRAMES) {
@@ -1406,7 +1420,9 @@ async fn tick(ctx: &Arc<Ctx>) {
         return;
     };
     let mut open_items: HashSet<(String, String)> = HashSet::new();
+    let mut live: HashSet<(String, String)> = HashSet::new();
     for watch in watches(ctx) {
+        live.insert((watch.key.id.clone(), watch.conversation.clone()));
         if watch.conversation == LIST_WATCH {
             watch_list(ctx, &machine_id, &watch);
             continue;
@@ -1415,38 +1431,108 @@ async fn tick(ctx: &Arc<Ctx>) {
             drop_watch(ctx, &watch);
             continue;
         };
-        let mut cursor = watch.cursor.clone();
-        for _ in 0..4 {
-            let Ok((messages, next)) =
-                transcript(ctx, &conversation, cursor.as_deref(), PAGE).await
-            else {
-                break;
-            };
-            if messages.is_empty() {
-                break;
-            }
-            let count = messages.len();
-            let bodies = messages_frames(&watch.conversation, messages, next.as_deref());
-            let frames = seal_frames(ctx, &machine_id, &watch.key, None, bodies);
-            if frames.is_empty() {
-                break;
-            }
-            send_frames(ctx, frames);
-            cursor = next;
-            let _ = ctx.store.with_conn(|c| {
-                c.execute(
-                    "UPDATE chat_watches SET cursor = ?3 WHERE key_id = ?1 AND conversation = ?2",
-                    params![watch.key.id, watch.conversation, cursor],
-                )
-                .map(|_| ())
-            });
-            if count < PAGE as usize {
-                break;
-            }
-        }
+        messages(ctx, &machine_id, &watch, &conversation).await;
         items(ctx, &machine_id, &watch, &conversation, &mut open_items).await;
     }
     ctx.chat.sent().retain(|pair| open_items.contains(pair));
+    ctx.chat
+        .sent_messages()
+        .retain(|pair, _| live.contains(pair));
+}
+
+/// What is new in a watched conversation (§5.7.4). The functions a message calls run after the
+/// agent wrote it, so the cursor stays before the last message while that one has calls: it is
+/// read again at each look and sent again only when it says something else.
+async fn messages(ctx: &Arc<Ctx>, machine_id: &str, watch: &Watch, conversation: &Allowed) {
+    let pair = (watch.key.id.clone(), watch.conversation.clone());
+    let mut cursor = watch.cursor.clone();
+    for _ in 0..4 {
+        let Ok((page, next)) = transcript(ctx, conversation, cursor.as_deref(), PAGE).await else {
+            return;
+        };
+        let Some(last) = page.last() else {
+            return;
+        };
+        let count = page.len();
+        let last_id = last["id"].as_str().map(str::to_owned);
+        let running =
+            last["role"] == "agent" && last["calls"].as_array().is_some_and(|c| !c.is_empty());
+        let keep = if running {
+            before_last(ctx, conversation, cursor.as_deref(), count).await
+        } else {
+            next.clone()
+        };
+        let digests: Sent = page
+            .iter()
+            .filter_map(|m| Some((m["id"].as_str()?.to_owned(), digest(m))))
+            .collect();
+        let sent = ctx
+            .chat
+            .sent_messages()
+            .get(&pair)
+            .cloned()
+            .unwrap_or_default();
+        let fresh: Vec<Value> = page
+            .into_iter()
+            .filter(|m| {
+                m["id"]
+                    .as_str()
+                    .is_none_or(|id| sent.get(id) != digests.get(id))
+            })
+            .collect();
+        let nothing = fresh.is_empty();
+        if !nothing {
+            let bodies = messages_frames(&watch.conversation, fresh, keep.as_deref());
+            let frames = seal_frames(ctx, machine_id, &watch.key, None, bodies);
+            if frames.is_empty() {
+                return;
+            }
+            send_frames(ctx, frames);
+        }
+        ctx.chat.sent_messages().insert(pair.clone(), digests);
+        if keep != watch.cursor {
+            let _ = ctx.store.with_conn(|c| {
+                c.execute(
+                    "UPDATE chat_watches SET cursor = ?3 WHERE key_id = ?1 AND conversation = ?2",
+                    params![watch.key.id, watch.conversation, keep],
+                )
+                .map(|_| ())
+            });
+        }
+        // Entries that are no message can fill the page after the one that waits: look past them.
+        if running && nothing && next.is_some() && next != last_id {
+            cursor = next;
+        } else if count < PAGE as usize {
+            return;
+        } else {
+            cursor = keep;
+        }
+    }
+}
+
+/// The cursor before the last of the `count` messages after `after`. A cursor is the provider's
+/// own, so it is asked for: one message less.
+async fn before_last(
+    ctx: &Ctx,
+    conversation: &Allowed,
+    after: Option<&str>,
+    count: usize,
+) -> Option<String> {
+    let stay = after.map(str::to_owned);
+    if count < 2 {
+        return stay;
+    }
+    match transcript(ctx, conversation, after, count as u32 - 1).await {
+        Ok((page, cursor)) if page.len() < count => cursor.or(stay),
+        _ => stay,
+    }
+}
+
+fn digest(message: &Value) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    message.to_string().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The list of conversations, sent when it differs from what this browser last got. The cursor

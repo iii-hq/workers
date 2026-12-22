@@ -267,8 +267,14 @@ async fn rig() -> Option<Rig> {
                 .and_then(|a| a.parse().ok())
                 .unwrap_or(0);
             let limit = request.limit.unwrap_or(50) as usize;
-            let page: Vec<TranscriptMessage> = all.iter().skip(from).take(limit).cloned().collect();
-            let next = from + page.len();
+            let entries = &all[from.min(all.len())..all.len().min(from + limit)];
+            let next = from + entries.len();
+            // As in the harness, the limit counts entries, and some are no message.
+            let page: Vec<TranscriptMessage> = entries
+                .iter()
+                .filter(|m| m.role != "note")
+                .cloned()
+                .collect();
             Ok::<_, Error>(TranscriptResponse {
                 messages: page,
                 cursor: Some(next.to_string()),
@@ -1791,6 +1797,102 @@ async fn what_the_person_and_the_agent_say_is_in_no_database_file_no_log_and_no_
         }
     }
     assert!(leaks.is_empty(), "privacy found:\n- {}", leaks.join("\n- "));
+}
+
+// --- the live conversation while a function runs (§5.7.4) ----------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_goes_again_when_its_function_ends_and_not_when_nothing_changed() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let conversation = w
+        .open_conversation(json!({ "type": "project", "project_id": "p1" }), "go")
+        .await;
+    let calling = |id: &str, at: i64| {
+        let mut m = message(id, "agent", "On it.", at);
+        m.calls = vec!["shell::exec".into()];
+        m
+    };
+    let write = |change: &dyn Fn(&mut Vec<TranscriptMessage>)| {
+        change(&mut w.transcript.lock().unwrap());
+    };
+    let wake = || async {
+        call(
+            &w.person,
+            "session::on-message-added",
+            json!({ "session_id": w.external_of(&conversation) }),
+        )
+        .await
+        .unwrap()
+    };
+    let ids = |frame: &Value| -> Vec<String> {
+        frame["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let cursor = || -> Option<String> {
+        w.db()
+            .query_row(
+                "SELECT cursor FROM chat_watches WHERE conversation = ?1",
+                [&conversation],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    write(&|all| {
+        all.push(message("m0", "person", "go", 0));
+        all.push(calling("m1", 1));
+    });
+    w.chat("watch", json!({ "conversation": conversation }))
+        .await;
+    let live = w.live("messages", 1).await;
+    assert_eq!(ids(&live[0]), ["m0", "m1"], "sent before the function ends");
+    assert!(live[0]["messages"][1].get("failed").is_none());
+    // Two more looks while the function runs: nothing goes again.
+    for _ in 0..2 {
+        wake().await;
+        tokio::time::sleep(std::time::Duration::from_millis(3_200)).await;
+    }
+    assert_eq!(w.live("messages", 1).await.len(), 1);
+    assert_eq!(
+        cursor().as_deref(),
+        Some("1"),
+        "the watch waits before the message"
+    );
+    // The function fails: that message goes again, alone, and once.
+    write(&|all| all[1].failed = vec![0]);
+    wake().await;
+    let live = w.live("messages", 2).await;
+    assert_eq!(ids(&live[1]), ["m1"]);
+    assert_eq!(live[1]["messages"][0]["failed"], json!([0]));
+    // The next message ends the wait. What failed just before it goes with it.
+    write(&|all| {
+        all[1].failed = vec![];
+        all.push(message("m2", "agent", "Done.", 2));
+    });
+    wake().await;
+    let live = w.live("messages", 3).await;
+    assert_eq!(ids(&live[2]), ["m1", "m2"]);
+    until(5, || async {
+        (cursor().as_deref() == Some("3")).then_some(())
+    })
+    .await
+    .expect("the watch moved on");
+    // A page full of entries that are no message does not hide the one after them.
+    write(&|all| {
+        all.push(calling("m3", 3));
+        all.extend((0..100).map(|i| message(&format!("n{i}"), "note", "", 4)));
+        all.push(message("m4", "agent", "Back.", 5));
+    });
+    wake().await;
+    let live = w.live("messages", 5).await;
+    assert_eq!(
+        (ids(&live[3]), ids(&live[4])),
+        (vec!["m3".into()], vec!["m4".into()])
+    );
 }
 
 // --- the names of the work, sealed for each browser (§5.1) -------------------------------------------
