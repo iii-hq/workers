@@ -2281,6 +2281,9 @@ impl Rig {
             RegisterFunction::new(move |request: Value| {
                 sink.lock().unwrap().push(request.clone());
                 let account = *who.lock().unwrap();
+                if account == "silent" {
+                    return Err(Error::Handler("no answer this time".into()));
+                }
                 let folders: Vec<Value> = request["folders"]
                     .as_array()
                     .unwrap()
@@ -2560,17 +2563,33 @@ impl Rig {
     }
 }
 
-/// The fields of `value` are the ones the `iii-cloud` worker publishes for a function: none it does
-/// not know, and every one it needs.
-fn fits(function: &str, at: &str, value: &Value) {
+/// The published answer of a function has the fields this machine reads in it.
+fn answers_with(function: &str, answer: &Result<Value, &'static str>) {
+    let schema = published(function, "/response_schema");
+    for name in answer.as_ref().unwrap().as_object().unwrap().keys() {
+        assert!(
+            schema["properties"].get(name).is_some(),
+            "{function} has no {name}"
+        );
+    }
+}
+
+fn published(function: &str, at: &str) -> Value {
     let path = format!(
         "{}/../iii-cloud/tests/golden/schemas/{function}.json",
         env!("CARGO_MANIFEST_DIR")
     );
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let schema = golden
+    golden
         .pointer(at)
-        .unwrap_or_else(|| panic!("{function}{at}"));
+        .unwrap_or_else(|| panic!("{function}{at}"))
+        .clone()
+}
+
+/// The fields of `value` are the ones the `iii-cloud` worker publishes for a function: none it does
+/// not know, and every one it needs.
+fn fits(function: &str, at: &str, value: &Value) {
+    let schema = published(function, at);
     let object = value.as_object().unwrap();
     for name in object.keys() {
         assert!(
@@ -2699,6 +2718,7 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
         assert_eq!(handoff.asked.len(), 1);
         let asked = &handoff.asked[0];
         fits("iii-cloud.handoff", "/request_schema", asked);
+        answers_with("iii-cloud.handoff", &handoff.answer);
         let target = "/request_schema/definitions/HandoffTarget";
         fits("iii-cloud.handoff", target, &asked["target"]);
         assert_eq!(
@@ -2769,6 +2789,23 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
     assert!(entry.get("deploy").is_none(), "nobody asked yet: {entry}");
     answers.push(shown);
 
+    // A read the worker does not answer takes nothing away.
+    *linked.account.lock().unwrap() = "silent";
+    let reads = linked.asked.lock().unwrap().len();
+    w.moved().await;
+    until(10, || async {
+        (linked.asked.lock().unwrap().len() > reads).then_some(())
+    })
+    .await
+    .expect("it was asked");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let quiet = w.names(json!([])).await;
+    assert_eq!(quiet["machine"]["fixes"], true);
+    assert_eq!(told(&quiet).unwrap()[0]["state"], "ready");
+    let (_, answer) = deploy().await;
+    assert_eq!(reason(&answer), "unreachable");
+    *linked.account.lock().unwrap() = "connected";
+
     // The check grew old since the last read.
     let mut old = ready.clone();
     (old["state"], old["check_id"]) = (json!("working"), Value::Null);
@@ -2837,6 +2874,7 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
         [json!({ "handoff_id": "h1", "check_id": "c1", "pr": 42 })]
     );
     fits("iii-cloud.deploy", "/request_schema", &deploys[0]);
+    answers_with("iii-cloud.deploy", &linked.deploy.lock().unwrap().answer);
 
     w.plane.kill();
     let log = std::fs::read_to_string(&w.log).unwrap_or_default();

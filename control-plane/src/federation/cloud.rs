@@ -467,6 +467,7 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
     let known = lock(&ctx.federation.cloud.seen).clone();
     let began = now_ms();
     let mut told: Option<Vec<fixes::Told>> = None;
+    let mut answered = false;
     let mut fresh: BTreeMap<String, Status> = BTreeMap::new();
     for few in asked.chunks(AT_ONCE) {
         let asking: Vec<_> = few
@@ -483,6 +484,7 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
             let before = known.as_ref().and_then(|k| k.get(&id));
             match answer {
                 Ok(mut status) => {
+                    answered = true;
                     // Every answer has them all: they are not of this project.
                     told = status.fixes.take().or(told);
                     keep_known(&mut status, before);
@@ -500,7 +502,11 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
             }
         }
     }
-    let could = std::mem::replace(&mut *lock(&ctx.federation.cloud.can_fix), told.is_some());
+    // One that did not answer this time can still fix.
+    let turned = {
+        let mut can_fix = lock(&ctx.federation.cloud.can_fix);
+        answered && std::mem::replace(&mut *can_fix, told.is_some()) != told.is_some()
+    };
     let moved = ctx
         .store
         .with_tx(|conn| {
@@ -517,8 +523,7 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
         seen.values_mut().for_each(|status| status.read_at = None);
         seen
     };
-    let changed =
-        moved || could != told.is_some() || known.as_ref().map(says) != Some(says(&fresh));
+    let changed = moved || turned || known.as_ref().map(says) != Some(says(&fresh));
     *lock(&ctx.federation.cloud.seen) = Some(fresh);
     changed
 }
