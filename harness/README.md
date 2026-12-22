@@ -2449,7 +2449,12 @@ These internal functions serve the owning worker:
   `trust` or `terminal` (permission-requests §1–3), a JSON object of at most
   16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
   and the ask events, and reads only what the Needs-you index shows. A model's
-  `harness::ask` has no such fields. The same open again (same turn,
+  `harness::ask` has no such fields. A worker's card may also ask what a
+  model's may not: a question with no `options` is a free-text question (the
+  card shows only a field to type in, and the answer is its `other` text), a
+  question may have up to 12 options, and `free_text: false` on a question
+  makes it take only its options (the card shows no "Something else" row,
+  and an answer with `other` text for it is refused). The same open again (same turn,
   questions, `about` and object) answers the stored card while it is open; a
   question id that is another card already is refused with
   `harness/rejected` code `ask.question_id_taken`, and the same card no longer

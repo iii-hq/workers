@@ -80,12 +80,21 @@ type Manager struct {
 }
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var errDataDirInUse = errors.New("data_dir is already in use by another WhatsApp Go worker")
 
 func validSessionID(id string) error {
 	if !sessionIDPattern.MatchString(id) {
 		return errors.New("session_id must contain 1..64 letters, digits, underscores or hyphens")
 	}
 	return nil
+}
+
+// Only a held lock can be waited out; any other flock failure is final.
+func dataDirLockError(err error) error {
+	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		return errDataDirInUse
+	}
+	return fmt.Errorf("unable to lock data_dir: %w", err)
 }
 func NewManager(config Config, storage storageBackend) (*Manager, error) {
 	if storage == nil {
@@ -107,7 +116,7 @@ func NewManager(config Config, storage storageBackend) (*Manager, error) {
 	}
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		lock.Close()
-		return nil, errors.New("data_dir is already in use by another WhatsApp Go worker")
+		return nil, dataDirLockError(err)
 	}
 	if err = lock.Chmod(0600); err != nil {
 		lock.Close()

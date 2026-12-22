@@ -475,9 +475,12 @@ fired, retired — with host fallbacks for every slot), and
 inside global Settings; dirty/save/reset and schema validation stay
 host-owned), and `host.mentions` (draw the hover preview of the worker's own
 `@<provider>(id=…)` chat mentions; the generic card covers a renderer that
-is absent or throws). There is no generic schema-generated form fallback. A
-configuration form can opt into `{ layout: 'full' }` to receive the entire
-available editor width and height; contained layout remains the default.
+is absent or throws). Settings lists operator configurations even when no
+form is registered. You can find those entries by name and read their
+descriptions, but Settings does not fetch their values or offer field links.
+There is no generic schema-generated form fallback. A configuration form
+can opt into `{ layout: 'full' }` to receive the entire available editor
+width and height; contained layout remains the default.
 Renders are fenced by an ErrorBoundary and scoped under
 `data-iii-ui="<worker>"`. `ade::ui-manifest` (internal) lists the
 loadable assets. The `state` worker's `ui/` directory is the broad delivery
