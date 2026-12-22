@@ -48,6 +48,7 @@ export function lane(m: Memory, now: number): TimelineTrack {
     label: m.text,
     detail: left(until, moment()),
     hue: place(m.bank).hue,
+    muted: over,
     marks: over
       ? [{ at: from, for: until ? WEEK : HOUR }]
       : [

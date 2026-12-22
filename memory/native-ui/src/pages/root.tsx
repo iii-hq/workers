@@ -1,6 +1,6 @@
 /** The first page: the book on a phone; in a wide window, all it knows, what it learnt and what it is told, side by side. */
 
-import { Button, createSignal, Page, Segmented, Show, TextField } from '@iii-dev/native-ui'
+import { Button, createSignal, Page, Row, Segmented, Show, TextField } from '@iii-dev/native-ui'
 import type { Memory } from '../model/api'
 import { memories, ready, ruleCount } from '../store'
 import { isWide, Notice, Waiting } from '../ui'
@@ -37,7 +37,7 @@ function Wide() {
       onShortcut={(id: string) => void shortcut(id, sweep)}
       top={<Notice />}
       actions={
-        <>
+        <Row gap={8} align="center">
           <TextField
             testTag="wide-find"
             width={220}
@@ -52,7 +52,7 @@ function Wide() {
           <Button testTag="new" kind="outline" small icon="plus" onPress={() => newMemory()}>
             Tell it something
           </Button>
-        </>
+        </Row>
       }
     >
       <Show when={ready()} fallback={<Waiting />}>
