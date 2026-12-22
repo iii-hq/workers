@@ -256,6 +256,15 @@ async fn name_of(deps: &Deps, user: &str) -> String {
     }
 }
 
+/// The person's name as Slack shows it to others, when both who they are and
+/// their name are known.
+pub async fn person_name(deps: &Deps) -> Option<String> {
+    let person = person(deps).await?;
+    let name = name_of(deps, &person).await;
+    // `name_of` answers the id when Slack does not say the name.
+    (name != person).then_some(name)
+}
+
 /// `#name` of a channel, when Slack says it.
 async fn channel_label(deps: &Deps, channel: &str) -> Option<String> {
     let key = format!("#{channel}");

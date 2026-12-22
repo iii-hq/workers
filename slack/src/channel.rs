@@ -100,7 +100,8 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     });
 }
 
-/// `slack::attention::status`: ready with a bot token; the account is the workspace's name.
+/// `slack::attention::status`: ready with a bot token; the account is the
+/// workspace's name and the person is who Slack shows them as.
 pub async fn status(deps: &Deps) -> StatusResponse {
     let ready = deps.cfg().await.has_bot();
     let account = deps
@@ -113,6 +114,7 @@ pub async fn status(deps: &Deps) -> StatusResponse {
         ready,
         account,
         window: None,
+        person: crate::inbound::person_name(deps).await,
     }
 }
 

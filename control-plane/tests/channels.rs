@@ -76,6 +76,7 @@ async fn channel_worker(
                         ready: false,
                         account: None,
                         window: None,
+                        person: None,
                     }),
                     _ => Ok(StatusResponse {
                         ready: true,
@@ -84,6 +85,7 @@ async fn channel_worker(
                             open: true,
                             until: Some(9),
                         }),
+                        person: None,
                     }),
                 }
             }

@@ -92,6 +92,7 @@ func newAttentionFixture(applied, paired bool) *attentionFixture {
 			return "NATIVE" + string(rune('A'+len(f.native))), nil
 		},
 		nativeAccount: func(string) string { return "5511999990000" },
+		nativeName:    func(string) string { return "Ada" },
 		now:           func() time.Time { return f.clock },
 	}
 	// The person wrote to the Cloud number just now: the window is open.
@@ -580,7 +581,7 @@ func TestTheWindowClosesTwentyFourHoursAfterThePersonsLastMessage(t *testing.T) 
 	// Native mode has no window.
 	native := newAttentionFixture(true, true)
 	native.service.config = func(context.Context) (Config, error) { return DefaultConfig(), nil }
-	if status = native.service.status(ctx); !status.Ready || status.Account != "5511999990000" || status.Window != nil {
+	if status = native.service.status(ctx); !status.Ready || status.Account != "5511999990000" || status.Person != "Ada" || status.Window != nil {
 		t.Fatalf("native status: %+v", status)
 	}
 	if got = native.service.deliver(ctx, deliverTo(approvalItem("r_w3"), "5511999990000@s.whatsapp.net")); !got.Delivered {

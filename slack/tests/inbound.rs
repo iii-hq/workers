@@ -811,3 +811,10 @@ async fn a_file_in_a_dm_the_bot_is_not_in_is_reported_with_its_name_and_other_su
     settle().await;
     assert_eq!(rig.received().len(), 1);
 }
+
+#[tokio::test]
+async fn status_says_the_persons_name_as_slack_shows_it() {
+    let rig = rig(true, &[]).await;
+    let status = slack::channel::status(&rig.deps).await;
+    assert_eq!(status.person.as_deref(), Some("Ana"));
+}

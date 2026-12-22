@@ -110,6 +110,20 @@ async fn bot_username(deps: &Deps) -> Option<String> {
         .and_then(|me| me["username"].as_str().map(str::to_string))
 }
 
+/// The first name in the paired chat: only a chat with one person has one.
+async fn person_name(deps: &Deps) -> Option<String> {
+    let timeout = deps.cfg().await.timeout_ms;
+    let chat_id = state::get_string(&deps.iii, STATE_SCOPE, destination_key(), timeout)
+        .await?
+        .parse()
+        .ok()?;
+    let chat = telegram::get_chat(deps, chat_id).await.ok()?;
+    chat["first_name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
 /// `telegram-bot::attention::status`: ready when the identity can be proven (see
 /// [`identity_proven`]) and the bot answers; the account is the bot's `@name`.
 pub async fn status(deps: &Deps) -> StatusResponse {
@@ -119,6 +133,7 @@ pub async fn status(deps: &Deps) -> StatusResponse {
         ready: proven && username.is_some(),
         account: username.map(|name| format!("@{name}")),
         window: None,
+        person: person_name(deps).await,
     }
 }
 

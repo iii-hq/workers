@@ -355,6 +355,19 @@ async fn status_of(ctx: &Ctx, found: &Found) -> Status {
     }
 }
 
+/// The person's name as the channel shows them to others, when its `status`
+/// function says.
+pub(crate) async fn person_name(ctx: &Ctx, found: &Found) -> Option<String> {
+    let function = found.manifest.status.as_ref()?;
+    let answer = call_channel_within(ctx, found, function, &StatusRequest {}, 5_000)
+        .await
+        .ok()?;
+    let name = serde_json::from_value::<StatusResponse>(answer)
+        .ok()?
+        .person?;
+    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
 async fn list(ctx: &Ctx) -> Result<ChannelsResponse, Error> {
     person_only(ctx)?;
     rows(ctx).await

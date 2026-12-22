@@ -78,6 +78,9 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
     let telegram = standin::start(|r| match r.method() {
         "sendMessage" => json!({ "ok": true, "result": { "message_id": 500 } }),
         "getMe" => json!({ "ok": true, "result": { "username": "iii_bot" } }),
+        "getChat" if r.body["chat_id"] == 123 => {
+            json!({ "ok": true, "result": { "type": "private", "first_name": "Ada" } })
+        }
         "getChat" => {
             let public = r.body["chat_id"] == 555;
             json!({ "ok": true, "result": if public { json!({ "username": "teamchat" }) } else { json!({}) } })
@@ -677,6 +680,11 @@ async fn status_names_the_bot_and_link_gives_the_conversation() {
         (status.ready, status.account.as_deref()),
         (true, Some("@iii_bot"))
     );
+    // Nobody paired yet, then the paired chat's first name.
+    assert_eq!(status.person, None);
+    rig.store("channel:sender", json!("123"));
+    let paired = channel::status(&rig.deps).await;
+    assert_eq!(paired.person.as_deref(), Some("Ada"));
     let rig_no_secret = self::rig(true, webhook_with(None)).await;
     assert!(!channel::status(&rig_no_secret.deps).await.ready);
 

@@ -114,6 +114,8 @@ pub struct ChannelAccount {
     pub domain: String,
     /// The address mail is sent from.
     pub address: String,
+    /// The display name of `from` ("Ada" in `Ada <ada@acme.dev>`).
+    pub display_name: Option<String>,
 }
 
 pub fn channel_account(cfg: &WorkerConfig) -> Option<ChannelAccount> {
@@ -132,6 +134,7 @@ pub fn mail_account(name: &str, account: &AccountConfig) -> Option<ChannelAccoun
         name: name.to_owned(),
         domain: domain_of(mailbox.email.as_ref())?,
         address: mailbox.email.to_string(),
+        display_name: mailbox.name.filter(|name| !name.trim().is_empty()),
     })
 }
 
@@ -238,6 +241,7 @@ impl Attention {
         let account = channel_account(&cfg);
         Ok(StatusResponse {
             ready: account.is_some(),
+            person: account.as_ref().and_then(|a| a.display_name.clone()),
             account: account.map(|a| a.address),
             window: None,
         })
@@ -1111,6 +1115,7 @@ mod tests {
         let status = attention.status(StatusRequest {}).await.unwrap();
         assert!(status.ready && status.window.is_none());
         assert_eq!(status.account.as_deref(), Some("iii@mail.example.com"));
+        assert_eq!(status.person.as_deref(), Some("iii"));
         attention
             .withdraw(WithdrawRequest {
                 item_ref: "r_abc123".into(),
@@ -1256,7 +1261,8 @@ mod tests {
             Some(ChannelAccount {
                 name: "notify".into(),
                 domain: "mail.example.com".into(),
-                address: "iii@mail.example.com".into()
+                address: "iii@mail.example.com".into(),
+                display_name: Some("iii".into())
             })
         );
         assert_eq!(channel_account(&WorkerConfig::default()), None);
