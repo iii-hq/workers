@@ -455,7 +455,7 @@
 .chat-prose-image-chip__host {
   padding-left: 8px;
   border-left: 2px solid var(--color-ink);
-  font-weight: 500;
+  font-weight: var(--font-weight-medium);
   overflow-wrap: anywhere;
 }
 
