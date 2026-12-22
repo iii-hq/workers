@@ -31,7 +31,7 @@ import { troubled } from '../many'
 import type { Letter } from '../model/api'
 import { isExpired, titleText } from '../model/letters'
 import { putBackAt, unheardText } from '../model/pace'
-import { columnsOf, SENT, sorted } from '../model/table'
+import { columnsOf, sorted, WHEN } from '../model/table'
 import { count, grouped, whenText } from '../model/time'
 import { usePicking } from '../picking'
 import {
@@ -58,7 +58,7 @@ export function TriagePage(props: { params: JsonObject }) {
   const queue = () => queueOf(name())
   useLetters(() => [name()])
   const p = usePicking(name, typeof props.params.kind === 'string' ? props.params.kind : null)
-  const [sort, setSort] = createSignal<GridSort>({ id: SENT, dir: 'asc' })
+  const [sort, setSort] = createSignal<GridSort>({ id: WHEN, dir: 'asc' })
   const [cursor, setCursor] = createSignal<string | null>(typeof props.params.id === 'string' ? props.params.id : null)
   const total = () => {
     const q = queue()

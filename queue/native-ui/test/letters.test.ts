@@ -7,6 +7,7 @@ import {
   hintsFor,
   hueOf,
   isExpired,
+  partsOf,
   readTogether,
   reasonKey,
   searchText,
@@ -15,7 +16,7 @@ import {
   underText,
   withData,
 } from '../src/model/letters'
-import { columnsOf, sorted } from '../src/model/table'
+import { columnsOf, sorted, WHEN } from '../src/model/table'
 import { changesIn, stepsOf } from '../src/model/tries'
 import { CLOCK, LETTERS, NAMED, NOW, ODD, old, STOCK, TOPIC } from './data'
 
@@ -282,6 +283,51 @@ describe('the fields', () => {
     // Without a value they stay last, either way.
     expect((by('order', 'desc').at(-1)?.data as { order: unknown }).order).toBeNull()
     expect((by('order', 'asc').at(-1)?.data as { order: unknown }).order).toBeNull()
+  })
+
+  it('without a time they were sent at tell when they gave up', () => {
+    const named = emails.map((l) => ({ ...l, sentAt: null }))
+    const columns = columnsOf(named, readTogether(named), null, CLOCK, NOW)
+    expect(columns[0].title).toBe('gave up')
+    expect(columns[0].value?.(named[3])).toBe(named[3].failedAt)
+    expect(sorted(named, columns, { id: WHEN, dir: 'desc' })[0].failedAt).toBe(
+      Math.max(...named.map((l) => l.failedAt ?? 0)),
+    )
+    const neither = named.map((l) => ({ ...l, failedAt: null }))
+    expect(columnsOf(neither, readTogether(neither), null, CLOCK, NOW)[0].title).toBe('to')
+  })
+
+  it('that are cut say how much there is, not how much is here', () => {
+    const items = Array.from({ length: 200 }, (_, i) => i)
+    const said = (cut: { path: string[]; kept: number; of: number }[]) => {
+      const [l] = readLetters([{ id: 'a', payload: { to: 'mira@acme.example', order: items }, cut, retries: 1 }], TOPIC)
+      return underText(l, readTogether([l]), CLOCK, NOW)
+    }
+    expect(said([{ path: ['order'], kept: 200, of: 10_000 }])).toBe('order 10,000 items')
+    expect(said([])).toBe('order 200 items')
+  })
+
+  it('that are cut have no note beside the part that is here: it is said under it', () => {
+    const cut = [{ path: ['order'], kept: 200, of: 10_000 }]
+    const data = { to: 'mira@acme.example', order: Array.from({ length: 200 }, (_, i) => i) }
+    const [l] = readLetters([{ id: 'a', payload: data, cut, retries: 1 }], TOPIC)
+    const { whole, parts } = partsOf(l)
+    expect(hintsFor(whole ?? null, readTogether([l])).map((h) => h.path[0])).toEqual(['to'])
+    expect(parts.map((p) => [p.field, p.said])).toEqual([['order', 'The first 200 of 10,000 items']])
+  })
+
+  it('with names of their own are not all read, and it is said', () => {
+    const own = (n: number) => plain(Array.from({ length: 80 }, (_, i) => ({ to: `p${i}`, ...own1(i, n), order: i })))
+    const own1 = (i: number, n: number) => Object.fromEntries(Array.from({ length: n }, (_, k) => [`f${i}_${k}`, k]))
+    const few = readTogether(own(1))
+    expect(few.uncompared).toBe(false)
+    expect(few.fields.size).toBe(82)
+    const many = readTogether(own(30))
+    expect(many.uncompared).toBe(true)
+    expect(many.fields.size).toBeLessThanOrEqual(210)
+    // What all of them have is among the ones that were.
+    expect(many.fields.get('order')?.count).toBe(80)
+    expect(many.title).toBe('to')
   })
 
   it('that change are counted', () => {

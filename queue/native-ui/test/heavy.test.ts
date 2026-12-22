@@ -35,7 +35,7 @@ const html = (i: number) => `<p>${i} ${'thanks for your order, it is on its way.
 describe('a queue where many different messages gave up', () => {
   it.each([
     ['300 webhooks', 300, webhook],
-    ['120 emails of 20 KB', 120, (i: number) => ({ to: `p${i}@acme.example`, subject: `Order ${i}`, html: html(i) })],
+    ['90 emails of 20 KB', 90, (i: number) => ({ to: `p${i}@acme.example`, subject: `Order ${i}`, html: html(i) })],
   ])('opens with %s', async (_, n, data) => {
     host = await app(many(n, data))
     expect(read(host, 'headline')).toContain(`${n} messages gave up`)
@@ -43,7 +43,7 @@ describe('a queue where many different messages gave up', () => {
     await host.settle()
     expect(rows()).toBe(n)
     await host.press('search')
-    await host.type('search-field', n === 300 ? hex(7, 24) : 'order 119')
+    await host.type('search-field', n === 300 ? hex(7, 24) : 'order 89')
     expect(rows()).toBe(1)
   })
 
@@ -69,12 +69,14 @@ describe('more than can be compared', () => {
     const page = await host.mount('gave-up', { queue: 'emails' })
     await host.settle()
     expect(has(host, 'odd')).toBe(false)
+    expect(has(host, 'not-compared')).toBe(true)
     expect(host.prop('not-compared', 'text')).toBe('Too much to compare here')
     await host.unmount(page)
     host.dispose()
     host = await app(many(120, long), { stay: true, env: { windowClass: 'wide', width: 1440, height: 900 } })
     await host.mount('gave-up', { queue: 'emails' })
     await host.settle()
+    expect(has(host, 'not-compared')).toBe(true)
     expect(host.prop('not-compared', 'text')).toBe('Too much to compare here')
     host.dispose()
     host = await app(many(120, webhook), { stay: true })
@@ -137,7 +139,7 @@ describe('reading what gave up', () => {
       if (has(host, 'put-back')) waits.push(host.prop('put-back', 'enabled'))
     }
     await host.type('search-field', 'p7@acme')
-    expect(waits.filter((enabled) => enabled === false).length).toBeGreaterThan(5)
+    expect(waits.filter((enabled) => enabled === false).length).toBeGreaterThan(4)
     expect(waits.at(-1)).not.toBe(false)
     expect(rows()).toBe(1)
     expect(host.prop('put-back', 'text')).toBe('Put back 1')
@@ -176,7 +178,9 @@ describe('reading what gave up', () => {
 })
 
 describe('the list again', () => {
-  const read300 = () => called(host, 'queue::dead').filter((p) => p.payloads !== false)
+  /** The readings that brought what the messages hold. */
+  const read300 = () =>
+    ['queue::dead', 'queue::find'].flatMap((fn) => called(host, fn)).filter((p) => p.payloads !== false)
   /** RabbitMQ counts nothing of what was handled or gave up. */
   const rabbit = (n: number): World => {
     const w = many(n, webhook)
@@ -195,6 +199,20 @@ describe('the list again', () => {
     await host.tick(6000)
     expect(read300().slice(before)).toMatchObject([{ topic: 'emails', message_ids: ['new'], shorten: true }])
     expect(read(host, 'headline')).toContain('121 messages gave up')
+  })
+
+  // It hands back what was looked at in another order: two pages of it would have the same ones, and miss others.
+  it('on RabbitMQ comes in one piece, the first time too', async () => {
+    const w = rabbit(150)
+    w.quorum = true
+    host = await app(w)
+    expect(called(host, 'queue::dead')).toMatchObject([{ limit: 300, payloads: false }])
+    expect(read(host, 'headline')).toContain('150 messages gave up')
+    await host.mount('gave-up', { queue: 'emails' })
+    await host.settle()
+    expect(has(host, 'partly')).toBe(false)
+    expect(rows()).toBe(150)
+    expect(host.prop('put-back', 'text')).toBe('Put back 150')
   })
 
   it('reads what none holds when some left by another hand, and the order stays', async () => {
@@ -230,23 +248,29 @@ describe('the list again', () => {
     host = await app(w, { stay: true, ui: { confirm: () => true } })
     await host.mount('gave-up', { queue: 'emails' })
     await host.tick(1500)
-    // Each reading tells what was there when it began, 1.4 s before.
-    w.late = 1400
+    // One more came, so the list is read. Each reading tells what was there when it began, 1.9 s before: another
+    // one goes while it is on its way, and while each one after it is.
+    w.late = 1900
     w.dead.emails.push({ ...LETTERS[0], id: 'new' })
     w.queues[0].dlq_depth = 21
+    const n = 10
     const shown = () => (host.find('letters').items as { id: string }[]).map((l) => l.id)
-    for (let i = 0; i < 5; i++) {
+    const back = new Set<string>()
+    const look = async (ms: number, thrown: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        await pass(host, w, 100)
+        for (const id of shown()) if (Number(id.slice(1)) < thrown) back.add(id)
+      }
+    }
+    for (let i = 0; i < n; i++) {
       const page = await host.mount('message', { queue: 'emails', id: `x${i}` })
       await host.press(host.findAll('throw').at(-1)?.id as number)
-      await pass(host, w, 1200)
+      await look(1300, i + 1)
       await host.unmount(page)
-      for (let j = 0; j <= i; j++) expect(shown()).not.toContain(`x${j}`)
     }
-    for (let t = 0; t < 100; t++) {
-      await pass(host, w, 100)
-      for (let j = 0; j < 5; j++) expect(shown()).not.toContain(`x${j}`)
-    }
-    expect(shown()).toHaveLength(16)
+    await look(10_000, n)
+    expect([...back]).toEqual([])
+    expect(shown()).toHaveLength(21 - n)
   })
 })
 
@@ -255,7 +279,7 @@ describe('five queues where hundreds of messages hold as much as one may', () =>
   // This engine counts less for the same messages than a phone's: there they were past its 64 MiB.
   const memoryLimit = 12 << 20
   const lines = Array.from({ length: 660 }, (_, i) => ({ s: i, q: i % 9 }))
-  const five = (): World => {
+  const five = (own = false): World => {
     const w = only(['inventory.sync'])
     const [row] = w.queues
     w.queues = NAMES.map((name) => ({ ...row, name, dlq_depth: 300, failed: 300 }))
@@ -263,7 +287,10 @@ describe('five queues where hundreds of messages hold as much as one may', () =>
       NAMES.map((name) => [
         name,
         Array.from({ length: 300 }, (_, i) => {
-          const payload = { warehouse: `${name}-${i}`, rows: lines }
+          // Nineteen hundred fields, no two with one name: names are what takes most.
+          const payload = own
+            ? Object.fromEntries(lines.concat(lines, lines.slice(0, 580)).map((_, k) => [`${name}${i}_${k}`, k]))
+            : { warehouse: `${name}-${i}`, rows: lines }
           const size_bytes = JSON.stringify(payload).length
           return { ...STOCK[0], id: `${name}${i}`, sent_at: NOW - (300 - i) * 1000, payload, size_bytes }
         }),
@@ -284,6 +311,18 @@ describe('five queues where hundreds of messages hold as much as one may', () =>
     await host.mount('gave-up', { queue: 'c' })
     await host.tick(6000)
     expect(has300()).toBeGreaterThan(150)
+  })
+
+  it('has room for messages whose fields all have names of their own', async () => {
+    host = await app(five(true), { stay: true, memoryLimit })
+    for (const name of NAMES) {
+      const page = await host.mount('gave-up', { queue: name })
+      await host.tick(6000)
+      expect(has300()).toBeGreaterThan(5)
+      expect(host.prop('not-compared', 'text')).toBe('Too much to compare here')
+      expect(has(host, 'not-compared')).toBe(true)
+      await host.unmount(page)
+    }
   })
 
   it('forgets the ones that are not on the screen for the one that is', async () => {

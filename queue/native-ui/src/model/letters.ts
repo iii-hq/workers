@@ -49,6 +49,9 @@ const SHORT = 320
 const BUDGET = 300_000
 /** The fields read of one message; past them, only the ones with a name known here. */
 const FIELDS = 40
+/** The fields read of one group; past them, only the ones with a name known here. A field that all of them have is
+ * among the first. */
+const NAMES = 200
 /** The most of an error that tells it from another. */
 const ERROR = 300
 
@@ -106,7 +109,7 @@ export interface Reading {
   /** The most common first; empty when no error was kept. */
   reasons: Reason[]
   odd: Map<string, Odd>
-  /** There is too much in them to say whether one is odd. */
+  /** There is too much in them to say whether one is odd, or to read all their fields side by side. */
   uncompared: boolean
   fields: Map<string, Seen>
   count: number
@@ -124,14 +127,19 @@ function namesOf(data: Fields): string[] {
   return [...first, ...KNOWN.filter((name) => name in data && !first.includes(name))]
 }
 
-function look(letters: readonly Letter[]): Map<string, Seen> {
+function look(letters: readonly Letter[]): { fields: Map<string, Seen>; all: boolean } {
   const all = new Map<string, Seen>()
+  let left = false
   const others = new Map<Seen, Set<JsonValue>>()
   for (const letter of letters) {
     const data = fieldsOf(letter.data) ?? {}
     for (const name of namesOf(data)) {
       const value = data[name] as JsonValue
       let seen = all.get(name)
+      if (!seen && all.size >= NAMES && !KNOWN.includes(name)) {
+        left = true
+        continue
+      }
       if (!seen) {
         seen = { name, count: 0, types: new Map(), texts: new Map(), numbers: [], different: 0 }
         all.set(name, seen)
@@ -146,7 +154,7 @@ function look(letters: readonly Letter[]): Map<string, Seen> {
     }
   }
   for (const [seen, rest] of others) seen.different = seen.texts.size + rest.size
-  return all
+  return { fields: all, all: !left }
 }
 
 const mostly = (seen: Seen | undefined, type: string, of: number): seen is Seen =>
@@ -342,7 +350,7 @@ export function arranged(data: JsonValue, first: readonly (string | null)[]): Js
 /** What a group has in common. `known`: the kinds it had before, which keep their colours. */
 export function readTogether(letters: readonly Letter[], known: readonly string[] = []): Reading {
   const count = letters.length
-  const fields = look(letters)
+  const { fields, all } = look(letters)
   const title = titleOf(fields, count)
   const kind = kindOf(fields, count, title)
   const expires = [...fields.keys()].find((name) => EXPIRES.test(name)) ?? null
@@ -367,7 +375,7 @@ export function readTogether(letters: readonly Letter[], known: readonly string[
     kinds,
     reasons: reasonsOf(letters),
     odd: odd ?? new Map(),
-    uncompared: odd === null,
+    uncompared: odd === null || !all,
     fields,
     count,
   }
@@ -410,12 +418,18 @@ export function expiredKind(letters: readonly Letter[], r: Reading, now: number)
   return all && all.count === gone.length && gone.every((l) => kindText(l, r) === kind) ? all.value : null
 }
 
-/** A value in a few words. */
-export function shortText(value: JsonValue | undefined, clock: Clock, now: number): string {
+/** `10,000 items`, of all there are: `of` when only the start of them is here. */
+const sizeText = (value: JsonValue[] | Fields, of?: number): string => {
+  const n = of ?? (Array.isArray(value) ? value : Object.keys(value)).length
+  const what = Array.isArray(value) ? 'item' : 'field'
+  return `${grouped(n)} ${n === 1 ? what : `${what}s`}`
+}
+
+/** A value in a few words. `of`: how much there is of one that was cut. */
+export function shortText(value: JsonValue | undefined, clock: Clock, now: number, of?: number): string {
   if (value === null || value === undefined) return 'empty'
   if (typeof value === 'boolean') return value ? 'yes' : 'no'
-  if (Array.isArray(value)) return value.length === 1 ? '1 item' : `${value.length} items`
-  if (typeof value === 'object') return `${Object.keys(value).length} fields`
+  if (typeof value === 'object') return sizeText(value, of)
   const at = typeof value === 'string' ? instantOf(value) : null
   if (at !== null) return whenText(clock, at, now)
   const text = String(value)
@@ -429,12 +443,13 @@ export function underText(letter: Letter, r: Reading, clock: Clock, now: number)
   const data = fieldsOf(letter.data)
   if (!data) return letter.calls ?? ''
   const kind = kindText(letter, r)
+  const short = (name: string) =>
+    shortText(data[name], clock, now, letter.cut.find(({ path }) => path.length === 1 && path[0] === name)?.of)
   const at = expiryOf(letter, r)
   if (at !== null && at <= now) return [kind, `expired ${whenText(clock, at, now)}`].filter(Boolean).join(' · ')
   if (kind !== null || r.second) {
     const second = r.second ? data[r.second] : undefined
-    const said =
-      r.second && second !== undefined && second !== null ? `${words(r.second)} ${shortText(second, clock, now)}` : null
+    const said = r.second && second !== undefined && second !== null ? `${words(r.second)} ${short(r.second)}` : null
     if (kind !== null || said) return [kind, said].filter(Boolean).join(' · ')
   }
   // No field says what it is: the first ones do, a yes or a no after the others.
@@ -443,7 +458,7 @@ export function underText(letter: Letter, r: Reading, clock: Clock, now: number)
     .filter((name) => name !== r.title && (data[name] === null || typeof data[name] !== 'object'))
     .sort((a, b) => flag(a) - flag(b))
     .slice(0, 2)
-    .map((name) => `${words(name)} ${shortText(data[name], clock, now)}`)
+    .map((name) => `${words(name)} ${short(name)}`)
     .join(' · ')
 }
 
@@ -458,16 +473,26 @@ export interface Part {
 
 const weights = new WeakMap<Letter, number>()
 
-/** How many bytes of a message are here. */
+/** A field with a name of its own takes so many bytes more than are in the message. */
+const NAMED = 64
+
+/** About how many bytes of a message are here. */
 export function weightOf(letter: Letter): number {
-  if (!letter.cut.length) return letter.bytes
   let bytes = weights.get(letter)
   if (bytes === undefined) {
-    bytes = JSON.stringify(letter.data).length
+    const fields = Object.keys(fieldsOf(letter.data) ?? {}).length
+    bytes = letter.cut.length ? JSON.stringify(letter.data).length : letter.bytes
+    // Messages of a few fields have the same ones, and share their names.
+    bytes += NAMED * Math.max(0, fields - FIELDS)
     weights.set(letter, bytes)
   }
   return bytes
 }
+
+/** When it was sent, or when it gave up where nothing says that: the order of the list. */
+export const timeOf = (l: Letter): number | null => l.sentAt ?? l.failedAt
+/** Whether anything says when these were sent. */
+export const toldSent = (letters: readonly Letter[]): boolean => letters.some((l) => l.sentAt !== null)
 
 /** Whether `now`, read without what it holds, is the message `was`: it may have gone back and given up again. */
 export const sameLetter = (was: Letter, now: Letter): boolean =>
@@ -581,10 +606,9 @@ const decimalsOf = (n: number): number => Math.min((String(n).split('.')[1] ?? '
 const moneyLike = (numbers: readonly number[]): boolean =>
   numbers.length > 1 && numbers.some((n) => !Number.isInteger(n)) && numbers.every((n) => decimalsOf(n) <= 2)
 
-/** What the others have in this field, in a few words. */
+/** What the others have in this field, in a few words. All of the value is here: one that was cut is not among these. */
 function noteOf(value: JsonValue, seen: Seen | undefined, count: number): string {
-  if (Array.isArray(value)) return value.length === 1 ? '1 item' : `${value.length} items`
-  if (value !== null && typeof value === 'object') return `${Object.keys(value).length} fields`
+  if (value !== null && typeof value === 'object') return sizeText(value)
   if (seen && count > 1) {
     if (seen.count === count && seen.different === 1) return `same in all ${count}`
     if (typeof value === 'number' && moneyLike(seen.numbers)) {

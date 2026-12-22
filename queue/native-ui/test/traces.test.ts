@@ -19,7 +19,7 @@ const open = async (page: string, params: object = {}, w: World = world(), optio
 }
 /** The readings that brought what the messages hold: which queue, and from where or which ones. */
 const bodies = () => [
-  ...called(host, 'queue::dead')
+  ...[...called(host, 'queue::dead'), ...called(host, 'queue::find')]
     .filter((p) => p.payloads !== false)
     .map((p) => `${p.topic} from ${p.message_ids ?? p.offset}`),
   ...called(host, 'queue::waiting')

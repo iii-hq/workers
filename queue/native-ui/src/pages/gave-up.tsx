@@ -30,7 +30,7 @@ import {
 import { putBackAll, throwAway, wentOf } from '../actions'
 import { useAim } from '../aim'
 import { MostSaid } from '../many'
-import { hueOf, isExpired, reasonKey, titleText, underText } from '../model/letters'
+import { hueOf, isExpired, reasonKey, timeOf, titleText, toldSent, underText } from '../model/letters'
 import { waits } from '../model/pace'
 import { count, grouped, plural } from '../model/time'
 import { type Picking, usePicking } from '../picking'
@@ -85,7 +85,7 @@ function Letters(props: { params: JsonObject }) {
     source.set(
       p.shown().map((l) => ({
         id: l.id,
-        at: l.sentAt,
+        at: timeOf(l),
         hue: hueOf(l, p.reading()),
         title: titleText(l, p.reading()),
         under: underText(l, p.reading(), clock(), now()),
@@ -205,7 +205,7 @@ function Letters(props: { params: JsonObject }) {
                 <Row gap={12} align="center" padding={[0, 4, 0, SIDE]} visible={p.shown().length > 0}>
                   <Text role="micro" tone="muted" weight={1} testTag="order">
                     {!p.onPicks()
-                      ? 'SENT, OLDEST FIRST'
+                      ? `${toldSent(p.shown()) ? 'SENT' : 'GAVE UP'}, OLDEST FIRST`
                       : p.chosen().length
                         ? `${p.chosen().length} PICKED`
                         : 'THE ONES YOU PICKED LEFT'}

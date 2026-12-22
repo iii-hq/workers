@@ -2,21 +2,21 @@
 
 import type { GridColumn, GridSort, GridSummary } from '@iii-dev/native-ui'
 import type { Letter } from './api'
-import { fieldsOf, instantOf, type Reading } from './letters'
+import { fieldsOf, instantOf, type Reading, toldSent } from './letters'
 import { type Clock, whenText } from './time'
 
-export const SENT = '$sent'
+/** When each was sent, or gave up. */
+export const WHEN = '$when'
 export const TRIES = '$tries'
 /** The title, the kind and so many more: the panel shows the rest. */
 const MORE = 5
 
-/** How many were sent in each sixth of the time they span. */
-function spread(letters: readonly Letter[], clock: Clock, now: number): GridSummary | undefined {
-  const sent = letters.flatMap((l) => (l.sentAt ? [l.sentAt] : []))
-  const [from, to] = [Math.min(...sent), Math.max(...sent)]
-  if (sent.length < 2 || from === to) return undefined
+/** How many there are in each sixth of the time they span. */
+function spread(times: readonly number[], clock: Clock, now: number): GridSummary | undefined {
+  const [from, to] = [Math.min(...times), Math.max(...times)]
+  if (times.length < 2 || from === to) return undefined
   const bars = new Array<number>(6).fill(0)
-  for (const at of sent) bars[Math.min(5, Math.floor(((at - from) / (to - from)) * 6))]++
+  for (const at of times) bars[Math.min(5, Math.floor(((at - from) / (to - from)) * 6))]++
   return {
     kind: 'bars',
     parts: bars.map((value, i) => ({ value, label: whenText(clock, from + ((to - from) * i) / 6, now) })),
@@ -30,9 +30,14 @@ export function columnsOf(
   clock: Clock,
   now: number,
 ): GridColumn<Letter>[] {
-  const columns: GridColumn<Letter>[] = [
-    { id: SENT, title: 'sent', type: 'time', width: 110, value: (l) => l.sentAt, summary: spread(letters, clock, now) },
-  ]
+  const sent = toldSent(letters)
+  const when = (l: Letter) => (sent ? l.sentAt : l.failedAt)
+  const times = letters.flatMap((l) => when(l) ?? [])
+  const columns: GridColumn<Letter>[] = []
+  if (times.length || !letters.length) {
+    const title = sent || !letters.length ? 'sent' : 'gave up'
+    columns.push({ id: WHEN, title, type: 'time', width: 110, value: when, summary: spread(times, clock, now) })
+  }
   const field = (name: string): GridColumn<Letter> => {
     const seen = r.fields.get(name)
     const column: GridColumn<Letter> = {

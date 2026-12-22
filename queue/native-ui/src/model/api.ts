@@ -9,6 +9,15 @@ export interface Moved {
   moved: string[]
   /** Not there any more. */
   gone: string[]
+  notYet: NotYet | null
+}
+
+/** A search by id whose time was over before it had looked at all of them: these may still be there. */
+export interface NotYet {
+  ids: string[]
+  lookedAt: number
+  /** About how many there are. */
+  of: number
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
@@ -309,8 +318,24 @@ export function readLine(raw: unknown, from: From): Line {
   }
 }
 
+const ids = (v: unknown): string[] => list(v).filter((id): id is string => typeof id === 'string')
+
+function readNotYet(raw: unknown): NotYet | null {
+  if (!isObject(raw)) return null
+  return { ids: ids(raw.message_ids), lookedAt: num(raw.looked_at) ?? 0, of: num(raw.of) ?? 0 }
+}
+
 export function readMoved(raw: unknown): Moved {
   const answer = isObject(raw) ? raw : {}
-  const ids = (v: unknown) => list(v).filter((id): id is string => typeof id === 'string')
-  return { moved: ids(answer.redriven ?? answer.discarded), gone: ids(answer.gone) }
+  return {
+    moved: ids(answer.redriven ?? answer.discarded),
+    gone: ids(answer.gone),
+    notYet: readNotYet(answer.not_found_yet),
+  }
+}
+
+/** The ones `queue::find` found. */
+export function readFound(raw: unknown, from: From): { letters: Letter[]; notYet: NotYet | null } {
+  const answer = isObject(raw) ? raw : {}
+  return { letters: readLetters(answer.messages, from), notYet: readNotYet(answer.not_found_yet) }
 }

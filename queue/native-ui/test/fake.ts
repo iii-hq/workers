@@ -27,6 +27,10 @@ export interface World {
   broken: Record<string, HostError>
   /** While it is set, what the queues are now is only told once it resolves. */
   slow: Promise<void> | null
+  /** How many dead letters a search by id looks at in the ten seconds it has; null: all of them. */
+  reach: number | null
+  /** RabbitMQ's quorum queues: what was looked at comes back among the others, in another order. */
+  quorum: boolean
   /** So long after it was asked, in the test's time, the app gets what gave up then. */
   late: number
   coming: { at: number; come: () => void }[]
@@ -47,6 +51,8 @@ export function world(more: Partial<World> = {}): World {
     fate: 'done',
     broken: {},
     slow: null,
+    reach: null,
+    quorum: false,
     late: 0,
     coming: [],
     ahead: 0,
@@ -160,20 +166,42 @@ export async function app(
     }
     return [...new Set(ids)]
   }
-  const deadOf = (p: Json): Json[] => {
-    const kept = w.dead[named(p)] ?? []
-    const all = p.payloads === false ? kept.map(bare) : p.shorten ? kept.map(short) : kept
-    if (p.message_ids) {
-      const ids = some(p)
-      return all.filter((l) => ids.includes(String(l.id)))
-    }
-    const from = Number(p.offset ?? 0)
-    const page = all.slice(from, from + Number(p.limit ?? 50))
+  /** The ones asked for that it comes to in time, and what it says of the others. */
+  const search = (p: Json) => {
+    const all = w.dead[named(p)] ?? []
+    const n = Math.min(all.length, ((w.reach ?? Number.POSITIVE_INFINITY) * Number(p.max_ms ?? 10_000)) / 10_000)
+    const near = new Set(all.slice(0, n).map((l) => String(l.id)))
+    const left = some(p).filter((id) => !near.has(id))
+    const said =
+      left.length && n < all.length
+        ? { gone: [], not_found_yet: { message_ids: left, looked_at: n, of: all.length } }
+        : { gone: left }
+    return { here: some(p).filter((id) => near.has(id)), said }
+  }
+  const shown = (p: Json, kept: Json[]) => {
+    const page = p.payloads === false ? kept.map(bare) : p.shorten ? kept.map(short) : kept
     let left = Number(p.max_bytes ?? Number.POSITIVE_INFINITY)
     return page.filter((l, i) => {
       left -= l.cut ? JSON.stringify(l).length : Number(l.size_bytes ?? 0)
       return i === 0 || left >= 0
     })
+  }
+  const deadOf = (p: Json): Json[] => {
+    const from = Number(p.offset ?? 0)
+    return shown(p, (w.dead[named(p)] ?? []).slice(from, from + Number(p.limit ?? 50)))
+  }
+  /** Hands back the first `n`, once they were looked at. */
+  const lookedAt = (name: string, n: number) => {
+    if (!w.quorum) return
+    const [seen, others] = [(w.dead[name] ?? []).slice(0, n).reverse(), (w.dead[name] ?? []).slice(n)]
+    w.dead[name] = []
+    while (seen.length || others.length) w.dead[name].push(...others.splice(0, 1), ...seen.splice(0, 2))
+  }
+  /** Tells what is so now, but only after `w.late`. */
+  const late = (answer: unknown, h: TestHost) => {
+    if (!w.late) return answer
+    const told = structuredClone(answer)
+    return new Promise((resolve) => w.coming.push({ at: h.clock + w.late, come: () => resolve(told) }))
   }
   const calls: Record<string, (payload: Json, host: TestHost) => unknown> = {
     'queue::overview': (_p: unknown, h: TestHost) => {
@@ -185,11 +213,15 @@ export async function app(
     },
     'queue::dead': (p: Json, h: TestHost) => {
       check('queue::dead', p.topic)
-      if (w.late) {
-        const told = structuredClone(deadOf(p))
-        return new Promise((resolve) => w.coming.push({ at: h.clock + w.late, come: () => resolve(told) }))
-      }
-      return deadOf(p)
+      const page = deadOf(p)
+      lookedAt(named(p), Number(p.offset ?? 0) + Number(p.limit ?? 50))
+      return late(page, h)
+    },
+    'queue::find': (p: Json, h: TestHost) => {
+      check('queue::find', p.topic)
+      const { here, said } = search(p)
+      const kept = (w.dead[named(p)] ?? []).filter((l) => here.includes(String(l.id)))
+      return late({ messages: shown(p, kept), ...said }, h)
     },
     'queue::waiting': (p: Json) => {
       check('queue::waiting')
@@ -211,8 +243,8 @@ export async function app(
     },
     'queue::redrive-messages': (p: Json, h: TestHost) => {
       check('queue::redrive-messages', named(p))
-      const redriven = some(p).filter((id) => back(named(p), id, h))
-      return { queue: named(p), redriven, gone: some(p).filter((id) => !redriven.includes(id)) }
+      const { here, said } = search(p)
+      return { queue: named(p), redriven: here.filter((id) => back(named(p), id, h)), ...said }
     },
     'queue::redrive': (p: Json, h: TestHost) => {
       check('queue::redrive')
@@ -231,8 +263,8 @@ export async function app(
     },
     'queue::discard-messages': (p: Json) => {
       check('queue::discard-messages', named(p))
-      const discarded = some(p).filter((id) => take(named(p), id))
-      return { queue: named(p), discarded, gone: some(p).filter((id) => !discarded.includes(id)) }
+      const { here, said } = search(p)
+      return { queue: named(p), discarded: here.filter((id) => take(named(p), id)), ...said }
     },
     'queue::publish': (p: Json) => {
       check('queue::publish')

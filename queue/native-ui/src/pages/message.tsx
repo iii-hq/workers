@@ -20,10 +20,10 @@ import {
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { mayBeHeld, type Outcome, replace, throwAway, tryOne } from '../actions'
+import { lookedText, mayBeHeld, type Outcome, replace, throwAway, tryOne } from '../actions'
 import { tookText } from '../few'
 import { Apart, Changes, createDraft, type Draft, hasFields, Inside, letterLine, typedTooLong, Why } from '../letter'
-import type { Letter } from '../model/api'
+import type { Letter, NotYet } from '../model/api'
 import { unheardText, waitOf } from '../model/pace'
 import { aboutText, clockTime, count, grouped, MINUTE, whenText } from '../model/time'
 import {
@@ -31,7 +31,10 @@ import {
   clockNow,
   deadCount,
   deadOf,
+  find,
+  further,
   isActing,
+  LOOK,
   lettersOf,
   now,
   overview,
@@ -39,6 +42,7 @@ import {
   type Trial,
   trialOf,
   useLetters,
+  why,
 } from '../store'
 import { Headline, Inset, NoneRead, Stale, Waiting } from '../ui'
 
@@ -56,27 +60,68 @@ export function MessagePage(props: { params: JsonObject }) {
   })
   useLetters(() => [queue])
   return (
-    <Show when={letter()} fallback={<NotThere queue={queue} />}>
+    <Show when={letter()} fallback={<NotThere queue={queue} id={id} found={setLetter} />}>
       {(l: Accessor<Letter>) => <Message queue={queue} letter={l} fix={props.params.fix === true} />}
     </Show>
   )
 }
 
-function NotThere(props: { queue: string }) {
+function NotThere(props: { queue: string; id: string; found: (letter: Letter) => void }) {
+  // It may be after the ones that are read here: the worker looks for it then.
+  const [look, setLook] = createSignal<'on' | 'over' | NotYet | Error | null>(null)
+  let ms = LOOK
+  const lookOn = async () => {
+    setLook('on')
+    try {
+      const { letters, notYet } = await find(props.queue, [props.id], { shorten: true }, ms)
+      if (letters.length) return props.found(letters[0])
+      ms = further(ms)
+      setLook(notYet ?? 'over')
+    } catch (e) {
+      setLook(e instanceof Error ? e : new Error(String(e)))
+    }
+  }
+  createEffect(() => {
+    if (deadOf(props.queue)?.more && untrack(look) === null) void lookOn()
+  })
+  const short = () => {
+    const l = look()
+    return l && typeof l === 'object' ? l : null
+  }
+  const known = () => overview() && (deadOf(props.queue) || !queueOf(props.queue)?.dead) && look() !== 'on'
   return (
     <Page title="A message" subtitle={props.queue}>
-      <Show when={overview() && (deadOf(props.queue) || !queueOf(props.queue)?.dead)} fallback={<Waiting />}>
+      <Show when={known()} fallback={<Waiting />}>
         <NoneRead queue={props.queue}>
-          <EmptyState
-            testTag="message-gone"
-            icon="inbox"
-            title={mayBeHeld() ? 'It isn’t in the line now' : 'It is not here any more'}
-            description={
-              mayBeHeld()
-                ? 'It went back, someone threw it away, or another worker is holding it.'
-                : 'It went back in line, or someone threw it away.'
+          <Show
+            when={short()}
+            fallback={
+              <EmptyState
+                testTag="message-gone"
+                icon="inbox"
+                title={mayBeHeld() ? 'It isn’t in the line now' : 'It is not here any more'}
+                description={
+                  mayBeHeld()
+                    ? 'It went back, someone threw it away, or another worker is holding it.'
+                    : 'It went back in line, or someone threw it away.'
+                }
+              />
             }
-          />
+          >
+            {(how: Accessor<NotYet | Error>) => (
+              <EmptyState
+                testTag="message-not-yet"
+                icon="search"
+                title={how() instanceof Error ? 'Couldn’t look for it' : 'Not there yet'}
+                description={how() instanceof Error ? why(how()) : `${lookedText(how() as NotYet)}.`}
+                actions={
+                  <Button testTag="look-further" small onPress={() => void lookOn()}>
+                    {how() instanceof Error ? 'Retry' : 'Look further'}
+                  </Button>
+                }
+              />
+            )}
+          </Show>
         </NoneRead>
       </Show>
     </Page>
@@ -235,10 +280,14 @@ export function whereabouts(queue: string, trial: Trial | undefined): StepItem {
       }
     case 'failed':
       return { title: 'It gave up again', detail: trial.error ?? 'It is among the ones that gave up.', state: 'failed' }
-    case 'gone':
-      return q?.unheard
-        ? { title: 'It waits', detail: unheardText(q), state: 'active' }
-        : { title: 'It left the list', detail: `Nothing here says what became of it. ${again}`, state: 'done' }
+    case 'gone': {
+      if (q?.unheard) return { title: 'It waits', detail: unheardText(q), state: 'active' }
+      const { notYet } = trial
+      const known = notYet
+        ? `${lookedText(notYet)} that gave up: it is not there yet.`
+        : 'Nothing here says what became of it.'
+      return { title: 'It left the list', detail: `${known} ${again}`, state: 'done' }
+    }
     default: {
       const wait = q ? waitOf(q) : null
       return {

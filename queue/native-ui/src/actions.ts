@@ -1,7 +1,7 @@
 /** What a person does to messages and rules. Each says how it went; the next reading shows it on every view. */
 
 import { createSignal, iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
-import { type Letter, type Moved, type Rules, readMoved } from './model/api'
+import { type Letter, type Moved, type NotYet, type Rules, readMoved } from './model/api'
 import { configOf, type Form } from './model/rules'
 import { count, grouped } from './model/time'
 import {
@@ -11,11 +11,14 @@ import {
   deadOf,
   FN,
   finish,
+  further,
   giveUp,
   hide,
+  isBroker,
+  LOOK,
   lettersOf,
   load,
-  overview,
+  lookFor,
   queueOf,
   reread,
   sentTrial,
@@ -54,14 +57,26 @@ function counting(queue: string): () => number {
 }
 
 /** One call for all of them, in the order they gave up in: some queues keep an order. */
-async function move(fn: string, queue: string, ids: readonly string[]): Promise<Moved> {
+async function move(fn: string, queue: string, ids: readonly string[], ms: number): Promise<Moved> {
   const place = new Map(deadOf(queue)?.letters.map((l, i) => [l.id, i]))
   const message_ids = [...ids].sort((a, b) => (place.get(a) ?? 0) - (place.get(b) ?? 0))
-  return readMoved(await iii.call(fn, { queue, message_ids }, { timeoutMs: 120_000 }))
+  const answer = await iii.call(fn, { queue, message_ids, ...lookFor(ms) }, { timeoutMs: ms + 110_000 })
+  return readMoved(answer)
+}
+
+/** `Looked at 2,400 of about 6,000` */
+export const lookedText = ({ lookedAt, of }: NotYet): string => `Looked at ${grouped(lookedAt)} of about ${grouped(of)}`
+
+/** The search ended before the list did: says so, and resolves with whether to look further. */
+function lookFurther(notYet: NotYet, moved: number, did: string): Promise<boolean> {
+  const n = notYet.ids.length
+  const them = moved || n > 1 ? `${grouped(n)} not there yet` : 'Not there yet'
+  const said = `${moved ? `${grouped(moved)} ${did}. ` : ''}${lookedText(notYet)}. ${them}`
+  return Promise.race([iii.ui.toast(said, { action: 'Look further' }), away().then(() => false)])
 }
 
 /** On RabbitMQ one that is not found may be in the hands of another worker that looks at the same messages. */
-export const mayBeHeld = (): boolean => overview()?.adapter === 'rabbitmq'
+export const mayBeHeld = isBroker
 
 /** What is said of one that was not found. */
 export const notFound = (name = 'It'): string =>
@@ -108,16 +123,32 @@ async function afterError(queue: string, ids: readonly string[], didnt: [one: st
   iii.ui.toast(`${said}: ${error}`, 'error')
 }
 
+/** What the worker said of these: they left the list, but for the ones it has not found yet. */
+function settled(queue: string, ids: readonly string[], { notYet }: Moved): void {
+  const left = new Set(notYet?.ids)
+  settle(
+    queue,
+    ids.filter((id) => !left.has(id)),
+  )
+  hide(queue, [...left], false)
+}
+
 /** Puts messages back in line, now. Resolves with how many went. */
-async function putBackNow(queue: string, ids: readonly string[]): Promise<number> {
+async function putBackNow(queue: string, ids: readonly string[], ms = LOOK): Promise<number> {
   try {
-    const answer = await move(FN.redriveMessages, queue, ids)
-    settle(queue, ids)
-    if (answer.moved.length) went(queue, answer.moved.length, 0)
+    const answer = await move(FN.redriveMessages, queue, ids, ms)
+    const [moved, { notYet }] = [answer.moved.length, answer]
+    settled(queue, ids, answer)
+    if (moved) went(queue, moved, 0)
+    void load()
+    if (notYet) {
+      if (!(await lookFurther(notYet, moved, 'went back'))) return moved
+      hide(queue, notYet.ids, true)
+      return moved + (await putBackNow(queue, notYet.ids, further(ms)))
+    }
     const said = shortBy(ids.length, answer, 'went back')
     if (said) iii.ui.toast(said)
-    void load()
-    return answer.moved.length
+    return moved
   } catch (e) {
     await afterError(queue, ids, ['It didn’t go back', 'They didn’t go back'], why(e))
     return 0
@@ -159,12 +190,27 @@ export async function putBackAll(queue: string, total: number): Promise<void> {
     const { redriven } = await iii.call<{ redriven: number }>(FN.redrive, { queue }, { timeoutMs: 120_000 })
     went(queue, redriven, 0)
     iii.ui.toast(`${count(redriven, 'message')} went back in line`, 'success')
+    await reread(queue)
   } catch (e) {
-    const unconfirmed = 'The broker didn’t confirm; it may still go back'
-    iii.ui.toast(UNCONFIRMED.test(why(e)) ? unconfirmed : `Couldn’t put them back: ${why(e)}`, 'error')
+    // Some may have gone before it stopped: how many are left is known after another look.
+    const [error, back] = [why(e), Number(WENT_BEFORE.exec(why(e))?.[1] ?? 0)]
+    if (back) went(queue, back, 0)
+    await reread(queue)
+    iii.ui.toast(stoppedText(error, back, queueOf(queue)?.dead ?? null), 'error')
   }
-  await reread(queue)
   await finish(queue)
+}
+
+/** The worker says so of the ones that went before the one that did not. */
+const WENT_BEFORE = /(\d+) went back before this(?:: )?/
+
+/** `138 went back, then it stopped. 42 are still here` */
+function stoppedText(error: string, back: number, left: number | null): string {
+  const unconfirmed = UNCONFIRMED.test(error)
+  if (!back) return unconfirmed ? 'The broker didn’t confirm; it may still go back' : `Couldn’t put them back: ${error}`
+  const here = left === null ? '' : `. ${grouped(left)} ${left === 1 ? 'is' : 'are'} still here`
+  const cause = unconfirmed ? ', and one may still go back' : `: ${error.replace(WENT_BEFORE, '')}`
+  return `${grouped(back)} went back, then it stopped${here}${cause}`
 }
 
 /** Deletes messages for good, after asking. `came` as in {@link putBack}. */
@@ -188,48 +234,71 @@ export async function throwAway(
     return null
   }
   const ids = letters.map((l) => l.id)
+  return throwNow(queue, ids, () => others(came + more()))
+}
+
+async function throwNow(
+  queue: string,
+  ids: readonly string[],
+  others: () => string,
+  before = 0,
+  ms = LOOK,
+): Promise<Outcome> {
   hide(queue, ids, true)
+  let [notYet, moved]: [NotYet | null, number] = [null, 0]
   try {
-    const answer = await move(FN.discardMessages, queue, ids)
-    settle(queue, ids)
-    if (answer.moved.length) went(queue, 0, answer.moved.length)
-    const said = shortBy(n, answer, 'thrown away') ?? (n === 1 ? 'Thrown away' : `${grouped(n)} thrown away`)
-    iii.ui.toast(`${said}${others(came + more())}`)
-    return answer.moved.length ? 'done' : 'gone'
+    const answer = await move(FN.discardMessages, queue, ids, ms)
+    settled(queue, ids, answer)
+    moved = answer.moved.length
+    notYet = answer.notYet
+    if (moved) went(queue, 0, moved)
+    if (!notYet) {
+      const all = ids.length === 1 ? 'Thrown away' : `${grouped(ids.length)} thrown away`
+      iii.ui.toast(`${shortBy(ids.length, answer, 'thrown away') ?? all}${others()}`)
+      return moved || before ? 'done' : 'gone'
+    }
   } catch (e) {
     await afterError(queue, ids, ['It is still here', 'They are still here'], why(e))
     return null
   } finally {
     void finish(queue)
   }
+  const go = await lookFurther(notYet, moved, 'thrown away')
+  if (!go || !begin(queue)) return before + moved ? 'done' : null
+  return throwNow(queue, notYet.ids, others, before + moved, further(ms))
 }
 
-/** Puts one back with `call` and follows it. `call` says whether it was there. */
+/** Puts one back with `call` and follows it. `call` says whether it was there, or how far it has looked. */
 async function follow(
   queue: string,
   letter: Letter,
   data: JsonValue,
-  call: () => Promise<boolean>,
+  call: (ms: number) => Promise<boolean | NotYet>,
   hideFirst: boolean,
+  ms = LOOK,
 ): Promise<Outcome> {
   if (!online() || !begin(queue)) return null
   // Before it hides: its name comes from the others.
   const trial = beginTrial(queue, { ...letter, data })
   if (hideFirst) hide(queue, [letter.id], true)
+  let there: boolean | NotYet
   try {
     // What was handled before it goes must not pass for this one.
     await load()
     const delivered = queueOf(queue)?.delivered ?? null
-    const there = await call()
-    settle(queue, [letter.id])
-    if (there) {
+    there = await call(ms)
+    if (typeof there === 'boolean') settle(queue, [letter.id])
+    else hide(queue, [letter.id], false)
+    if (there === true) {
       went(queue, 1, 0)
       sentTrial(queue, { ...trial, delivered })
-    } else {
-      setTrial(queue, undefined)
-      iii.ui.toast(notFound(trial.name))
+      return 'done'
     }
-    return there ? 'done' : 'gone'
+    setTrial(queue, undefined)
+    if (there === false) {
+      iii.ui.toast(notFound(trial.name))
+      return 'gone'
+    }
   } catch (e) {
     setTrial(queue, undefined)
     await afterError(queue, [letter.id], [`${trial.name} didn’t go back`, ''], why(e))
@@ -237,6 +306,7 @@ async function follow(
   } finally {
     void finish(queue)
   }
+  return (await lookFurther(there, 0, '')) ? follow(queue, letter, data, call, hideFirst, further(ms)) : null
 }
 
 /** Puts one back alone and follows it. */
@@ -245,7 +315,10 @@ export const tryOne = (queue: string, letter: Letter): Promise<Outcome> =>
     queue,
     letter,
     letter.data,
-    async () => (await move(FN.redriveMessages, queue, [letter.id])).moved.length > 0,
+    async (ms) => {
+      const { moved, notYet } = await move(FN.redriveMessages, queue, [letter.id], ms)
+      return notYet ?? moved.length > 0
+    },
     true,
   )
 

@@ -308,6 +308,41 @@ describe('a view that changed by itself', () => {
     expect(sent()).toEqual(ids(STOCK))
   })
 
+  // What a page shows first counts at once, but only that: a change in its first second is a change.
+  it.each([
+    ['beside the queues', wide, 4],
+    ['in a card that comes above', {}, 1],
+  ])('is not acted on in the first second either (%s)', async (_, options, n) => {
+    const w = only(['inventory.sync', 'thumbnails'])
+    const other = w.queues.find((q) => q.name === 'thumbnails')
+    w.dead.thumbnails = []
+    Object.assign(other as object, { dlq_depth: 0 })
+    host = await app(w, options)
+    await host.press('send')
+    let answer = () => {}
+    w.slow = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    w.dead.thumbnails = Array.from({ length: n }, (_, i) => ({ ...STOCK[0], id: `t-${i}` }))
+    Object.assign(other as object, { dlq_depth: n, failed: Number(other?.failed) + n })
+    await host.tick(10_000)
+    // As it was known when the page is opened; what is new comes a moment later.
+    await host.back()
+    expect(has(host, 'back-thumbnails')).toBe(false)
+    expect(host.prop('back-inventory.sync', 'enabled')).not.toBe(false)
+    w.slow = null
+    answer()
+    for (let i = 0; i < 9 && !has(host, 'back-thumbnails'); i++) await host.tick(100)
+    expect(has(host, 'back-thumbnails')).toBe(true)
+    await tap('back-thumbnails')
+    await tap('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual([])
+    await host.press('back-thumbnails')
+    await host.tick(8000)
+    expect(sent()).toEqual(Array.from({ length: n }, (_, i) => `t-${i}`))
+  })
+
   it('is not acted on when all of them were swapped for others', async () => {
     const w = only(['inventory.sync'])
     host = await app(w)

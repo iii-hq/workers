@@ -5,7 +5,8 @@
  * there for a moment. One that came since is counted, said and left alone;
  * one that left is not counted any more. And where the button itself is new,
  * as the view went to another queue or another card came above it, nobody
- * has aimed at it yet: it waits for that moment too.
+ * has aimed at it yet: it waits for that moment too. Only what a page shows
+ * first, when it is opened, does not: nothing was there before it.
  */
 
 import {
@@ -38,25 +39,53 @@ export interface View {
   what?: Accessor<string>
   /** What the person set in the view themselves, a search or a pick: that counts at once. */
   by?: Accessor<readonly unknown[]>
-  /** Whether the page has just been opened: what it shows first counts at once. */
-  opening?: () => boolean
+  opening?: Opened
+}
+
+/** A page or a widget that has just been opened: what it shows first counts at once, until something of it changes. */
+export interface Opened {
+  /** Whether what is shown now is still the first. */
+  first: () => boolean
+  /** Whether a view that begins now is of the first ones: none has shown anything yet. */
+  begins: () => boolean
+  /** A view has something to show. */
+  shows: () => void
+  /** What a view showed has changed. */
+  changes: () => void
 }
 
 const NOTHING: readonly unknown[] = []
 const NONE: readonly string[] = []
 const alike = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((v, i) => v === b[i])
 
-/** In a page or a widget: true until a moment after it had something to show, also when the page above it is closed. */
-export function createOpening(): () => boolean {
+/** In a page or a widget: it is opened when it has something to show, also when the page above it is closed. */
+export function createOpening(): Opened {
   const onScreen = useOnScreen()
   let until = 0
+  let [shown, changed] = [false, false]
   createEffect(() => {
-    if (!onScreen()) until = 0
-    else if (overview() && !until) until = Date.now() + MOMENT
+    if (!onScreen()) {
+      until = 0
+      shown = false
+      changed = false
+    } else if (overview() && !until) until = Date.now() + MOMENT
   })
-  return () => !until || Date.now() < until
+  const first = () => !changed && (!until || Date.now() < until)
+  return {
+    first,
+    begins: () => !shown && first(),
+    // Not before the others that come with it have begun.
+    shows: () => {
+      if (!shown) void Promise.resolve().then(() => (shown = true))
+    },
+    changes: () => {
+      changed = true
+    },
+  }
 }
-export const Opening = createContext<() => boolean>(() => false)
+const no = () => false
+const nothing = () => undefined
+export const Opening = createContext<Opened>({ first: no, begins: no, shows: nothing, changes: nothing })
 
 /** What a tap on a view is about. One for each place a button can be, above whatever changes in it. */
 export function useAim(view: View): Accessor<Aim> {
@@ -70,6 +99,8 @@ export function useAim(view: View): Accessor<Aim> {
     waits.clear()
   }
   let before: { by: readonly unknown[]; what: string; ids: readonly string[] } | null = null
+  /** It began with what the page shows first. */
+  let first = false
   createEffect(() => {
     // Under another page nobody aims.
     if (!onScreen()) {
@@ -81,7 +112,11 @@ export function useAim(view: View): Accessor<Aim> {
     const now = { by: view.by?.() ?? NOTHING, what: view.what?.() ?? '', ids }
     const last = before
     before = now
-    if ((last && !alike(last.by, now.by)) || (opening() && !untrack(seen)?.length)) {
+    const byHand = !!last && !alike(last.by, now.by)
+    if (!last) first = opening.begins()
+    else if (!byHand && last.ids.length && (last.what !== now.what || !alike(last.ids, ids))) opening.changes()
+    if (ids.length) opening.shows()
+    if (byHand || (first && opening.first() && !untrack(seen)?.length)) {
       stop()
       return void setSeen(ids)
     }

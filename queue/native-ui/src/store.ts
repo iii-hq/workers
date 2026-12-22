@@ -24,14 +24,25 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { type From, type Letter, type Overview, type Queue, readLetters, readLine, readOverview } from './model/api'
-import { type Reading, readTogether, sameLetter, titleText, weightOf } from './model/letters'
+import {
+  type From,
+  type Letter,
+  type NotYet,
+  type Overview,
+  type Queue,
+  readFound,
+  readLetters,
+  readLine,
+  readOverview,
+} from './model/api'
+import { type Reading, readTogether, sameLetter, timeOf, titleText, weightOf } from './model/letters'
 import { queueHues, readTotals, sinceBase, type Totals, totalsOf } from './model/pace'
 import { type Clock, MINUTE, SECOND, UTC } from './model/time'
 
 export const FN = {
   overview: 'queue::overview',
   dead: 'queue::dead',
+  find: 'queue::find',
   waiting: 'queue::waiting',
   redrive: 'queue::redrive',
   redriveMessages: 'queue::redrive-messages',
@@ -75,6 +86,9 @@ export const why = (e: unknown): string => {
   return said.length > 200 ? `${said.slice(0, 200)}…` : said
 }
 
+/** The broker gives its messages from the first one on, and has no other way to them. */
+export const isBroker = (): boolean => overview()?.adapter === 'rabbitmq'
+
 const hues = createRoot(() => {
   const names = createMemo(() => queues().map((q) => q.name), [], {
     equals: (a, b) => a.length === b.length && a.every((name, i) => name === b[i]),
@@ -93,7 +107,7 @@ export const hueOfQueue = (name: string): Hue => hues().get(name) ?? 'blue'
 const PAGE = 100
 const MOST = 300
 const PAGE_BYTES = 500_000
-const BYTES = 2_500_000
+const BYTES = 2_000_000
 /** One that failed to answer is asked again after this. */
 const AGAIN = 30 * SECOND
 const turnNow = (): number => Math.floor(Date.now() / AGAIN)
@@ -305,17 +319,31 @@ async function readOn(
 
 const weigh = (letters: readonly Letter[]): number => letters.reduce((n, l) => n + weightOf(l), 0)
 
+/** How to ask for what they hold, where there are `held` bytes of them already. */
+function asMuch(queue: string, held: number): JsonObject {
+  const bytes = Math.round(Math.min(PAGE_BYTES, room() - held))
+  // Before it is asked for: both what goes and what comes would be here at once.
+  setDeads((all) => withRoom(all, queue, held + bytes))
+  return { max_bytes: bytes, shorten: true }
+}
+
 /** A page of dead letters with what they hold, where there are `held` bytes of them already; null: without it. */
 async function askDead(queue: string, held: number | null, which: JsonObject): Promise<Letter[]> {
-  let how: JsonObject = { payloads: false }
-  if (held !== null) {
-    const bytes = Math.round(Math.min(PAGE_BYTES, room() - held))
-    // Before it is asked for: both what goes and what comes would be here at once.
-    setDeads((all) => withRoom(all, queue, held + bytes))
-    how = { max_bytes: bytes, shorten: true }
-  }
+  const how: JsonObject = held === null ? { payloads: false } : asMuch(queue, held)
   const raw = await iii.call(FN.dead, { topic: queue, ...which, ...how }, { timeoutMs: 15_000 })
   return readLetters(raw, fromOf(queue))
+}
+
+/** The worker looks so long for some by their ids: on a broker, where many gave up, that may not be enough. */
+export const LOOK = 10 * SECOND
+/** And so long when the person wants it to look further: it begins at the first one again. */
+export const further = (ms: number): number => Math.min(3 * ms, 100 * SECOND)
+export const lookFor = (ms: number): JsonObject => (ms > LOOK ? { max_ms: ms } : {})
+
+/** The dead letters with these ids, wherever they are in the list. */
+export async function find(queue: string, ids: readonly string[], how: JsonObject, ms = LOOK) {
+  const asked = { topic: queue, message_ids: [...ids], ...how, ...lookFor(ms) }
+  return readFound(await iii.call(FN.find, asked, { timeoutMs: ms + 5 * SECOND }), fromOf(queue))
 }
 
 interface Read {
@@ -326,8 +354,9 @@ interface Read {
 }
 
 /**
- * The list again when most of it is here: which ones are there, and then what the new ones hold. The messages
- * that are known are neither sent, nor kept in the engine's traces, nor read again.
+ * Which ones are there, and then what the new ones hold. The messages that are known are neither sent, nor kept
+ * in the engine's traces, nor read again. And the list comes in one piece: a broker can have another order for it
+ * after each page.
  */
 async function readAgain(queue: string, known: readonly Letter[], count: number | null): Promise<Read> {
   const list: Letter[] = []
@@ -340,20 +369,22 @@ async function readAgain(queue: string, known: readonly Letter[], count: number 
   }
   let bytes = weigh([...found.values()])
   let unread = list.filter((l) => !found.has(l.id)).map((l) => l.id)
+  let short = false
   while (unread.length && bytes < room()) {
-    const page = await askDead(queue, bytes, { message_ids: unread })
-    // They left meanwhile.
-    if (!page.length) break
-    for (const letter of page) found.set(letter.id, letter)
-    bytes += weigh(page)
+    const { letters, notYet } = await find(queue, unread, asMuch(queue, bytes))
+    short = !!notYet
+    for (const letter of letters) found.set(letter.id, letter)
+    bytes += weigh(letters)
     unread = unread.filter((id) => !found.has(id))
+    // The others left meanwhile, or were not found in time.
+    if (!letters.length || short) break
   }
   // Without room for one of them, the list ends before it: these are always the first ones.
   const end = bytes < room() ? list.length : list.findIndex((l) => !found.has(l.id))
   const first = end < 0 ? list : list.slice(0, end)
   return {
     letters: first.flatMap((l) => found.get(l.id) ?? []),
-    more: (read?.more ?? true) || first.length < list.length,
+    more: (read?.more ?? true) || first.length < list.length || short,
     moved: !read,
   }
 }
@@ -365,8 +396,9 @@ async function readAll(queue: string): Promise<void> {
     const whole = wantsWhole(queue)
     const before = untrack(deads).get(queue)
     let read: Read
-    if (whole && before?.whole && before.letters.length) {
-      read = await readAgain(queue, before.letters, q?.dead ?? null)
+    const known = before?.whole ? before.letters : NONE
+    if (whole && (known.length || untrack(isBroker))) {
+      read = await readAgain(queue, known, q?.dead ?? null)
     } else {
       const letters: Letter[] = []
       const end = await readOn(queue, letters, q?.dead ?? null, whole)
@@ -388,8 +420,8 @@ async function readNew(queue: string, d: Dead): Promise<void> {
   keep(queue, letters, read.more, d.whole, q, take)
 }
 
-/** Oldest first: by when each was sent, or, where nothing says that, by when it gave up. */
-const inTime = (a: Letter, b: Letter): number => (a.sentAt ?? a.failedAt ?? 0) - (b.sentAt ?? b.failedAt ?? 0)
+/** Oldest first. */
+const inTime = (a: Letter, b: Letter): number => (timeOf(a) ?? 0) - (timeOf(b) ?? 0)
 
 /** What was read is what there is, less what was taken out since `take`: the reading may be from before. */
 function keep(
@@ -572,6 +604,8 @@ export interface Trial {
   nextAt: number | null
   /** Why it gave up again. */
   error: string | null
+  /** It is `gone`, and not all of the ones that gave up were looked at. */
+  notYet?: NotYet | null
 }
 
 const [trials, setTrials] = createSignal<ReadonlyMap<string, Trial>>(new Map())
@@ -593,15 +627,15 @@ async function followTrial(queue: string, trial: Trial): Promise<void> {
   // It waits for whoever listens, and nobody does.
   if (untrack(() => queueOf(queue))?.unheard) return set({ state: 'gone' })
   // By its id: it may be far back in the line, and past the end of the list on the screen.
-  const its = { queue, message_ids: [trial.id] }
   if (can?.waiting) {
+    const its = { queue, message_ids: [trial.id] }
     const line = readLine(await iii.call(FN.waiting, its, { timeoutMs: 10_000 }), fromOf(queue))
     if (line.running.includes(trial.id)) return set({ state: 'running' })
     const waits = line.messages.find((m) => m.id === trial.id)
     if (waits) return set(waits.tries > 0 ? { state: 'again', nextAt: waits.nextAt } : { state: 'line' })
   }
-  const answer = await iii.call(FN.dead, { ...its, payloads: false }, { timeoutMs: 15_000 })
-  const [back] = readLetters(answer, fromOf(queue))
+  const { letters, notYet } = await find(queue, [trial.id], { payloads: false })
+  const [back] = letters
   if (back) {
     set({ state: 'failed', error: back.error })
     return load()
@@ -609,7 +643,7 @@ async function followTrial(queue: string, trial: Trial): Promise<void> {
   // In no list: handled, or taken away by someone else. Only a total that grew since says which.
   const q = can?.waiting && (await askOverview()).queues.find((other) => other.name === queue)
   const grew = !!q && q.delivered !== null && trial.delivered !== null && q.delivered > trial.delivered
-  set(grew ? { state: 'done', took: asked - trial.at } : { state: 'gone' })
+  set(grew ? { state: 'done', took: asked - trial.at } : { state: 'gone', notYet })
 }
 
 let looking = false

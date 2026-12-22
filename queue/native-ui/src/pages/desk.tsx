@@ -24,7 +24,7 @@ import { useAim } from '../aim'
 import { FewButtons, isFew, Names, trialText, worksText } from '../few'
 import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
-import { kindText, titleText, underText } from '../model/letters'
+import { kindText, timeOf, titleText, underText } from '../model/letters'
 import { cutText, paceOf, type Scale, scaleOf, sentText, waitOf, waits } from '../model/pace'
 import { aboutText, clockTime, count, grouped, listText, MINUTE, whenText } from '../model/time'
 import { PaceChart, RulesRow, WhenSent } from '../parts'
@@ -401,7 +401,7 @@ function Panel(props: { queue: Queue; picked: string | null; ask: (ask: Ask) => 
                       <>
                         <ListRow
                           testTag={`first-${l.id}`}
-                          time={l.sentAt ?? undefined}
+                          time={timeOf(l) ?? undefined}
                           title={titleText(l, readingOf(name()))}
                           trailing={
                             <Text role="small" tone="muted" maxLines={1}>
