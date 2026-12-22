@@ -155,6 +155,7 @@ Some workers have harness-level e2e beyond unit tests:
 | `database-e2e.yml` | `database` |
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
+| `mesh-e2e.yml` | `mesh`, with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
 
 Add a dedicated workflow when integration with the full harness stack is
 release-blocking and too slow for the per-PR matrix.

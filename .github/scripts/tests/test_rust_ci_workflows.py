@@ -358,6 +358,8 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
                     **job.get("env", {}),
                     **step.get("env", {}),
                 }
+                # Anonymous GitHub API calls share 60 an hour per runner address.
+                assert effective_env.get("GITHUB_TOKEN"), (path.name, job_name, step.get("name"))
                 tag = effective_env.get("III_RELEASE_TAG")
                 if tag == "${{ matrix.engine }}":
                     # A matrix over engines runs the first engine that
@@ -391,6 +393,20 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
         "storage-e2e.yml", "browser-scrapling-e2e.yml", "judge-e2e.yml",
         "mesh-e2e.yml",
     }
+
+
+def test_mesh_tests_run_once_across_its_parts_and_a_failure_shows() -> None:
+    jobs = workflow("mesh-e2e.yml")["jobs"]
+    parts = jobs["e2e"]["strategy"]["matrix"]["include"]
+    # One pattern, selected by one part and skipped by the other.
+    assert sorted(part["flag"] for part in parts) == ["-run", "-skip"]
+    suite = named_step(jobs["e2e"]["steps"], "Run real mesh suite without privileged networking")
+    assert suite["run"].count("'^TestE2EPeerToPeer$'") == 1
+    assert "set -o pipefail" in suite["run"]
+    workers = named_step(jobs["build"]["steps"], "Get the real workers")
+    assert workers["uses"] == "./.github/actions/harness-stack"
+    for binary in workers["with"]["binaries"].split():
+        assert f'"$bin/{binary}"' in suite["run"], binary
 
 
 def test_engine_installs_require_only_iii() -> None:
