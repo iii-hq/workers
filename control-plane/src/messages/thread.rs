@@ -629,17 +629,23 @@ pub fn purge(conn: &Connection, now: i64, days: i64) -> rusqlite::Result<usize> 
 
 // --- reading ---------------------------------------------------------------------------------------------
 
-/// The messages of a thread after `after` (a seq), oldest first, as the chat's
-/// `read` and the Console's panel show them (A24).
-fn messages_of(ctx: &Ctx, thread_id: &str, after: i64, limit: u32) -> Result<Vec<Value>, Error> {
+/// The messages of a thread between two seqs, in the order of `order`, as the
+/// chat's `read` and the Console's panel show them (A24).
+fn messages_of(
+    ctx: &Ctx,
+    thread_id: &str,
+    (after, before): (i64, i64),
+    order: &str,
+    limit: u32,
+) -> Result<Vec<Value>, Error> {
     ctx.store
         .with_conn(|c| {
-            let mut statement = c.prepare(
+            let mut statement = c.prepare(&format!(
                 "SELECT seq, role, from_label, text, at, attachments, by FROM messages
-                 WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
-            )?;
+                 WHERE thread_id = ?1 AND seq > ?2 AND seq < ?3 ORDER BY seq {order} LIMIT ?4",
+            ))?;
             statement
-                .query_map(params![thread_id, after, limit], |r| {
+                .query_map(params![thread_id, after, before, limit], |r| {
                     let mut message = json!({
                         "id": r.get::<_, i64>(0)?.to_string(),
                         "role": r.get::<_, String>(1)?,
@@ -696,13 +702,26 @@ pub fn read(
     {
         return Err(remote("not_found", "no such thread"));
     }
-    let after: i64 = request
-        .after
-        .as_deref()
-        .and_then(|a| a.parse().ok())
-        .unwrap_or(0);
     let limit = request.limit.unwrap_or(100).clamp(1, 200);
-    let messages = messages_of(ctx, &id, after, limit)?;
+    let mut earlier = None;
+    let messages = if request.newest {
+        let before = match &request.before {
+            Some(before) => before
+                .parse()
+                .map_err(|_| remote("invalid_request", "Unknown `before`."))?,
+            None => i64::MAX,
+        };
+        // One more than the page says whether there are earlier ones.
+        let mut messages = messages_of(ctx, &id, (0, before), "DESC", limit + 1)?;
+        let more = messages.len() > limit as usize;
+        messages.truncate(limit as usize);
+        messages.reverse();
+        earlier = Some(messages.first().filter(|_| more).map(|m| m["id"].clone()));
+        messages
+    } else {
+        let after = request.after.as_deref().and_then(|a| a.parse().ok());
+        messages_of(ctx, &id, (after.unwrap_or(0), i64::MAX), "ASC", limit)?
+    };
     let cursor = messages
         .last()
         .and_then(|m| m["id"].as_str().map(str::to_owned))
@@ -726,6 +745,9 @@ pub fn read(
     });
     if let Some(cursor) = cursor {
         body["cursor"] = json!(cursor);
+    }
+    if let Some(earlier) = earlier {
+        body["earlier"] = json!(earlier);
     }
     Ok(body)
 }
@@ -785,16 +807,22 @@ pub fn item_frame(ctx: &Ctx, item_id: &str, actions_json: &str, budget: usize) -
         .ok()
         .flatten()
         .unwrap_or(0);
-    let mut messages: Vec<Value> = messages_of(ctx, &thread_id, first.saturating_sub(1), 200)
-        .ok()?
-        .into_iter()
-        .filter(|m| m["role"] == "contact")
-        .map(|mut m| {
-            m.as_object_mut().map(|o| o.remove("role"));
-            m.as_object_mut().map(|o| o.remove("by"));
-            m
-        })
-        .collect();
+    let mut messages: Vec<Value> = messages_of(
+        ctx,
+        &thread_id,
+        (first.saturating_sub(1), i64::MAX),
+        "ASC",
+        200,
+    )
+    .ok()?
+    .into_iter()
+    .filter(|m| m["role"] == "contact")
+    .map(|mut m| {
+        m.as_object_mut().map(|o| o.remove("role"));
+        m.as_object_mut().map(|o| o.remove("by"));
+        m
+    })
+    .collect();
     let mut size = 0;
     let mut kept = 0;
     for message in &messages {

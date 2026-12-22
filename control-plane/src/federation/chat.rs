@@ -994,6 +994,31 @@ async fn transcript(
     after: Option<&str>,
     limit: u32,
 ) -> Result<(Vec<Value>, Option<String>), ()> {
+    let request = TranscriptRequest {
+        after: after.map(str::to_owned),
+        limit: Some(limit),
+        ..Default::default()
+    };
+    let page = page(ctx, conversation, request, None).await?;
+    Ok((page.messages, page.cursor))
+}
+
+/// What a provider answered of a conversation.
+struct Page {
+    messages: Vec<Value>,
+    cursor: Option<String>,
+    /// As in [`iii_activity::TranscriptResponse`]: `None` from one that only reads forward.
+    earlier: Option<Option<String>>,
+}
+
+/// One page of a conversation. `until` is when the message after it was said, for a page the
+/// conversation is known to go on from.
+async fn page(
+    ctx: &Ctx,
+    conversation: &Allowed,
+    request: TranscriptRequest,
+    until: Option<i64>,
+) -> Result<Page, ()> {
     let function = provider_function(ctx, conversation, "transcript").ok_or(())?;
     let answer = ctx
         .iii
@@ -1001,9 +1026,7 @@ async fn transcript(
             function_id: function,
             payload: json!(TranscriptRequest {
                 external_id: conversation.external_id.clone(),
-                after: after.map(str::to_owned),
-                limit: Some(limit),
-                last: false,
+                ..request
             }),
             action: None,
             timeout_ms: Some(30_000),
@@ -1021,16 +1044,27 @@ async fn transcript(
         }
     }
     // What the conversation's actions did goes with the message that called them (§3.3).
-    crate::acted::for_messages(&ctx.store, &conversation.activity_id, &mut messages);
+    crate::acted::for_messages(&ctx.store, &conversation.activity_id, &mut messages, until);
+    let earlier = answer
+        .get("earlier")
+        .map(|cursor| cursor.as_str().map(str::to_owned));
     // A provider that gives no cursor is read on from the id of the last message.
-    let cursor = answer["cursor"].as_str().map(str::to_owned).or_else(|| {
-        messages
-            .last()
-            .and_then(|m| m["id"].as_str().map(str::to_owned))
-    });
-    Ok((messages, cursor))
+    let last = messages.last().filter(|_| earlier.is_none());
+    let cursor = answer["cursor"]
+        .as_str()
+        .or_else(|| last.and_then(|m| m["id"].as_str()))
+        .map(str::to_owned);
+    Ok(Page {
+        messages,
+        cursor,
+        earlier,
+    })
 }
 
+/// The messages after `after`; the ones just before `before`; or, with neither, the newest
+/// (D-80). `earlier` in an answer is what says that this machine reads backwards: the next
+/// `before`, or `null` where the conversation begins. It is not there when the conversation's
+/// provider only reads forward, and the answer is then the oldest messages, as it always was.
 async fn read(asked: &Asked<'_>) -> Done {
     let ctx = asked.ctx;
     let id = conversation_of(asked).to_owned();
@@ -1041,18 +1075,49 @@ async fn read(asked: &Asked<'_>) -> Done {
     let limit = asked.request["limit"]
         .as_u64()
         .map_or(50, |l| l.clamp(1, 200)) as u32;
-    let after = asked.request["after"].as_str().filter(|a| !a.is_empty());
-    let Ok((messages, cursor)) = transcript(ctx, &conversation, after, limit).await else {
-        return Done::new(id, failed("read_failed"));
-    };
-    // With no new message the cursor stays where the browser had it.
-    let cursor = if messages.is_empty() {
-        after.map(str::to_owned)
-    } else {
-        cursor
-    };
+    let given = |name: &str| asked.request[name].as_str().filter(|c| !c.is_empty());
     let mut done = Done::new(id.clone(), ok());
-    done.frames = messages_frames(&id, messages, cursor.as_deref());
+    if let Some(after) = given("after") {
+        if given("before").is_some() {
+            return Done::refused(id, "invalid_input");
+        }
+        let Ok((messages, cursor)) = transcript(ctx, &conversation, Some(after), limit).await
+        else {
+            return Done::new(id, failed("read_failed"));
+        };
+        // With no new message the cursor stays where the browser had it.
+        let cursor = cursor.filter(|_| !messages.is_empty());
+        let cursor = cursor.as_deref().unwrap_or(after);
+        done.frames = messages_frames(&id, messages, Some(cursor));
+        return done;
+    }
+    // When the oldest message the browser has was said goes with the provider's cursor.
+    let before: Option<(Option<i64>, String)> = match given("before").map(serde_json::from_str) {
+        Some(Err(_)) => return Done::refused(id, "invalid_input"),
+        Some(Ok(before)) => Some(before),
+        None => None,
+    };
+    let (until, before) = before.map_or((None, None), |(at, cursor)| (at, Some(cursor)));
+    let older = before.is_some();
+    let request = TranscriptRequest {
+        limit: Some(limit),
+        newest: true,
+        before,
+        ..Default::default()
+    };
+    let page = match page(ctx, &conversation, request, until).await {
+        // A provider that ignored `before` gave messages the browser did not ask for.
+        Ok(page) if !older || page.earlier.is_some() => page,
+        _ => return Done::new(id, failed("read_failed")),
+    };
+    let oldest = page.messages.first().and_then(|m| m["at"].as_i64());
+    let cursor = page.cursor.filter(|_| !older);
+    done.frames = messages_frames(&id, page.messages, cursor.as_deref());
+    if let (Some(earlier), Some(last)) = (page.earlier, done.frames.last_mut()) {
+        last["earlier"] = earlier.map_or(Value::Null, |cursor| {
+            json!(json!([oldest.or(until), cursor]).to_string())
+        });
+    }
     done
 }
 

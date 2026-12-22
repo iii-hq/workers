@@ -117,7 +117,7 @@ async fn world() -> Option<World> {
         async move {
             Ok::<_, Error>(TranscriptResponse {
                 messages: messages.unwrap_or_default(),
-                cursor: None,
+                ..Default::default()
             })
         }
     })

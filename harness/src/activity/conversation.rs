@@ -28,7 +28,7 @@ use crate::types::message::AgentMessage;
 const DEFAULT_LIMIT: u32 = 50;
 /// The most messages a page holds.
 const MAX_LIMIT: u32 = 200;
-/// Blocks per page while looking for the agent's last words from the end.
+/// Blocks per page while reading from the end.
 const TAIL_BLOCKS: u32 = 10;
 /// Function results read at once to say which calls of a page failed: the
 /// session store's own ceiling applies.
@@ -102,8 +102,9 @@ pub async fn message(
     }
 }
 
-/// `transcript`: the messages after `after`, oldest first; with `last`, only
-/// the agent's last message with text.
+/// `transcript`: the messages after `after`, oldest first; with `newest`, the
+/// last ones or the ones before `before`; with `last`, only the agent's last
+/// message with text.
 pub async fn transcript(
     deps: &Deps,
     request: TranscriptRequest,
@@ -123,6 +124,10 @@ pub async fn transcript(
     }
     if request.last {
         return last_words(&session, &request.external_id).await;
+    }
+    if request.newest {
+        let before = request.before.as_deref();
+        return newest(&session, &request.external_id, before, limit as usize).await;
     }
     // The cursor is the id of the last entry read: `session::messages`
     // continues strictly after it.
@@ -144,26 +149,129 @@ pub async fn transcript(
         Err(error) => return Err(unavailable(error)),
     };
     let entries = entries_of(&page);
-    let calls: Vec<(String, Vec<String>)> = entries
-        .iter()
-        .map(|entry| (entry.entry_id.clone(), call_ids(entry)))
-        .filter(|(_, calls)| !calls.is_empty())
-        .collect();
-    let mut page = page_of(entries, request.after.clone());
-    if !calls.is_empty() {
+    let mut page = page_of(&entries, request.after.clone());
+    if page.messages.iter().any(|m| !m.calls.is_empty()) {
         let failed = failed_calls(&session, &request.external_id, request.after.as_deref()).await;
-        for message in &mut page.messages {
-            let Some((_, calls)) = calls.iter().find(|(id, _)| *id == message.id) else {
-                continue;
-            };
-            message.failed = (0..)
-                .zip(calls)
-                .filter(|(_, call)| failed.contains(*call))
-                .map(|(at, _)| at)
-                .collect();
-        }
+        say_failed(&mut page.messages, &entries, &failed);
     }
     Ok(page)
+}
+
+/// The last `limit` messages, or the last before `before`, oldest first.
+///
+/// The session store pages from the end by blocks, and all that an agent does
+/// in a turn is one block, however long: a page can end inside of it. So
+/// `earlier` is the message the next page ends before, and the end of the page
+/// of blocks that holds it (`null` is the end of the conversation).
+async fn newest(
+    session: &SessionClient,
+    session_id: &str,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<TranscriptResponse, iii_sdk::Error> {
+    let (mut until, mut end): (Option<String>, Option<String>) = match before {
+        Some(cursor) => serde_json::from_str(cursor).map_err(|_| invalid("before"))?,
+        None => (None, None),
+    };
+    // Oldest first, without the function results; the page starts at `start`.
+    let mut entries: Vec<LoadedEntry> = Vec::new();
+    let mut failed = HashSet::new();
+    let mut count = 0;
+    let (start, earlier) = loop {
+        let mut payload = json!({
+            "session_id": session_id,
+            "limit": TAIL_BLOCKS,
+            "include_custom": false,
+            "include_image_data": false,
+        });
+        if let Some(end) = &end {
+            payload["before_entry_id"] = json!(end);
+        }
+        if let Some(until) = &until {
+            payload["until_entry_id"] = json!(until);
+        }
+        let page = match session.call_raw("session::messages-tail", payload).await {
+            Ok(page) => page,
+            Err(HarnessError::Dependency(text)) if text.contains("session/invalid_cursor") => {
+                return Err(invalid("before"));
+            }
+            Err(error) => return Err(unavailable(error)),
+        };
+        let mut older = entries_of(&page);
+        failed.extend(failures(&older));
+        if let Some(until) = until.take() {
+            let at = older.iter().position(|entry| entry.entry_id == until);
+            older.truncate(at.ok_or_else(|| invalid("before"))?);
+        }
+        // What is still being written is left for who reads on, whole. With
+        // something after it, it was abandoned, and says the words it has.
+        if before.is_none() && end.is_none() && older.last().is_some_and(is_streaming) {
+            older.pop();
+        }
+        older.retain(|entry| !matches!(entry.message, Some(AgentMessage::FunctionResult(_))));
+        let start = older.iter().rposition(|entry| {
+            count += usize::from(
+                entry
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| read(entry, m).is_some()),
+            );
+            count == limit
+        });
+        let oldest = page["oldest_entry_id"]
+            .as_str()
+            .filter(|_| page["has_more"] == true)
+            .map(str::to_owned);
+        let earlier = start
+            .filter(|start| *start > 0 || oldest.is_some())
+            .map(|start| json!([older[start].entry_id, end]).to_string());
+        older.append(&mut entries);
+        entries = older;
+        if start.is_some() || oldest.is_none() {
+            break (start.unwrap_or(0), earlier);
+        }
+        end = oldest;
+    };
+    let mut messages: Vec<TranscriptMessage> = entries[start..]
+        .iter()
+        .filter_map(|entry| read(entry, entry.message.as_ref()?))
+        .collect();
+    say_failed(&mut messages, &entries, &failed);
+    let cursor = match before {
+        Some(_) => None,
+        // The functions the last message called may still end: who follows the
+        // conversation from here is told of it.
+        None => {
+            let running = messages.last().filter(|last| !last.calls.is_empty());
+            let end = running
+                .and_then(|last| entries.iter().position(|entry| entry.entry_id == last.id))
+                .unwrap_or(entries.len());
+            entries[..end].last().map(|entry| entry.entry_id.clone())
+        }
+    };
+    Ok(TranscriptResponse {
+        messages,
+        cursor,
+        earlier: Some(earlier),
+    })
+}
+
+/// Says in each message which of its calls are in `failed`.
+fn say_failed(
+    messages: &mut [TranscriptMessage],
+    entries: &[LoadedEntry],
+    failed: &HashSet<String>,
+) {
+    for message in messages.iter_mut().filter(|m| !m.calls.is_empty()) {
+        let Some(entry) = entries.iter().find(|entry| entry.entry_id == message.id) else {
+            continue;
+        };
+        message.failed = (0..)
+            .zip(call_ids(entry))
+            .filter(|(_, call)| failed.contains(call))
+            .map(|(at, _)| at)
+            .collect();
+    }
 }
 
 fn entries_of(page: &Value) -> Vec<LoadedEntry> {
@@ -210,15 +318,17 @@ async fn failed_calls(
     let Ok(page) = session.call_raw("session::messages", payload).await else {
         return HashSet::new();
     };
-    entries_of(&page)
-        .into_iter()
-        .filter_map(|entry| match entry.message {
-            Some(AgentMessage::FunctionResult(result)) if result.is_error => {
-                Some(result.function_call_id)
-            }
-            _ => None,
-        })
-        .collect()
+    failures(&entries_of(&page)).collect()
+}
+
+/// The calls whose results, among `entries`, are errors.
+fn failures(entries: &[LoadedEntry]) -> impl Iterator<Item = String> + '_ {
+    entries.iter().filter_map(|entry| match &entry.message {
+        Some(AgentMessage::FunctionResult(result)) if result.is_error => {
+            Some(result.function_call_id.clone())
+        }
+        _ => None,
+    })
 }
 
 /// The agent's last message with text, the one it is still writing included,
@@ -249,7 +359,7 @@ async fn last_words(
         if let Some(message) = found {
             return Ok(TranscriptResponse {
                 messages: vec![message],
-                cursor: None,
+                ..Default::default()
             });
         }
         before = page
@@ -266,23 +376,29 @@ async fn last_words(
 /// The transcript messages of a page of entries, and the cursor to read on
 /// from. The cursor stays on the last entry that was read; a reply still
 /// streaming is left for the next read, whole.
-fn page_of(entries: Vec<LoadedEntry>, after: Option<String>) -> TranscriptResponse {
+fn page_of(entries: &[LoadedEntry], after: Option<String>) -> TranscriptResponse {
     let mut messages = Vec::new();
     let mut cursor = after;
     for entry in entries {
-        let Some(message) = &entry.message else {
-            cursor = Some(entry.entry_id);
-            continue;
-        };
-        if matches!(message, AgentMessage::Assistant(reply) if reply.streaming) {
+        if is_streaming(entry) {
             break;
         }
-        if let Some(read) = read(&entry, message) {
+        if let Some(message) = &entry.message
+            && let Some(read) = read(entry, message)
+        {
             messages.push(read);
         }
-        cursor = Some(entry.entry_id);
+        cursor = Some(entry.entry_id.clone());
     }
-    TranscriptResponse { messages, cursor }
+    TranscriptResponse {
+        messages,
+        cursor,
+        earlier: None,
+    }
+}
+
+fn is_streaming(entry: &LoadedEntry) -> bool {
+    matches!(&entry.message, Some(AgentMessage::Assistant(reply)) if reply.streaming)
 }
 
 /// The origin flags of the user messages the harness writes itself.
@@ -407,7 +523,7 @@ mod tests {
                 Some(json!({ "turn_id": "t2" })),
             ),
         ];
-        let page = page_of(entries, None);
+        let page = page_of(&entries, None);
         let ids: Vec<&str> = page.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["e1", "e5"]);
         assert!(page.messages.iter().all(|m| m.role == "person"));
@@ -450,7 +566,7 @@ mod tests {
                 None,
             ),
         ];
-        let page = page_of(entries, None);
+        let page = page_of(&entries, None);
         let ids: Vec<&str> = page.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["e1", "e2", "e5"]);
         assert_eq!(page.messages[0].role, "person");
@@ -486,7 +602,7 @@ mod tests {
             ),
             None,
         )];
-        let page = page_of(entries, None);
+        let page = page_of(&entries, None);
         assert_eq!(
             page.messages[0].calls,
             [
@@ -514,11 +630,11 @@ mod tests {
                 None,
             ),
         ];
-        let page = page_of(entries, Some("e0".into()));
+        let page = page_of(&entries, Some("e0".into()));
         assert!(page.messages.is_empty());
         assert_eq!(page.cursor.as_deref(), Some("e3"), "read, though not shown");
         assert_eq!(
-            page_of(Vec::new(), Some("e9".into())).cursor.as_deref(),
+            page_of(&[], Some("e9".into())).cursor.as_deref(),
             Some("e9")
         );
     }
@@ -532,7 +648,7 @@ mod tests {
             entry("e2", streaming, None),
             entry("e3", user("Later", 3), None),
         ];
-        let page = page_of(entries, None);
+        let page = page_of(&entries, None);
         assert_eq!(page.messages.len(), 1);
         assert_eq!(page.cursor.as_deref(), Some("e1"));
     }

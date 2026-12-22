@@ -869,7 +869,7 @@ pub struct MessageResponse {
 }
 
 /// The input of `<p>::activities::transcript`: only the control plane calls it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TranscriptRequest {
     pub external_id: String,
     /// Opaque, from a previous answer: only what came after it.
@@ -883,6 +883,14 @@ pub struct TranscriptRequest {
     /// it and answers from the beginning.
     #[serde(default, skip_serializing_if = "is_false")]
     pub last: bool,
+    /// The newest messages or, with `before`, the ones just before it, oldest
+    /// first; `after` is ignored. The answer always says `earlier`. An older
+    /// provider ignores it and answers from the beginning, without `earlier`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub newest: bool,
+    /// With `newest`: opaque, the `earlier` of a previous answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
 }
 
 /// One message of a transcript: the text the person or the agent wrote, and
@@ -906,7 +914,22 @@ pub struct TranscriptMessage {
 pub struct TranscriptResponse {
     #[serde(default)]
     pub messages: Vec<TranscriptMessage>,
-    /// Pass as `after` to read on.
+    /// Pass as `after` to read on. After a `newest` read it can be before the
+    /// last message, while the functions that one called may still end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Of a `newest` read: pass as `before` for the messages before these.
+    /// `null` when the conversation begins here; absent from a provider that
+    /// only reads from the beginning.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "said"
+    )]
+    pub earlier: Option<Option<String>>,
+}
+
+/// A field that is there, `null` included.
+fn said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }

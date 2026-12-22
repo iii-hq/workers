@@ -424,13 +424,14 @@ fn last_listed(store: &Store, conversation: &str, start: i64, end: i64) -> Vec<(
 /// Adds to the agent's messages of a conversation's transcript what their calls did:
 /// `results`, and `items` (with `items_more`), what waits for the person as the message's
 /// last list had it. It belongs to the message that called it, the last one at or before
-/// it and before the next message.
-pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value]) {
+/// it and before the next message. `until` is when the message after these was
+/// said, for a page the conversation goes on from.
+pub fn for_messages(store: &Store, conversation: &str, messages: &mut [Value], until: Option<i64>) {
     let ends: Vec<i64> = messages
         .iter()
         .skip(1)
         .map(|m| m["at"].as_i64().unwrap_or(i64::MAX))
-        .chain([i64::MAX])
+        .chain([until.unwrap_or(i64::MAX)])
         .collect();
     for (message, end) in messages.iter_mut().zip(ends) {
         let calls: Vec<String> = message["calls"]
@@ -552,7 +553,7 @@ mod tests {
             "id": "m1", "role": "agent", "text": "Stopped it.", "at": 5,
             "calls": ["control-plane::commands::execute"],
         })];
-        for_messages(&store, "c", &mut messages);
+        for_messages(&store, "c", &mut messages, None);
         let ours = &messages[0]["results"][0];
         assert_eq!(keys(ours), keys(&theirs));
         assert_eq!(keys(&ours["target"]), keys(&theirs["target"]));
@@ -566,6 +567,31 @@ mod tests {
             .filter_map(|r| r["status"].as_str())
             .collect();
         assert_eq!(statuses, BTreeSet::from(["completed", "preview"]));
+    }
+
+    /// D-80: a page read back from the end does not get what was done after it.
+    #[test]
+    fn the_last_message_of_an_older_page_has_only_what_it_did() {
+        let store = Store::open_in_memory().unwrap();
+        for (at, text) in [(12, "Stopped A."), (30, "Stopped B.")] {
+            store
+                .with_conn(|conn| {
+                    conn.execute(
+                        "INSERT INTO chat_results (conversation, at, function_id, ok, text) VALUES ('c', ?1, 'control-plane::commands::execute', 1, ?2)",
+                        params![at, text],
+                    )
+                })
+                .unwrap();
+        }
+        let done = |until: Option<i64>| -> Vec<Value> {
+            let mut page = [json!({ "id": "m1", "role": "agent", "text": "", "at": 10,
+                "calls": ["control-plane::commands::execute"] })];
+            for_messages(&store, "c", &mut page, until);
+            let results = page[0]["results"].as_array().unwrap().iter();
+            results.map(|r| r["text"].clone()).collect()
+        };
+        assert_eq!(done(Some(20)), ["Stopped A."]);
+        assert_eq!(done(None), ["Stopped A.", "Stopped B."]);
     }
 
     #[test]
@@ -603,7 +629,7 @@ mod tests {
             json!({ "id": "m3", "role": "agent", "text": "", "at": 22, "calls": ["control-plane::commands::execute", "control-plane::attention::respond"] }),
             json!({ "id": "m4", "role": "agent", "text": "Only read.", "at": 30, "calls": ["control-plane::activities::list"] }),
         ];
-        for_messages(&store, "c", &mut messages);
+        for_messages(&store, "c", &mut messages, None);
         let texts = |m: &Value| -> Vec<String> {
             m["results"]
                 .as_array()
@@ -640,7 +666,7 @@ mod tests {
             json!({ "id": "m2", "role": "agent", "text": "", "at": 20, "calls": ["fp::batch"] }),
             json!({ "id": "m3", "role": "agent", "text": "Done.", "at": 30 }),
         ];
-        for_messages(&store, "c", &mut messages);
+        for_messages(&store, "c", &mut messages, None);
         assert_eq!(messages[0]["results"][0]["text"], "Answered what B asked.");
         assert_eq!(messages[0]["results"].as_array().unwrap().len(), 1);
         assert_eq!(messages[1]["results"][0]["text"], "Stopped C.");
@@ -704,7 +730,7 @@ mod tests {
             "id": "m1", "role": "agent", "text": "…", "at": 5,
             "calls": ["control-plane::attention::respond", "control-plane::commands::execute", "control-plane::federation::set"],
         })];
-        for_messages(&store, "c", &mut messages);
+        for_messages(&store, "c", &mut messages, None);
         let statuses: Vec<&Value> = messages[0]["results"]
             .as_array()
             .unwrap()
@@ -762,7 +788,7 @@ mod tests {
             agent("m2", 20, "control-plane::attention::list"),
             agent("m3", 30, "agent_call"),
         ];
-        for_messages(&store, "c", &mut messages);
+        for_messages(&store, "c", &mut messages, None);
         assert_eq!(
             messages[0]["items"],
             json!([{ "item_id": "i-mine", "kind": "question" }, { "item_id": "i-wide", "kind": "approval" }]),
@@ -775,7 +801,7 @@ mod tests {
 
         // Another function of the control plane in that time is not a list.
         let mut messages = vec![agent("m1", 10, "control-plane::activities::list")];
-        for_messages(&store, "c", &mut messages);
+        for_messages(&store, "c", &mut messages, None);
         assert_eq!(messages[0].get("items"), None);
     }
 

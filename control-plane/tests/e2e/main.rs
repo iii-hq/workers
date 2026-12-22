@@ -20,3 +20,4 @@ mod e4_shared;
 mod e5_privacy;
 mod e6_overhead;
 mod e7_approval;
+mod e8_chat_history;

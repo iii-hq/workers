@@ -174,6 +174,13 @@ pub struct ThreadRequest {
     pub after: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    /// The newest messages or, with `before`, the ones just before it, oldest
+    /// first. The answer says `earlier`: the next `before`, or null where the
+    /// thread begins.
+    #[serde(default)]
+    pub newest: bool,
+    #[serde(default)]
+    pub before: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

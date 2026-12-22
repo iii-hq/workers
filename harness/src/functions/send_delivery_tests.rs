@@ -209,12 +209,31 @@ impl Data {
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            // As session-manager: `limit` counts blocks, and calls that follow each other are
+            // one, with their results.
             "session::messages-tail" => {
                 let all = self.messages.get(session).cloned().unwrap_or_default();
-                let end = p["before_entry_id"].as_str().map_or(all.len(), |id| {
-                    all.iter().position(|e| e["entry_id"] == id).unwrap_or(0)
-                });
-                let start = end.saturating_sub(p["limit"].as_u64().unwrap_or(50) as usize);
+                let runs = |e: &Value| {
+                    let content = e["message"]["content"].as_array();
+                    e["message"]["role"] == "function_result"
+                        || content.is_some_and(|c| c.iter().any(|b| b["type"] == "function_call"))
+                };
+                let mut blocks: Vec<usize> = (0..all.len())
+                    .filter(|&i| i == 0 || !runs(&all[i]) || !runs(&all[i - 1]))
+                    .collect();
+                let last = blocks.len();
+                blocks.push(all.len());
+                let block_of = |id: &str| {
+                    let at = all.iter().position(|e| e["entry_id"] == id);
+                    at.map(|at| blocks.partition_point(|start| *start <= at) - 1)
+                        .ok_or_else(|| format!("session/invalid_cursor: {id}"))
+                };
+                let last = p["before_entry_id"].as_str().map_or(Ok(last), block_of)?;
+                let mut first = last.saturating_sub(p["limit"].as_u64().unwrap_or(50) as usize);
+                if let Some(until) = p["until_entry_id"].as_str() {
+                    first = first.min(block_of(until)?);
+                }
+                let (start, end) = (blocks[first], blocks[last]);
                 Ok(json!({ "messages": all[start..end], "has_more": start > 0,
                     "oldest_entry_id": all[start..end].first().map(|e| e["entry_id"].clone()) }))
             }
@@ -5004,6 +5023,7 @@ async fn a_transcript_reads_the_session_without_arguments_or_results() {
             after: None,
             limit: Some(50),
             last: false,
+            ..Default::default()
         },
     )
     .await
@@ -5031,6 +5051,7 @@ async fn a_transcript_reads_the_session_without_arguments_or_results() {
                 after: None,
                 limit: Some(limit),
                 last: false,
+                ..Default::default()
             },
         )
         .await
@@ -5082,6 +5103,7 @@ async fn a_transcript_says_which_calls_failed_without_reading_their_results() {
             after: None,
             limit: Some(50),
             last: false,
+            ..Default::default()
         },
     )
     .await
@@ -5100,6 +5122,200 @@ async fn a_transcript_says_which_calls_failed_without_reading_their_results() {
     assert_eq!(asked[1]["content"], "usage");
 }
 
+fn person_entry(id: &str) -> Value {
+    json!({ "entry_id": id, "message": { "role": "user", "timestamp": 1,
+        "content": [{ "type": "text", "text": format!("Do {id}") }] } })
+}
+
+fn words(text: &str) -> Value {
+    json!([{ "type": "text", "text": text }])
+}
+
+/// A turn: what the person asked, `calls` calls one by one (each third one
+/// fails, each fifth goes with another), and what the agent said at the end.
+fn turn(n: usize, calls: usize) -> Vec<Value> {
+    let mut entries = vec![person_entry(&format!("p{n}"))];
+    for i in 0..calls {
+        let (one, two) = (format!("k{n}-{i}"), format!("k{n}-{i}b"));
+        let mut content = vec![call_block(&one)];
+        let mut results = vec![result_entry(&format!("r{one}"), &one, i % 3 == 0)];
+        if i % 5 == 0 {
+            content.push(call_block(&two));
+            results.insert(0, result_entry(&format!("r{two}"), &two, i % 2 == 0));
+        }
+        entries.push(agent_entry(&format!("c{n}-{i}"), json!(content), false));
+        entries.append(&mut results);
+    }
+    entries.push(agent_entry(&format!("a{n}"), words("Done"), false));
+    entries
+}
+
+async fn pages_of(
+    stack: &Stack,
+    before: Option<String>,
+    limit: u32,
+) -> Result<iii_activity::TranscriptResponse, iii_sdk::Error> {
+    crate::activity::conversation::transcript(
+        &stack.deps,
+        iii_activity::TranscriptRequest {
+            external_id: "s".into(),
+            limit: Some(limit),
+            newest: true,
+            before,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// D-80: the pages from the end back to the beginning are the conversation,
+/// with no message missing or twice, none longer than asked (a turn of 120
+/// calls is cut too), whatever is said while they are read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_conversation_is_read_from_its_end_to_its_beginning_while_it_goes_on() {
+    let stack = Stack::new().await;
+    let mut entries: Vec<Value> = Vec::new();
+    for n in 0..24 {
+        entries.extend(turn(n, if n == 15 { 120 } else { n % 6 }));
+        if n % 7 == 0 {
+            let mut note = person_entry(&format!("note{n}"));
+            note["origin"] = json!({ "notification": true });
+            entries.push(note);
+        }
+    }
+    let write = |entries: Vec<Value>| {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.entry("s".into()).or_default().extend(entries);
+    };
+    write(entries);
+    let forward = async || {
+        crate::activity::conversation::transcript(
+            &stack.deps,
+            iii_activity::TranscriptRequest {
+                external_id: "s".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .messages
+    };
+    let all = forward().await;
+    assert!(all.len() > 200);
+    for limit in [1, 7, 50, 200] {
+        let mut read = Vec::new();
+        let mut before = None;
+        let mut turns = 1_000 * limit as usize;
+        let start = forward().await.len();
+        loop {
+            let page = pages_of(&stack, before.clone(), limit).await.unwrap();
+            assert!(page.messages.len() <= limit as usize, "{limit}");
+            assert_eq!(page.cursor.is_some(), before.is_none(), "{limit}");
+            read.splice(0..0, page.messages);
+            before = page
+                .earlier
+                .expect("it says whether there are earlier ones");
+            if before.is_none() {
+                break;
+            }
+            // The conversation goes on while the person goes up: at first by
+            // more than one read of the session brings.
+            if turns < 1_000 * limit as usize + 9 {
+                for _ in 0..3 {
+                    turns += 1;
+                    write(turn(turns, 2));
+                }
+            }
+        }
+        let now = forward().await;
+        assert!(now.len() > start, "{limit}");
+        assert_eq!(read, now[..start], "{limit}");
+    }
+}
+
+/// D-80: whoever goes on from a newest read is told how the last call ended,
+/// and gets a reply that was being written whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_cursor_of_the_newest_messages_loses_nothing_that_comes_after() {
+    let stack = Stack::new().await;
+    let set = |entries: Vec<Value>| {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert("s".into(), entries);
+    };
+    let ids = |page: &iii_activity::TranscriptResponse| -> Vec<String> {
+        page.messages.iter().map(|m| m.id.clone()).collect()
+    };
+
+    set(vec![]);
+    let page = pages_of(&stack, None, 50).await.unwrap();
+    assert_eq!((page.cursor, page.earlier), (None, Some(None)));
+
+    // It waits before the call that runs; the result ends with the next words.
+    let calls = agent_entry("c", json!([call_block("k")]), false);
+    set(vec![person_entry("p"), calls.clone()]);
+    let page = pages_of(&stack, None, 50).await.unwrap();
+    assert_eq!(ids(&page), ["p", "c"]);
+    assert_eq!(page.cursor.as_deref(), Some("p"));
+
+    // A cursor is a message, as `session::messages` wants: not the result.
+    let result = result_entry("r", "k", true);
+    let done = agent_entry("a", words("Done"), false);
+    set(vec![person_entry("p"), done, calls.clone(), result.clone()]);
+    let page = pages_of(&stack, None, 1).await.unwrap();
+    assert_eq!(
+        (ids(&page), &*page.messages[0].failed),
+        (vec!["c".into()], &[0][..])
+    );
+    assert_eq!(page.cursor.as_deref(), Some("a"));
+
+    // A reply being written is not a message yet.
+    let writing = agent_entry("w", words("I am wri"), true);
+    set(vec![person_entry("p"), calls, result, writing.clone()]);
+    let page = pages_of(&stack, None, 50).await.unwrap();
+    assert_eq!(ids(&page), ["p", "c"]);
+    set(vec![person_entry("p"), writing.clone()]);
+    let page = pages_of(&stack, None, 1).await.unwrap();
+    assert_eq!(ids(&page), ["p"]);
+    assert_eq!(
+        (page.cursor.as_deref(), page.earlier),
+        (Some("p"), Some(None))
+    );
+
+    // One that was abandoned (its machine went down) hides nothing after it.
+    let later = person_entry("l");
+    set(vec![person_entry("p"), writing, later]);
+    let page = pages_of(&stack, None, 50).await.unwrap();
+    assert_eq!(ids(&page), ["p", "w", "l"]);
+    assert_eq!(page.cursor.as_deref(), Some("l"));
+}
+
+/// D-80: a cursor that is not of this conversation any more (its history was
+/// changed), or that nobody gave, is refused and never read from elsewhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cursor_back_that_does_not_fit_is_refused() {
+    let stack = Stack::new().await;
+    let long = |from: usize| -> Vec<Value> {
+        (from..from + 40)
+            .map(|n| person_entry(&format!("p{n}")))
+            .collect()
+    };
+    let set = |entries: Vec<Value>| {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert("s".into(), entries);
+    };
+    set(long(0));
+    let earlier = pages_of(&stack, None, 5).await.unwrap().earlier.flatten();
+    assert!(pages_of(&stack, earlier.clone(), 5).await.is_ok());
+    set(long(100));
+    for before in [earlier.unwrap(), "p3".into(), "{}".into()] {
+        let refused = pages_of(&stack, Some(before.clone()), 5).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("invalid_input"),
+            "{before}: {refused}"
+        );
+    }
+}
+
 /// 5.4.2: `last` reads from the end, takes the reply still being written and
 /// goes past messages that only call functions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5113,6 +5329,7 @@ async fn the_last_words_of_the_agent_are_read_from_the_end() {
                 after: Some("ignored".into()),
                 limit: None,
                 last: true,
+                ..Default::default()
             },
         )
         .await

@@ -523,6 +523,33 @@ mod tests {
             v["browser"]["private_key"].as_str().unwrap(),
             v["browser"]["public_key"].as_str().unwrap(),
         );
+        // The same, for a page read back (D-80).
+        for (part, aad_of, secret, sender) in [
+            (
+                "request",
+                chat_request_aad as fn(&str, &str, &str) -> String,
+                ms,
+                bp,
+            ),
+            ("frame", chat_frame_aad, bs, mp),
+        ] {
+            let sealed = &v["earlier"][part];
+            let id = sealed["id"].as_str().unwrap();
+            let (enc, ct) = (
+                sealed["sealed"]["enc"].as_str().unwrap(),
+                sealed["sealed"]["ct"].as_str().unwrap(),
+            );
+            let opened = open_auth(
+                secret,
+                sender,
+                enc,
+                ct,
+                &aad_of(id, machine, key),
+                CHAT_INFO,
+            );
+            let said = sealed["plaintext"].as_str().unwrap();
+            assert_eq!(opened.unwrap(), said.as_bytes(), "{part}");
+        }
         // Browser to machine: the machine opens what the browser sealed.
         let r = &v["request"];
         let aad = chat_request_aad(r["msg_id"].as_str().unwrap(), machine, key);

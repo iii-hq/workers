@@ -21,7 +21,7 @@ registering the same functions and producing the same JSON by hand; the crate is
 | `<p>::activities::inspect` | no | local details only |
 | `<p>::activities::start` | if a kind declares `start_input` | `{kind, project?, external_id?, input, order_id, by}`; `project` is absent for a conversation about the whole machine |
 | `<p>::activities::message` | if an activity has the `message` capability | `{external_id, message_id, text, by}` -> `{status: completed\|refused, reason?}`; `message_id` is the idempotency key |
-| `<p>::activities::transcript` | no | `{external_id, after?, limit?}` -> `{messages: [{id, role: person\|agent, text, at, calls?}], cursor?}`; never arguments or results |
+| `<p>::activities::transcript` | no | `{external_id, after?, limit?, newest?, before?}` -> `{messages: [{id, role: person\|agent, text, at, calls?}], cursor?, earlier?}`; never arguments or results. With `newest`, the last messages or the ones just before `before`; `earlier` is the next `before`, null at the beginning, absent from a provider that only reads forward |
 
 `command`, `respond`, `inspect`, `start`, `message` and `transcript` refuse every caller that is not the worker registering
 `control-plane::status` (`CallerCheck`, same check as the harness's `is_registrant`), with `FORBIDDEN`.

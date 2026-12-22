@@ -3069,7 +3069,9 @@ capability `message`. `harness::activities::message` (control plane only) sends
 `harness::send` with `require_existing_session` and answers `completed` or
 `refused` (`not_found`, `stopped`). `harness::activities::transcript` returns
 the text of the person's and the agent's messages and the ids of the functions
-called: never arguments, results, thoughts or system text.
+called: never arguments, results, thoughts or system text. It reads on from
+`after` or, with `newest`, from the end of the conversation back, `before` by
+`before`; `earlier` in the answer is the next one, null at the beginning.
 
 **Sub-agents.** Before `harness::spawn` creates a sub-agent it asks the control
 plane for admission (class `agent`). A held spawn (`admission_queued`,

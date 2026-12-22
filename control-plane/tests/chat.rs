@@ -9,7 +9,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -119,6 +119,8 @@ struct Rig {
     seen: Arc<Mutex<Seen>>,
     transcript: Arc<Mutex<Vec<TranscriptMessage>>>,
     transcript_calls: Arc<AtomicUsize>,
+    /// The harness reads a conversation from its end; an older one does not.
+    reads_back: Arc<AtomicBool>,
     asks: Arc<Mutex<Value>>,
     pending: Arc<Mutex<Value>>,
     events: Arc<Mutex<Vec<Value>>>,
@@ -200,6 +202,8 @@ async fn rig() -> Option<Rig> {
     let (snapshot_held, snapshot_items) = (held.clone(), items.clone());
     let (starts, messages, responds) = (seen.clone(), seen.clone(), seen.clone());
     let (reader, counter) = (transcript.clone(), transcript_calls.clone());
+    let reads_back = Arc::new(AtomicBool::new(false));
+    let back = reads_back.clone();
     let manifest = ProviderManifest::new(PROVIDER, "1.0.0").kind(
         KindManifest::new("agent.session", "Agent session")
             .capabilities(["message"])
@@ -260,13 +264,20 @@ async fn rig() -> Option<Rig> {
     .transcript(move |request: TranscriptRequest| {
         counter.fetch_add(1, Ordering::SeqCst);
         let all = reader.lock().unwrap().clone();
+        let newest = request.newest && back.load(Ordering::SeqCst);
         async move {
-            let from: usize = request
-                .after
-                .as_deref()
-                .and_then(|a| a.parse().ok())
-                .unwrap_or(0);
+            let at = |cursor: &Option<String>| cursor.as_ref().and_then(|c| c.parse().ok());
             let limit = request.limit.unwrap_or(50) as usize;
+            if newest {
+                let end = at(&request.before).unwrap_or(all.len());
+                let start = end.saturating_sub(limit);
+                return Ok(TranscriptResponse {
+                    messages: all[start..end].to_vec(),
+                    cursor: Some(all.len().to_string()),
+                    earlier: Some((start > 0).then(|| start.to_string())),
+                });
+            }
+            let from: usize = at(&request.after).unwrap_or(0);
             let entries = &all[from.min(all.len())..all.len().min(from + limit)];
             let next = from + entries.len();
             // As in the harness, the limit counts entries, and some are no message.
@@ -278,6 +289,7 @@ async fn rig() -> Option<Rig> {
             Ok::<_, Error>(TranscriptResponse {
                 messages: page,
                 cursor: Some(next.to_string()),
+                earlier: None,
             })
         }
     })
@@ -332,6 +344,7 @@ async fn rig() -> Option<Rig> {
         seen,
         transcript,
         transcript_calls,
+        reads_back,
         asks,
         pending,
         events,
@@ -1811,6 +1824,127 @@ async fn what_the_person_and_the_agent_say_is_in_no_database_file_no_log_and_no_
 }
 
 // --- the live conversation while a function runs (§5.7.4) ----------------------------------------------
+
+/// D-80: the chat opens on the newest messages and goes back from them, page by page; what is
+/// said meanwhile comes by the watch. None is missing and none comes twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chat_opens_on_the_newest_messages_and_goes_back_while_more_arrive() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let conversation = w
+        .open_conversation(json!({ "type": "project", "project_id": "p1" }), "go")
+        .await;
+    let write = |from: i64, to: i64| {
+        let mut all = w.transcript.lock().unwrap();
+        all.extend((from..to).map(|i| {
+            let mut m = message(&format!("m{i}"), "agent", &"é".repeat(900), i);
+            if i == 129 {
+                m.calls = vec!["control-plane::commands::execute".into()];
+            }
+            m
+        }));
+    };
+    let read = async |mut fields: Value| -> (Value, Vec<Value>) {
+        fields["conversation"] = json!(conversation);
+        let (msg, answer) = w.chat("read", fields).await;
+        // The frames of an answer come in one event.
+        (answer, w.reply(&a, &msg).await)
+    };
+    let ids = |frames: &[Value]| -> Vec<String> {
+        let all = frames
+            .iter()
+            .flat_map(|f| f["messages"].as_array().unwrap());
+        all.map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+    };
+    let expected =
+        |from: i64, to: i64| -> Vec<String> { (from..to).map(|i| format!("m{i}")).collect() };
+    write(0, 230);
+
+    // An older harness only reads from the beginning: the answer is what it always was.
+    let (_, old) = read(json!({ "limit": 100 })).await;
+    assert_eq!(ids(&old), expected(0, 100));
+    assert!(
+        old.iter().all(|f| f.get("earlier").is_none()),
+        "it does not say `earlier`"
+    );
+    let after = old.last().unwrap()["cursor"].clone();
+    let (_, next) = read(json!({ "limit": 100, "after": after })).await;
+    assert_eq!(ids(&next), expected(100, 200));
+    let before = json!([null, "100"]).to_string();
+    let (answer, _) = read(json!({ "before": before })).await;
+    assert_eq!(
+        (&answer["status"], reason(&answer)),
+        (&json!("failed"), "read_failed")
+    );
+
+    // What m200 did is not what the last message of an older page did.
+    rusqlite::Connection::open(w.root.path().join("data/control-plane.db"))
+        .and_then(|db| {
+            db.execute(
+                "INSERT INTO chat_results (conversation, at, function_id, ok, text)
+                 VALUES (?1, 200, 'control-plane::commands::execute', 1, 'Stopped B.')",
+                [&conversation],
+            )
+        })
+        .unwrap();
+    w.reads_back.store(true, Ordering::SeqCst);
+    let (_, newest) = read(json!({ "limit": 100 })).await;
+    assert!(newest.len() > 1, "more than a frame holds");
+    let (last, first) = newest.split_last().unwrap();
+    for frame in first {
+        assert!(frame.get("cursor").is_none() && frame.get("earlier").is_none());
+    }
+    let mut all = ids(&newest);
+    assert_eq!(all, expected(130, 230));
+    // From here on the conversation is watched, and goes on while the person goes up.
+    let cursor = last["cursor"].as_str().unwrap();
+    w.chat(
+        "watch",
+        json!({ "conversation": conversation, "after": cursor }),
+    )
+    .await;
+    let mut earlier = last["earlier"].clone();
+    let mut said = 230;
+    while let Some(before) = earlier.as_str() {
+        write(said, said + 3);
+        said += 3;
+        let (answer, page) = read(json!({ "limit": 100, "before": before })).await;
+        assert_eq!(answer["status"], "completed", "{answer}");
+        assert!(
+            page.iter().all(|f| f.get("cursor").is_none()),
+            "the live end does not move"
+        );
+        let results = page.iter().flat_map(|f| f["messages"].as_array().unwrap());
+        assert!(results.into_iter().all(|m| m.get("results").is_none()));
+        all.splice(0..0, ids(&page));
+        earlier = page.last().unwrap()["earlier"].clone();
+    }
+    assert!(earlier.is_null());
+    assert_eq!(all, expected(0, 230));
+    let live = until(15, || async {
+        let live = ids(&w.live("messages", 1).await);
+        (live.len() as i64 >= said - 230).then_some(live)
+    })
+    .await
+    .expect("what was said while the person read");
+    assert_eq!(live, expected(230, said));
+
+    // A cursor forward is still read, and says nothing of the way back.
+    let (_, forward) = read(json!({ "after": "225" })).await;
+    assert_eq!(ids(&forward), expected(225, said));
+    assert!(forward[0].get("earlier").is_none());
+    for wrong in [
+        json!({ "after": "1", "before": before }),
+        json!({ "before": "m3" }),
+    ] {
+        let (answer, _) = read(wrong).await;
+        assert_eq!(
+            (&answer["status"], reason(&answer)),
+            (&json!("refused"), "invalid_input")
+        );
+    }
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_goes_again_when_its_function_ends_and_not_when_nothing_changed() {

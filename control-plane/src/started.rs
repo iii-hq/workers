@@ -311,9 +311,8 @@ async fn last_words(ctx: &Ctx, activity_id: &str) -> Result<Option<TranscriptMes
             function_id,
             payload: json!(TranscriptRequest {
                 external_id,
-                after: None,
-                limit: None,
                 last: true,
+                ..Default::default()
             }),
             action: None,
             timeout_ms: Some(TRANSCRIPT_TIMEOUT_MS),

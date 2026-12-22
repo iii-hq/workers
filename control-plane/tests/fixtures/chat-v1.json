@@ -41,5 +41,24 @@
       "enc": "BLZSMGFhc60QhdYREfOCbarsUfbtGSv-NMXgRYNxeT8",
       "ct": "ncH-Pot_Qfgk0os0CDcz0YoNlwAVrHfcihgtqT-IfOCHcauaj5KNb4i8Yx7o1mPYx25jzpNQ88fafu36L6kCqfISe6q5nM03LY2RZbf-DgTyNH6TJPJRf8M8i22xf-adv8thl0XBgymcSNHo8BPaVHqM6lZ5x8meLcLY1KXGa-TEevOaURG6He-NCUbdQlO0nM-6Z9CLcQ_qTb-9GawhQmXycVB8O8NnEpdecJJOSy0ZzPc-Ex3-UUiVnqdkT8GBjwvYDPZgueoJqCkCEndaHZ4MSxs9bi4IFuZGW0fCQrOLiKJMZo87LHMFs6XIy-v3PXBVBW-fWS3byoOAZUAfxqlUlkqwRJywkt6YjdvIUAtn2p9g-VVFnNiz4I7qLpfxLdeWsakyl56lvkMduOVJHdPbRHfmkmN8z0_Rwb1eK8nuubIkfjWDEfIumwCyrxvz81J8rvTCwSlmcmGqxBa3g3tiYBaRcew_CBXBglIdhDJjOmj6lFeRKgnfwTUPkIBfvEQAyXtuWJKkTACGOtue3INu3iqj1o55Oe83j4dboOGeM920pnRX16Lsmjmummrjktnj0B8Le3YN-hDUkiv4e8u5u4bkxsOGFeiENChEdkEK-nc9JGgxRmxPJp3h9fwdEGDNfjqFJ5P6_fuuLNbELtaw_6B6CwuWeiCjRiiuPFi79jW92CSS59etnrP3-EI20Czjb1nuuI214MarxkotXdNvhPAu3MtQQgBZLex02uVLL_ue7SZhfgxZnXg14koWAGR75JsFT44hFc5K71dBJXexPfrcC_mZg1rPu00kkNqN_4a8zMJjtv-C8kjMT-WkIZdHGKo_WnqmNWTn7pJGUhC7rYPgrhRRA1a-lkg66qv2-GQ1fenzA6acaxgtLSLVOLOQ2jULcZoamUFoCnk57ROuZUKV4bkce8XWDSd_ORkVEPilQDCsaOaBsUr4_7t8bfTDlWB4wnUzhxgoIze1QY60wMoYo8LojUOs-N1eKcixGpWoCIr-9Q89-G_cIMN3ciXlZSJZLOCgfYXcIN1Fy8r9ULYGDq1D1JW0B9Wpb-fiCOE6z-OXzmnMCKJM8TIsGQBiMba1QeDufg3WJiBmmHcX1q1IJgN5J7r1w3xNVrwXGZ5HbEM2Equx0sgybFLVh3H4DrlCTvHlYtaNfoKpy9UxGc1i2BLm_sbretmV3SX_pb0ijLnRc_fUceC-o3Q-rf9Ibc4Ini2hOYFp5zibHH8qOkt70EXornQlzMTS3d_dEYu4eJAKFmdWGUKJ-KwbdgUUGCXN4S-eW5_tDoQ0oGpKekHZLHgn2b1ZiEuDeKktqGK85hOXeOidHQSUc4TAJcaOCRk-5VzCwVc5H7Rl4B_t_-cjxfLsWIgrEgdS4agxriR_vXPtrVGDKBaILB7gZgkbb5_Xdf-HvzonYN1bhIp6WGHQ7ZZsIw"
     }
+  },
+  "earlier": {
+    "note": "a page read back: request.before is the `earlier` of the page before; sealed as request and frame above",
+    "request": {
+      "id": "5f607182-93a4-4b5c-8d6e-7f8091a2b3c4",
+      "plaintext": "{\"before\":\"[1766096352000,\\\"[\\\\\\\"m1\\\\\\\",null]\\\"]\",\"conversation\":\"act_1\",\"expires_at\":1766096420000,\"issued_at\":1766096360000,\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"limit\":50,\"machine_id\":\"0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a\",\"msg_id\":\"5f607182-93a4-4b5c-8d6e-7f8091a2b3c4\",\"op\":\"read\",\"v\":1}",
+      "sealed": {
+        "ct": "c93ulDM941Ejc0BbH3m4nDZl6_Z_cIJR-9sOBkT7xlIFm14WLsEFV9xkiyJPaQ3ZTPELz_JWHxom-DnJUsnYtylsXOcCTjts7ZvVp1qnZ-mzdXWg9FvkE5El0F17bny3hzU5xGB4s6P8e0Mm2huchsA4KHp8pgyJyN4gevwZ_W7I8Dbi-r6GlnmDdGMzVr_v9hmcn_UZy1diSdxNOBo_UXYvCQyD_kA4OArKj3mQDe_tDyE0OAD5Ab-s8nuW1dCsGSzJ7IdThy1n6DNPwYPSOMqVQde17qxduusD_q04_FMjEcV7pQ37gwec3g0bCh8Pzs_CWqqZd9nxzH8bUGQcJlt8tlic5WckVYmlE-pT_yE1IelwGBq4m8iwmt6cSPb7Fw3tWN0bAEQUyC18A2YUN0NbKIVui1D9DkmIt3k-VA",
+        "enc": "ssX-P0us64Bitk_CziItmTHkrlmivEWAag4VpZHgRUA"
+      }
+    },
+    "frame": {
+      "id": "708192a3-b4c5-4d6e-8f70-8192a3b4c5d6",
+      "plaintext": "{\"at\":1766096361000,\"conversation\":\"act_1\",\"earlier\":\"[1766096340000,\\\"[\\\\\\\"a1\\\\\\\",\\\\\\\"m1\\\\\\\"]\\\"]\",\"frame_id\":\"708192a3-b4c5-4d6e-8f70-8192a3b4c5d6\",\"in_reply_to\":\"5f607182-93a4-4b5c-8d6e-7f8091a2b3c4\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"machine_id\":\"0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a\",\"messages\":[{\"at\":1766096340000,\"id\":\"a1\",\"role\":\"person\",\"text\":\"Look at the build.\"},{\"at\":1766096345000,\"id\":\"a2\",\"role\":\"agent\",\"text\":\"It is green again.\"}],\"seq\":813,\"type\":\"messages\",\"v\":1}",
+      "sealed": {
+        "ct": "gy86EkWuAelFirMVT9xNI1zreB9FbpIDhSGDEHgz-s1zeQ7pXPj_Wpv_MccgJaILxSTbJ_2Ez49di8c_j-BrmHnE0D7qNnKfDoZBqSP4W62sS4pA7nzMxWHdWJY9QuY7OFDP1Cwhc_lzbkNlFJ6kiR6Brc5HDrIxceK4BkIiZe6kuttujjkFIh_MX_vQbTr5liJmO_98UH2wtM_72gwk6YnAxSF4Hvvc5TKa3RsDBeKR7wyiLs_vdwmiYnBd-lTe99QwR0-GaBoHZc_mbyi1wJ02FCF4cUF-wul6UKiEUzbcYZ3Qme5AvmO6PxVY3FSaPeYXWIZcB1HNuQ_0WxENIeNyD6OCq72-w1VzWS8SFeOgia1xhslRV1K7kcG6RbzWkewmzFGMs2ULdf1inHPvIc3gzsHHDAVEr6Nv6K1b6U9UFeKY38Kxl7kqSOjJs_hdE2SA0mr4WwuEDV0lY3N2s1N5iH6ER6dpLBMC_WKFnzXxNKsTByRqt228yJEtzd6QJv-NpVZZywXBjgXcon6RWpdxu-3m4FkVJfrFVvx0FbiaQpTOnKyySFcWheuEU7vuKAkXZp_GA8CqySJwWo1w9_oqOhut0y9HD9MHa_lAqvWaPyZ7od8_N5ojsm4vM9gXSdeYzzHWZYZl1qsOhGK5ZlIaOrgKouBr2uraWFF58Le2BA",
+        "enc": "XGFdqJ8B7Hb8FvZghn-tyyJNqaoHhXkQHth_v20bFgk"
+      }
+    }
   }
 }

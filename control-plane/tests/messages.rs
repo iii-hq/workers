@@ -1637,6 +1637,50 @@ async fn nobody_but_the_control_plane_sends_or_reads_for_an_agent_outside_its_pr
     assert!(w.slack_seen.lock().unwrap().replies.is_empty());
 }
 
+/// D-80: a conversation of a channel is read from its end too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_is_read_from_its_newest_message_back_to_the_first() {
+    let Some(w) = world().await else { return };
+    let mut id = String::new();
+    let read = async |id: &str, before: &Value| {
+        let mut request = json!({ "thread_id": id, "limit": 3, "newest": true });
+        if before.is_string() {
+            request["before"] = before.clone();
+        }
+        call(&w.person, "control-plane::messages::thread", request).await
+    };
+    for i in 0..6 {
+        id = w
+            .receive(inbound("T:C13:1", &format!("m{i}"), &format!("line {i}")))
+            .await;
+    }
+    let mut texts: Vec<String> = Vec::new();
+    let mut before = Value::Null;
+    let mut pages = 0;
+    loop {
+        let page = read(&id, &before).await.unwrap();
+        let said = page["messages"].as_array().unwrap().iter();
+        texts.splice(0..0, said.map(|m| m["text"].as_str().unwrap().to_owned()));
+        pages += 1;
+        before = page["earlier"].clone();
+        assert!(page.as_object().unwrap().contains_key("earlier"), "{page}");
+        if before.is_null() {
+            break;
+        }
+        // One more arrives while the person goes up.
+        w.receive(inbound("T:C13:1", "m6", "line 6")).await;
+    }
+    assert_eq!(
+        pages, 2,
+        "six messages, three at a time: no empty page at the end"
+    );
+    let expected: Vec<String> = (0..6).map(|i| format!("line {i}")).collect();
+    assert_eq!(texts, expected);
+    assert!(read(&id, &json!("x")).await.is_err());
+    // Without `newest` it reads forward, and does not speak of the way back.
+    assert!(w.thread(&id).await.get("earlier").is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn moving_keeps_the_item_open_with_the_new_project_and_redoes_the_brief() {
     let Some(w) = world().await else { return };
