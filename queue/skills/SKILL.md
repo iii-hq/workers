@@ -23,7 +23,7 @@ because both serve the same queues.
 
 - A topic event must be processed reliably by a subscribed function.
 - A failed consumer should retry automatically before the message lands in DLQ.
-- You need to inspect, redrive, or discard dead-lettered messages.
+- You need to inspect, redrive, repair, or discard dead-lettered messages.
 - Local or single-instance durable queues are enough, using in-memory storage
   for development or file-backed storage for restart survival.
 
@@ -60,6 +60,22 @@ because both serve the same queues.
   `dlq_depth` for one topic.
 - `engine::queue::dlq_topics`: list DLQ topics with message counts.
 - `engine::queue::dlq_messages`: browse DLQ messages with `offset` and `limit`.
+- `queue::overview`: every queue at once, with what waits, runs and gave up, its
+  rules, its counts of the last 5 minutes (10 s apart, counted while the worker
+  runs), and `can`, what the running adapter is able to tell and do. Read this
+  first.
+- `queue::dead`: messages that gave up in one `topic` or `queue`, with the
+  error of each try, `sent_at` and `failed_at` (`offset`, `limit`).
+- `queue::waiting`: messages in line or between tries in one `queue`. Payloads
+  only with `payloads: true`.
+- `queue::redrive-message`: put one message back by `message_id`. Use it before
+  `queue::redrive`, which puts back every one of them: when one goes through,
+  the rest are likely to.
+- `queue::replace`: put one message back with other `data`, in one step, when
+  what is inside is what fails. Only where `can.replace` is true.
+- `queue::discard`: delete one message for good.
+- `queue::topics`, `queue::stats`, `queue::define`: the names, one queue's
+  numbers and rules, and changing those rules.
 - `queue::on-message`: one call per message for each subscriber of a topic.
   Observe it with args `{ topic, max_retries?, backoff_ms?, queue_config?, group? }`;
   the target receives the published data and its result acks the message.
