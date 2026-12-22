@@ -575,17 +575,17 @@ export type ValueType =
   | 'textWrite'
   | 'enum'
 
-/** [tag, value type, enum name or null, the default]. */
-export type PropSpec = readonly [number, ValueType, EnumName | null, unknown]
+/** [tag, value type, enum name or null, the default]; not there = null. */
+export type PropSpec = readonly [number, ValueType, (EnumName | null)?, unknown?]
 
-/** [slot index, takes many children, is a List template]. */
-export type SlotSpec = readonly [number, boolean, boolean]
+/** [slot index, takes many children, is a List template (not there = no)]. */
+export type SlotSpec = readonly [number, boolean, boolean?]
 
 export interface TypeSpec {
   readonly tag: number
   readonly props: Readonly<Record<string, PropSpec>>
-  /** Handler prop name (onPress) → event tag. */
-  readonly events: Readonly<Record<string, number>>
+  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS). */
+  readonly events: number
   readonly slots: Readonly<Record<string, SlotSpec>>
 }
 
@@ -593,13 +593,13 @@ export interface TypeSpec {
 export const COMMON_PROPS: Readonly<Record<string, PropSpec>> = {
   visible: [1, 'bool', null, true],
   events: [2, 'int', null, 0],
-  testTag: [3, 'string', null, null],
-  a11yLabel: [4, 'string', null, null],
+  testTag: [3, 'string'],
+  a11yLabel: [4, 'string'],
   weight: [5, 'float', null, 0],
-  width: [6, 'dp', null, null],
-  height: [7, 'dp', null, null],
+  width: [6, 'dp'],
+  height: [7, 'dp'],
   padding: [8, 'padding', null, 0],
-  alignSelf: [9, 'enum', 'crossAlign', null],
+  alignSelf: [9, 'enum', 'crossAlign'],
 }
 
 export const TYPES = {
@@ -610,8 +610,8 @@ export const TYPES = {
       align: [17, 'enum', 'crossAlign', 3],
       justify: [18, 'enum', 'mainArrange', 0],
     },
-    events: {},
-    slots: { children: [0, true, false] },
+    events: 0,
+    slots: { children: [0, true] },
   },
   Row: {
     tag: 2,
@@ -621,16 +621,16 @@ export const TYPES = {
       justify: [18, 'enum', 'mainArrange', 0],
       wrap: [19, 'bool', null, false],
     },
-    events: {},
-    slots: { children: [0, true, false] },
+    events: 0,
+    slots: { children: [0, true] },
   },
   Box: {
     tag: 3,
     props: {
       contentAlign: [16, 'enum', 'boxAlign', 0],
     },
-    events: {},
-    slots: { children: [0, true, false] },
+    events: 0,
+    slots: { children: [0, true] },
   },
   Scroll: {
     tag: 4,
@@ -639,17 +639,17 @@ export const TYPES = {
       axis: [17, 'enum', 'axis', 0],
       refreshing: [18, 'bool', null, false],
       snap: [19, 'enum', 'snapAlign', 0],
-      at: [20, 'int', null, null],
+      at: [20, 'int'],
     },
-    events: { onRefresh: 8, onSelect: 5 },
-    slots: { children: [0, true, false] },
+    events: 288, // refresh, select
+    slots: { children: [0, true] },
   },
   Spacer: {
     tag: 5,
     props: {
       size: [16, 'dp', null, 0],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   Divider: {
@@ -658,9 +658,9 @@ export const TYPES = {
       vertical: [16, 'bool', null, false],
       inset: [17, 'dp', null, 0],
       now: [18, 'bool', null, false],
-      zone: [19, 'string', null, null],
+      zone: [19, 'string'],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   Text: {
@@ -674,7 +674,7 @@ export const TYPES = {
       selectable: [21, 'bool', null, false],
       overflow: [22, 'enum', 'overflow', 0],
     },
-    events: { onPress: 1, onLongPress: 2 },
+    events: 6, // press, longPress
     slots: {},
   },
   Icon: {
@@ -685,7 +685,7 @@ export const TYPES = {
       tone: [18, 'enum', 'tone', 2],
       hue: [19, 'enum', 'hue', 0],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   Badge: {
@@ -693,10 +693,10 @@ export const TYPES = {
     props: {
       text: [16, 'string', null, ''],
       variant: [17, 'enum', 'badgeVariant', 0],
-      icon: [18, 'icon', null, null],
+      icon: [18, 'icon'],
       hue: [19, 'enum', 'hue', 0],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   StatusDot: {
@@ -707,7 +707,7 @@ export const TYPES = {
       size: [18, 'dp', null, 8],
       hue: [19, 'enum', 'hue', 0],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   Spinner: {
@@ -716,16 +716,16 @@ export const TYPES = {
       size: [16, 'dp', null, 16],
       tone: [17, 'enum', 'tone', 0],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   Progress: {
     tag: 15,
     props: {
-      value: [16, 'float', null, null],
+      value: [16, 'float'],
       tone: [17, 'enum', 'tone', 0],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   EmptyState: {
@@ -733,10 +733,10 @@ export const TYPES = {
     props: {
       icon: [16, 'icon', null, 'info'],
       title: [17, 'string', null, ''],
-      description: [18, 'string', null, null],
+      description: [18, 'string'],
     },
-    events: {},
-    slots: { actions: [0, true, false] },
+    events: 0,
+    slots: { actions: [0, true] },
   },
   Image: {
     tag: 17,
@@ -744,13 +744,13 @@ export const TYPES = {
       src: [16, 'string', null, ''],
       fit: [17, 'enum', 'imageFit', 0],
       radius: [18, 'dp', null, 0],
-      file: [19, 'json', null, null],
-      aspect: [20, 'float', null, null],
-      region: [21, 'json', null, null],
-      point: [22, 'json', null, null],
+      file: [19, 'json'],
+      aspect: [20, 'float'],
+      region: [21, 'json'],
+      point: [22, 'json'],
       zoom: [23, 'bool', null, false],
     },
-    events: { onPress: 1, onRegion: 25, onError: 11 },
+    events: 33556482, // press, region, error
     slots: {},
   },
   StatusPanel: {
@@ -758,11 +758,11 @@ export const TYPES = {
     props: {
       variant: [16, 'enum', 'statusVariant', 0],
       headline: [17, 'string', null, ''],
-      detail: [18, 'string', null, null],
-      icon: [19, 'icon', null, null],
+      detail: [18, 'string'],
+      icon: [19, 'icon'],
     },
-    events: {},
-    slots: { action: [0, true, false] },
+    events: 0,
+    slots: { action: [0, true] },
   },
   Markdown: {
     tag: 19,
@@ -770,23 +770,23 @@ export const TYPES = {
       text: [16, 'string', null, ''],
       selectable: [17, 'bool', null, false],
       dense: [18, 'bool', null, false],
-      images: [19, 'json', null, null],
+      images: [19, 'json'],
     },
-    events: { onLink: 14, onOpen: 22 },
+    events: 4210688, // link, open
     slots: {},
   },
   Button: {
     tag: 20,
     props: {
-      text: [16, 'string', null, null],
+      text: [16, 'string'],
       kind: [17, 'enum', 'buttonKind', 0],
-      icon: [18, 'icon', null, null],
-      trailingIcon: [19, 'icon', null, null],
+      icon: [18, 'icon'],
+      trailingIcon: [19, 'icon'],
       small: [20, 'bool', null, false],
       enabled: [21, 'bool', null, true],
       loading: [22, 'bool', null, false],
     },
-    events: { onPress: 1, onLongPress: 2, onHold: 23 },
+    events: 8388614, // press, longPress, hold
     slots: {},
   },
   IconButton: {
@@ -799,29 +799,29 @@ export const TYPES = {
       tone: [20, 'enum', 'tone', 2],
       size: [21, 'dp', null, 36],
     },
-    events: { onPress: 1, onLongPress: 2, onHold: 23 },
+    events: 8388614, // press, longPress, hold
     slots: {},
   },
   TextField: {
     tag: 22,
     props: {
       value: [16, 'textWrite', null, ['', 0]],
-      placeholder: [17, 'string', null, null],
-      label: [18, 'string', null, null],
-      hint: [19, 'string', null, null],
-      error: [20, 'string', null, null],
+      placeholder: [17, 'string'],
+      label: [18, 'string'],
+      hint: [19, 'string'],
+      error: [20, 'string'],
       keyboard: [21, 'enum', 'keyboardType', 0],
       imeAction: [22, 'enum', 'imeAction', 0],
       mono: [23, 'bool', null, false],
       lines: [24, 'int', null, 1],
-      leadingIcon: [25, 'icon', null, null],
+      leadingIcon: [25, 'icon'],
       clearable: [26, 'bool', null, false],
       autofocus: [27, 'bool', null, false],
       selectAllOnFocus: [28, 'bool', null, false],
       enabled: [29, 'bool', null, true],
       autocorrect: [30, 'bool', null, true],
     },
-    events: { onChange: 3, onSubmit: 4, onFocus: 6 },
+    events: 88, // change, submit, focus
     slots: {},
   },
   Switch: {
@@ -829,9 +829,9 @@ export const TYPES = {
     props: {
       checked: [16, 'bool', null, false],
       enabled: [17, 'bool', null, true],
-      label: [18, 'string', null, null],
+      label: [18, 'string'],
     },
-    events: { onChange: 3 },
+    events: 8, // change
     slots: {},
   },
   Segmented: {
@@ -839,23 +839,23 @@ export const TYPES = {
     props: {
       options: [16, 'strings', null, []],
       selected: [17, 'int', null, 0],
-      icons: [18, 'strings', null, null],
+      icons: [18, 'strings'],
       compact: [19, 'bool', null, false],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   Chip: {
     tag: 25,
     props: {
       text: [16, 'string', null, ''],
-      icon: [17, 'icon', null, null],
+      icon: [17, 'icon'],
       selected: [18, 'bool', null, false],
       tone: [19, 'enum', 'chipTone', 0],
       enabled: [20, 'bool', null, true],
       hue: [21, 'enum', 'hue', 0],
     },
-    events: { onPress: 1, onLongPress: 2 },
+    events: 6, // press, longPress
     slots: {},
   },
   Checkbox: {
@@ -867,7 +867,7 @@ export const TYPES = {
       indeterminate: [19, 'bool', null, false],
       strike: [20, 'bool', null, false],
     },
-    events: { onChange: 3 },
+    events: 8, // change
     slots: {},
   },
   Slider: {
@@ -876,83 +876,83 @@ export const TYPES = {
       value: [16, 'float', null, 0],
       min: [17, 'float', null, 0],
       max: [18, 'float', null, 100],
-      step: [19, 'float', null, null],
-      marks: [20, 'json', null, null],
-      label: [21, 'string', null, null],
+      step: [19, 'float'],
+      marks: [20, 'json'],
+      label: [21, 'string'],
       enabled: [22, 'bool', null, true],
       hue: [23, 'enum', 'hue', 0],
     },
-    events: { onChange: 3, onCommit: 18 },
+    events: 262152, // change, commit
     slots: {},
   },
   TimePicker: {
     tag: 28,
     props: {
-      value: [16, 'string', null, null],
+      value: [16, 'string'],
       kind: [17, 'enum', 'pickerKind', 0],
       step: [18, 'int', null, 1],
-      min: [19, 'string', null, null],
-      max: [20, 'string', null, null],
+      min: [19, 'string'],
+      max: [20, 'string'],
       enabled: [21, 'bool', null, true],
     },
-    events: { onChange: 3 },
+    events: 8, // change
     slots: {},
   },
   Sentence: {
     tag: 29,
     props: {
       parts: [16, 'json', null, []],
-      active: [17, 'string', null, null],
+      active: [17, 'string'],
       role: [18, 'enum', 'textRole', 7],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   List: {
     tag: 30,
     props: {
       keyField: [16, 'string', null, 'key'],
-      kindField: [17, 'string', null, null],
+      kindField: [17, 'string'],
       gap: [18, 'dp', null, 0],
       dividers: [19, 'bool', null, false],
       refreshing: [20, 'bool', null, false],
       contentPadding: [21, 'padding', null, 0],
-      dragGroup: [22, 'string', null, null],
+      dragGroup: [22, 'string'],
       anchor: [23, 'enum', 'listAnchor', 0],
       fit: [24, 'bool', null, false],
     },
-    events: { onRefresh: 8, onEndReached: 9, onDrop: 15, onStartReached: 16 },
+    events: 99072, // refresh, endReached, drop, startReached
     slots: {
-      header: [0, true, false],
+      header: [0, true],
       template0: [1, false, true],
       template1: [2, false, true],
       template2: [3, false, true],
       template3: [4, false, true],
-      empty: [5, true, false],
-      footer: [6, true, false],
+      empty: [5, true],
+      footer: [6, true],
     },
   },
   ListRow: {
     tag: 31,
     props: {
       title: [16, 'string', null, ''],
-      subtitle: [17, 'string', null, null],
-      icon: [18, 'icon', null, null],
+      subtitle: [17, 'string'],
+      icon: [18, 'icon'],
       selected: [19, 'bool', null, false],
       enabled: [20, 'bool', null, true],
       subtitleMono: [21, 'bool', null, false],
       chevron: [22, 'bool', null, false],
       tone: [23, 'enum', 'tone', 0],
-      time: [24, 'float', null, null],
+      time: [24, 'float'],
       hue: [25, 'enum', 'hue', 0],
       depth: [26, 'int', null, 0],
       expandable: [27, 'bool', null, false],
       expanded: [28, 'bool', null, false],
-      zone: [29, 'string', null, null],
+      zone: [29, 'string'],
       timeTone: [30, 'enum', 'tone', 0],
     },
-    events: { onPress: 1, onLongPress: 2 },
-    slots: { leading: [1, true, false], trailing: [2, true, false] },
+    events: 6, // press, longPress
+    slots: { leading: [1, true], trailing: [2, true] },
   },
   Card: {
     tag: 32,
@@ -961,68 +961,68 @@ export const TYPES = {
       gap: [17, 'dp', null, 8],
       tone: [18, 'enum', 'tone', 0],
     },
-    events: { onPress: 1, onLongPress: 2 },
-    slots: { children: [0, true, false] },
+    events: 6, // press, longPress
+    slots: { children: [0, true] },
   },
   Lanes: {
     tag: 33,
     props: {
       titles: [16, 'strings', null, []],
-      counts: [17, 'strings', null, null],
+      counts: [17, 'strings'],
       selected: [18, 'int', null, 0],
       laneWidth: [19, 'dp', null, 300],
     },
-    events: { onSelect: 5 },
-    slots: { lanes: [0, true, false] },
+    events: 32, // select
+    slots: { lanes: [0, true] },
   },
   DataGrid: {
     tag: 34,
     props: {
       columns: [16, 'json', null, []],
-      sort: [17, 'json', null, null],
-      selected: [18, 'json', null, null],
-      checked: [19, 'json', null, null],
+      sort: [17, 'json'],
+      selected: [18, 'json'],
+      checked: [19, 'json'],
     },
-    events: { onSelect: 5, onEndReached: 9, onSort: 20, onFilter: 21, onCheck: 26 },
-    slots: { empty: [1, true, false], footer: [2, true, false] },
+    events: 70255136, // select, endReached, sort, filter, check
+    slots: { empty: [1, true], footer: [2, true] },
   },
   Avatar: {
     tag: 70,
     props: {
       name: [16, 'string', null, ''],
-      image: [17, 'string', null, null],
-      icon: [18, 'icon', null, null],
+      image: [17, 'string'],
+      icon: [18, 'icon'],
       hue: [19, 'enum', 'hue', 0],
       size: [20, 'dp', null, 32],
       shape: [21, 'enum', 'avatarShape', 0],
-      status: [22, 'enum', 'dotTone', null],
+      status: [22, 'enum', 'dotTone'],
     },
-    events: { onPress: 1 },
+    events: 2, // press
     slots: {},
   },
   Timestamp: {
     tag: 71,
     props: {
-      at: [16, 'float', null, null],
+      at: [16, 'float'],
       style: [17, 'enum', 'timeStyle', 0],
       role: [18, 'enum', 'textRole', 0],
       tone: [19, 'enum', 'tone', 0],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   CodeView: {
     tag: 72,
     props: {
       text: [16, 'string', null, ''],
-      language: [17, 'string', null, null],
+      language: [17, 'string'],
       lineNumbers: [18, 'bool', null, false],
       startLine: [19, 'int', null, 1],
-      highlight: [20, 'json', null, null],
+      highlight: [20, 'json'],
       wrap: [21, 'bool', null, false],
       selectable: [22, 'bool', null, false],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   Stat: {
@@ -1030,40 +1030,40 @@ export const TYPES = {
     props: {
       label: [16, 'string', null, ''],
       value: [17, 'string', null, ''],
-      unit: [18, 'string', null, null],
-      icon: [19, 'icon', null, null],
+      unit: [18, 'string'],
+      icon: [19, 'icon'],
       hue: [20, 'enum', 'hue', 0],
-      delta: [21, 'string', null, null],
+      delta: [21, 'string'],
       deltaTone: [22, 'enum', 'tone', 0],
-      detail: [23, 'string', null, null],
-      series: [24, 'json', null, null],
+      detail: [23, 'string'],
+      series: [24, 'json'],
       seriesKind: [25, 'enum', 'chartKind', 1],
       chart: [26, 'enum', 'statChart', 0],
     },
-    events: { onPress: 1, onSelect: 5 },
-    slots: { control: [1, true, false], footer: [2, true, false] },
+    events: 34, // press, select
+    slots: { control: [1, true], footer: [2, true] },
   },
   Chart: {
     tag: 74,
     props: {
       kind: [16, 'enum', 'chartKind', 0],
       series: [17, 'json', null, []],
-      hues: [18, 'strings', null, null],
-      labels: [19, 'strings', null, null],
-      min: [20, 'float', null, null],
-      max: [21, 'float', null, null],
-      thresholds: [22, 'json', null, null],
+      hues: [18, 'strings'],
+      labels: [19, 'strings'],
+      min: [20, 'float'],
+      max: [21, 'float'],
+      thresholds: [22, 'json'],
       axes: [23, 'bool', null, false],
-      unit: [24, 'string', null, null],
-      legend: [25, 'strings', null, null],
+      unit: [24, 'string'],
+      legend: [25, 'strings'],
       curve: [26, 'enum', 'curve', 0],
-      tones: [27, 'json', null, null],
-      selected: [28, 'int', null, null],
+      tones: [27, 'json'],
+      selected: [28, 'int'],
       stack: [29, 'enum', 'barStack', 0],
-      live: [30, 'json', null, null],
-      ahead: [31, 'json', null, null],
+      live: [30, 'json'],
+      ahead: [31, 'json'],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   Gauge: {
@@ -1071,27 +1071,27 @@ export const TYPES = {
     props: {
       value: [16, 'float', null, 0],
       kind: [17, 'enum', 'gaugeKind', 0],
-      text: [18, 'string', null, null],
-      label: [19, 'string', null, null],
-      thresholds: [20, 'json', null, null],
+      text: [18, 'string'],
+      label: [19, 'string'],
+      thresholds: [20, 'json'],
       hue: [21, 'enum', 'hue', 0],
       size: [22, 'dp', null, 64],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   Meter: {
     tag: 76,
     props: {
       values: [16, 'json', null, []],
-      hues: [17, 'strings', null, null],
-      labels: [18, 'strings', null, null],
-      max: [19, 'float', null, null],
+      hues: [17, 'strings'],
+      labels: [18, 'strings'],
+      max: [19, 'float'],
       legend: [20, 'bool', null, false],
       thickness: [21, 'dp', null, 8],
-      selected: [22, 'int', null, null],
+      selected: [22, 'int'],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   Steps: {
@@ -1101,61 +1101,61 @@ export const TYPES = {
       axis: [17, 'enum', 'axis', 0],
       compact: [18, 'bool', null, false],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   Waveform: {
     tag: 78,
     props: {
       peaks: [16, 'json', null, []],
-      progress: [17, 'float', null, null],
+      progress: [17, 'float'],
       hue: [18, 'enum', 'hue', 0],
-      markers: [19, 'json', null, null],
+      markers: [19, 'json'],
       source: [20, 'enum', 'waveSource', 0],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   Countdown: {
     tag: 80,
     props: {
-      until: [16, 'float', null, null],
-      from: [17, 'float', null, null],
+      until: [16, 'float'],
+      from: [17, 'float'],
       kind: [18, 'enum', 'countdownKind', 0],
       hue: [19, 'enum', 'hue', 0],
-      size: [20, 'dp', null, null],
+      size: [20, 'dp'],
       role: [21, 'enum', 'textRole', 0],
       tone: [22, 'enum', 'tone', 0],
     },
-    events: { onEnd: 17 },
+    events: 131072, // end
     slots: {},
   },
   Timeline: {
     tag: 81,
     props: {
-      from: [16, 'float', null, null],
-      to: [17, 'float', null, null],
+      from: [16, 'float'],
+      to: [17, 'float'],
       now: [18, 'bool', null, false],
-      zone: [19, 'string', null, null],
+      zone: [19, 'string'],
       tracks: [20, 'json', null, []],
-      highlights: [21, 'json', null, null],
-      selected: [22, 'string', null, null],
+      highlights: [21, 'json'],
+      selected: [22, 'string'],
       dense: [23, 'bool', null, false],
-      labelWidth: [24, 'dp', null, null],
+      labelWidth: [24, 'dp'],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   Dial: {
     tag: 82,
     props: {
-      value: [16, 'int', null, null],
+      value: [16, 'int'],
       now: [17, 'bool', null, false],
-      zone: [18, 'string', null, null],
+      zone: [18, 'string'],
       marks: [19, 'json', null, []],
-      size: [20, 'dp', null, null],
+      size: [20, 'dp'],
     },
-    events: { onChange: 3, onCommit: 18, onSelect: 5 },
+    events: 262184, // change, commit, select
     slots: {},
   },
   HeatGrid: {
@@ -1164,37 +1164,37 @@ export const TYPES = {
       rows: [16, 'strings', null, []],
       columns: [17, 'strings', null, []],
       cells: [18, 'json', null, []],
-      selected: [19, 'json', null, null],
-      details: [20, 'strings', null, null],
+      selected: [19, 'json'],
+      details: [20, 'strings'],
       hue: [21, 'enum', 'hue', 0],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   ValueView: {
     tag: 84,
     props: {
-      value: [16, 'value', null, null],
-      base: [17, 'value', null, null],
+      value: [16, 'value'],
+      base: [17, 'value'],
       editable: [18, 'bool', null, false],
-      hints: [19, 'json', null, null],
-      expanded: [20, 'json', null, null],
+      hints: [19, 'json'],
+      expanded: [20, 'json'],
       dense: [21, 'bool', null, false],
     },
-    events: { onEdit: 19 },
+    events: 524288, // edit
     slots: {},
   },
   Diff: {
     tag: 85,
     props: {
-      before: [16, 'value', null, null],
-      after: [17, 'value', null, null],
+      before: [16, 'value'],
+      after: [17, 'value'],
       kind: [18, 'enum', 'diffKind', 0],
-      path: [19, 'json', null, null],
+      path: [19, 'json'],
       max: [20, 'int', null, 3],
       role: [21, 'enum', 'textRole', 0],
     },
-    events: {},
+    events: 0,
     slots: {},
   },
   Treemap: {
@@ -1202,9 +1202,9 @@ export const TYPES = {
     props: {
       items: [16, 'json', null, []],
       hue: [17, 'enum', 'hue', 0],
-      selected: [18, 'string', null, null],
+      selected: [18, 'string'],
     },
-    events: { onSelect: 5, onOpen: 22 },
+    events: 4194336, // select, open
     slots: {},
   },
   Flow: {
@@ -1212,29 +1212,23 @@ export const TYPES = {
     props: {
       columns: [16, 'json', null, []],
       links: [17, 'json', null, []],
-      selected: [18, 'string', null, null],
-      titles: [19, 'strings', null, null],
+      selected: [18, 'string'],
+      titles: [19, 'strings'],
     },
-    events: { onSelect: 5 },
+    events: 32, // select
     slots: {},
   },
   Page: {
     tag: 40,
     props: {
       title: [16, 'string', null, ''],
-      subtitle: [17, 'string', null, null],
+      subtitle: [17, 'string'],
       subtitleMono: [18, 'bool', null, false],
       topBar: [19, 'bool', null, true],
-      shortcuts: [20, 'json', null, null],
+      shortcuts: [20, 'json'],
     },
-    events: { onShortcut: 24 },
-    slots: {
-      body: [0, true, false],
-      actions: [1, true, false],
-      top: [2, true, false],
-      bottom: [3, true, false],
-      leading: [4, true, false],
-    },
+    events: 16777216, // shortcut
+    slots: { body: [0, true], actions: [1, true], top: [2, true], bottom: [3, true], leading: [4, true] },
   },
   ListDetail: {
     tag: 41,
@@ -1244,161 +1238,89 @@ export const TYPES = {
       detailFullHeight: [18, 'bool', null, false],
       listFill: [19, 'bool', null, false],
     },
-    events: { onDismiss: 7 },
-    slots: { list: [1, true, false], detail: [2, false, false], emptyDetail: [3, true, false] },
+    events: 128, // dismiss
+    slots: { list: [1, true], detail: [2, false], emptyDetail: [3, true] },
   },
   Widget: {
     tag: 42,
     props: {
-      title: [16, 'string', null, null],
-      subtitle: [17, 'string', null, null],
-      badge: [18, 'string', null, null],
+      title: [16, 'string'],
+      subtitle: [17, 'string'],
+      badge: [18, 'string'],
       tone: [19, 'enum', 'tone', 0],
-      open: [20, 'string', null, null],
-      openParams: [21, 'json', null, null],
+      open: [20, 'string'],
+      openParams: [21, 'json'],
     },
-    events: {},
-    slots: { body: [0, true, false] },
+    events: 0,
+    slots: { body: [0, true] },
   },
   Sheet: {
     tag: 50,
     props: {
       open: [16, 'bool', null, false],
-      title: [17, 'string', null, null],
+      title: [17, 'string'],
     },
-    events: { onDismiss: 7 },
-    slots: { content: [0, true, false] },
+    events: 128, // dismiss
+    slots: { content: [0, true] },
   },
   RemoteScreen: {
     tag: 64,
     props: {
       session: [16, 'string', null, ''],
-      wire: [17, 'json', null, null],
+      wire: [17, 'json'],
       enabled: [18, 'bool', null, true],
       mode: [19, 'enum', 'remoteMode', 0],
       mobile: [20, 'bool', null, true],
       keyboard: [21, 'bool', null, false],
-      placeholder: [22, 'string', null, null],
+      placeholder: [22, 'string'],
       maxScale: [23, 'float', null, 3],
       zoom: [24, 'bool', null, false],
-      region: [25, 'json', null, null],
-      point: [26, 'json', null, null],
+      region: [25, 'json'],
+      point: [26, 'json'],
     },
-    events: { onLongPress: 2, onFrame: 10, onError: 11, onKeyboard: 12, onReady: 13, onRegion: 25 },
+    events: 33569796, // longPress, frame, error, keyboard, ready, region
     slots: {},
   },
   Video: {
     tag: 65,
     props: {
-      src: [16, 'json', null, null],
-      poster: [17, 'string', null, null],
+      src: [16, 'json'],
+      poster: [17, 'string'],
       label: [18, 'string', null, ''],
-      seconds: [19, 'float', null, null],
-      aspect: [20, 'float', null, null],
-      marks: [21, 'json', null, null],
-      at: [22, 'float', null, null],
+      seconds: [19, 'float'],
+      aspect: [20, 'float'],
+      marks: [21, 'json'],
+      at: [22, 'float'],
       loop: [23, 'bool', null, false],
     },
-    events: { onTime: 27, onError: 11, onReady: 13 },
+    events: 134227968, // time, error, ready
     slots: {},
   },
   HtmlView: {
     tag: 66,
     props: {
-      html: [16, 'string', null, null],
-      src: [17, 'json', null, null],
+      html: [16, 'string'],
+      src: [17, 'json'],
       label: [18, 'string', null, ''],
     },
-    events: { onLink: 14, onError: 11, onReady: 13 },
+    events: 26624, // link, error, ready
     slots: {},
   },
 } as const satisfies Record<string, TypeSpec>
 
 export type TypeName = keyof typeof TYPES
 
+/** What each catalogue version added, names in one string: it travels in every bundle. */
+const ADDED: Readonly<Record<number, string>> = {
+  2: 'Markdown Lanes Icon.hue Badge.hue StatusDot.hue Chip.hue List.dragGroup List.onDrop ListDetail.listFill',
+  3: 'Checkbox Avatar Timestamp CodeView Stat Chart Gauge Meter Steps Waveform Card.tone List.anchor List.onStartReached',
+  4: 'Widget List.fit Stat.chart Chart.curve',
+  5: 'Slider TimePicker Sentence DataGrid Countdown Timeline Dial HeatGrid ValueView Diff Treemap Flow Divider.now Divider.zone ListRow.time ListRow.hue ListRow.depth ListRow.expandable ListRow.expanded ListRow.zone ListRow.timeTone Stat.control Stat.footer Chart.tones Chart.selected Chart.stack Chart.live Meter.selected Meter.onSelect',
+  6: 'Video HtmlView Image.file Image.aspect Image.region Image.point Image.zoom Image.onPress Image.onRegion Image.onError RemoteScreen.zoom RemoteScreen.region RemoteScreen.point RemoteScreen.onRegion Scroll.snap Scroll.at Scroll.onSelect Markdown.images Markdown.onOpen DataGrid.checked DataGrid.onCheck Diff.role Chart.ahead Waveform.source Button.onHold IconButton.onHold Page.shortcuts Page.onShortcut',
+}
+
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */
-export const SINCE: Readonly<Record<string, number>> = {
-  Markdown: 2,
-  Lanes: 2,
-  'Icon.hue': 2,
-  'Badge.hue': 2,
-  'StatusDot.hue': 2,
-  'Chip.hue': 2,
-  'List.dragGroup': 2,
-  'List.onDrop': 2,
-  'ListDetail.listFill': 2,
-  Checkbox: 3,
-  Avatar: 3,
-  Timestamp: 3,
-  CodeView: 3,
-  Stat: 3,
-  Chart: 3,
-  Gauge: 3,
-  Meter: 3,
-  Steps: 3,
-  Waveform: 3,
-  'Card.tone': 3,
-  'List.anchor': 3,
-  'List.onStartReached': 3,
-  Widget: 4,
-  'List.fit': 4,
-  'Stat.chart': 4,
-  'Chart.curve': 4,
-  Slider: 5,
-  TimePicker: 5,
-  Sentence: 5,
-  DataGrid: 5,
-  Countdown: 5,
-  Timeline: 5,
-  Dial: 5,
-  HeatGrid: 5,
-  ValueView: 5,
-  Diff: 5,
-  Treemap: 5,
-  Flow: 5,
-  'Divider.now': 5,
-  'Divider.zone': 5,
-  'ListRow.time': 5,
-  'ListRow.hue': 5,
-  'ListRow.depth': 5,
-  'ListRow.expandable': 5,
-  'ListRow.expanded': 5,
-  'ListRow.zone': 5,
-  'ListRow.timeTone': 5,
-  'Stat.control': 5,
-  'Stat.footer': 5,
-  'Chart.tones': 5,
-  'Chart.selected': 5,
-  'Chart.stack': 5,
-  'Chart.live': 5,
-  'Meter.selected': 5,
-  'Meter.onSelect': 5,
-  Video: 6,
-  HtmlView: 6,
-  'Image.file': 6,
-  'Image.aspect': 6,
-  'Image.region': 6,
-  'Image.point': 6,
-  'Image.zoom': 6,
-  'Image.onPress': 6,
-  'Image.onRegion': 6,
-  'Image.onError': 6,
-  'RemoteScreen.zoom': 6,
-  'RemoteScreen.region': 6,
-  'RemoteScreen.point': 6,
-  'RemoteScreen.onRegion': 6,
-  'Scroll.snap': 6,
-  'Scroll.at': 6,
-  'Scroll.onSelect': 6,
-  'Markdown.images': 6,
-  'Markdown.onOpen': 6,
-  'DataGrid.checked': 6,
-  'DataGrid.onCheck': 6,
-  'Diff.role': 6,
-  'Chart.ahead': 6,
-  'Waveform.source': 6,
-  'Button.onHold': 6,
-  'IconButton.onHold': 6,
-  'Page.shortcuts': 6,
-  'Page.onShortcut': 6,
+export const SINCE: Readonly<Record<string, number>> = {}
+for (const version in ADDED) {
+  for (const name of ADDED[version].split(' ')) (SINCE as Record<string, number>)[name] = Number(version)
 }
