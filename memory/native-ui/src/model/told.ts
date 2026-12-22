@@ -66,15 +66,18 @@ export interface Size {
   all: number
 }
 
-/** What each part of what a chat is told weighs; `rules` are the texts of its rules. */
+/** What each part of what a chat is told weighs, line by line; `rules` are the texts of its rules. */
 export function sizeOf(p: Preview, rules: readonly string[]): Size {
-  const all = tokens(p.section) + tokens(p.message)
-  const sum = (lines: readonly Told[]) => lines.reduce((n, t) => n + tokens(t.memory.text) + 2, 0)
-  const always = Math.min(all, sum(p.told.filter((t) => t.memory.pinned)))
-  const asked = Math.min(all - always, sum(p.told.filter((t) => !t.memory.pinned)))
-  const ruled = Math.min(
-    all - always - asked,
-    rules.reduce((n, r) => n + tokens(r), 0),
-  )
-  return { works: all - always - asked - ruled, rules: ruled, always, asked, all }
+  const ruled = new Set(rules.flatMap((r) => r.split('\n')).map((l) => l.trim()))
+  const size: Size = { works: 0, rules: 0, always: 0, asked: 0, all: 0 }
+  // The rules go twice: when the chat starts, and with each message.
+  for (const line of `${p.section}\n${p.message}`.split('\n')) {
+    const text = line.trim()
+    if (!text) continue
+    const told = p.told.find((t) => text.includes(t.memory.text))
+    const n = tokens(text)
+    size[told ? (told.memory.pinned ? 'always' : 'asked') : ruled.has(text) ? 'rules' : 'works'] += n
+    size.all += n
+  }
+  return size
 }
