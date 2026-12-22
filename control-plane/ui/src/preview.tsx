@@ -1,12 +1,7 @@
 /**
- * The command preview as a blast radius (work-B §7): what an action would
- * change, drawn as the blast lens and four count tiles before anything
- * happens, then confirmed or cancelled. Nothing runs on the first click.
- *
- * Props of `PreviewHost`: `request` (null = closed), `known`, `projects`, the
- * `on*` navigation callbacks, and `placement`: 'dialog' (default; a bottom
- * sheet on a phone) or 'inline' (an `aside` the Work tab places in its side
- * panel or drill-in; closing it clears the request).
+ * What a stop, or an action on many things, would touch (review 2.3). It opens at once with what the loaded tree
+ * already says; the control plane's preview replaces it, and only that one can be confirmed. Beside the tree on a
+ * wide pane, a sheet on a phone, a dialog elsewhere. The one-line question lives in `confirm.tsx`.
  */
 
 import {
@@ -16,49 +11,26 @@ import {
   BottomSheetTitle,
   Button,
   Checkbox,
-  Chip,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
   type Host,
-  Skeleton,
+  IconButton,
   StatusPanel,
   useConfirm,
 } from '@iii-dev/console-ui'
-import { errorCode, errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { Ban, CircleStop, Link, Pause, Play, TriangleAlert } from '@iii-workers/icons'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
+import { Ban, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { executePreview, isStale, requestPreview } from './api'
+import { doneWords, extentOf, type Found, type Group, groupsFor, stopsWork } from './confirm'
+import { ACTION_ICON, KIND_ICON } from './kinds'
 import { useIsPhone } from './media'
-import { Lens } from './lens'
-import {
-  actionWord,
-  failedResults,
-  kindWord,
-  nothingToDoText,
-  previewReducer,
-  type PreviewState,
-  previewView,
-  skipReason,
-} from './model'
-import {
-  blastLens,
-  blastTiles,
-  willWord,
-  deletesItem,
-  DELETES_SCHEDULE,
-  bulkNote,
-  confirmLabel,
-  doneHeadline,
-  isDestructive,
-  previewHeadline,
-  progressive,
-  refusalCopy,
-  sharedNote,
-} from './model-detail'
-import type { ActivitySummary, PreviewItem, PreviewRequest, ProjectRow } from './types'
-import { CountTile } from './ui'
+import { actionWord, failedResults, kindWord, nothingToDoText, previewReducer, type PreviewState, previewView } from './model'
+import { bulkNote, confirmLabel, isDestructive, previewHeadline, progressive, refusalCopy, sharedNote } from './model-detail'
+import { nameIn, rowKindIn } from './model-work'
+import type { ActivitySummary, Command, PreviewRequest, ProjectRow } from './types'
 
 export interface PreviewControls {
   state: PreviewState
@@ -102,7 +74,7 @@ export function usePreview(host: Host, request: PreviewRequest | null, onSettled
       .then((answer) => {
         if (isStale(answer)) dispatch({ type: 'stale', preview: answer.preview })
         else {
-          dispatch({ type: 'executed', command: answer as import('./types').Command })
+          dispatch({ type: 'executed', command: answer as Command })
           onSettled()
         }
       })
@@ -112,362 +84,302 @@ export function usePreview(host: Host, request: PreviewRequest | null, onSettled
   return { state, includeShared, setIncludeShared, confirm, again: () => setRound((r) => r + 1) }
 }
 
-const ACTION_ICON = { stop: CircleStop, close: CircleStop, pause: Pause, resume: Play, run: Play } as const
-
-function ItemList({ title, items, note }: { title: string; items: PreviewItem[]; note: (item: PreviewItem) => string | null }) {
-  if (items.length === 0) return null
-  const shown = items.slice(0, 6)
+/** A coloured block per thing: red stops, amber loses something. The hatched one moves while it is still checking. */
+function ExtentBar({ groups, checking }: { groups: readonly Pick<Group, 'effect' | 'n'>[]; checking: boolean }) {
   return (
-    <div className="cp-ui-itemlist">
-      <span className="iii-ui-eyebrow">{`${title} · ${items.length}`}</span>
-      <ul>
-        {shown.map((item) => (
-          <li key={item.activity_id}>
-            <span>{item.label ? `${item.label} · ${item.name}` : item.name}</span>
-            {note(item) && <span className="cp-ui-meta">{note(item)}</span>}
-          </li>
-        ))}
-        {items.length > shown.length && <li className="cp-ui-meta">+{items.length - shown.length} more</li>}
-      </ul>
+    <div className="cp-ext" aria-hidden="true">
+      {extentOf(groups).map((b, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a block is its place
+        <i key={i} className={`is-${b.effect}`} style={{ ['--w' as string]: b.weight }} />
+      ))}
+      {checking && <i className="is-check" />}
     </div>
+  )
+}
+
+const SHOWN = 6
+
+function GroupList({ effect, n, word, port, items, children }: Omit<Group, 'key'> & { children?: React.ReactNode }) {
+  const [all, setAll] = useState(false)
+  const shown = all ? items : items.slice(0, SHOWN)
+  return (
+    <section className={`cp-grp is-${effect}`} aria-label={`${n} ${word}${port != null ? ` :${port}` : ''}`}>
+      <div className="cp-grp-n">
+        <b>{n}</b>
+        {word}
+        {port != null && <span className="cp-ui-mono">:{port}</span>}
+        {children}
+      </div>
+      <ul>
+        {shown.map((i) => {
+          const Icon = KIND_ICON[i.kind]
+          return (
+            <li key={i.id}>
+              <span className="cp-grp-i" aria-hidden="true">
+                <Icon size={16} />
+              </span>
+              <b className="cp-ui-trunc">{i.name}</b>
+              <span className={`cp-ui-faint ${i.port != null ? 'cp-ui-mono' : ''}`}>{i.port != null ? `:${i.port}` : i.note}</span>
+            </li>
+          )
+        })}
+      </ul>
+      {items.length > shown.length && (
+        <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
+          {`${items.length - shown.length} more`}
+        </Button>
+      )}
+    </section>
   )
 }
 
 export function PreviewPanel({
   request,
   controls,
+  found,
   known,
   projects,
   onClose,
   onOpenHistory,
   onOpenPolicies,
   onOpenAttention,
+  own = true,
 }: {
   request: PreviewRequest
   controls: PreviewControls
-  known: Map<string, ActivitySummary>
-  projects: ProjectRow[]
+  /** What the tree says while the preview is on its way. */
+  found: Found
+  known: ReadonlyMap<string, ActivitySummary>
+  projects: readonly ProjectRow[]
   onClose: () => void
   onOpenHistory: () => void
   onOpenPolicies: () => void
   onOpenAttention: () => void
+  /** It closes itself; in a sheet or a dialog, they do. */
+  own?: boolean
 }) {
   const { state } = controls
   const { confirm: ask, dialog } = useConfirm()
   const preview = 'preview' in state ? state.preview : null
   const view = useMemo(() => (preview ? previewView(preview) : null), [preview])
-  const targetId = request.target.activity_id ?? null
-  const target = targetId ? known.get(targetId) : undefined
-  const lens = useMemo(() => {
-    if (!preview || !targetId) return null
-    const names = new Map([...known].map(([id, a]) => [id, { label: a.label, kind: a.kind }]))
-    return blastLens(preview, targetId, target?.label ?? request.title, names)
-  }, [preview, targetId, known, target, request.title])
-  const projectName = target?.project_id ? projects.find((p) => p.id === target.project_id)?.name : null
-  const Icon = ACTION_ICON[request.action as keyof typeof ACTION_ICON] ?? Ban
-  const word = actionWord(request.action)
-  const headline = previewHeadline(request.action, request.target, request.title)
-  const note = bulkNote(request.target)
+  const projectName = useCallback((id: string | null) => projects.find((p) => p.id === id)?.name ?? null, [projects])
+  const loading = state.phase === 'loading'
+  const groups = useMemo((): Group[] => {
+    if (preview) return groupsFor(preview, request.action, known, projectName)
+    const items = found.stop.map((a) => ({ id: a.id, name: nameIn(a, known), kind: rowKindIn(a, known), note: null, port: a.ports?.[0] ?? null }))
+    return items.length > 0 ? [{ key: 'found', effect: 'stop', n: items.length, word: 'found, checking what uses them', port: null, items }] : []
+  }, [preview, request.action, known, projectName, found.stop])
+  const target = request.target.activity_id ? known.get(request.target.activity_id) : undefined
+  const Icon = ACTION_ICON[request.action] ?? Ban
   const destructive = isDestructive(request.action)
+  const headline = previewHeadline(request.action, request.target, target ? nameIn(target, known) : request.title)
+  const note = bulkNote(request.target)
+  const finished = state.phase === 'done'
+  const busy = state.phase === 'running'
+  const n = preview?.will_apply.length ?? found.stop.length + found.checking.length
 
   const toggleShared = async (next: boolean) => {
-    if (!next) {
-      controls.setIncludeShared(false)
-      return
-    }
+    if (!next) return controls.setIncludeShared(false)
     const first = preview?.kept_shared[0]
     const agreed = await ask({
       title: 'Include shared work?',
-      description: first
-        ? `The ${first.label ?? 'work'} ${first.name} is used by other work. Stopping it breaks what depends on it.`
-        : 'Some work is used by other work. Stopping it breaks what depends on it.',
+      description: `${first ? `${first.name} is used by other work.` : 'Some work is used by other work.'} Stopping it breaks what depends on it.`,
       confirmLabel: `Include and ${request.action}`,
       tone: 'danger',
     })
     if (agreed) controls.setIncludeShared(true)
   }
 
-  const finished = state.phase === 'done'
-  const deletes = preview?.will_apply.some((i) => deletesItem(i, request.action, known.get(i.activity_id)?.kind)) ?? false
-  const counts = view?.counts
-  const tiles = preview ? blastTiles(preview, request.action, view?.memoryBytes != null ? `${formatBytes(view.memoryBytes)} in use` : null) : []
-  const TILE_ICON = { stop: Icon, keep: Link, aff: TriangleAlert, skip: Ban } as const
-  const delta = state.phase === 'ready' ? state.changed : null
+  const refused = () => {
+    if (state.phase !== 'refused') return null
+    const text = refusalCopy(state.code, state.message, request.action, target ? kindWord(target.kind) : request.title)
+    return (
+      <StatusPanel
+        variant="alert"
+        role="alert"
+        icon={<Ban size={16} />}
+        headline={text.headline}
+        detail={text.detail}
+        action={
+          text.next === 'policies' ? (
+            <Button size="sm" variant="secondary" onClick={onOpenPolicies}>
+              Open Policies
+            </Button>
+          ) : text.next === 'again' ? (
+            <Button size="sm" variant="secondary" onClick={controls.again}>
+              Preview again
+            </Button>
+          ) : undefined
+        }
+      />
+    )
+  }
+
+  const outcome = () => {
+    if (state.phase !== 'done') return null
+    const history = (
+      <Button size="sm" variant="secondary" onClick={onOpenHistory}>
+        Open History
+      </Button>
+    )
+    if (state.outcome === 'completed') {
+      const words = doneWords(request.action, state.preview, known)
+      return <StatusPanel variant="success" role="status" headline={words.headline} detail={words.detail ?? 'Nothing else was using it.'} action={history} />
+    }
+    if (state.outcome === 'awaiting_approval')
+      return (
+        <StatusPanel
+          variant="info"
+          role="status"
+          headline="Waiting for your approval"
+          detail="A policy asks for approval before this. Nothing changes until you approve it in Attention."
+          action={
+            <Button size="sm" variant="secondary" onClick={onOpenAttention}>
+              Open Attention
+            </Button>
+          }
+        />
+      )
+    if (state.outcome === 'working') return <StatusPanel variant="info" role="status" headline="Still working" detail="The result appears in History when it settles." />
+    const failed = failedResults(state.command)
+    const first = failed[0] && known.get(failed[0].activity_id)
+    const did = Math.max(0, state.preview.will_apply.length - failed.length)
+    return (
+      <StatusPanel
+        variant="warn"
+        role="alert"
+        headline={`${doneWords(request.action, { ...state.preview, will_apply: [] }, known).headline.replace(/ 0$/, '')} ${did} · ${failed.length || state.preview.will_apply.length} didn't ${request.action}`}
+        detail={first ? `${nameIn(first, known)}: ${failed[0]?.reason}` : failed.map((f) => f.reason).join(' ')}
+        action={history}
+      />
+    )
+  }
+
   return (
-    <div className="cp-ui-pv" role="group" aria-label={headline}>
-      <header className="cp-ui-pv-h">
-        <span className={`cp-ui-pv-i ${destructive ? 'is-alert' : ''}`}>
+    <div className={`cp-det ${own ? '' : 'is-in'}`} role="group" aria-label={headline}>
+      <header className="cp-det-h">
+        <span className={`cp-det-i ${stopsWork(request.action) ? 'is-stop' : ''}`} aria-hidden="true">
           <Icon size={16} />
         </span>
         <h3>{headline}</h3>
-        {projectName && <Chip>{projectName}</Chip>}
-        {preview?.requires_approval && <Chip tone="warning">Needs your approval</Chip>}
+        {own && (
+          <IconButton label="Close" size="sm" variant="ghost" onClick={onClose} disabled={busy}>
+            <X size={16} />
+          </IconButton>
+        )}
       </header>
-
-      {state.phase === 'loading' && (
-        <div className="cp-ui-pv-b" role="status" aria-label="Working out what this affects">
-          <p className="cp-ui-meta">Working out what this affects…</p>
-          {!finished && deletes && <StatusPanel variant="info" headline="Deletes the saved schedule" detail="It will not run again." />}
-
-          <div className="cp-ui-cts is-two">
-            {[0, 1, 2, 3].map((i) => (
-              <Skeleton key={i} className="cp-ui-sk is-tile" />
+      <div className="cp-det-b" aria-live="polite">
+        {refused()}
+        {outcome()}
+        {state.phase === 'ready' && state.changed && (
+          <StatusPanel variant="warn" icon={<TriangleAlert size={16} />} headline="Changed since you opened it" detail="This is the new preview. Check it before you confirm." />
+        )}
+        {!finished && state.phase !== 'refused' && (
+          <>
+            {note && <p className="cp-ui-desc">{note}</p>}
+            {(loading || groups.some((g) => g.effect !== 'skip')) && <ExtentBar groups={groups} checking={loading} />}
+            {loading && groups.length === 0 && (
+              <p className="cp-ui-meta" role="status">
+                Checking what this touches…
+              </p>
+            )}
+            {!loading && view?.nothingToDo && <StatusPanel variant="info" {...nothingToDoText(request.action, view)} />}
+            {groups.map(({ key, ...g }) => (
+              <GroupList key={key} {...g} />
             ))}
-          </div>
-          <footer className="cp-ui-pv-f">
-            <span className="cp-ui-sp" />
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button variant={destructive ? 'destructive' : 'primary'} disabled>
-              {word}
-            </Button>
-          </footer>
-        </div>
-      )}
-
-      {state.phase === 'refused' && (
-        <div className="cp-ui-pv-b">
-          {(() => {
-            const text = refusalCopy(state.code, state.message, request.action, target ? kindWord(target.kind) : request.title)
-            return (
-              <StatusPanel
-                variant="alert"
-                role="alert"
-                icon={<Ban size={16} />}
-                headline={text.headline}
-                detail={text.detail}
-                action={
-                  text.next === 'policies' ? (
-                    <Button size="sm" variant="secondary" onClick={onOpenPolicies}>
-                      Open Policies
-                    </Button>
-                  ) : text.next === 'again' ? (
-                    <Button size="sm" variant="secondary" onClick={controls.again}>
-                      Preview again
-                    </Button>
-                  ) : undefined
-                }
-              />
-            )
-          })()}
-          <footer className="cp-ui-pv-f">
-            <span className="cp-ui-sp" />
-            <Button variant="ghost" onClick={onClose}>
-              Close
-            </Button>
-          </footer>
-        </div>
-      )}
-
-      {preview && view && counts && (state.phase === 'ready' || state.phase === 'running' || state.phase === 'done') && (
-        <div className="cp-ui-pv-b">
-          {note && <p className="cp-ui-desc">{note}</p>}
-          {lens && !finished && (
-            <div className="cp-ui-pv-lens">
-              <Lens lens={lens} onOpen={() => undefined} blast={view.classes} hideOrigin label={`What ${request.action} would touch`} />
-            </div>
-          )}
-
-          {state.phase === 'ready' && state.changed && (
-            <StatusPanel
-              variant="warn"
-              icon={<TriangleAlert size={16} />}
-              headline="Changed since you opened it"
-              detail="This is the new preview. Check it before you confirm."
-            />
-          )}
-
-          {state.phase === 'done' && (
-            <>
-              {state.outcome === 'completed' && (
-                <StatusPanel
-                  variant="success"
-                  role="status"
-                  headline={doneHeadline(request.action, counts.stop)}
-                  detail={counts.keep > 0 ? `${counts.keep} kept, still used by other work.` : 'Nothing else was using it.'}
-                  action={
-                    <Button size="sm" variant="secondary" onClick={onOpenHistory}>
-                      Open History
-                    </Button>
-                  }
-                />
-              )}
-              {(state.outcome === 'partial' || state.outcome === 'failed') &&
-                (() => {
-                  const failed = failedResults(state.command)
-                  const first = failed[0] && preview.will_apply.find((i) => i.activity_id === failed[0].activity_id)
-                  return (
-                    <StatusPanel
-                      variant="warn"
-                      role="alert"
-                      headline={`${actionWord(request.action)}${request.action === 'stop' ? 'ped' : 'd'} ${Math.max(0, counts.stop - failed.length)} · ${failed.length || counts.stop} didn't ${request.action}`}
-                      detail={first ? `${first.label ?? first.name} didn't answer. It still runs.` : failed.map((f) => f.reason).join(' ')}
-                      action={
-                        <Button size="sm" variant="secondary" onClick={onOpenHistory}>
-                          Open History
-                        </Button>
-                      }
-                    />
-                  )
-                })()}
-              {state.outcome === 'awaiting_approval' && (
-                <StatusPanel
-                  variant="info"
-                  role="status"
-                  headline="Waiting for your approval"
-                  detail="A policy asks for approval before this. Nothing changes until you approve it in Attention."
-                  action={
-                    <Button size="sm" variant="secondary" onClick={onOpenAttention}>
-                      Open Attention
-                    </Button>
-                  }
-                />
-              )}
-              {state.outcome === 'working' && (
-                <StatusPanel variant="info" role="status" headline="Still working" detail="The result appears in History when it settles." />
-              )}
-            </>
-          )}
-
-          {state.phase !== 'done' && view.nothingToDo ? (
-            <StatusPanel variant="info" {...nothingToDoText(request.action, view)} />
-          ) : null}
-
-          <div className="cp-ui-cts is-two" role="group" aria-label="What this does">
-            {tiles.map((t) => {
-              const TileIcon = TILE_ICON[t.effect]
-              return <CountTile key={t.effect} tone={t.effect} icon={<TileIcon size={16} />} n={t.n} delta={delta?.[t.effect]} word={t.word} hint={t.hint} />
-            })}
-          </div>
-
-          {!finished && (
-            <div className="cp-ui-lists">
-              <ItemList
-                title={willWord(request.action)}
-                items={preview.will_apply}
-                note={(i) => (deletesItem(i, request.action, known.get(i.activity_id)?.kind) ? DELETES_SCHEDULE : i.label ? i.name : null)}
-              />
-              <ItemList
-                title="Kept because shared"
-                items={preview.kept_shared}
-                note={(i) => (i.used_by?.length ? `${i.used_by.length === 1 ? 'used by 1' : `used by ${i.used_by.length}`}` : null)}
-              />
-              <ItemList title="Lose their target" items={preview.impacted} note={() => 'it uses something that stops'} />
-              <ItemList title="Skipped" items={preview.skipped} note={(i) => skipReason(i.why)} />
-            </div>
-          )}
-
-          {!finished && view.hasShared && (
-            <div className="cp-ui-pv-shared">
-              <Checkbox
-                label="Include shared work"
-                checked={controls.includeShared}
-                disabled={state.phase === 'running'}
-                onChange={(event) => void toggleShared(event.currentTarget.checked)}
-              />
-              <span className="cp-ui-meta">{sharedNote(preview.kept_shared, request.action)}</span>
-            </div>
-          )}
-
-          <footer className="cp-ui-pv-f">
-            {!finished && <span className="cp-ui-meta">Nothing else changes.</span>}
-            <span className="cp-ui-sp" />
-            <Button variant="ghost" onClick={onClose} disabled={state.phase === 'running'}>
-              {finished ? 'Close' : 'Cancel'}
-            </Button>
-            {finished && (state.outcome === 'partial' || state.outcome === 'failed') && (
-              <Button variant="primary" onClick={controls.again}>
-                Try again
-              </Button>
+            {view?.hasShared && (
+              <div className="cp-ui-pv-shared">
+                <Checkbox label="Include shared work" checked={controls.includeShared} disabled={busy} onChange={(event) => void toggleShared(event.currentTarget.checked)} />
+                <span className="cp-ui-meta">{sharedNote(preview?.kept_shared ?? [], request.action)}</span>
+              </div>
             )}
-            {!finished && (
-              <Button
-                variant={destructive ? 'destructive' : 'primary'}
-                disabled={state.phase === 'running' || view.nothingToDo}
-                onClick={controls.confirm}
-              >
-                {state.phase === 'running' ? progressive(request.action, counts.stop) : confirmLabel(request.action, counts.stop)}
-              </Button>
-            )}
-          </footer>
-        </div>
-      )}
+          </>
+        )}
+      </div>
+      <footer className="cp-det-f">
+        <Button variant="ghost" onClick={onClose} disabled={busy}>
+          {finished || state.phase === 'refused' ? 'Close' : 'Cancel'}
+        </Button>
+        <span className="cp-ui-sp" />
+        {finished && (state.outcome === 'partial' || state.outcome === 'failed') && (
+          <Button variant="primary" onClick={controls.again}>
+            Try again
+          </Button>
+        )}
+        {!finished && state.phase !== 'refused' && (
+          <Button variant={destructive ? 'destructive' : 'primary'} disabled={state.phase !== 'ready' || view?.nothingToDo} onClick={controls.confirm}>
+            {loading || busy ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Icon size={16} />}
+            {busy ? progressive(request.action, n) : n > 0 ? confirmLabel(request.action, n) : actionWord(request.action)}
+          </Button>
+        )}
+      </footer>
       {dialog}
     </div>
   )
 }
 
-/** Where a preview lives: an aside the Work tab places (`inline`), else a dialog, a bottom sheet on a phone. Closing it clears the request. */
+const NOTHING_FOUND: Found = { stop: [], checking: [] }
+
+/** Where the panel lives: `inline`, an aside beside the tree; else a dialog, a bottom sheet on a phone. */
 export function PreviewHost({
-  host,
   request,
+  controls,
+  found = NOTHING_FOUND,
   known,
   projects,
   onClose,
-  onSettled,
   onOpenHistory,
   onOpenPolicies,
   onOpenAttention,
   placement = 'dialog',
 }: {
-  host: Host
   request: PreviewRequest | null
-  known: Map<string, ActivitySummary>
-  projects: ProjectRow[]
+  controls: PreviewControls
+  found?: Found
+  known: ReadonlyMap<string, ActivitySummary>
+  projects: readonly ProjectRow[]
   onClose: () => void
-  onSettled: () => void
   onOpenHistory: () => void
   onOpenPolicies: () => void
   onOpenAttention: () => void
   placement?: 'dialog' | 'inline'
 }) {
-  const controls = usePreview(host, request, onSettled)
   const phone = useIsPhone()
   if (!request) return null
+  const leave = (go: () => void) => () => {
+    onClose()
+    go()
+  }
   const body = (
     <PreviewPanel
       request={request}
       controls={controls}
+      found={found}
       known={known}
       projects={projects}
       onClose={onClose}
-      onOpenHistory={() => {
-        onClose()
-        onOpenHistory()
-      }}
-      onOpenPolicies={() => {
-        onClose()
-        onOpenPolicies()
-      }}
-      onOpenAttention={() => {
-        onClose()
-        onOpenAttention()
-      }}
+      onOpenHistory={leave(onOpenHistory)}
+      onOpenPolicies={leave(onOpenPolicies)}
+      onOpenAttention={leave(onOpenAttention)}
+      own={placement === 'inline'}
     />
   )
   const title = previewHeadline(request.action, request.target, request.title)
-  if (placement === 'inline') {
-    return (
-      <aside className="cp-ui-pvside" aria-label={title}>
-        {body}
-      </aside>
-    )
-  }
+  if (placement === 'inline') return <aside aria-label={title}>{body}</aside>
   if (phone) {
     return (
       <BottomSheet open onOpenChange={(open) => !open && onClose()}>
         <BottomSheetContent>
           <BottomSheetTitle className="cp-ui-vh">{title}</BottomSheetTitle>
           <BottomSheetDescription className="cp-ui-vh">Nothing changes until you confirm.</BottomSheetDescription>
-          <div className="cp-ui-sheet-pad">{body}</div>
+          {body}
         </BottomSheetContent>
       </BottomSheet>
     )
   }
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="cp-ui-pv-dialog">
+      <DialogContent className="cp-det-dialog">
         <DialogTitle className="cp-ui-vh">{title}</DialogTitle>
         <DialogDescription className="cp-ui-vh">Nothing changes until you confirm.</DialogDescription>
         {body}

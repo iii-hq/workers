@@ -461,7 +461,7 @@ export function OtherMessages({ rows, handlers, narrow, now }: { rows: MessageRo
           <span className="cp-wk-pname">Other messages</span>
         </button>
         <Badge variant="default">{rows.length}</Badge>
-        <span className="cp-ui-meta cp-ms-sub">Not about a project yet. They don't count as waiting; pick a project to move one.</span>
+        {!narrow && <span className="cp-ui-meta cp-ms-sub">Not about a project yet. They don't count as waiting; pick a project to move one.</span>}
       </div>
       {open && (
         <div className="cp-wk-needs-b" role="list" aria-label="Other messages">

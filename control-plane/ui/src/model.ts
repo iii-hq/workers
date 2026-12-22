@@ -494,51 +494,6 @@ export function previewView(preview: Preview): PreviewView {
   }
 }
 
-function stubActivity(item: PreviewItem, project: string | null): ActivitySummary {
-  return {
-    id: item.activity_id,
-    kind: 'other',
-    label: item.label ?? 'Activity',
-    name: item.name,
-    provider: '',
-    project_id: project,
-    parent_id: null,
-    root_id: null,
-    owner: null,
-    management: 'managed',
-    desired_state: 'running',
-    observed_state: 'running',
-    health: 'healthy',
-    reason: null,
-    capabilities: [],
-    started_at: null,
-    finished_at: null,
-    cpu_percent: null,
-    rss_bytes: null,
-    ports: null,
-    attention_count: 0,
-    cp_rev: 0,
-  }
-}
-
-/** The touched activities on a small map of their own, what the preview colours. */
-function blastActivities(preview: Preview, known: Map<string, ActivitySummary>): ActivitySummary[] {
-  const items = [...preview.will_apply, ...preview.kept_shared, ...preview.impacted, ...preview.skipped]
-  const seen = new Set<string>()
-  const out: ActivitySummary[] = []
-  for (const item of items) {
-    if (seen.has(item.activity_id)) continue
-    seen.add(item.activity_id)
-    out.push(known.get(item.activity_id) ?? stubActivity(item, null))
-  }
-  return out
-}
-
-/** The touched work grouped like the Work view, titled by project name. */
-export function blastGroups(preview: Preview, known: Map<string, ActivitySummary>, projects: ProjectRow[]): WorkGroup[] {
-  return groupWork(blastActivities(preview, known), [], projects)
-}
-
 /** What the stop preview says when nothing will apply: shared work kept back is not "nothing". */
 export function nothingToDoText(action: string, view: PreviewView): { headline: string; detail: string } {
   const kept = view.counts.keep
@@ -548,16 +503,6 @@ export function nothingToDoText(action: string, view: PreviewView): { headline: 
     headline: 'Only shared work is left',
     detail: `${n} kept because other work uses ${them}. Tick Include shared work to stop ${them} too.`,
   }
-}
-
-const SKIP_WHY: Record<string, string> = {
-  no_capability: 'It cannot do this.',
-  terminal: 'Already finished.',
-  observed: 'iii does not manage it.',
-}
-
-export function skipReason(why: string | undefined): string {
-  return (why && SKIP_WHY[why]) || 'Left out.'
 }
 
 /** How the counts moved when a stale preview was replaced. */

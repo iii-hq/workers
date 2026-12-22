@@ -24,6 +24,7 @@ import { Briefing } from './briefing'
 import { setChatSession, setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
 import { contextOf, isTicket } from './company'
+import { useQuestion } from './confirm-view'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { newBrowsers, othersChip, projectChips } from './first'
 import { ProjectsStrip } from './first-view'
@@ -42,7 +43,7 @@ import { PreviewHost } from './preview'
 import { QueueCard, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
 import { MachineStrip } from './strip'
-import type { ActivitySummary, AttentionItem, OriginLink, PreviewRequest } from './types'
+import type { ActivitySummary, AttentionItem, OriginLink } from './types'
 import { MapDrawing } from './ui'
 import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './views'
 import { NO_FILTERS, type Filters, type MessagePageHandlers, WorkError, WorkSkeleton, WorkView, type WorkPageHandlers } from './work'
@@ -75,7 +76,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [filters, setFilters] = useState<Filters>(NO_FILTERS)
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ project: 'all', kind: 'all', origin: 'any' })
   const [inline, setInline] = useState<string | null>(null)
-  const [request, setRequest] = useState<PreviewRequest | null>(null)
   const [newWork, setNewWork] = useState<{ mode: 'new' | 'assign'; ticket: ActivitySummary | null; context?: NewWorkContext } | null>(null)
   const [started, setStarted] = useState<StartedInfo | null>(null)
   const [message, setMessage] = useState<{ threadId: string; draft: boolean; key: number } | null>(null)
@@ -137,8 +137,21 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const wide = width >= 1000
   const narrow = width > 0 && width < 720
   const side = wide && view === 'work'
-  const sideOpen = side && (selectedId != null || request != null)
-  const drillOpen = view === 'work' && !wide && (selectedId != null || request != null)
+  const flags = useMemo(() => flagsOf(snapshot?.attention ?? [], known), [snapshot, known])
+  const question = useQuestion({
+    host,
+    active,
+    unused: flags.orphans,
+    phone: narrow || phone,
+    onSettled: work.refresh,
+    onOpenHistory: () => setView('history'),
+    onOpenPolicies: () => setView('policies'),
+    onOpenAttention: () => setView('attention'),
+  })
+  const { ask } = question
+  const lineAt = (from: 'row' | 'detail') => (question.request?.from === from ? question.line : null)
+  const sideOpen = side && (selectedId != null || question.panel)
+  const drillOpen = view === 'work' && !wide && selectedId != null
 
   // What the chat is about follows the selection: a row, else the project filter.
   const selectedActivity = selectedId ? (known.get(selectedId) ?? null) : null
@@ -162,7 +175,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     (id: string | null) => {
       const threadId = messageThreadOf(id, [...(raw?.active ?? []), ...(raw?.completed ?? [])])
       if (!threadId) return false
-      setRequest(null)
+      ask(null)
       setSelectedId(null)
       setView('work')
       setMessage({ threadId, draft: false, key: Date.now() })
@@ -184,7 +197,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         if (!openActivity(host, id)) setInline(id)
         return
       }
-      setRequest(null)
+      ask(null)
       setSelectedId(id)
     },
     [host, view, openThread],
@@ -233,7 +246,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     host,
     onInspect: onOpen,
     onResources: () => setView('resources'),
-    onPreview: setRequest,
+    onPreview: ask,
     onChanged: work.refresh,
     onOpen,
     onNewWork: () => setNewWork({ mode: 'new', ticket: isTicket(selectedActivity?.kind ?? '') ? selectedActivity : null }),
@@ -298,14 +311,13 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const attentionCount = snapshot?.openAttention || snapshot?.attention.length || 0
   const closeSide = () => {
     setSelectedId(null)
-    setRequest(null)
+    ask(null)
   }
 
   // What touches many things at once lives in the page's menu.
   const bulk = useMemo(() => {
-    const flags = flagsOf(snapshot?.attention ?? [], known)
     return bulkCounts(active, flags, known)
-  }, [snapshot, active, known])
+  }, [flags, active, known])
   const menu: PageHeaderMenuItem[] = [
     ...(bulk.background > 0 ? [{ id: 'background', label: `Pause background work (${bulk.background})…`, icon: <Pause />, onSelect: () => handlers.onPreview({ action: 'pause', target: { selector: 'background' }, title: 'background work' }) }] : []),
     ...(bulk.unused > 0 ? [{ id: 'unused', label: `Review unused (${bulk.unused})…`, icon: <Trash2 />, onSelect: () => handlers.onPreview({ action: 'stop', target: { selector: 'unused' }, title: 'unused work' }) }] : []),
@@ -332,11 +344,26 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     )
   }
 
+  const previewIn = (placement: 'dialog' | 'inline') => (
+    <PreviewHost
+      request={question.request}
+      controls={question.controls}
+      found={question.found}
+      known={question.known}
+      projects={projects}
+      placement={placement}
+      onClose={() => ask(null)}
+      onOpenHistory={() => setView('history')}
+      onOpenPolicies={() => setView('policies')}
+      onOpenAttention={() => setView('attention')}
+    />
+  )
+
   const queueHandlers: QueueHandlers = {
     host,
     onInspect: onOpen,
     onResources: () => setView('resources'),
-    onPreview: setRequest,
+    onPreview: ask,
     onChanged: work.refresh,
   }
 
@@ -386,7 +413,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           active={active}
           projects={projects}
           onOpen={onOpen}
-          onStop={(a) => setRequest({ action: 'stop', target: { activity_id: a.id }, title: a.name })}
+          onStop={(a) => ask({ action: 'stop', target: { activity_id: a.id }, title: a.name })}
         />
       )
     } else if (view === 'history') {
@@ -408,7 +435,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         onClose={closeSide}
         onOpen={onOpen}
         onNavigate={setView}
-        onPreview={setRequest}
+        onPreview={ask}
+        line={lineAt('detail')}
         onMaximize={() => openActivity(host, selectedId)}
         cpuCount={machine.summary?.machine?.cpu_count ?? null}
         onOpenChat={openChatOf}
@@ -418,21 +446,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         onOpenTerminal={handlers.onOpenTerminal}
       />
     ) : null
-    const preview = (
-      <PreviewHost
-        host={host}
-        request={request}
-        known={known}
-        projects={projects}
-        placement="inline"
-        onClose={() => setRequest(null)}
-        onSettled={work.refresh}
-        onOpenHistory={() => setView('history')}
-        onOpenPolicies={() => setView('policies')}
-        onOpenAttention={() => setView('attention')}
-      />
-    )
-    const panel = request ? preview : detail
+    const panel = question.panel ? previewIn('inline') : detail
     if (message) {
       const open = (raw ?? snapshot).attention.find((i) => isMessageItem(i) && threadIdOf(i) === message.threadId)
       body = (
@@ -475,10 +489,12 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           onOpenAttention={() => setView('attention')}
           summary={summary.data}
           order={order}
-          beside={sideOpen ? (request ? 'preview' : 'detail') : null}
+          beside={sideOpen ? (question.panel ? 'preview' : 'detail') : null}
+          marks={question.marks}
+          line={lineAt('row') && question.request?.target.activity_id ? { id: question.request.target.activity_id, node: lineAt('row') } : null}
           phone={narrow || phone}
           result={
-            outsideNote ? (
+            question.done ?? (outsideNote ? (
               <StatusPanel
                 variant="info"
                 headline={outsideNote.headline}
@@ -495,7 +511,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
                 onOpenChat={started.session_id ? () => openConversationOf(host, started.session_id as string) : undefined}
                 onClose={() => setStarted(null)}
               />
-            ) : undefined
+            ) : undefined)
           }
           briefing={
             <Briefing
@@ -592,7 +608,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   )
   const drillIn = (narrow || phone) && newWorkView
   // One text box per screen: where another one is open, the ask bar leaves and the header asks instead.
-  const writing = Boolean(drillIn || (view === 'work' && (message != null || (!request && selectedActivity?.capabilities.includes('message')))))
+  const writing = Boolean(drillIn || (view === 'work' && (message != null || (!question.panel && selectedActivity?.capabilities.includes('message')))))
   const small = narrow || phone
   const startWork = (
     <Button size="sm" variant="primary" onClick={handlers.onNewWork}>
@@ -671,19 +687,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           )}
         </PageMain>
       </PageBody>
-      {view !== 'work' && (
-        <PreviewHost
-          host={host}
-          request={request}
-          known={known}
-          projects={projects}
-          onClose={() => setRequest(null)}
-          onSettled={work.refresh}
-          onOpenHistory={() => setView('history')}
-          onOpenPolicies={() => setView('policies')}
-          onOpenAttention={() => setView('attention')}
-        />
-      )}
+      {!(view === 'work' && wide) && question.panel && previewIn('dialog')}
       {!drillIn && newWorkView}
       {stopping && <StopOutsidePopover host={host} activity={stopping.activity} anchor={stopping.anchor} onClose={() => setStopping(null)} onStopped={work.refresh} />}
     </PageShell>

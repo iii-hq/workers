@@ -123,6 +123,10 @@ export function rowTitle(a: ActivitySummary, rk: RowKind): { name: string; sub: 
   return { name: a.name || a.label || rowKindWord(rk), sub: null, mono: rk === 'shell' || rk === 'devserver' }
 }
 
+/** The kind and the name of a row by itself, with its parent looked up. */
+export const rowKindIn = (a: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>): RowKind => rowKindOf(a, a.parent_id ? (byId.get(a.parent_id) ?? null) : null)
+export const nameIn = (a: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>): string => rowTitle(a, rowKindIn(a, byId)).name
+
 export type KindFilter = 'all' | 'agent' | 'subagent' | 'workflow' | 'step' | 'shell' | 'devserver' | 'browser' | 'schedule'
 
 export const KIND_FILTER: { value: KindFilter; label: string; plural: string }[] = [

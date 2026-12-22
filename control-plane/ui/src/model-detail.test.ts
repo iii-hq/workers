@@ -1,16 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { actionButton } from './model'
 import {
-  blastLens,
-  blastTag,
-  blastTiles,
-  willWord,
-  deletesItem,
-  DELETES_SCHEDULE,
   bulkNote,
   confirmLabel,
   detailMood,
-  doneHeadline,
   finishedHeadline,
   hasChat,
   messageBoxCopy,
@@ -128,69 +121,22 @@ describe('origin link', () => {
   })
 })
 
-describe('the blast', () => {
-  const preview = { will_apply: [{ activity_id: 'a', name: 'a' }, { activity_id: 'b', name: 'b' }, { activity_id: 'c', name: 'c' }], kept_shared: [{ activity_id: 'd', name: 'd' }], impacted: [], skipped: [], memory_in_use_bytes: null } as unknown as Preview
-
-  it('has four tiles and carries the count in the button', () => {
-    const tiles = blastTiles(preview, 'stop', '1.2 GiB in use')
-    expect(tiles.map((t) => `${t.word} ${t.n}`)).toEqual(['Will stop 3', 'Kept 1', 'Lose their target 0', 'Skipped 0'])
-    expect(tiles[0].hint).toBe('1.2 GiB in use')
+describe('the panel before an action', () => {
+  it('carries the count in the button', () => {
     expect(confirmLabel('stop', 3)).toBe('Stop 3')
     expect(confirmLabel('pause', 2)).toBe('Pause 2')
     expect(isDestructive('stop')).toBe(true)
     expect(isDestructive('pause')).toBe(false)
-  })
-
-  it('says the verb of the action in the list, the tile and the row tag, not always stop (D-37)', () => {
-    expect(blastTiles(preview, 'run', null)[0]).toMatchObject({ word: 'Will run', hint: 'Starts a run now' })
-    expect(blastTiles(preview, 'pause', null)[0]).toMatchObject({ word: 'Will pause', hint: 'Nothing running' })
-    expect(blastTiles(preview, 'resume', null)[0].word).toBe('Will resume')
-    expect(blastTiles(preview, 'stop', null)[0].word).toBe('Will stop')
-    expect(willWord('restart')).toBe('Will restart')
-    expect(blastTag('stop', null, 'run').text).toBe('Will run')
-  })
-
-  it('says a saved schedule is deleted by Stop, from the machine or by the kind (D-37)', () => {
-    expect(deletesItem({ effect: 'deleted' }, 'stop', 'schedule')).toBe(true)
-    expect(deletesItem({ effect: null }, 'stop', 'schedule')).toBe(true)
-    expect(deletesItem({}, 'stop', 'schedule')).toBe(true)
-    expect(deletesItem({}, 'stop', 'shell.job')).toBe(false)
-    expect(deletesItem({}, 'pause', 'schedule')).toBe(false)
-    expect(deletesItem({ effect: 'other' }, 'stop', 'schedule')).toBe(false)
-    expect(DELETES_SCHEDULE).toBe('Deletes the saved schedule: it will not run again.')
     expect(actionButton('run')).toBe('Run now')
     expect(actionButton('stop')).toBe('Stop…')
   })
 
-  it('titles single and bulk previews', () => {
-    expect(previewHeadline('stop', {}, 'Agent session')).toBe('Stop Agent session?')
+  it('titles one thing and many', () => {
+    expect(previewHeadline('stop', {}, 'Fix the release step')).toBe('Stop Fix the release step?')
     expect(previewHeadline('pause', { selector: 'background' }, 'x')).toBe('Pause background work?')
     expect(previewHeadline('stop', { selector: 'unused' }, 'x')).toBe('Stop unused work?')
     expect(bulkNote({ selector: 'background' })).toMatch(/not background work/)
     expect(bulkNote({})).toBeNull()
-    expect(doneHeadline('stop', 3)).toBe('Stopped 3')
-  })
-
-  it('tags rows', () => {
-    expect(blastTag('keep').text).toBe('Kept · shared')
-    expect(blastTag('aff', 3000).text).toBe('Loses :3000')
-    expect(blastTag('uses', 3000).text).toBe('Uses :3000')
-    expect(blastTag('stop').text).toBe('Will stop')
-  })
-})
-
-describe('blast lens', () => {
-  it('hangs the touched work under the target and the consumers of what is kept', () => {
-    const preview = {
-      will_apply: [{ activity_id: 'a', name: 'a' }, { activity_id: 'b', name: 'sub', label: 'Subagent' }],
-      kept_shared: [{ activity_id: 'c', name: 'srv', used_by: ['z'] }],
-      impacted: [],
-      skipped: [],
-    } as unknown as Preview
-    const lens = blastLens(preview, 'a', 'Agent session', new Map([['z', { label: 'Agent session', kind: 'agent.session' }]]))
-    expect(lens.self.name).toBe('Agent session')
-    expect(lens.children.map((c) => c.id)).toEqual(['b', 'c'])
-    expect(lens.usedBy.map((c) => c.name)).toEqual(['Agent session'])
   })
 })
 

@@ -1,14 +1,10 @@
 /**
  * The lens (work-B §6.1): a vertical path of pills from the origin down to the
- * item, then fans for what runs inside it and what uses it. In `blast` mode the
- * target is red and its children hang in a red fan (the stop preview).
+ * item, then fans for what runs inside it and what uses it.
  *
  * Props:
- *   hideOrigin  drop the origin pill (the preview's blast lens starts at its target)
  *   lens     the LensModel (`lensOf`)
  *   onOpen   open the detail of a pill (a path step or a fan entry)
- *   blast    optional: classes per activity id, from `previewView(...).classes`;
- *            turns the lens into the blast lens
  */
 
 import { Bot, Box, Calendar, CircleDashed, Cloud, Globe, Mail, MessageSquare, Send, ShieldCheck, SquareTerminal, Terminal, Ticket, Workflow, X } from '@iii-workers/icons'
@@ -16,7 +12,6 @@ import type { LucideIcon } from '@iii-workers/icons'
 import type { OriginKey } from './company'
 import { isTerminalAgent, isTicket } from './company'
 import { glyphOf } from './model'
-import { type BlastClass } from './model'
 import { type LensModel, type LensPill, pillText } from './model-detail'
 
 const ORIGIN_ICON: Record<OriginKey | 'outside', LucideIcon> = {
@@ -57,13 +52,11 @@ function Pill({
   icon,
   role,
   onOpen,
-  blast,
 }: {
   pill: { name: string; kind?: string; ended?: boolean; note?: string | null; head?: string; tail?: string | null; id?: string }
   icon: LucideIcon
   role: 'origin' | 'step' | 'self' | 'child' | 'used'
   onOpen?: () => void
-  blast?: BlastClass | null
 }) {
   const Icon = icon
   const body = (
@@ -77,7 +70,7 @@ function Pill({
       </span>
     </>
   )
-  const cls = `cp-ui-lp is-${role} ${pill.ended ? 'is-ended' : ''} ${blast ? `is-blast-${blast}` : ''}`
+  const cls = `cp-ui-lp is-${role} ${pill.ended ? 'is-ended' : ''}`
   return onOpen ? (
     <button type="button" className={cls} onClick={onOpen}>
       {body}
@@ -105,29 +98,24 @@ function pillFor(p: LensPill) {
 export function Lens({
   lens,
   onOpen,
-  blast,
   label,
-  hideOrigin,
   originName,
 }: {
   lens: LensModel
   onOpen: (id: string) => void
-  blast?: Map<string, BlastClass>
   label: string
-  hideOrigin?: boolean
   /** Names the origin pill (the schedule that started it) in place of its kind. */
   originName?: string | null
 }) {
-  const selfBlast = blast ? (blast.get(lens.self.id) ?? null) : null
   return (
-    <div className={`cp-ui-lens ${blast ? 'is-blast' : ''}`} role="group" aria-label={label}>
-      {!hideOrigin && <Pill pill={{ name: originName ?? lens.origin.label }} icon={ORIGIN_ICON[lens.origin.key]} role="origin" />}
+    <div className="cp-ui-lens" role="group" aria-label={label}>
+      <Pill pill={{ name: originName ?? lens.origin.label }} icon={ORIGIN_ICON[lens.origin.key]} role="origin" />
       {lens.steps.map((s, i) => {
         const last = i === lens.steps.length - 1
         return (
           <div key={s.id} className="cp-ui-lens-r">
             <Link kind={s.ended ? 'solid' : 'flow'} />
-            <Pill pill={pillFor(s)} icon={kindIcon(s.kind)} role="step" onOpen={() => onOpen(s.id)} blast={blast?.get(s.id) ?? null} />
+            <Pill pill={pillFor(s)} icon={kindIcon(s.kind)} role="step" onOpen={() => onOpen(s.id)} />
             {last && lens.cut && (
               <>
                 <Link kind="cut" />
@@ -137,8 +125,8 @@ export function Lens({
         )
       })}
       <div className="cp-ui-lens-r">
-        {!(hideOrigin && lens.steps.length === 0) && <Link kind={lens.cut ? 'cut' : 'flow'} />}
-        <Pill pill={{ name: lens.self.name, head: lens.self.name, tail: lens.self.note ?? null, kind: lens.self.kind }} icon={kindIcon(lens.self.kind)} role="self" blast={selfBlast ?? (blast ? 'stop' : null)} />
+        <Link kind={lens.cut ? 'cut' : 'flow'} />
+        <Pill pill={{ name: lens.self.name, head: lens.self.name, tail: lens.self.note ?? null, kind: lens.self.kind }} icon={kindIcon(lens.self.kind)} role="self" />
       </div>
       {(lens.children.length > 0 || lens.usedBy.length > 0 || lens.cut) && (
         <div className="cp-ui-lens-fans">
@@ -148,7 +136,7 @@ export function Lens({
               {lens.children.map((c) => (
                 <div key={c.id} className="cp-ui-lens-r is-fan">
                   <Link kind="solid" />
-                  <Pill pill={pillFor(c)} icon={kindIcon(c.kind)} role="child" onOpen={() => onOpen(c.id)} blast={blast?.get(c.id) ?? null} />
+                  <Pill pill={pillFor(c)} icon={kindIcon(c.kind)} role="child" onOpen={() => onOpen(c.id)} />
                 </div>
               ))}
             </div>
@@ -162,7 +150,7 @@ export function Lens({
                 <div key={c.id} className="cp-ui-lens-r is-fan">
                   <Link kind="dashed" />
                   <span className="cp-ui-lp-lbl">used by</span>
-                  <Pill pill={pillFor(c)} icon={kindIcon(c.kind)} role="used" onOpen={() => onOpen(c.id)} blast={blast?.get(c.id) ?? null} />
+                  <Pill pill={pillFor(c)} icon={kindIcon(c.kind)} role="used" onOpen={() => onOpen(c.id)} />
                 </div>
               ))
             )}

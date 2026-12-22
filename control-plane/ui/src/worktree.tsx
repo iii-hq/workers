@@ -11,43 +11,14 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import {
-  Bot,
-  Calendar,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  CircleDashed,
-  Clock,
-  Cloud,
-  Container,
-  Cpu,
-  Ellipsis,
-  ExternalLink,
-  Eye,
-  Hash,
-  Link,
-  Mail,
-  MessageCircle,
-  MessageSquare,
-  Pause,
-  Play,
-  RotateCcw,
-  Send,
-  Server,
-  Square,
-  SquareTerminal,
-  Terminal,
-  Ticket,
-  User,
-  X,
-} from '@iii-workers/icons'
-import { useMemo, useRef, useState } from 'react'
+import { Bot, Calendar, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleStop, Clock, Cloud, Container, Cpu, Ellipsis, ExternalLink, Eye, Hash, Link, Mail, MessageCircle, MessageSquare, Pause, Play, RotateCcw, Send, Server, Square, SquareTerminal, Terminal, Ticket, Unplug, User, X } from '@iii-workers/icons'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
 import { respond } from './api'
 import { outsideParts, outsideTitle, type OutsideParts, OUTSIDE_SUB, OUTSIDE_WORD } from './model-outside'
 import { projectLetter, ticketHasNoAgent } from './company'
 import { CoreRuler } from './coreruler'
 import { coresOf, coresWord } from './cores'
+import type { Mark } from './confirm'
 import { failedStep } from './first'
 import { KIND_ICON } from './kinds'
 import {
@@ -102,7 +73,6 @@ export interface WorkHandlers extends NeedsHandlers {
 }
 
 /** The class of a row in the preview: tinted, tagged, or left alone. */
-export type BlastEffect = 'stop' | 'keep' | 'aff' | 'uses' | 'skip'
 
 export interface TreeCtx {
   byId: ReadonlyMap<string, ActivitySummary>
@@ -117,7 +87,10 @@ export interface TreeCtx {
   /** The tree beside a panel, or in a middling width: Name, Status, CPU and ⋯. */
   tight: boolean
   narrow: boolean
-  blast?: ReadonlyMap<string, { effect: BlastEffect; text: string }> | null
+  /** What an open question would touch; the rest fades. */
+  marks?: ReadonlyMap<string, Mark> | null
+  /** The question in the place of one row. */
+  line?: { id: string; node: ReactNode } | null
   handlers: WorkHandlers
   onSelect: (id: string | null) => void
   projectName: (id: string | null) => string | null
@@ -182,7 +155,7 @@ function descendants(node: TreeNode): { count: number; waits: boolean } {
   return { count, waits }
 }
 
-const BLAST_WORD: Record<BlastEffect, string> = { stop: 'Will stop', keep: 'Kept · shared', aff: 'Loses port', uses: 'Uses port', skip: 'Skipped' }
+const MARK_ICON = { stop: CircleStop, keep: Link, aff: Unplug } as const
 
 function rowStatus(a: ActivitySummary, rk: RowKind, ctx: TreeCtx) {
   return statusOf(a, rk, {
@@ -197,9 +170,24 @@ function rowStatus(a: ActivitySummary, rk: RowKind, ctx: TreeCtx) {
 }
 
 function StatusCell({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx }) {
-  const blast = ctx.blast?.get(a.id)
-  if (blast) return <span className={`cp-wk-tag is-${blast.effect}`}>{blast.text || BLAST_WORD[blast.effect]}</span>
+  const mark = ctx.marks?.get(a.id)
+  if (mark && mark.effect !== 'look' && mark.effect !== 'check') {
+    const Icon = MARK_ICON[mark.effect]
+    return (
+      <span className={`cp-wk-tag is-${mark.effect}`}>
+        <Icon size={16} />
+        {mark.text}
+      </span>
+    )
+  }
   const status = rowStatus(a, rk, ctx)
+  if (mark?.text)
+    return (
+      <span className="cp-wk-status">
+        <StatusDot tone={status.dot as DotTone} />
+        <span className="cp-ui-faint">{mark.text}</span>
+      </span>
+    )
   return (
     <span className="cp-wk-status">
       <span className={status.hollow ? 'cp-wk-ring' : undefined}>
@@ -241,7 +229,7 @@ function StartedCell({ by }: { by: StartedBy | null }) {
 }
 
 function previewFor(a: ActivitySummary, action: string): PreviewRequest {
-  return { action, target: { activity_id: a.id }, title: a.name }
+  return { action, target: { activity_id: a.id }, title: a.name, from: 'row' }
 }
 
 function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLElement | null = null) {
@@ -327,7 +315,7 @@ function RowMenu({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <IconButton ref={trigger} label="More actions" size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
+        <IconButton ref={trigger} label={`More actions for ${rowTitle(a, rk).name}`} size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
           <Ellipsis size={16} />
         </IconButton>
       </DropdownMenuTrigger>
@@ -398,8 +386,8 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
   const by = startedByCell(a, parent, rk)
   const quick = quickActions(a, rk, { noAgent: rk === 'ticket' && ticketHasNoAgent(a, ctx.all), orphan }).slice(0, 2)
   const selected = ctx.selectedId === a.id
-  const blast = ctx.blast?.get(a.id)
-  const faded = ctx.blast != null && !blast
+  const mark = ctx.marks?.get(a.id)
+  const faded = ctx.marks != null && !mark
   const title = rowTitle(a, rk)
   const nameEl = times ? (
     <span className="cp-wk-nm">
@@ -422,7 +410,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
     'cp-wk-row',
     ctx.narrow ? 'is-narrow' : '',
     selected ? 'is-selected' : '',
-    blast ? `is-blast-${blast.effect}` : '',
+    mark ? `is-mark-${mark.effect}` : '',
     faded ? 'is-faded' : '',
     dim ? 'is-dim' : '',
     a.observed_state === 'unknown' ? 'is-unknown' : '',
@@ -470,8 +458,15 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
   }
   const cpuEl = <CpuValue percent={sum((x) => x.cpu_percent)} cpuCount={ctx.cpuCount} warn={heavy} />
   const memSum = sum((x) => x.rss_bytes)
+  if (ctx.line?.id === a.id && !times)
+    return (
+      <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} className="cp-wk-line">
+        <div role="gridcell">{ctx.line.node}</div>
+      </div>
+    )
   if (ctx.narrow) {
     const status = rowStatus(a, rk, ctx)
+    const marked = mark?.text ?? null
     return (
       <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} aria-level={depth + 1} aria-expanded={leaf ? undefined : open} className={cls}>
         <div className="cp-wk-l1" role="gridcell">
@@ -480,10 +475,10 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
           {actions}
         </div>
         <div className="cp-wk-l2" role="gridcell">
-          <StatusDot tone={status.dot as DotTone} pulse={status.pulse} />
-          <span className="cp-wk-word">{status.word}</span>
-          <StatusDetail status={status} rk={rk} a={a} onAssign={ctx.handlers.onAssign} />
-          {by && <span className={`cp-ui-faint ${by.ended ? 'cp-wk-struck' : ''}`}>· {by.narrow}</span>}
+          <StatusDot tone={mark?.effect === 'stop' ? 'alert' : mark?.effect === 'aff' ? 'warn' : (status.dot as DotTone)} pulse={!mark && status.pulse} />
+          <span className="cp-wk-word">{marked ?? status.word}</span>
+          {!marked && <StatusDetail status={status} rk={rk} a={a} onAssign={ctx.handlers.onAssign} />}
+          {!marked && by && <span className={`cp-ui-faint ${by.ended ? 'cp-wk-struck' : ''}`}>· {by.narrow}</span>}
           {(a.ports?.[0] != null || a.uses_ports?.[0] != null) && (
             <span className="cp-ui-faint">
               · <PortWord a={a} />

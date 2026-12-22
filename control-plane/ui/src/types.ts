@@ -344,6 +344,10 @@ export interface PreviewRequest {
   target: PreviewTarget
   /** What to call the target in the panel title: "Project A", "Shell job". */
   title: string
+  /** Where the click was: the question about one thing opens there, in one line. Without it, in the panel. */
+  from?: 'row' | 'detail'
+  /** What it does, when the caller knows better than the action's own words. */
+  note?: string
 }
 
 // --- sharing ---------------------------------------------------------------------

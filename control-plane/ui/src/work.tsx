@@ -36,9 +36,9 @@ import {
 } from './model-work'
 import { NeedsYouPanel } from './needsyou'
 import type { ActivitySummary, ResourcesSummary, SummaryResponse } from './types'
-import { type BlastEffect, FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
+import { FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
 
-export type { Filters, BlastEffect }
+export type { Filters }
 export { NO_FILTERS }
 export type WorkPageHandlers = Omit<WorkHandlers, 'onShow' | 'projectName'>
 
@@ -71,7 +71,8 @@ export interface WorkViewProps {
   phone: boolean
   briefing?: ReactNode
   result?: ReactNode
-  blast?: ReadonlyMap<string, { effect: BlastEffect; text: string }> | null
+  marks?: TreeCtx['marks']
+  line?: TreeCtx['line']
   dim?: boolean
   catchingUp?: boolean
   /** The messages: opening one, its channel, and which channels are disconnected. */
@@ -211,7 +212,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, summary, order, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, blast = null, dim, catchingUp, messageHandlers, messageRows, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -273,7 +274,8 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
     selectedId,
     tight,
     narrow,
-    blast,
+    marks,
+    line,
     handlers: full,
     onSelect,
     projectName,
