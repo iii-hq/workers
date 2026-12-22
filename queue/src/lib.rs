@@ -5,6 +5,7 @@ pub mod config;
 pub mod configuration;
 pub mod cut;
 pub mod functions;
+pub mod insiders;
 pub mod manifest;
 pub mod native_ui;
 pub mod observability;

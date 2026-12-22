@@ -6,7 +6,7 @@
 //! the last [`SAMPLES`] of each, in memory. The counts only: no message, no
 //! name of a message, nothing a payload holds.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::adapter::{Abilities, QueueAdapter, SwappableAdapter};
+use crate::insiders::Insiders;
 use crate::runtime::FunctionQueueRuntime;
 use crate::store::{Look, TopicStats};
 use crate::subscribers::Subscribers;
@@ -210,6 +211,11 @@ pub struct OverviewQueue {
     /// counts: nothing a person made.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub internal: bool,
+    /// The worker that keeps the steps of its own work here: every function
+    /// its messages go to is one that worker marked internal. Absent for a
+    /// queue somebody made, and when nothing tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_to: Option<String>,
     /// Nobody listens to this topic now, or this named queue is not set up:
     /// it is here for what the store still holds of it. Put back, a message
     /// waits until its listener is back.
@@ -286,6 +292,16 @@ async fn engines_own(subscribers: &Subscribers) -> HashSet<String> {
         .collect()
 }
 
+/// The functions each topic's messages go to.
+async fn targets(subscribers: &Subscribers) -> HashMap<String, BTreeSet<String>> {
+    let mut all: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for registration in subscribers.registrations().await {
+        let functions = all.entry(registration.spec.queue).or_default();
+        functions.extend(registration.target);
+    }
+    all
+}
+
 pub async fn overview(
     adapter: Arc<SwappableAdapter>,
     runtime_queues: &BTreeMap<String, crate::adapter::FunctionQueueConfig>,
@@ -318,6 +334,7 @@ pub async fn overview(
         let gone = left.unwrap_or_default();
         queues.push(OverviewQueue {
             internal: config.is_none() && own.contains(&topic.name),
+            internal_to: None,
             no_listener: false,
             left_behind: left,
             depth: stats.as_ref().map(|stats| stats.depth + gone.depth),
@@ -339,6 +356,7 @@ pub async fn overview(
         queues.push(OverviewQueue {
             name,
             internal: engines,
+            internal_to: None,
             no_listener: true,
             left_behind: Some(counts),
             depth: Some(counts.depth),
@@ -377,22 +395,18 @@ pub struct OptionsOutput {
     pub options: Vec<QueueOption>,
 }
 
-/// The queues by name, after the one that needs no name.
-async fn options(adapter: Arc<SwappableAdapter>, own: &HashSet<String>) -> OptionsOutput {
-    let mut names: Vec<String> = adapter
-        .list_topics()
-        .await
-        .unwrap_or_default()
+/// The queues somebody made and something listens to, by name, after the one
+/// that needs no name.
+fn options(queues: Vec<OverviewQueue>) -> OptionsOutput {
+    let names = queues
         .into_iter()
-        .map(|topic| topic.name)
-        .filter(|name| !own.contains(name))
-        .collect();
-    names.sort();
+        .filter(|queue| !queue.internal && queue.internal_to.is_none() && !queue.no_listener)
+        .map(|queue| queue.name);
     let longest = QueueOption {
         value: "any".to_string(),
         label: "Where the wait is longest".to_string(),
     };
-    let each = names.into_iter().map(|name| QueueOption {
+    let each = names.map(|name| QueueOption {
         value: name.clone(),
         label: name,
     });
@@ -410,34 +424,40 @@ pub fn register(
     runtime: FunctionQueueRuntime,
     recorder: Recorder,
     subscribers: Subscribers,
+    insiders: Insiders,
 ) {
-    let for_options = (adapter.clone(), subscribers.clone());
+    let read = move |input: OverviewInput| {
+        let (adapter, runtime, recorder) = (adapter.clone(), runtime.clone(), recorder.clone());
+        let (subscribers, insiders) = (subscribers.clone(), insiders.clone());
+        async move {
+            let config = runtime.config_snapshot().await;
+            let own = engines_own(&subscribers).await;
+            let mut answer =
+                overview(adapter, &config.queue_configs, &recorder, &own, input).await?;
+            let listeners = targets(&subscribers).await;
+            insiders.mark(&mut answer.queues, &listeners).await;
+            Ok::<_, Error>(answer)
+        }
+    };
+    let for_options = read.clone();
     iii.register_function(
         OPTIONS_FN_ID,
         RegisterFunction::new_async(move |_: OptionsInput| {
-            let (adapter, subscribers) = for_options.clone();
-            async move { Ok::<_, Error>(options(adapter, &engines_own(&subscribers).await).await) }
+            let answer = for_options(OverviewInput::default());
+            async move { Ok::<_, Error>(options(answer.await.map_or_else(|_| vec![], |a| a.queues))) }
         })
         .description("The queues a widget of the iii app can show. Read-only")
         .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
     );
     iii.register_function(
         OVERVIEW_FN_ID,
-        RegisterFunction::new_async(move |input: OverviewInput| {
-            let (adapter, runtime, recorder) = (adapter.clone(), runtime.clone(), recorder.clone());
-            let subscribers = subscribers.clone();
-            async move {
-                let config = runtime.config_snapshot().await;
-                let own = engines_own(&subscribers).await;
-                overview(adapter, &config.queue_configs, &recorder, &own, input).await
-            }
-        })
-        .description(
-            "Every queue with what waits, what gave up, its rules and what its last five \
+        RegisterFunction::new_async(read)
+            .description(
+                "Every queue with what waits, what gave up, its rules and what its last five \
              minutes were. Read-only; no message is in it",
-        )
-        // A screen asks every few seconds: its spans would bury the others'.
-        .metadata(serde_json::json!({ "trace_hidden": true })),
+            )
+            // A screen asks every few seconds: its spans would bury the others'.
+            .metadata(serde_json::json!({ "trace_hidden": true })),
     );
 }
 
@@ -454,16 +474,24 @@ mod tests {
     #[tokio::test]
     async fn a_widget_picks_a_queue_by_name_or_none() {
         let adapter = BuiltinAdapter::new(Arc::new(InMemoryStore::new()), Arc::new(Quiet));
-        for name in ["orders", "emails", "email:signup"] {
+        for name in ["orders", "emails", "email:signup", "harness-turn", "old"] {
             adapter
                 .setup_function_queue(name, &FunctionQueueConfig::default())
                 .await
                 .unwrap();
         }
         let adapter = Arc::new(SwappableAdapter::new(Arc::new(adapter), "builtin"));
-        let options = options(adapter, &HashSet::from(["email:signup".to_string()]))
+        let (rules, recorder) = (BTreeMap::new(), Recorder::default());
+        let own = HashSet::from(["email:signup".to_string()]);
+        let mut queues = overview(adapter, &rules, &recorder, &own, OverviewInput::default())
             .await
-            .options;
+            .unwrap()
+            .queues;
+        for queue in &mut queues {
+            queue.no_listener = queue.name == "old";
+            queue.internal_to = (queue.name == "harness-turn").then(|| "harness".to_string());
+        }
+        let options = options(queues).options;
         let values: Vec<_> = options.iter().map(|o| o.value.as_str()).collect();
         assert_eq!(values, ["any", "emails", "orders"]);
     }
@@ -553,7 +581,11 @@ mod tests {
             let spec = serde_json::from_value(json!({ "topic": topic })).unwrap();
             let id = id.to_string();
             subscribers
-                .register(RegisteredSubscriber { id, spec })
+                .register(RegisteredSubscriber {
+                    id,
+                    spec,
+                    target: None,
+                })
                 .await
                 .unwrap();
         }

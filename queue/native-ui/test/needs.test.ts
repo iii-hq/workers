@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { LETTERS, LETTERS_OF, NOW, old, queues, RULES, STOCK } from './data'
-import { app, called, has, idsOf, only, read, takeAway, world } from './fake'
+import { app, called, has, idsOf, inside, only, read, takeAway, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -357,6 +357,50 @@ describe('without the engine, or without queues', () => {
   it('with no queue yet, says when one shows up', async () => {
     host = await app(world({ queues: [] }))
     expect(read(host, 'empty')).toContain('No queues yet')
+  })
+})
+
+describe('the queues inside other workers', () => {
+  it('are after everything, in one line that opens, and in no count', async () => {
+    host = await app(world())
+    const alone = [read(host, 'headline'), read(host, 'rest'), host.prop('line-emails', 'hue')]
+    host = await app(inside())
+    expect([read(host, 'headline'), read(host, 'rest'), host.prop('line-emails', 'hue')]).toEqual(alone)
+    expect(read(host)).toContain('7 queues · live')
+    expect(read(host, 'insiders')).toBe('3 queues inside other workers\nharness and memory')
+    expect(read(host).indexOf('3 queues inside')).toBeGreaterThan(read(host).indexOf('5 queues move'))
+    expect(has(host, 'inside-harness-turn')).toBe(false)
+    await host.press('insiders')
+    expect(read(host, 'inside-harness-session-deletion')).toBe('harness-session-deletion\nNo wait · none in the last 5 min')
+    await host.press('inside-harness-turn')
+    expect(host.deck.at(-1)).toMatchObject({ name: 'queue', params: { queue: 'harness-turn' } })
+  })
+
+  it('of one worker have its name on the line', async () => {
+    const w = inside()
+    w.queues = w.queues.filter((q) => q.name !== 'memory-extraction')
+    host = await app(w)
+    expect(read(host, 'insiders')).toBe('2 queues inside harness\nharness-session-deletion and harness-turn')
+  })
+
+  it('are among the others while something in them needs a person', async () => {
+    const w = inside(only(['thumbnails', 'search.index']))
+    host = await app(w)
+    expect(read(host, 'headline')).toBe('Nothing needs you. All 2 queues are moving.')
+    const memory = w.queues.find((q) => q.name === 'memory-extraction') as (typeof w.queues)[number]
+    Object.assign(memory, { dlq_depth: 3, failed: 3 })
+    w.dead['memory-extraction'] = STOCK
+    await host.tick(10_000)
+    await host.settle()
+    expect(read(host, 'headline')).toBe('3 messages gave up in 1 queue. The rest is moving.')
+    expect(read(host, 'card-memory-extraction-name')).toBe('memory-extraction')
+    expect(read(host, 'insiders')).toContain('2 queues inside harness')
+  })
+
+  it('and no other are not called no queues at all', async () => {
+    host = await app(inside(only([])))
+    expect(read(host, 'empty')).toContain('No queues yet')
+    expect(read(host, 'insiders')).toContain('3 queues inside other workers')
   })
 })
 

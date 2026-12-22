@@ -1,8 +1,8 @@
 /** What the queues put on Home, at each size the gallery offers. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { queues } from './data'
-import { app, called, has, idsOf, only, read, type World, world } from './fake'
+import { queues, STOCK } from './data'
+import { app, called, has, idsOf, inside, only, read, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -164,6 +164,17 @@ describe('the larger ones', () => {
     const rows = host.findAll({ type: 'Row' }).filter((r) => String(r.props?.testTag).startsWith('all-'))
     const more = has(host, 'all-more') ? Number(/\d+/.exec(String(host.prop('all-more', 'text')))?.[0]) : 0
     expect(rows.length + more).toBe(7)
+  })
+
+  it('leave out the queues inside other workers, until something in one needs a person', async () => {
+    await home('all', 'XL', {}, inside(only(['thumbnails'])))
+    expect(read(host, 'all')).toBe('last 5 min\nthumbnails')
+    const w = inside(only(['thumbnails']))
+    const memory = w.queues.find((q) => q.name === 'memory-extraction') as (typeof w.queues)[number]
+    Object.assign(memory, { dlq_depth: 3, failed: 3 })
+    w.dead['memory-extraction'] = STOCK
+    await home('gave-up', 'S', {}, w)
+    expect(read(host, 'gave-up')).toContain('3\nin memory-extraction')
   })
 
   it('day counts since the last visit', async () => {

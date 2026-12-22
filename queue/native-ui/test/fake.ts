@@ -7,7 +7,7 @@ import {
   type TestHostOptions,
 } from '@iii-dev/native-ui/testing'
 import { inject } from 'vitest'
-import { CLOCK, LETTERS, LETTERS_OF, NOW, type QueueRow, queues, STOCK, TOTALS_THEN, VISIT } from './data'
+import { CLOCK, INSIDE, LETTERS, LETTERS_OF, NOW, type QueueRow, queues, STOCK, TOTALS_THEN, VISIT } from './data'
 
 type Json = Record<string, unknown>
 
@@ -104,6 +104,12 @@ const short = (letter: Json): Json => {
 export const only = (names: string[], more: Partial<World> = {}): World => {
   const w = world(more)
   w.queues = w.queues.filter((q) => names.includes(q.name))
+  return w
+}
+
+/** With the queues inside other workers among them, as the worker answers. */
+export function inside(w = world()): World {
+  w.queues = [...w.queues, ...INSIDE()].sort((a, b) => (a.name < b.name ? -1 : 1))
   return w
 }
 

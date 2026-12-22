@@ -15,6 +15,7 @@ use tracing::Instrument;
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, SwappableAdapter};
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
+use crate::insiders::Asked;
 use crate::subscribers::{Invoker, Subscribers};
 use crate::tries::{self, Delivery};
 
@@ -103,6 +104,7 @@ pub struct FunctionQueueRuntime {
     config: ConfigCell,
     apply_lock: ApplyLock,
     consumers: Arc<Mutex<BTreeMap<String, ConsumerHandle>>>,
+    asked: Asked,
 }
 
 impl FunctionQueueRuntime {
@@ -120,7 +122,13 @@ impl FunctionQueueRuntime {
             config,
             apply_lock,
             consumers: Arc::new(Mutex::new(BTreeMap::new())),
+            asked: Asked::default(),
         }
+    }
+
+    /// The functions each queue was asked to run.
+    pub fn asked(&self) -> Asked {
+        self.asked.clone()
     }
 
     pub async fn start(&self) -> anyhow::Result<()> {
@@ -374,6 +382,7 @@ impl FunctionQueueRuntime {
             )
             .await
             .map_err(|err| Error::Handler(format!("enqueue to '{queue}' failed: {err}")))?;
+        self.asked.note(queue, &input.function_id);
 
         Ok(EnqueueOutput {
             message_receipt_id: input.message_receipt_id,

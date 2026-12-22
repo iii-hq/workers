@@ -272,15 +272,21 @@ impl OnMessageObservers {
         Self { subscribers }
     }
 
-    /// Subscribe the observer `id` with its `args`. Its consumer starts here,
+    /// Subscribe the observer `id` with its `args` and `target`. Its consumer starts here,
     /// before the SDK acks the observer, so no message published after the
     /// observer is active is missed.
-    pub async fn add(&self, id: &str, args: &Value) -> Result<(), ObserveRejection> {
+    pub async fn add(
+        &self,
+        id: &str,
+        args: &Value,
+        target: Option<&str>,
+    ) -> Result<(), ObserveRejection> {
         let spec = parse_args(args)?;
         self.subscribers
             .register(RegisteredSubscriber {
                 id: id.to_string(),
                 spec,
+                target: target.map(str::to_string),
             })
             .await
             .map_err(|error| match error {
@@ -303,7 +309,8 @@ impl OnMessageObservers {
 
 impl AddedHook for OnMessageObservers {
     async fn on_added(&self, obs: Observer) -> Result<(), ObserveRejection> {
-        self.add(obs.id(), obs.args_value()).await
+        self.add(obs.id(), obs.args_value(), Some(obs.target()))
+            .await
     }
 }
 
@@ -450,7 +457,7 @@ mod tests {
             observer: &Arc<FakeObserver>,
             args: Value,
         ) -> Result<(), ObserveRejection> {
-            self.observers.add(&observer.id, &args).await?;
+            self.observers.add(&observer.id, &args, None).await?;
             self.engine
                 .observers
                 .lock()
@@ -665,7 +672,7 @@ mod tests {
             .await;
         let duplicate = f
             .observers
-            .add("same", &json!({ "topic": "orders" }))
+            .add("same", &json!({ "topic": "orders" }), None)
             .await
             .unwrap_err();
         assert_eq!(duplicate.code, observe_codes::OBSERVER_ID_CONFLICT);

@@ -143,6 +143,16 @@ impl EngineChanges {
         Self { rx: None }
     }
 
+    /// Whether at least one change happened since the subscription was taken
+    /// or since it was last asked.
+    pub fn take(&mut self) -> bool {
+        self.rx.as_mut().is_some_and(|rx| {
+            let changed = rx.has_changed().unwrap_or(false);
+            rx.mark_unchanged();
+            changed
+        })
+    }
+
     /// Resolve once at least one change has happened since the subscription
     /// was taken or since the previous `changed` returned (bursts coalesce).
     /// Never resolves on an unbound or closed feed.
@@ -516,6 +526,8 @@ pub struct RegisteredSubscriber {
     /// The `queue::on-message` observer's id.
     pub id: String,
     pub spec: SubscriberSpec,
+    /// The function its messages go to.
+    pub target: Option<String>,
 }
 
 impl RegisteredSubscriber {
@@ -989,6 +1001,7 @@ mod tests {
         RegisteredSubscriber {
             id: id.to_string(),
             spec: serde_json::from_value(args).unwrap(),
+            target: None,
         }
     }
 

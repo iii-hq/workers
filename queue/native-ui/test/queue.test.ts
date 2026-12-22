@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { at, NOW, queues, RULES } from './data'
-import { app, called, has, idsOf, only, read, type World, world } from './fake'
+import { app, called, has, idsOf, inside, only, read, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -322,6 +322,41 @@ describe('all of them', () => {
     await host.back()
     await host.type('search-field', 'zzz')
     expect(read(host, 'none-found')).toBe('No queue called zzz\nThere are 7 on this engine.')
+  })
+
+  it('has the ones inside other workers after them, and finds those too', async () => {
+    await open('all', {}, inside())
+    expect(host.prop('others-title', 'text')).toBe('THE OTHER 6')
+    await host.press('insiders')
+    await host.press('inside-harness-turn')
+    expect(host.prop('top-name', 'text')).toBe('harness-turn')
+    await host.press('search')
+    await host.type('search-field', 'harness')
+    expect(host.prop('others-title', 'text')).toBe('2 FOUND')
+    expect(has(host, 'insiders')).toBe(false)
+    await host.type('search-field', 'zzz')
+    expect(read(host, 'none-found')).toBe('No queue called zzz\nThere are 10 on this engine.')
+  })
+
+  it('on a computer has them under one line, on the same scale once it is open', async () => {
+    host = await app(inside(), { env: { windowClass: 'wide', width: 1360, height: 840 } })
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('7 queues · live · 8,419 done and 41 gave up since 12:38')
+    expect(host.findAll({ type: 'Chart' })).toHaveLength(7)
+    const alone = host.prop('pace-emails', 'max')
+    for (let i = 0; i < 7; i++) await host.shortcut('arrowdown')
+    expect(host.prop('panel-name', 'text')).toBe('webhooks.out')
+    await host.press('insiders')
+    const charts = host.findAll({ type: 'Chart' })
+    expect(charts).toHaveLength(10)
+    expect(new Set(charts.map((c) => c.props?.max)).size).toBe(1)
+    expect(host.prop('pace-emails', 'max')).not.toBe(alone)
+    await host.shortcut('arrowdown')
+    expect(host.prop('panel-name', 'text')).toBe('harness-session-deletion')
+    await host.press('insiders')
+    expect(host.findAll({ type: 'Chart' })).toHaveLength(7)
+    expect(host.prop('panel-name', 'text')).toBe('harness-session-deletion')
+    await host.type('search-field', 'memory')
+    expect(has(host, 'desk-memory-extraction')).toBe(true)
   })
 
   it('a burst is cut short and said, and a young worker counts from its first moment', async () => {

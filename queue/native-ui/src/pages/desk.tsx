@@ -22,6 +22,7 @@ import {
 } from '@iii-dev/native-ui'
 import { useAim } from '../aim'
 import { FewButtons, isFew, Names, trialText, worksText } from '../few'
+import { InsidersLine } from '../insiders'
 import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
 import { dated, kindText, timeOf, titleText, underText } from '../model/letters'
@@ -32,7 +33,9 @@ import {
   clock,
   deadCount,
   deadKnown,
+  everyQueue,
   hueOfQueue,
+  insiders,
   lettersOf,
   now,
   overview,
@@ -57,7 +60,7 @@ import {
   untold,
   Waiting,
 } from '../ui'
-import { NoQueues } from './needs'
+import { NoneButInsiders } from './needs'
 import { queueHeadline } from './queue'
 
 const PANEL = 384
@@ -73,10 +76,12 @@ export function DeskPage() {
   const [text, setText] = createSignal('')
   const [moment, setMoment] = createSignal<number | null>(null)
   const [ask, setAsk] = createSignal<Ask | null>(null)
-  const shown = () => {
-    const words = text().trim().toLowerCase()
-    return queues().filter((q) => !words || q.name.toLowerCase().includes(words))
-  }
+  const [open, setOpen] = createSignal(false)
+  const words = () => text().trim().toLowerCase()
+  const shown = () => (words() ? everyQueue().filter((q) => q.name.toLowerCase().includes(words())) : queues())
+  /** The ones inside other workers, once their line is open. */
+  const inside = () => (open() && !words() ? insiders() : [])
+  const drawn = () => [...shown(), ...inside()]
   /** The picked one, else where most gave up, else the first. */
   const top = () => queueOf(picked()) ?? troubled()[troubled().length - 1] ?? queues()[0]
   useLetters(() => (top() ? [top().name] : []))
@@ -98,13 +103,14 @@ export function DeskPage() {
     return width >= 160 ? Math.min(width, 640) : 0
   }
   const rates = () => !tight() && queues().some((q) => q.recent)
-  const scale = createMemo(() => scaleOf(queues()))
-  const cut = () => cutText(queues(), scale(), clock())
+  const measured = () => [...queues(), ...inside()]
+  const scale = createMemo(() => scaleOf(measured()))
+  const cut = () => cutText(measured(), scale(), clock())
   /** All are counted from the same moment, except one that came later. */
   const longest = () => Math.max(0, ...queues().map((q) => paceOf(q)?.span ?? 0))
   const since = () => (longest() < 5 * MINUTE ? `counted since ${clockTime(clock(), now() - longest())}` : 'last 5 min')
   const move = (by: number) => {
-    const all = shown()
+    const all = drawn()
     const i = all.findIndex((q) => q.name === top()?.name)
     const next = all[Math.max(0, Math.min(all.length - 1, i + by))]
     if (next) setPicked(next.name)
@@ -120,6 +126,24 @@ export function DeskPage() {
       else void iii.nav.push('queue', { queue: top().name })
     }
   }
+  const row = (name: string) => (
+    <Show when={queueOf(name)}>
+      {(of) => (
+        <DeskRow
+          queue={of()}
+          selected={top()?.name === name}
+          chart={rates() ? chart() : 0}
+          rates={rates()}
+          line={line()}
+          tight={tight()}
+          scale={scale()}
+          moment={moment()}
+          onMoment={setMoment}
+          onPress={() => setPicked(name)}
+        />
+      )}
+    </Show>
+  )
   return (
     <Page
       title="Queue"
@@ -157,7 +181,7 @@ export function DeskPage() {
       }
     >
       <Show when={overview()} fallback={<Waiting />}>
-        <Show when={top()} fallback={<NoQueues />}>
+        <Show when={top()} fallback={<NoneButInsiders />}>
           {(q) => (
             <Row weight={1}>
               <Scroll weight={1} testTag="desk">
@@ -196,26 +220,12 @@ export function DeskPage() {
                   </Row>
                 </Row>
                 <Divider />
-                <For each={shown().map((s) => s.name)}>
-                  {(name) => (
-                    <Show when={queueOf(name)}>
-                      {(row) => (
-                        <DeskRow
-                          queue={row()}
-                          selected={q().name === name}
-                          chart={rates() ? chart() : 0}
-                          rates={rates()}
-                          line={line()}
-                          tight={tight()}
-                          scale={scale()}
-                          moment={moment()}
-                          onMoment={setMoment}
-                          onPress={() => setPicked(name)}
-                        />
-                      )}
-                    </Show>
-                  )}
-                </For>
+                <For each={shown().map((s) => s.name)}>{row}</For>
+                <Show when={!words() && insiders().length}>
+                  <InsidersLine onPress={() => setOpen(!open())} />
+                  <Divider />
+                  <For each={inside().map((s) => s.name)}>{row}</For>
+                </Show>
                 <Show when={!shown().length}>
                   <EmptyState testTag="none-found" icon="search" title={`No queue called ${text().trim()}`} />
                 </Show>

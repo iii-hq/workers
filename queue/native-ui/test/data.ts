@@ -171,6 +171,26 @@ export const queues = (): QueueRow[] => [
   row('webhooks.out', 0, 0, { recent: recent(even(3, 30), even(3, 30)) }),
 ]
 
+/** Queues where other workers keep the steps of their own work, as the worker tells them. */
+export const INSIDE = (): QueueRow[] =>
+  (
+    [
+      ['harness-session-deletion', 'harness', 0, 0],
+      ['harness-turn', 'harness', 2, 40],
+      ['memory-extraction', 'memory', 0, 0],
+    ] as const
+  ).map(([name, worker, depth, done]) => ({
+    name,
+    internal_to: worker,
+    depth,
+    running: 0,
+    dlq_depth: 0,
+    delivered: done * 30,
+    failed: 0,
+    config: worker === 'harness' ? RULES : undefined,
+    recent: recent(even(done, 30), even(done, 30)),
+  }))
+
 export const LETTERS_OF: Record<string, Json[]> = { emails: LETTERS, 'inventory.sync': STOCK }
 
 /** Where messages are read from: a named queue, whose are in an envelope, and a topic. */

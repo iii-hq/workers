@@ -42,11 +42,13 @@ const flow = (arrived: number, done: number, n = 30) => ({
 })
 const base = { at: VISIT, queues: TOTALS_THEN }
 
-it('the engine’s own topics are left out, until something in them needs a person', () => {
+it('the engine’s own topics are left out while they hold nothing', () => {
   const own = { ...queues()[2], name: 'email:signup', internal: true }
   const names = (row: object) => overview([queues()[0], row]).queues.map((q) => q.name)
   expect(names(own)).toEqual(['emails'])
   expect(names({ ...own, dlq_depth: 1 })).toEqual(['emails', 'email:signup'])
+  const keepers = overview([queues()[0], { ...own, depth: 1 }, { ...own, internal: false, internal_to: 'harness' }])
+  expect(keepers.queues.map((q) => q.keeper)).toEqual([null, 'the engine', 'harness'])
 })
 
 describe('a line', () => {

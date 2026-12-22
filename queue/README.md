@@ -201,6 +201,17 @@ a listener that is gone, while others still listen, is in `left_behind`
 waits until a listener is back. The functions with a `queue::` name that take
 a message by its id reach these; the older ids keep to who listens now.
 
+`internal_to` names the worker that keeps the steps of its own work in a queue
+(`harness` for `harness-turn`). There is no list of names: a queue is another
+worker's when every function its messages go to is one that worker registered
+with `metadata: { "internal": true }`. For a topic these are its listeners'
+targets, for a named queue the functions it was asked to run since this worker
+started. One that was not asked yet, and is empty, counts as the worker's whose
+name it begins with (`harness-session-deletion`), if that worker marks any
+function internal. It stays the worker's while that one is away. A queue is told
+without it when one function that takes from it is not marked, and after a
+restart of this worker until the other one is back.
+
 **`queue::dead`.** `max_bytes` ends the answer before it is larger, after one
 message at least, and the next page begins at `offset` plus as many as came.
 `payloads: false` leaves out what each one holds; of a named queue's message
@@ -588,6 +599,10 @@ it needs a newer one.
   the line is gone at this pace, when those that gave up were sent, its rules
   as a sentence with what a change would do to one that keeps failing. A topic
   also takes one sent by hand; its rules are in the code of whoever listens.
+- **The queues inside other workers** (`internal_to`) come after all others, in
+  one line that says how many and opens. They are in no count, no widget and no
+  choice of one, except while something in one gave up: then it is among the
+  others.
 - **On a computer**: every queue on one scale with the one picked beside it,
   and what gave up as a table with a summary over each column.
 - **Widgets for Home**: what needs you, what gave up, the wait now, one queue

@@ -79,8 +79,9 @@ export const onDevice = (at: number): number => Math.round(at - ahead)
 export { loadError, now, overview }
 
 export const clock = (): Clock => overview()?.clock ?? UTC
-export const queues = (): Queue[] => overview()?.queues ?? []
-export const queueOf = (name: string | null | undefined): Queue | undefined => queues().find((q) => q.name === name)
+/** Every queue there is, also the ones inside other workers. */
+export const everyQueue = (): Queue[] => overview()?.queues ?? []
+export const queueOf = (name: string | null | undefined): Queue | undefined => everyQueue().find((q) => q.name === name)
 export const why = (e: unknown): string => {
   const said = e instanceof Error ? e.message : String(e)
   return said.length > 200 ? `${said.slice(0, 200)}…` : said
@@ -94,13 +95,17 @@ export const isBroker = (): boolean => overview()?.adapter === 'rabbitmq'
  */
 export const anyOnes = (q: Queue | undefined): boolean => isBroker() && (q?.dead ?? 0) > MOST
 
+/** A hue by its place among the queues somebody made; the ones inside other workers don't change those. */
 const hues = createRoot(() => {
-  const names = createMemo(() => queues().map((q) => q.name), [], {
-    equals: (a, b) => a.length === b.length && a.every((name, i) => name === b[i]),
-  })
-  return createMemo(() => queueHues(names()))
+  const huesOf = (which: (q: Queue) => boolean) => {
+    const names = createMemo(() => everyQueue().flatMap((q) => (which(q) ? [q.name] : [])), [], {
+      equals: (a, b) => a.length === b.length && a.every((name, i) => name === b[i]),
+    })
+    return createMemo(() => queueHues(names()))
+  }
+  return { made: huesOf((q) => !q.keeper), inside: huesOf((q) => !!q.keeper) }
 })
-export const hueOfQueue = (name: string): Hue => hues().get(name) ?? 'blue'
+export const hueOfQueue = (name: string): Hue => hues.made().get(name) ?? hues.inside().get(name) ?? 'blue'
 
 // ── What gave up ────────────────────────────────────────────────────────────
 
@@ -210,6 +215,19 @@ export const deadOf = (queue: string): Dead | undefined => deads().get(queue)
 export const allRead = (q: Queue): boolean => lettersOf(q.name).length >= deadCount(q)
 /** Whether anything says how many gave up: on some transports nothing does. */
 export const deadKnown = (q: Queue): boolean => q.dead !== null
+
+/** One inside another worker is apart, and in no count, until something in it needs a person. */
+const isApart = (q: Queue): boolean => !!q.keeper && deadCount(q) === 0
+const parted = createRoot(() =>
+  createMemo(() => ({
+    here: everyQueue().filter((q) => !isApart(q)),
+    apart: everyQueue().filter(isApart),
+  })),
+)
+/** The queues a person looks after: the ones somebody made, and any where something gave up. */
+export const queues = (): Queue[] => parted().here
+/** The ones inside other workers that need nobody. */
+export const insiders = (): Queue[] => parted().apart
 
 /** Which messages these are: a named queue's are read out of their envelope. */
 export const fromOf = (queue: string): From => untrack(() => queueOf(queue))
@@ -602,7 +620,11 @@ function keepVisit(o: Overview, at: number, stored: { last: Totals | null; base:
 export function sinceLastVisit(): { since: number; done: number; gaveUp: number } | null {
   const from = base()
   if (!from || now() - from.at < MINUTE) return null
-  const all = queues().flatMap((q) => sinceBase(q, from) ?? [])
+  const all = queues().flatMap((q) => {
+    const since = sinceBase(q, from)
+    // What a worker did inside is not suddenly done here when one of them gives up.
+    return since ? [q.keeper ? { ...since, done: 0 } : since] : []
+  })
   if (!all.length) return null
   return {
     since: from.at,

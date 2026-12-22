@@ -21,14 +21,15 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
+import { Insiders } from '../insiders'
 import { queuesLine, troubled } from '../many'
 import type { Queue } from '../model/api'
 import { clearText, isHeld, lineText, moveText, paceOf, scaleOf, waitOf, waits } from '../model/pace'
 import { count, grouped, MINUTE, spanText } from '../model/time'
 import { momentText, PaceChart } from '../parts'
-import { clock, deadCount, hueOfQueue, now, overview, pinned, queueOf, queues } from '../store'
+import { clock, deadCount, everyQueue, hueOfQueue, now, overview, pinned, queueOf, queues } from '../store'
 import { Figure, figureSize, footOf, Inset, SIDE, Stale, untold, Waiting } from '../ui'
-import { NoQueues } from './needs'
+import { NoneButInsiders } from './needs'
 
 /** The queue where one sent now waits longest; the first of them when none does. */
 export function longest(): Queue | undefined {
@@ -60,7 +61,9 @@ export function AllPage() {
   const top = () => queueOf(picked()) ?? queueOf(pinned()) ?? longest()
   const words = () => text().trim().toLowerCase()
   const others = () =>
-    queues().filter((q) => (words() ? q.name.toLowerCase().includes(words()) : q.name !== top()?.name))
+    words()
+      ? everyQueue().filter((q) => q.name.toLowerCase().includes(words()))
+      : queues().filter((q) => q.name !== top()?.name)
   const dead = () => troubled().reduce((n, q) => n + deadCount(q), 0)
   const most = () => troubled()[troubled().length - 1]
   const pick = (name: string) => {
@@ -85,7 +88,7 @@ export function AllPage() {
       }
     >
       <Show when={overview()} fallback={<Waiting />}>
-        <Show when={top()} fallback={<NoQueues />}>
+        <Show when={top()} fallback={<NoneButInsiders />}>
           {(q) => (
             <Scroll testTag="all" gap={16} padding={[16, 0, 32, 0]}>
               <Inset>
@@ -158,10 +161,13 @@ export function AllPage() {
                     testTag="none-found"
                     icon="search"
                     title={`No queue called ${text().trim()}`}
-                    description={`There ${queues().length === 1 ? 'is 1' : `are ${queues().length}`} on this engine.`}
+                    description={`There ${everyQueue().length === 1 ? 'is 1' : `are ${everyQueue().length}`} on this engine.`}
                   />
                 </Show>
               </Column>
+              <Show when={!words()}>
+                <Insiders onPick={pick} />
+              </Show>
             </Scroll>
           )}
         </Show>

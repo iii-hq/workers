@@ -11,6 +11,7 @@ use std::time::Duration;
 use iii_queue::config::QueueConfig;
 use iii_queue::functions::{DLQ_MESSAGES_FN_ID, PUBLISH_FN_ID};
 use iii_queue::on_message::ON_MESSAGE_FN;
+use iii_queue::overview::{OPTIONS_FN_ID, OVERVIEW_FN_ID};
 use iii_queue::subscribers::Subscribers;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
@@ -557,5 +558,83 @@ async fn a_restarted_consumer_observing_under_its_stable_id_receives_its_backlog
     observer.dispose().await.expect("dispose");
     boot.shutdown().await;
     consumer.shutdown_async().await;
+    worker.shutdown_async().await;
+}
+
+/// Whose a topic is comes from the engine's list: who registered the function
+/// its messages go to, and whether for itself alone.
+#[tokio::test]
+#[serial]
+async fn a_topic_only_a_workers_own_functions_listen_to_is_told_apart_connect_or_skip() {
+    let namespace = format!("queue-e2e-inside-{}", Uuid::new_v4());
+    let Some(worker) = connect(&namespace, "queue").await else {
+        return;
+    };
+    let Some(other) = connect(&namespace, "other").await else {
+        worker.shutdown_async().await;
+        return;
+    };
+    if other.engine_supports_observe() != Some(true) {
+        eprintln!("[skip] engine without observe");
+        other.shutdown_async().await;
+        worker.shutdown_async().await;
+        return;
+    }
+    let boot = iii_queue::boot::start(worker.clone(), QueueConfig::default())
+        .await
+        .expect("queue worker should boot");
+    // Read before there is anyone: what registers later is read again.
+    call(&other, OVERVIEW_FN_ID, json!({}), &namespace).await;
+
+    let own_step = "e2e::inside::step";
+    other.register_function(
+        own_step,
+        RegisterFunction::new(|payload: Value| Ok::<_, Error>(payload))
+            .metadata(json!({ "internal": true })),
+    );
+    register_target(&other, "e2e::orders::shown", false);
+    let run = Uuid::new_v4().simple().to_string();
+    let topics = ["inside", "orders", "shared"].map(|topic| format!("{topic}-{run}"));
+    for (topic, target) in [
+        (&topics[0], own_step),
+        (&topics[1], "e2e::orders::shown"),
+        (&topics[2], own_step),
+        (&topics[2], "e2e::orders::shown"),
+    ] {
+        let source = Source::function(ON_MESSAGE_FN).args(json!({ "topic": topic }));
+        active(&other.observe(source, target)).await;
+    }
+
+    let keepers = |answer: Value| -> Vec<Value> {
+        let queues = answer["queues"].as_array().unwrap().clone();
+        let of = |name: &String| queues.iter().find(|q| q["name"] == *name).cloned();
+        topics
+            .iter()
+            .map(|name| of(name).expect("the topic is told of")["internal_to"].clone())
+            .collect()
+    };
+    let expected = vec![
+        json!(format!("{namespace}-other")),
+        Value::Null,
+        Value::Null,
+    ];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut told = Vec::new();
+    // The engine tells of new functions a moment after it has them.
+    while told != expected && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        told = keepers(call(&other, OVERVIEW_FN_ID, json!({}), &namespace).await);
+    }
+    assert_eq!(told, expected);
+
+    let choices = call(&other, OPTIONS_FN_ID, json!({}), &namespace).await;
+    let offered = |topic: &String| {
+        let mut options = choices["options"].as_array().unwrap().iter();
+        options.any(|option| option["value"] == *topic)
+    };
+    assert_eq!(topics.each_ref().map(offered), [false, true, true]);
+
+    boot.shutdown().await;
+    other.shutdown_async().await;
     worker.shutdown_async().await;
 }

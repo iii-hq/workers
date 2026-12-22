@@ -22,6 +22,7 @@ import {
 } from '@iii-dev/native-ui'
 import { useAim } from '../aim'
 import { FewButtons, isFew, Names, trialText, worksText } from '../few'
+import { Insiders } from '../insiders'
 import { headline, Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
 import { clearText, lineText, moveOf, moveText, namesText, sentText, unheardText, waits } from '../model/pace'
@@ -31,6 +32,7 @@ import {
   deadCount,
   deadOf,
   hueOfQueue,
+  insiders,
   lettersOf,
   loadDead,
   now,
@@ -228,6 +230,18 @@ export function NoQueues() {
   )
 }
 
+/** No queue that somebody made: said, with the ones inside other workers after it. */
+export function NoneButInsiders() {
+  return (
+    <Show when={insiders().length} fallback={<NoQueues />}>
+      <Scroll gap={24} padding={[16, 0, 32, 0]}>
+        <NoQueues />
+        <Insiders />
+      </Scroll>
+    </Show>
+  )
+}
+
 export function RootPage() {
   return (
     <Show when={isWide()} fallback={<NeedsPage />}>
@@ -262,7 +276,7 @@ function NeedsPage() {
       }
     >
       <Show when={overview()} fallback={<Waiting />}>
-        <Show when={queues().length} fallback={<NoQueues />}>
+        <Show when={queues().length} fallback={<NoneButInsiders />}>
           <Scroll testTag="needs" gap={24} padding={[16, 0, 32, 0]}>
             <Inset>
               <Stale />
@@ -280,6 +294,7 @@ function NeedsPage() {
             <Show when={queues().some((q) => waits(q, now()) || deadCount(q) === 0)}>
               <Rest />
             </Show>
+            <Insiders />
           </Scroll>
         </Show>
       </Show>

@@ -73,6 +73,8 @@ export interface Queue {
   unheard: boolean
   /** With someone who listens, what others left; null when there is none. */
   left: Left | null
+  /** The worker that keeps the steps of its own work in it (`harness`), or `the engine`; null: somebody made it. */
+  keeper: string | null
 }
 
 /** What the transport can tell and do. */
@@ -133,7 +135,7 @@ export function readOverview(raw: unknown): Overview {
     clock: readClock(answer.clock),
     queues: list(answer.queues).flatMap((q): Queue[] => {
       const name = isObject(q) && str(q.name)
-      // The engine's own topics: seen only when something in them needs a person.
+      // The engine's own topics are there only when they hold something.
       if (!name || (q.internal === true && !num(q.depth) && !num(q.dlq_depth))) return []
       const unheard = q.no_listener === true
       const behind = isObject(q.left_behind) && !unheard ? q.left_behind : null
@@ -152,6 +154,7 @@ export function readOverview(raw: unknown): Overview {
           recent: readRecent(q.recent),
           unheard,
           left: left.waiting || left.dead ? left : null,
+          keeper: q.internal === true ? 'the engine' : str(q.internal_to),
         },
       ]
     }),

@@ -15,6 +15,7 @@ use crate::adapters::builtin::BuiltinAdapter;
 use crate::adapters::rabbitmq::RabbitMQAdapter;
 use crate::adapters::redis::RedisAdapter;
 use crate::config::{QueueConfig, RunJobsIn, adapter_config_value};
+use crate::insiders::Insiders;
 use crate::runtime::FunctionQueueRuntime;
 use crate::store::{FileStore, InMemoryStore, QueueStore};
 use crate::subscribers::{IiiInvoker, Invoker, Subscribers, observe_engine_events};
@@ -57,7 +58,8 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
     // Deliveries held for an unregistered target or across an engine restart
     // re-check on engine registry changes, never on a timer.
     let engine_events = observe_engine_events(&project_iii);
-    let mut iii_invoker = IiiInvoker::new(project_iii.clone()).with_engine_events(engine_events);
+    let mut iii_invoker =
+        IiiInvoker::new(project_iii.clone()).with_engine_events(engine_events.clone());
     if config.run_jobs_in == RunJobsIn::Worker {
         // A worker without a namespace runs in the engine's `default`.
         let namespace = project_iii
@@ -98,6 +100,7 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
         runtime.clone(),
         recent,
         subscribers.clone(),
+        Insiders::new(project_iii.clone(), engine_events, runtime.asked()),
     );
     // Every subscriber is a `queue::on-message` observer.
     crate::on_message::register(&project_iii, subscribers.clone());
