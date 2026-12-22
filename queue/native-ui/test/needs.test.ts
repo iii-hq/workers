@@ -1,7 +1,7 @@
 /** The first page: what gave up, what to do about it, and the rest in a few lines. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { LETTERS, LETTERS_OF, NOW, old, queues, STOCK } from './data'
+import { LETTERS, LETTERS_OF, NOW, old, queues, RULES, STOCK } from './data'
 import { app, called, has, idsOf, only, read, takeAway, world } from './fake'
 
 let host: TestHost
@@ -306,11 +306,11 @@ describe('without the engine, or without queues', () => {
         can: { dead: true, totals: false, waiting: false, replace: false },
         queues: [
           { ...emails, ...blank },
-          { ...stock, ...blank, depth: null, dlq_depth: null },
+          { ...stock, ...blank, config: RULES },
         ],
       }),
     )
-    // A topic there does not count its dead letters: they are read, and counted here.
+    // Both are named ones: of a topic there nothing is told.
     expect(read(host, 'headline')).toContain('44 messages gave up in 2 queues')
     expect(host.prop('card-inventory.sync-text', 'text')).toBe('Sent at 11:30, 3 tries each.')
     await host.press('try-inventory.sync')

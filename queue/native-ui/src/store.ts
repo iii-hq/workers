@@ -90,7 +90,7 @@ const PAGE = 100
 const MOST = 300
 const PAGE_BYTES = 1_000_000
 const BYTES = 3_000_000
-/** A transport that does not count its dead letters is asked for them again after this, and so is one that failed. */
+/** One that failed to answer is asked again after this. */
 const AGAIN = 30 * SECOND
 const turnNow = (): number => Math.floor(Date.now() / AGAIN)
 
@@ -184,7 +184,7 @@ export const deadOf = (queue: string): Dead | undefined => deads().get(queue)
 /** Whether every one that gave up was read. */
 export const allRead = (q: Queue): boolean => lettersOf(q.name).length >= deadCount(q)
 /** Whether anything says how many gave up: on some transports nothing does. */
-export const deadKnown = (q: Queue): boolean => q.dead !== null || lettersOf(q.name).length > 0
+export const deadKnown = (q: Queue): boolean => q.dead !== null
 
 /** Which messages these are: a named queue's are read out of their envelope. */
 export const fromOf = (queue: string): From => untrack(() => queueOf(queue))
@@ -326,18 +326,6 @@ async function readNew(queue: string, d: Dead): Promise<void> {
   keep(queue, letters, read.more, d.whole, q)
 }
 
-/** Where nothing counts them: a look at which ones there are, and at what they hold only when that changed. */
-async function readIfMoved(queue: string, d: Dead): Promise<void> {
-  const there: Letter[] = []
-  const read = await readOn(queue, there, null, false)
-  const ids = new Set(d.letters.map((l) => `${l.id} ${l.failedAt}`))
-  // A long list may have been cut by its size: what was read of it is compared.
-  const same = there.slice(0, d.letters.length).every((l) => ids.has(`${l.id} ${l.failedAt}`))
-  if (!read || !same || there.length < d.letters.length || (!d.more && there.length > d.letters.length))
-    return readAll(queue)
-  setDeads((all) => (all.get(queue) === d ? put(all, queue, { ...d, turn: turnNow() }) : all))
-}
-
 function keep(queue: string, letters: Letter[], more: boolean, whole: boolean, q: Queue | undefined): void {
   letters.sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0))
   const total = more ? Math.max(q?.dead ?? 0, letters.length) : letters.length
@@ -395,12 +383,11 @@ function followDead(o: Overview): void {
       if (d) setDeads((all) => put(all, q.name, undefined))
     } else if (!shown) continue
     else if (!d || (!d.whole && !d.error && wantsWhole(q.name))) void loadDead(q.name)
-    else if (d.error || q.dead === null) {
-      if (d.turn !== turnNow() || (q.dead !== null && d.dead !== q.dead))
-        void (d.whole && !d.error ? once(q.name, () => readIfMoved(q.name, d)) : loadDead(q.name))
+    else if (d.error) {
+      if (d.turn !== turnNow() || d.dead !== q.dead) void loadDead(q.name)
     } else if (d.dead !== q.dead || d.failed !== q.failed) {
       const came = q.failed === null || d.failed === null ? -1 : q.failed - d.failed
-      const onlyCame = came > 0 && q.dead - (d.dead ?? 0) === came
+      const onlyCame = came > 0 && (q.dead ?? 0) - (d.dead ?? 0) === came
       void (onlyCame ? once(q.name, () => readNew(q.name, d)) : loadDead(q.name))
     } else if (d.more && roomIn(d)) void once(q.name, () => readNew(q.name, d))
   }

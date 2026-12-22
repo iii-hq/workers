@@ -4,8 +4,8 @@
  */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BUSY, LETTERS, queues, STOCK } from './data'
-import { app, called, has, only, read, type World, world } from './fake'
+import { LETTERS, queues } from './data'
+import { app, called, has, only, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -78,29 +78,12 @@ describe('what an open page asks for again and again', () => {
     expect(bodies()).toEqual(['emails from 0'])
   })
 
-  it('nor where the transport doesn’t count them, until they change', async () => {
-    const [, stock] = queues()
-    const row = {
-      ...stock,
-      running: null,
-      delivered: null,
-      failed: null,
-      recent: undefined,
-      depth: null,
-      dlq_depth: null,
-    }
+  it('nor asked for at all where the transport doesn’t tell of them', async () => {
+    const blank = { running: null, delivered: null, failed: null, recent: undefined, depth: null, dlq_depth: null }
     const can = { dead: true, totals: false, waiting: false, replace: false }
-    const w = world({ adapter: 'rabbitmq', can, queues: [row] })
-    await open('root', {}, w)
+    await open('root', {}, world({ adapter: 'rabbitmq', can, queues: [{ ...queues()[1], ...blank }] }))
     await host.tick(TWO_MINUTES)
-    expect(called(host, 'queue::dead').length).toBeGreaterThan(3)
-    // The page after the last one is asked for too: nothing says that it is the last.
-    const first = ['inventory.sync from 0', 'inventory.sync from 3']
-    expect(bodies()).toEqual(first)
-    w.dead['inventory.sync'].push({ ...STOCK[0], id: 'new', error: BUSY })
-    await host.tick(40_000)
-    expect(bodies()).toEqual([...first, 'inventory.sync from 0', 'inventory.sync from 4'])
-    expect(read(host, 'headline')).toContain('4 messages gave up')
+    expect(called(host, 'queue::dead')).toEqual([])
   })
 
   it('and what they hold is read when a page comes that shows it', async () => {

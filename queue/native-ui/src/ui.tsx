@@ -25,7 +25,21 @@ import type { Letter, Queue } from './model/api'
 import { isExpired } from './model/letters'
 import { paceOf, putBackAt, unheardText } from './model/pace'
 import { count, grouped, listText, plural, whenText } from './model/time'
-import { clock, load, loadError, now, OnScreen, overview, queueOf, readingOf, usePlace, useQueues } from './store'
+import {
+  clock,
+  deadKnown,
+  deadOf,
+  load,
+  loadDead,
+  loadError,
+  now,
+  OnScreen,
+  overview,
+  queueOf,
+  readingOf,
+  usePlace,
+  useQueues,
+} from './store'
 
 /** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
@@ -125,6 +139,43 @@ export function Waiting() {
           description={message()}
           actions={
             <Button testTag="retry" small enabled={iii.env.online} onPress={() => void load()}>
+              Retry
+            </Button>
+          }
+        />
+      )}
+    </Show>
+  )
+}
+
+/** Where none of what gave up shows: why, when that isn't because none is left (`children`). */
+export function NoneRead(props: { queue: string; children: JSX.Element }) {
+  const unknown = () => {
+    const q = queueOf(props.queue)
+    return !!q && !deadKnown(q)
+  }
+  return (
+    <Show
+      when={deadOf(props.queue)?.error}
+      fallback={
+        <Show when={unknown()} fallback={props.children}>
+          <EmptyState
+            testTag="none-told"
+            icon="inbox"
+            title="Nothing to show"
+            description={`${transportName()} doesn’t say what gave up in ${props.queue}.`}
+          />
+        </Show>
+      }
+    >
+      {(error: Accessor<string>) => (
+        <EmptyState
+          testTag="none-read"
+          icon="triangle-alert"
+          title="Couldn’t read what gave up"
+          description={error()}
+          actions={
+            <Button testTag="read-again" small onPress={() => void loadDead(props.queue)}>
               Retry
             </Button>
           }

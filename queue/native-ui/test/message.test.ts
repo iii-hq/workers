@@ -248,6 +248,34 @@ describe('a message', () => {
   it('that left meanwhile is said to be gone', async () => {
     await page('m-nope')
     expect(read(host, 'message-gone')).toContain('It is not here any more')
+    host.dispose()
+    // Also when it was the last one there.
+    const w = world({ dead: { emails: [] } })
+    w.queues[0].dlq_depth = 0
+    await page('m-nope', w)
+    expect(read(host, 'message-gone')).toContain('It is not here any more')
+  })
+
+  it.each(['gave-up', 'message'])('that could not be read is not said to be gone (%s)', async (name) => {
+    const w = world({ broken: { 'queue::dead': new HostError('queue_error', 'the disk is full') } })
+    await open(name, { queue: 'emails', id: ODD }, w)
+    expect(read(host, 'none-read')).toContain('the disk is full')
+    expect(read(host)).not.toMatch(/Nothing is left|not here any more/)
+    w.broken = {}
+    await host.press('read-again')
+    await host.settle()
+    expect(has(host, 'none-read')).toBe(false)
+  })
+
+  it.each(['gave-up', 'message'])('that the transport doesn’t tell of is not said to be gone (%s)', async (name) => {
+    const w = world({
+      adapter: 'rabbitmq',
+      can: { dead: true, totals: false, waiting: false, replace: false },
+      dead: {},
+    })
+    Object.assign(w.queues[1], { depth: null, dlq_depth: null, delivered: null, failed: null, recent: undefined })
+    await open(name, { queue: 'inventory.sync', id: 's-1' }, w)
+    expect(read(host, 'none-told')).toContain('RabbitMQ doesn’t say what gave up in inventory.sync')
   })
 })
 

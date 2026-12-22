@@ -34,7 +34,7 @@ import { waits } from '../model/pace'
 import { count, grouped, plural } from '../model/time'
 import { type Picking, usePicking } from '../picking'
 import { allRead, clock, deadCount, deadOf, lettersOf, now, overview, queueOf, readingOf, useLetters } from '../store'
-import { type Ask, Inset, isWide, NoQueue, PutBackSheet, SIDE, Stale, Waiting } from '../ui'
+import { type Ask, Inset, isWide, NoneRead, NoQueue, PutBackSheet, SIDE, Stale, Waiting } from '../ui'
 import { TriagePage } from './triage'
 
 export function GaveUpPage(props: { params: JsonObject }) {
@@ -370,16 +370,18 @@ export function Empty(props: { queue: string }) {
     return !!q && waits(q, now())
   }
   return (
-    <EmptyState
-      testTag="none-left"
-      icon="circle-check"
-      title="Nothing is left here"
-      description={said()}
-      actions={
-        <Button testTag="see-queue" small onPress={() => void iii.nav.push('queue', { queue: props.queue })}>
-          {moving() ? `See ${props.queue} move` : `See ${props.queue}`}
-        </Button>
-      }
-    />
+    <NoneRead queue={props.queue}>
+      <EmptyState
+        testTag="none-left"
+        icon="circle-check"
+        title="Nothing is left here"
+        description={said()}
+        actions={
+          <Button testTag="see-queue" small onPress={() => void iii.nav.push('queue', { queue: props.queue })}>
+            {moving() ? `See ${props.queue} move` : `See ${props.queue}`}
+          </Button>
+        }
+      />
+    </NoneRead>
   )
 }

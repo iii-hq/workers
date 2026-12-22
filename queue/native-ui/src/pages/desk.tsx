@@ -63,13 +63,6 @@ export function DeskPage() {
   /** The picked one, else where most gave up, else the first. */
   const top = () => queueOf(picked()) ?? troubled()[troubled().length - 1] ?? queues()[0]
   useLetters(() => (top() ? [top().name] : []))
-  useLetters(
-    () =>
-      queues()
-        .filter((q) => q.dead === null)
-        .map((q) => q.name),
-    () => false,
-  )
   const dead = () => troubled().reduce((n, q) => n + deadCount(q), 0)
   const subtitle = () => {
     const since = sinceLastVisit()

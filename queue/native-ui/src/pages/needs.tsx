@@ -229,10 +229,9 @@ export function RootPage() {
 }
 
 function NeedsPage() {
-  // On a transport that doesn't count them, also where there may be none.
   useLetters(() =>
     queues()
-      .filter((q) => q.dead !== 0)
+      .filter((q) => q.dead)
       .map((q) => q.name),
   )
   const [ask, setAsk] = createSignal<Ask | null>(null)

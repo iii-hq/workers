@@ -39,7 +39,7 @@ import {
   trialOf,
   useLetters,
 } from '../store'
-import { Headline, Inset, Stale, Waiting } from '../ui'
+import { Headline, Inset, NoneRead, Stale, Waiting } from '../ui'
 
 type End = 'back' | 'fixed' | 'thrown' | 'gone'
 
@@ -64,13 +64,15 @@ export function MessagePage(props: { params: JsonObject }) {
 function NotThere(props: { queue: string }) {
   return (
     <Page title="A message" subtitle={props.queue}>
-      <Show when={overview() && deadOf(props.queue)} fallback={<Waiting />}>
-        <EmptyState
-          testTag="message-gone"
-          icon="inbox"
-          title="It is not here any more"
-          description="It went back in line, or someone threw it away."
-        />
+      <Show when={overview() && (deadOf(props.queue) || !queueOf(props.queue)?.dead)} fallback={<Waiting />}>
+        <NoneRead queue={props.queue}>
+          <EmptyState
+            testTag="message-gone"
+            icon="inbox"
+            title="It is not here any more"
+            description="It went back in line, or someone threw it away."
+          />
+        </NoneRead>
       </Show>
     </Page>
   )
