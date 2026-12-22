@@ -399,6 +399,51 @@ describe('the queues inside other workers', () => {
     expect(read(host, 'insiders')).toContain('2 queues inside harness')
   })
 
+  it('go back under the line once what gave up is on its way', async () => {
+    const w = inside(only(['thumbnails']))
+    const memory = w.queues.find((q) => q.name === 'memory-extraction') as (typeof w.queues)[number]
+    Object.assign(memory, { dlq_depth: 3, failed: 3 })
+    w.dead['memory-extraction'] = STOCK
+    host = await app(w)
+    await host.press('back-memory-extraction')
+    await host.settle()
+    expect(ids('queue::redrive-messages')).toHaveLength(3)
+    const asked = called(host, 'queue::dead').length
+    await host.tick(100)
+    await host.settle()
+    expect(has(host, 'card-memory-extraction')).toBe(false)
+    expect(read(host, 'headline')).toBe('Nothing needs you. The queue is moving.')
+    expect(read(host, 'insiders')).toBe('3 queues inside other workers\nharness and memory')
+    // It is not read again and again as it comes and goes.
+    expect(called(host, 'queue::dead').length - asked).toBeLessThanOrEqual(1)
+  })
+
+  it('don’t come and go while there is an Undo', async () => {
+    const w = inside(only(['thumbnails']))
+    const turns = w.queues.find((q) => q.name === 'harness-turn') as (typeof w.queues)[number]
+    Object.assign(turns, { dlq_depth: 41, failed: 41 })
+    w.dead['harness-turn'] = LETTERS
+    host = await app(w, { ui: { toast: () => new Promise(() => undefined) } })
+    await host.press('back-harness-turn')
+    await host.toggle('leave-expired')
+    await host.press('put-back-go')
+    await host.settle()
+    expect(ids('queue::redrive-messages')).toEqual([])
+    const seen: string[] = []
+    for (let i = 0; i < 60; i++) {
+      // One more gives up meanwhile: it alone is told of.
+      if (i === 30) {
+        Object.assign(turns, { dlq_depth: 42, failed: 42 })
+        w.dead['harness-turn'] = [...LETTERS, { ...LETTERS[0], id: 'later' }]
+      }
+      await host.tick(200)
+      const badge = has(host, 'card-harness-turn') ? host.prop('card-harness-turn-dead', 'text') : 'no card'
+      const now = `${badge}, ${host.prop('insiders', 'title')}`
+      if (seen.at(-1) !== now) seen.push(now)
+    }
+    expect(seen).toEqual(['no card, 2 queues inside other workers', '1 gave up, 2 queues inside other workers'])
+  })
+
   it('and no other are not called no queues at all', async () => {
     host = await app(inside(only([])))
     expect(read(host, 'empty')).toContain('No queues yet')

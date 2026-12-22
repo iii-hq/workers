@@ -216,8 +216,11 @@ export const allRead = (q: Queue): boolean => lettersOf(q.name).length >= deadCo
 /** Whether anything says how many gave up: on some transports nothing does. */
 export const deadKnown = (q: Queue): boolean => q.dead !== null
 
-/** One inside another worker is apart, and in no count, until something in it needs a person. */
-const isApart = (q: Queue): boolean => !!q.keeper && deadCount(q) === 0
+/**
+ * One inside another worker is apart, and in no count, until something in it needs a person. By the worker's count,
+ * not by what is left on the screen: with an Undo there, it stays where it was, and so does what was read of it.
+ */
+const isApart = (q: Queue): boolean => !!q.keeper && !q.dead
 const parted = createRoot(() =>
   createMemo(() => ({
     here: everyQueue().filter((q) => !isApart(q)),
