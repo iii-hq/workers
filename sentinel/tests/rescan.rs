@@ -18,8 +18,9 @@ use sentinel::service::{Service, TraceAvailability};
 use sentinel::store::Db;
 use sentinel::store::schema::WHOLE_VALUES_SINCE_KEY;
 use sentinel::{
-    ConfigCell, Counters, ErrorSourceV1, GroupGetRequestV1, NamedRow, OccurrenceWrite,
-    RecordOutcome, Redactor, SentinelError, Statement, StepResult, Store, WorkerConfig,
+    ConfigCell, Counters, ErrorSourceV1, GroupGetRequestV1, IgnoreRuleV1, NamedRow,
+    OccurrenceWrite, RecordOutcome, Redactor, SentinelError, Statement, StepResult, Store,
+    WorkerConfig,
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -56,10 +57,12 @@ fn identity(message: &str) -> String {
 
 /// A failure as a version from before these rules wrote it.
 async fn stored<D: Db>(store: &Store<D>, message: &str, fingerprint: &str) -> String {
+    static FAILURES: AtomicUsize = AtomicUsize::new(0);
+    let failure = FAILURES.fetch_add(1, Ordering::Relaxed);
     let write = OccurrenceWrite {
         fingerprint: fingerprint.into(),
         source: ErrorSourceV1::Trace,
-        dedupe_key: format!("trace:{fingerprint}"),
+        dedupe_key: format!("trace:{failure}"),
         at_ms: 1_790_000_000_000,
         namespace: "default".into(),
         service_name: "shop".into(),
@@ -358,6 +361,123 @@ async fn two_problems_that_differed_only_in_the_secret_both_survive() {
     assert_eq!(same_as(&store, &second).await, Some(first));
 }
 
+/// What a person left of a problem.
+async fn left<D: Db>(store: &Store<D>, group: &str, status: &str, rule: Option<&IgnoreRuleV1>) {
+    let rule = rule.map(|rule| serde_json::to_string(rule).unwrap());
+    let update = "UPDATE sentinel_groups SET status = ?, ignore_rule = ? WHERE id = ?";
+    let params = vec![json!(status), json!(rule), json!(group)];
+    store.db().execute(update, params).await.expect("left");
+}
+
+/// Two problems read the same after a pass, and one of them goes on counting.
+/// Whatever was decided about the two, it is not one that nobody hears of
+/// while the other would be heard of.
+#[tokio::test]
+async fn of_two_that_read_the_same_the_one_people_hear_of_goes_on() {
+    use IgnoreRuleV1::{Forever, Occurrences, VersionChange};
+    // How soon the next failure is heard of: now, once it opens again by
+    // itself, never.
+    let states = [
+        ("new", None, 0),
+        ("investigating", None, 0),
+        ("diagnosed", None, 0),
+        ("regressed", None, 0),
+        ("resolved", None, 1),
+        ("ignored", Some(VersionChange), 1),
+        ("ignored", Some(Occurrences { count: 50 }), 1),
+        ("ignored", Some(Forever), 2),
+    ];
+    let named = |(status, rule, _): &(&str, Option<IgnoreRuleV1>, i32)| match rule {
+        Some(Forever) => "silenced for ever".to_string(),
+        Some(VersionChange) => "silenced until a version".to_string(),
+        Some(_) => "silenced until some more".to_string(),
+        None => status.to_string(),
+    };
+    let store = Arc::new(store().await);
+    let mut pairs = Vec::new();
+    for older in &states {
+        for newer in &states {
+            // The newer one lost its secret in this pass as well, or it was
+            // opened without one, by a failure that came before the pass.
+            for secret in ["DB_PASSWORD=battery-staple", "DB_[redacted:key_value]"] {
+                let how = if secret.contains('=') { "both" } else { "one" };
+                let text = |secret: &str| {
+                    let (older, newer) = (named(older), named(newer));
+                    format!("{how} old, {older} before {newer}: {secret}")
+                };
+                let (old, new) = (text("DB_PASSWORD=hunter2horse"), text(secret));
+                let first = stored(&store, &old, &identity(&old)).await;
+                left(&store, &first, older.0, older.1.as_ref()).await;
+                let second = stored(&store, &new, &identity(&new)).await;
+                left(&store, &second, newer.0, newer.1.as_ref()).await;
+                assert_ne!(first, second);
+                let now = text("DB_[redacted:key_value]");
+                pairs.push(if newer.2 < older.2 {
+                    (now, second, first)
+                } else {
+                    (now, first, second)
+                });
+            }
+        }
+    }
+    go(&store).await;
+    let once = everything(&store).await;
+    assert_eq!(go(&store).await, 0);
+    assert_eq!(everything(&store).await, once, "it is decided once");
+    let same = pairs.len() as u64;
+    assert_eq!(store.same_as_count().await.unwrap(), same);
+    for (text, goes_on, other) in pairs {
+        assert_eq!(
+            stored(&store, &text, &identity(&text)).await,
+            goes_on,
+            "{text}"
+        );
+        assert_eq!(same_as(&store, &goes_on).await, None, "{text}");
+        assert_eq!(same_as(&store, &other).await, Some(goes_on), "{text}");
+    }
+}
+
+/// The lists show no problem that is archived.
+#[tokio::test]
+async fn of_two_solved_ones_the_archived_one_steps_aside() {
+    let store = Arc::new(store().await);
+    let archived = stored(&store, OLD, &identity(OLD)).await;
+    let listed = stored(&store, NEW, &identity(NEW)).await;
+    for group in [&archived, &listed] {
+        left(&store, group, "resolved", None).await;
+    }
+    let update = "UPDATE sentinel_groups SET archived = 1 WHERE id = ?";
+    let params = vec![json!(archived)];
+    store.db().execute(update, params).await.expect("archived");
+    go(&store).await;
+    assert_eq!(stored(&store, NEW, &identity(NEW)).await, listed);
+    assert_eq!(same_as(&store, &archived).await, Some(listed));
+}
+
+/// One that stepped aside says who counts now, and not who did for a moment.
+#[tokio::test]
+async fn of_three_that_read_the_same_two_point_to_the_third() {
+    let store = Arc::new(store().await);
+    let mut groups = Vec::new();
+    for (secret, status, rule) in [
+        ("hunter2horse", "ignored", Some(IgnoreRuleV1::Forever)),
+        ("battery-staple", "resolved", None),
+        ("correct-staple", "new", None),
+    ] {
+        let text = format!("exited 1: DB_PASSWORD={secret}");
+        let group = stored(&store, &text, &identity(&text)).await;
+        left(&store, &group, status, rule.as_ref()).await;
+        groups.push(group);
+    }
+    go(&store).await;
+    let open = groups.pop().unwrap();
+    assert_eq!(stored(&store, NEW, &identity(NEW)).await, open);
+    assert_eq!(same_as(&store, &open).await, None);
+    for other in groups {
+        assert_eq!(same_as(&store, &other).await, Some(open.clone()));
+    }
+}
+
 fn config(patterns: &[&str]) -> ConfigCell {
     let mut config = WorkerConfig::default();
     config.redaction.patterns = patterns.iter().map(|one| one.to_string()).collect();
@@ -468,8 +588,8 @@ async fn after_ten_minutes_the_jobs_go_on_and_what_splits_is_said() {
     assert!(counters.pass().finished_ms.is_some());
     assert_eq!(samples(&store).await, [NEW, "calm", NEW]);
     assert_eq!(store.same_as_count().await.unwrap(), 1);
-    assert_eq!(same_as(&store, &older).await, Some(newer.clone()));
-    for other in [newer, calm] {
+    assert_eq!(same_as(&store, &newer).await, Some(older.clone()));
+    for other in [older, calm] {
         assert_eq!(same_as(&store, &other).await, None);
     }
     pass.abort();
