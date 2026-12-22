@@ -99,6 +99,14 @@ const notes = defineWidget({
   },
 })
 
+/** Asks whatever is drawn, and copies the answer. */
+iii.on('demo::on-late', {}, () => {
+  iii.ui
+    .confirm({ title: 'Keep the notes?', confirm: 'Keep' })
+    .then(String, (err: IiiError) => err.code)
+    .then(iii.clipboard.writeText)
+})
+
 /** A view whose root is not a Widget: warned. */
 const bare = defineWidget({ title: 'Bare', icon: 'box', sizes: ['S'], view: () => <Text>bare</Text> })
 

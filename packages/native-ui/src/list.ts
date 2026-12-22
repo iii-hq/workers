@@ -28,7 +28,7 @@ import {
   slotContainer,
   warnOnce,
 } from './runtime/tree'
-import { push } from './runtime/wire'
+import { isVmStop, push, reportError } from './runtime/wire'
 import type { Bound, GridSummary, JsonValue, Prop, ValueOption } from './types'
 
 export interface ListSource<T extends object> {
@@ -402,26 +402,40 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
   applyProps(node, props as unknown as Record<string, unknown>, GRID_OWN)
 
   let columns: readonly GridColumn<T>[] = []
-  /** The columns that every row the host has went out with; null after a function of theirs threw. */
+  /** The columns that every row the host has went out with; null before the first. */
   let asked: typeof columns | null = null
   /** The rows the host has: a column's function may see more than the row, so running it again can't tell them. */
   let rows: GridRow[] = []
-  const project = (item: unknown): GridRow => {
-    const row: GridRow = {
-      key: (item as Record<string, unknown>)[source.keyField],
-      cells: columns.map((c) => cellOf(c.value ? c.value(item as T) : (item as Record<string, unknown>)[c.id])),
+  /** Where a column's function throws the cell is empty, and the first error of the lot is reported: the row and the others still go out. */
+  const project = (items: readonly unknown[]): GridRow[] => {
+    let threw = false
+    const ask = <R>(item: unknown, fn?: (item: T) => R): R | undefined => {
+      try {
+        return fn?.(item as T)
+      } catch (err) {
+        if (isVmStop(err)) throw err
+        if (!threw) reportError(err)
+        threw = true
+      }
     }
-    const tones = columns.map((c) => c.tone?.(item as T) ?? null)
-    if (tones.some(Boolean)) row.tones = tones
-    return row
+    return untrack(() =>
+      items.map((item) => {
+        const row: GridRow = {
+          key: (item as Record<string, unknown>)[source.keyField],
+          cells: columns.map((c) => cellOf(c.value ? ask(item, c.value) : (item as Record<string, unknown>)[c.id])),
+        }
+        const tones = columns.map((c) => ask(item, c.tone) ?? null)
+        if (tones.some(Boolean)) row.tones = tones
+        return row
+      }),
+    )
   }
   const send = (start: number, deleteCount: number, added: GridRow[]) => {
     push([OP.listSplice, node.id, start, deleteCount, added])
   }
   /** Asks every row again; those that changed go out. */
   const askAll = () => {
-    asked = null
-    const next = untrack(() => source[RAW]().map(project))
+    const next = project(source[RAW]())
     for (const splice of diffItems(rows, next, (row) => row.key)) send(...splice)
     rows = next
     asked = columns
@@ -446,14 +460,9 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
     get: (key) => source.get(key),
     detach: () => source[VIEWS].delete(node),
     splice(start, deleteCount, added) {
-      // A function threw as rows came or went: the host has others than the source had.
-      if (rows.length + added.length - deleteCount !== source[RAW]().length) return askAll()
-      const had = asked
-      asked = null
-      const next = untrack(() => added.map(project))
+      const next = project(added)
       send(start, deleteCount, next)
       rows.splice(start, deleteCount, ...next)
-      asked = had
     },
   }
   node.onLive = () => {

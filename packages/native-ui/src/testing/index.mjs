@@ -716,8 +716,8 @@ class TestHost {
     if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
-    // Home draws no question: one that waited would come up out of its place, when the app opens.
-    if (QUESTIONS.has(name) && this._fromWidget()) {
+    // Home draws no question: with no page open one would wait, and come up out of its place when the app opens.
+    if (QUESTIONS.has(name) && !this.deck.length) {
       return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
     }
     switch (name) {
@@ -1196,14 +1196,15 @@ class TestHost {
 
   /**
    * Throws when the person could not do `what` to node `id`, for a host
-   * sends nothing then: it is off or busy, it is held, or it is an Image
-   * without a picture. In a `row` the target is the node as that row draws
+   * sends nothing then: it isn't drawn (it, or what holds it, is hidden), it
+   * is off or busy, it is held, or it is an Image without a picture. In a `row` the target is the node as that row draws
    * it (`_templateNode`). Only for an app of catalogue 6 on: the tests of an
    * older one keep what they had.
    */
   _touchable(what, target, row) {
     if (this.ready.catalog < 6) return
     const { id, type, props } = row ? target : this.find(target)
+    if (!this._drawn(id, row)) throw new Error(`${what}: ${type} ${id} is hidden`)
     if (props?.enabled === false || props?.loading === true) throw new Error(`${what}: ${type} ${id} is not enabled`)
     if (this._holds().has(holdOf(id, row))) throw new Error(`${what}: ${type} ${id} is held`)
     if (type !== 'Image') return
@@ -1563,6 +1564,7 @@ class TestHost {
       throw new Error(`hold: ${phase} can't come ${now === 'none' ? 'before start' : `after ${now}`} on ${type} ${id}`)
     }
     if (phase !== 'start') return
+    if (!this._drawn(id, row)) throw new Error(`hold: ${type} ${id} is hidden`)
     if (props?.enabled === false || props?.loading === true) throw new Error(`hold: ${type} ${id} is not enabled`)
     if (this.held.size) throw new Error('hold: another button is held')
   }

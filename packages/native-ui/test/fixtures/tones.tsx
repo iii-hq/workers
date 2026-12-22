@@ -80,8 +80,9 @@ function Asked() {
     if (name === 'broken') setColumns(([c]) => [{ ...c, tone: broken }])
     if (name === 'cold') setColumns(([c]) => [{ ...c, tone: undefined }])
     if (name === 'other') setColumns(([c]) => [{ ...c, value: (r: Row) => r.tries * 10 }])
-    fails = name === 'late' ? 'bad' : ''
+    fails = name === 'late' ? 'bad' : name === 'worse' ? 'a' : ''
     if (name === 'late') rows.splice(0, 0, { id: 'bad', to: 'bad', tries: 0 })
+    if (name === 'worse') rows.update('a', { tries: -1 })
     if (name === 'touch') rows.update('a', { tries: 1 + asked })
     if (name === 'count') setTimes(asked)
   })
