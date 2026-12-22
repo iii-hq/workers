@@ -150,10 +150,11 @@ pub fn command_line(entry: &AgentEntry) -> String {
         .join(" ")
 }
 
-/// The agent CLIs the worker knows, in the README's order: two verified
+/// The agent CLIs the worker knows, in the README's order: three verified
 /// live, the others from the ACP registry.
 pub const BUILTINS: &[Builtin] = &[
     row("antigravity", "Antigravity", "agy", &["acp"]),
+    row("omp", "omp", "omp", &["acp"]),
     row("opencode", "OpenCode", "opencode", &["acp"]),
     row("auggie", "Auggie CLI", "auggie", &["--acp"]),
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
@@ -625,7 +626,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 31);
+        assert_eq!(BUILTINS.len(), 32);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -636,6 +637,7 @@ mod tests {
                 &["exec", "--output-format", "acp-daemon"][..],
             ),
             ("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[][..]),
+            ("omp", "omp", "omp", &["acp"][..]),
             ("pi", "pi", "pi-acp", &[][..]),
             (
                 "qwen",
@@ -704,7 +706,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[30].key, "vibe");
+        assert_eq!(BUILTINS[31].key, "vibe");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -736,7 +738,7 @@ mod tests {
                         f.needs
                     );
                 }
-                let source = if ["antigravity", "opencode"].contains(&r.key) {
+                let source = if ["antigravity", "omp", "opencode"].contains(&r.key) {
                     "Verified live"
                 } else {
                     "ACP registry"

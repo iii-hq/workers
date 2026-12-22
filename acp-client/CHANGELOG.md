@@ -36,6 +36,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   `false`. The options view has a new `auto_allow_level`: `true`, `"edits"`
   or `false`. Its `auto_allow` stays a boolean, true for `"edits"` too, so
   an older ADE never shows that level as asking for every request.
+- **omp (oh-my-pi) is a built-in agent.** With `omp` on the agent PATH the
+  worker makes the Chat harness `acp-omp`, which runs `omp acp`. After this
+  update a computer that has `omp` there gets the new harness, and omp is
+  started once for its probe. See the README's omp section for sign-in,
+  approvals and what its questions can show.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.
@@ -171,6 +176,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - A sign-in or a sign-out of an agent found without its adapter (Codex or
   pi with neither the adapter nor `npx`) starts nothing and says what to
   install. It tried to start the adapter by its name before.
+- A question whose free text is named `<key>__other`, as omp's are, has its
+  question in the title: the card shows the title in full as the question
+  and the description, when there is one, as the header. The title was the
+  header before, cut at 80 characters, over the question "Fill in the form".
+  A title that is only the field's name is not taken as the question.
+  An answer typed for such a question now counts when the question is
+  required: it was sent as a decline, which stopped omp's run.
 - A sign-in command that stays open after it signed the agent in, as pi's
   terminal does after `/login`, no longer keeps the sign-in waiting until
   the person quits it or 15 minutes pass. While the command runs, the worker
