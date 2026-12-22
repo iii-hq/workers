@@ -7,6 +7,8 @@
 //! `env CODEX_HOME=<folder> codex`. A chosen account is never swapped for
 //! `~/.codex` (D308): when its folder can't be named, nothing is opened.
 
+use std::path::PathBuf;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -50,6 +52,8 @@ pub struct CodexLaunch {
     /// No worker named the default account's folder: plain `codex`, as
     /// before, on the built-in account (D479).
     pub fell_back: bool,
+    /// The `codex` found on this computer, which the window runs by path.
+    pub program: PathBuf,
 }
 
 impl CodexLaunch {
@@ -84,9 +88,9 @@ pub(super) async fn plan(
     if others {
         return Err("Give one of command, claude or codex, not two.".to_string());
     }
-    if ctx.codex_homes.codex().is_none() {
+    let Some(program) = ctx.codex_homes.codex() else {
         return Err(CODEX_MISSING.to_string());
-    }
+    };
     let account = codex.account.trim();
     let chosen = if account != GLOBAL {
         Chosen::Account(account.to_string())
@@ -121,6 +125,7 @@ pub(super) async fn plan(
         account,
         folder,
         fell_back,
+        program,
     }))
 }
 
@@ -223,7 +228,7 @@ async fn start_codex(
             (true, false) => target = Target::Own,
         }
     }
-    let command = codex_command(&target);
+    let command = codex_command(&target, &launch.program);
     let marks = launch.marks();
     let mut options: Vec<(&str, &str)> = marks
         .iter()
@@ -295,6 +300,7 @@ mod tests {
             account: "studio".into(),
             folder: Some("/home/dev/acme web".into()),
             fell_back: false,
+            program: PathBuf::from("/usr/bin/codex"),
         };
         let marks = launch.marks();
         assert_eq!(marks[0], (MARK_ACCOUNT, "studio".to_string()));

@@ -771,15 +771,20 @@ account's folder (`provider::openai-codex::accounts::home`):
 
 | Account | Command (`runs`) |
 |---|---|
-| an added account | `env CODEX_HOME=<folder> codex` |
-| the built-in one | `codex`; `env -u CODEX_HOME codex` when tmux's environment sets `CODEX_HOME` |
-| `global`, with no worker naming its folder (none, or one from before this) | `codex`, as before |
+| an added account | `env CODEX_HOME=<folder> <codex>` |
+| the built-in one | `<codex>`; `env -u CODEX_HOME <codex>` when tmux's environment sets `CODEX_HOME` |
+| `global`, with no worker naming its folder (none, or one from before this) | `<codex>`, as before |
+
+`<codex>` is the path of the `codex` the worker found (on its `PATH`, else in
+`~/.local/bin`), shell-quoted, so a window whose `PATH` is shorter still runs
+it.
 
 A chosen account (by id, or by a project's pin) whose folder can't be named
 opens nothing, and the error says why in words: the owner doesn't know it,
 it has no folder on this computer, the owner isn't on the engine, or it is
 from before this (it answers `…::accounts::describe` but not `home`); an owner
-that doesn't answer in 5 seconds gives `{"code": "accounts_unavailable",
+that doesn't answer in 5 seconds (`home`, or `describe` when `home` isn't
+there) gives `{"code": "accounts_unavailable",
 "message": "Codex's accounts didn't answer in time, so nothing was opened.
 Try again.", "retry": true}`, for the default account too. It never runs on
 `~/.codex` instead. The pane is marked `@iii_codex_account` (the account id)

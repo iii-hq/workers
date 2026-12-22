@@ -3681,7 +3681,9 @@ async fn codex_starts_in_its_account_s_folder() {
     let pinned = windows::create(&w.ctx, codex_window("pinned", &acme, "global"))
         .await
         .unwrap();
-    let runs = format!("env CODEX_HOME={} codex", studio.display());
+    // The `codex` found, by its path (CodeRabbit on #2495).
+    let bin = codex.display().to_string();
+    let runs = format!("env CODEX_HOME={} {bin}", studio.display());
     assert_eq!(pinned.runs.as_deref(), Some(runs.as_str()));
     assert_eq!(
         w.codex_says(&pinned.pane_id).await,
@@ -3700,9 +3702,23 @@ async fn codex_starts_in_its_account_s_folder() {
     let plain = windows::create(&w.ctx, codex_window("plain", &elsewhere, "global"))
         .await
         .unwrap();
-    assert_eq!(plain.runs.as_deref(), Some("env -u CODEX_HOME codex"));
+    let runs = format!("env -u CODEX_HOME {bin}");
+    assert_eq!(plain.runs.as_deref(), Some(runs.as_str()));
     assert_eq!(w.codex_says(&plain.pane_id).await, "its own folder");
     assert_eq!(w.option(&plain.pane_id, "@iii_codex_account"), "default");
+
+    // A window whose PATH doesn't hold the folder `codex` was found in
+    // still runs it.
+    let path = w.tmux_out(&["show-environment", "-g", "PATH"]);
+    w.tmux(&["set-environment", "-g", "PATH", "/usr/bin:/bin"]);
+    let short = windows::create(&w.ctx, codex_window("short", &elsewhere, "global"))
+        .await
+        .unwrap();
+    assert_eq!(w.codex_says(&short.pane_id).await, "its own folder");
+    let _ = match path.trim().strip_prefix("PATH=") {
+        Some(path) => w.tmux(&["set-environment", "-g", "PATH", path]),
+        None => w.tmux(&["set-environment", "-gu", "PATH"]),
+    };
 
     // Asked for by id, and a session's first window.
     let chosen = sessions::create(
@@ -3727,6 +3743,7 @@ async fn codex_starts_in_its_account_s_folder() {
         *asked.lock().unwrap(),
         [
             serde_json::json!({"account": "studio"}),
+            serde_json::json!({}),
             serde_json::json!({}),
             serde_json::json!({"account": "studio"}),
         ]
@@ -3772,14 +3789,14 @@ async fn codex_starts_in_its_account_s_folder() {
     let aside = windows::create(&w.ctx, codex_window("aside", &elsewhere, "global"))
         .await
         .unwrap();
-    assert_eq!(aside.runs.as_deref(), Some("codex"));
+    assert_eq!(aside.runs.as_deref(), Some(bin.as_str()));
     assert_eq!(w.codex_says(&aside.pane_id).await, "/nowhere/codex");
     assert_eq!(w.option(&aside.pane_id, "@iii_codex_account"), "global");
     w.tmux(&["set-environment", "-gu", "CODEX_HOME"]);
     let before = windows::create(&w.ctx, codex_window("before", &elsewhere, "global"))
         .await
         .unwrap();
-    assert_eq!(before.runs.as_deref(), Some("codex"));
+    assert_eq!(before.runs.as_deref(), Some(bin.as_str()));
     assert_eq!(w.codex_says(&before.pane_id).await, "its own folder");
     assert_eq!(w.option(&before.pane_id, "@iii_codex_account"), "default");
 

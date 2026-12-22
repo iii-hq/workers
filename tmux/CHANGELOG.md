@@ -18,7 +18,9 @@
   `accounts_unavailable` object, `retry: true`, when the owner doesn't
   answer, for the default account too); with no worker naming the default's
   folder it is plain `codex`, as typed in a shell, marked as the built-in
-  account (`default`). Without `codex` installed the create says so.
+  account (`default`). Windows run the `codex` the worker found, by its
+  path. An owner that doesn't answer `describe` either opens nothing
+  (`retry: true`). Without `codex` installed the create says so.
 
 - **A window opens on its project's account.** `tmux::windows::create` and
   `tmux::sessions::create` with `claude` and no account chosen (`account` absent or `global`)

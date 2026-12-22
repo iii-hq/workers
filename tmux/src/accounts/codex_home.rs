@@ -4,7 +4,7 @@
 //! account is a pointer (D125): a window started on it gets its folder at
 //! launch and keeps it; plain `codex` typed in a shell keeps `~/.codex`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -128,12 +128,14 @@ impl Homes {
 }
 
 impl Homes {
-    /// [`HOME`] isn't there: an owner that answers anything for
-    /// [`DESCRIBE`] is from before it (D476).
+    /// [`HOME`] isn't there: an owner that answers [`DESCRIBE`] is from
+    /// before it (D476); one that doesn't answer it can't be told apart, and
+    /// opens nothing.
     async fn missing(&self) -> Unplaced {
         match tokio::time::timeout(WAIT, (self.owner)(json!({}), WAIT)).await {
             Ok(Err(AskError::NotListed)) => Unplaced::NoOwner,
-            _ => Unplaced::Older,
+            Ok(Ok(_)) => Unplaced::Older,
+            Ok(Err(AskError::Failed(_))) | Err(_) => Unplaced::Silent,
         }
     }
 }
@@ -161,12 +163,15 @@ pub enum Target {
     Dir(String),
 }
 
-/// The command a Codex window runs.
-pub fn codex_command(target: &Target) -> String {
+/// The command a Codex window runs: `program` is the `codex` the worker
+/// found ([`Homes::codex`]), by its path, as a short `PATH` in the window's
+/// shell may not find it by name.
+pub fn codex_command(target: &Target, program: &Path) -> String {
+    let codex = shell_quote(&program.to_string_lossy());
     match target {
-        Target::Plain => "codex".to_string(),
-        Target::Own => format!("env -u {VAR} codex"),
-        Target::Dir(dir) => format!("env {VAR}={} codex", shell_quote(dir)),
+        Target::Plain => codex,
+        Target::Own => format!("env -u {VAR} {codex}"),
+        Target::Dir(dir) => format!("env {VAR}={} {codex}", shell_quote(dir)),
     }
 }
 
@@ -187,13 +192,20 @@ mod tests {
     }
 
     #[test]
-    fn the_commands_are_the_ones_the_apps_preview() {
-        assert_eq!(codex_command(&Target::Plain), "codex");
-        assert_eq!(codex_command(&Target::Own), "env -u CODEX_HOME codex");
+    fn the_commands_run_the_codex_that_was_found() {
+        let codex = Path::new("/home/dev/.local/bin/codex");
+        let command = |target| codex_command(&target, codex);
+        assert_eq!(command(Target::Plain), "/home/dev/.local/bin/codex");
         assert_eq!(
-            codex_command(&Target::Dir("/home/dev/codex accounts/studio".into())),
-            "env CODEX_HOME='/home/dev/codex accounts/studio' codex"
+            command(Target::Own),
+            "env -u CODEX_HOME /home/dev/.local/bin/codex"
         );
+        assert_eq!(
+            command(Target::Dir("/home/dev/codex accounts/studio".into())),
+            "env CODEX_HOME='/home/dev/codex accounts/studio' /home/dev/.local/bin/codex"
+        );
+        let spaced = codex_command(&Target::Plain, Path::new("/opt/my tools/codex"));
+        assert_eq!(spaced, "'/opt/my tools/codex'");
     }
 
     #[tokio::test]
@@ -226,5 +238,18 @@ mod tests {
         assert_eq!(homes.place(Some("client")).await, Err(Unplaced::Silent));
         let (homes, _) = answering(Ok(json!({"id": "studio"})));
         assert_eq!(homes.place(Some("studio")).await, Err(Unplaced::Silent));
+    }
+
+    // Prevents: an owner that doesn't describe itself in time taken for an
+    // older one, so the default opened plain `codex` (CodeRabbit on #2495).
+    #[tokio::test(start_paused = true)]
+    async fn an_owner_silent_on_its_description_is_silent_not_older() {
+        let silent: Ask = Arc::new(|_, _| Box::pin(std::future::pending()));
+        let homes = Homes::owned_by(not_listed(), silent);
+        assert_eq!(homes.place(None).await, Err(Unplaced::Silent));
+        let failing: Ask =
+            Arc::new(|_, _| Box::pin(async { Err(AskError::Failed("timed out".into())) }));
+        let homes = Homes::owned_by(not_listed(), failing);
+        assert_eq!(homes.place(None).await, Err(Unplaced::Silent));
     }
 }
