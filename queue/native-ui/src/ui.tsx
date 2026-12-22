@@ -53,6 +53,10 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 }
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
+/** The width of the pages, or a computer's where the iii app doesn't tell. */
+export const pageWidth = (): number => iii.env.width || 1100
+/** A panel beside a table: `most` on a computer, less where the table would be left without room (an unfolded phone). */
+export const panelWidth = (most: number): number => Math.round(Math.max(320, Math.min(most, pageWidth() * 0.45)))
 
 /** A sentence that opens a page: what matters in the ink, the rest muted. `*` begins and ends the ink. */
 export function Headline(props: { text: string; small?: boolean; testTag?: string }) {

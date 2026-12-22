@@ -46,7 +46,7 @@ import {
   readingOf,
   useLetters,
 } from '../store'
-import { Inset, NoQueue, Stale, Waiting } from '../ui'
+import { Inset, NoQueue, panelWidth, Stale, Waiting } from '../ui'
 import { Empty } from './gave-up'
 import { callsOf } from './queue'
 
@@ -281,7 +281,7 @@ export function TriagePage(props: { params: JsonObject }) {
               </Row>
             </Column>
             <Divider vertical />
-            <Scroll width={PANEL} gap={16} padding={[16, 0, 32, 0]} testTag="triage-panel">
+            <Scroll width={panelWidth(PANEL)} gap={16} padding={[16, 0, 32, 0]} testTag="triage-panel">
               <Show
                 when={letter()}
                 fallback={
@@ -379,7 +379,7 @@ function Beside(props: { queue: string; letter: Letter; moves: number }) {
         <Inside
           draft={draft}
           editable={canFix()}
-          title={canFix() ? 'WHAT IS INSIDE, TYPE TO FIX IT' : 'WHAT IS INSIDE'}
+          title={canFix() && panelWidth(PANEL) === PANEL ? 'WHAT IS INSIDE, TYPE TO FIX IT' : 'WHAT IS INSIDE'}
         />
         <Divider />
         <Why letter={props.letter} small />

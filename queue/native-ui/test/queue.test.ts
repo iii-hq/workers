@@ -356,6 +356,22 @@ describe('all of them', () => {
     expect(ids('queue::redrive-messages')).toHaveLength(35)
   })
 
+  // An unfolded phone and an upright tablet are wide windows too: 720 dp, less the rail.
+  it.each([640, 711, 754, 800, 940, 1114, 1360])('%i dp wide leaves room for the names', async (width) => {
+    host = await app(world(), { env: { windowClass: 'wide', width, height: 820 } })
+    const wide = (target: Parameters<TestHost['prop']>[0]) => Number(host.prop(target, 'width'))
+    const shown = (id: string) => host.findAll(id).some((n) => n.props?.visible !== false)
+    const cells = ['desk-wait-title', 'desk-line-title', 'desk-rate-title'].filter((id) => shown(id))
+    const badge = shown('desk-emails-dead') ? 92 : 0
+    const chart = host.findAll('pace-emails').length ? Number(host.prop('pace-emails', 'width')) + 12 : 0
+    const taken = cells.reduce((sum, id) => sum + wide(id) + 12, badge + chart)
+    // `payments.captured`, in the row's face, with the stroke and the row's own padding.
+    expect(width - wide('desk-panel') - taken - 60).toBeGreaterThanOrEqual(130)
+    expect(shown('desk-wait-title')).toBe(true)
+    // What gave up is said in the row at any width.
+    expect(badge ? read(host, 'desk-emails') : host.prop('desk-emails', 'subtitle')).toContain('41 gave up')
+  })
+
   it('without room for the charts leaves them out', async () => {
     host = await app(world(), { env: { windowClass: 'wide', width: 800, height: 600 } })
     expect(host.findAll('pace-emails')).toEqual([])

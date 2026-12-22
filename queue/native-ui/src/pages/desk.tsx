@@ -42,14 +42,30 @@ import {
   trialOf,
   useLetters,
 } from '../store'
-import { type Ask, Headline, Inset, PutBackSheet, Section, SIDE, Stale, transportName, untold, Waiting } from '../ui'
+import {
+  type Ask,
+  Headline,
+  Inset,
+  PutBackSheet,
+  pageWidth,
+  panelWidth,
+  Section,
+  SIDE,
+  Stale,
+  transportName,
+  untold,
+  Waiting,
+} from '../ui'
 import { NoQueues } from './needs'
 import { queueHeadline } from './queue'
 
 const PANEL = 384
 const CELL = { wait: 84, line: 72, rate: 104 }
-/** A row's own padding, its stroke and name, and the gaps. */
+const GAP = 12
+/** A row's own padding, its stroke and name, and what gave up beside it. */
 const NAME = 300
+/** The same without what gave up, which goes under the name. */
+const BARE = 200
 
 export function DeskPage() {
   const [picked, setPicked] = createSignal<string | null>(null)
@@ -71,12 +87,16 @@ export function DeskPage() {
       : null
     return [queuesLine(), said].filter(Boolean).join(' · ') || undefined
   }
+  /** The name comes first. Without room, what the panel tells too goes: the pace, then what is in line. */
+  const room = () => pageWidth() - panelWidth(PANEL) - CELL.wait - GAP
+  const tight = () => room() - CELL.line - CELL.rate - 2 * GAP < NAME
+  const line = () => room() - CELL.line - GAP >= BARE
   /** What is left for the chart once the panel and the cells are drawn. */
   const chart = () => {
-    const width = (iii.env.width || 1100) - PANEL - NAME - CELL.wait - CELL.line - CELL.rate - 64
+    const width = room() - NAME - CELL.line - CELL.rate - 4 * GAP
     return width >= 160 ? Math.min(width, 640) : 0
   }
-  const rates = () => queues().some((q) => q.recent)
+  const rates = () => !tight() && queues().some((q) => q.recent)
   const scale = createMemo(() => scaleOf(queues()))
   const cut = () => cutText(queues(), scale(), clock())
   /** All are counted from the same moment, except one that came later. */
@@ -147,10 +167,10 @@ export function DeskPage() {
                   <Text role="small" tone="muted" weight={1}>
                     Queue
                   </Text>
-                  <Text role="small" tone="muted" width={CELL.wait}>
+                  <Text role="small" tone="muted" width={CELL.wait} testTag="desk-wait-title">
                     Wait now
                   </Text>
-                  <Text role="small" tone="muted" width={CELL.line}>
+                  <Text role="small" tone="muted" width={CELL.line} visible={line()} testTag="desk-line-title">
                     In line
                   </Text>
                   <Text
@@ -184,6 +204,8 @@ export function DeskPage() {
                           selected={q().name === name}
                           chart={rates() ? chart() : 0}
                           rates={rates()}
+                          line={line()}
+                          tight={tight()}
                           scale={scale()}
                           moment={moment()}
                           onMoment={setMoment}
@@ -211,7 +233,7 @@ export function DeskPage() {
                 </Text>
               </Scroll>
               <Divider vertical />
-              <Scroll width={PANEL} gap={20} padding={[16, 0, 32, 0]} testTag="desk-panel">
+              <Scroll width={panelWidth(PANEL)} gap={20} padding={[16, 0, 32, 0]} testTag="desk-panel">
                 <Panel queue={q()} ask={setAsk} />
               </Scroll>
             </Row>
@@ -227,6 +249,10 @@ function DeskRow(props: {
   queue: Queue
   selected: boolean
   rates: boolean
+  /** Whether what is in line has its cell. */
+  line: boolean
+  /** What gave up goes under the name: there is no room beside it. */
+  tight: boolean
   /** The chart's width; 0: there is no room for one. */
   chart: number
   scale: Scale
@@ -237,6 +263,7 @@ function DeskRow(props: {
   const q = () => props.queue
   const wait = () => waitOf(q())
   const pace = () => paceOf(q())
+  const gaveUp = () => `${grouped(deadCount(q()))} gave up`
   const rate = (n: number | undefined) => (n === undefined ? '' : n > 0 && n < 1 ? n.toFixed(1) : grouped(n))
   /** What the picked moment had, or what a minute has. */
   const counts = (): [string, string] | null => {
@@ -256,13 +283,20 @@ function DeskRow(props: {
         selected={props.selected}
         title={q().name}
         subtitle={
-          deadCount(q()) ? undefined : deadKnown(q()) ? 'nothing gave up' : `${transportName()} doesn’t say more`
+          deadCount(q())
+            ? props.tight
+              ? gaveUp()
+              : undefined
+            : deadKnown(q())
+              ? 'nothing gave up'
+              : `${transportName()} doesn’t say more`
         }
+        subtitleTone={deadCount(q()) ? 'danger' : 'default'}
         onPress={props.onPress}
         trailing={
           <Row gap={12} align="center">
-            <Badge variant="alert" visible={deadCount(q()) > 0} testTag={`desk-${q().name}-dead`}>
-              {`${grouped(deadCount(q()))} gave up`}
+            <Badge variant="alert" visible={deadCount(q()) > 0 && !props.tight} testTag={`desk-${q().name}-dead`}>
+              {gaveUp()}
             </Badge>
             <Text role="large" width={CELL.wait} tone={wait() ? 'default' : 'muted'} maxLines={1}>
               {q().waiting === null || wait() === null
@@ -273,7 +307,13 @@ function DeskRow(props: {
                       .replace('less than a minute', '< 1 min')
                   : 'none'}
             </Text>
-            <Text role="large" width={CELL.line} tone={q().waiting ? 'default' : 'muted'} maxLines={1}>
+            <Text
+              role="large"
+              width={CELL.line}
+              visible={props.line}
+              tone={q().waiting ? 'default' : 'muted'}
+              maxLines={1}
+            >
               {q().waiting === null ? '–' : grouped(q().waiting as number)}
             </Text>
             <Column width={CELL.rate} visible={props.rates}>
