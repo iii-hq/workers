@@ -1,12 +1,13 @@
-// Details, in the Console: the project and the deployment its line speaks of, read without selecting anything; and
+// Details, in the Console: it opens the project its line speaks of, or reads it when it can't be opened here; and
 // the projects a folder of this machine is linked to, which are this machine's though the page was never on them.
 import { describe, expect, it } from 'vitest'
 import { base, ENV, signedOut } from '../fixtures/base'
+import { summary as board } from '../fixtures/cloud-data'
 import { running6 } from '../fixtures/deploy'
-import { cloudDeploy, DEV } from '../fixtures/manage'
+import { cloudDeploy } from '../fixtures/manage'
 import { ACME, startCloud, startStatus } from '../fixtures/start'
 import { routeFromContext } from '../route'
-import type { Deploy, LinkedHere, Status } from '../types'
+import type { CloudDeployment, Deploy, EnvironmentSummary, LinkedHere, ProjectsSummary, Status } from '../types'
 import type { Call } from './host'
 import { btn, click, cloudAnswers, ctx, el, flush, homeGroup, homeNames, homeOpen, mount, text, usePage } from './util'
 
@@ -72,9 +73,94 @@ const show = async (status: Status, at: ReturnType<typeof ctx>, answers = {}) =>
   return h
 }
 
-describe('Details of a project this page was never on', () => {
+/** What the worker says once `project::use` took the project up: production is in use. */
+const inUse = (deploys: Deploy[] = []): Status => {
+  const p = startStatus.project!
+  const prod = { ...p.environments[0], id: PROD, name: 'production', production: true, manifest: null, url: null }
+  return {
+    ...first,
+    project: {
+      ...p,
+      path: shop.path!,
+      repository: 'ada/loja-api',
+      environment: prod,
+      environments: [prod],
+      cloud_project: { ...p.cloud_project!, id: 'p-shop', name: 'Shop' },
+    },
+    deploys,
+  }
+}
+const record = (number: number, outcome: 'ready' | 'failed'): Deploy => ({
+  ...running6,
+  id: `dep-${number}`,
+  number,
+  environment_id: PROD,
+  outcome,
+  status: outcome,
+})
+/** A folder of another repository: it can be read here, never opened. */
+const away: Status = { ...first, linked_projects: [{ ...shop, other_repository: true }] }
+
+describe('Details opens the project, on the folder its line is linked to (D-95)', () => {
+  /** Presses Details; `project::use` answers, and the worker's status has the project from then on. */
+  const press = async (deployment: number | null, deploys: Deploy[], from: Status = first) => {
+    let st = from
+    const h = await mount(() => st, details(deployment), {
+      ...cloudAnswers({ ...startCloud, ...cloud }),
+      'iii-cloud::project::use': () => {
+        st = inUse(deploys)
+        return st.project
+      },
+    })
+    await settle()
+    return h
+  }
+  const asked = { path: shop.path, cloud_project_id: 'p-shop', environment_id: PROD, mode: 'worktree' }
+
+  it('what is live: straight to its production, with nothing asked', async () => {
+    // The line speaks of #4, which serves and is not well: that is on the environment's page, not in #4's record.
+    for (const n of [null, 4]) {
+      const h = await press(n, [record(4, 'ready')])
+      expect(uses(h)).toEqual([asked])
+      expect(el.querySelector('[data-page=look]')).toBeNull()
+      expect(el.querySelector('[data-page=record]')).toBeNull()
+      expect(el.querySelector('[role=tab][aria-selected=true], [aria-current=page]')?.textContent).toContain('Overview')
+      expect(text()).not.toContain('Choose its folder')
+    }
+  })
+
+  it('a deployment that failed: its record, in the project', async () => {
+    const h = await press(5, [record(5, 'failed'), record(4, 'ready')])
+    expect(uses(h)).toEqual([asked])
+    expect(el.querySelector('[data-page=record]')).toBeTruthy()
+  })
+
+  it('from another project too, once; if it is refused, what was read stays with the button', async () => {
+    const no = Object.assign(new Error('The folder is no longer there.'), { code: 'FOLDER_MISSING' })
+    const h = await show({ ...startStatus, linked_projects: [shop] }, details(5), { 'iii-cloud::project::use': no })
+    expect(uses(h)).toEqual([asked])
+    expect(el.querySelector('h2')?.textContent).toContain('Deployment #5')
+    expect(text()).toContain('The folder is no longer there.')
+    await click(btn('Open Shop'))
+    await settle()
+    expect(uses(h)).toHaveLength(2)
+  })
+
+  it('the folder is told a moment later: it opens then', async () => {
+    let st: Status = { ...first, linked_projects: [] }
+    const h = await mount(() => st, details(5), cloudAnswers({ ...startCloud, ...cloud }))
+    await settle()
+    expect(uses(h)).toEqual([])
+    st = first
+    await click(btn('Try again'))
+    await settle()
+    expect(uses(h)).toEqual([asked])
+  })
+})
+
+describe('Details of a project that can only be read here', () => {
   it('shows the deployment its line speaks of: why it failed, its lines, what still serves', async () => {
-    const h = await show(first, details(5))
+    const h = await show(away, details(5))
     expect(el.querySelector('h2')?.textContent).toContain('Deployment #5 Failed')
     expect(text()).toContain('Shop · production')
     expect(text()).toContain('The deploy failed at Workers: api')
@@ -86,23 +172,9 @@ describe('Details of a project this page was never on', () => {
     expect(uses(h)).toEqual([])
   })
 
-  it('changes nothing of the project the person has open, and only Open takes the other one', async () => {
-    const h = await show({ ...startStatus, linked_projects: [shop] }, details(5))
-    expect(el.querySelector('h2')?.textContent).toContain('Deployment #5')
-    expect(uses(h)).toEqual([])
-    await click(btn('Open Shop'))
-    await settle()
-    expect(uses(h)).toEqual([{ path: shop.path, cloud_project_id: 'p-shop', environment_id: PROD, mode: 'worktree' }])
-  })
-
-  it('without a number, the newest; another environment of the project in use is not selected either', async () => {
-    await show(first, details(null))
+  it('without a number, the newest', async () => {
+    await show(away, details(null))
     expect(el.querySelector('h2')?.textContent).toContain('Deployment #6 Deploying')
-    const p = startStatus.project!
-    const status = { ...startStatus, project: { ...p, environments: [...p.environments, DEV] } }
-    const h = await show(status, details(null, { env: DEV.id, cloud_project: p.cloud_project!.id }))
-    expect(el.querySelector('[data-page=look]')).toBeTruthy()
-    expect(uses(h)).toEqual([])
   })
 
   it('the environment in use opens its own page, and the deployment its record', async () => {
@@ -121,7 +193,7 @@ describe('Details of a project this page was never on', () => {
   })
 
   it('a folder of another repository can be read, not opened; an unknown project says what to do', async () => {
-    await show({ ...first, linked_projects: [{ ...shop, other_repository: true }] }, details(5))
+    await show(away, details(5))
     expect(text()).toContain('Deployment #5')
     expect(btn('Open Shop')).toBeFalsy()
     await show({ ...first, linked_projects: [] }, details(5))
@@ -161,10 +233,65 @@ describe('Home, with a linked project', () => {
   })
 
   it('of another repository, its row is read, not opened', async () => {
-    const h = await show({ ...first, linked_projects: [{ ...shop, other_repository: true }] }, ctx({ at: 'start' }))
+    const h = await show(away, ctx({ at: 'start' }))
     await click(homeOpen('Shop', 'production'))
     await settle()
     expect(uses(h)).toEqual([])
     expect(el.querySelector('[data-page=look]')).toBeTruthy()
+  })
+})
+
+describe('Home says how what is live does, not only that its deployment went out (D-95)', () => {
+  const live = { ...cloudDeploy(4, 'c4c4c4c4c4', 'Taxes', 'ready', 90, null), current: true } as CloudDeployment
+  const calm = { ...cloud, [`/teams/${ACME.id}/environments/${PROD}/deployments`]: { deployments: [live] } }
+  const home = async (over: Partial<EnvironmentSummary>, status: Status = first) => {
+    const [p] = board.projects
+    const env: EnvironmentSummary = {
+      ...p.environments[0],
+      id: PROD,
+      health: { status: 'healthy', checked_at: '2026-12-22T12:00:00Z', crashlooping: [] },
+      current: live,
+      latest: null,
+      waiting: 0,
+      needs: [],
+      ...over,
+    }
+    const read: ProjectsSummary = { ...board, projects: [{ ...p, id: 'p-shop', name: 'Shop', environments: [env] }] }
+    const h = await show(
+      status,
+      ctx({ at: 'start' }),
+      cloudAnswers({ ...startCloud, ...calm, [`/teams/${ACME.id}/projects/summary`]: read }),
+    )
+    return { h, chip: homeOpen('Shop', 'production')?.textContent }
+  }
+  const at = '2026-12-22T12:00:00Z'
+
+  it('a worker in a crash loop: the row says it, Needs you counts it, and it opens production', async () => {
+    const { h, chip } = await home({
+      health: { status: 'degraded', checked_at: at, crashlooping: ['web'] },
+      needs: [{ kind: 'crash_loop', count: 1 }],
+    })
+    expect(chip).toContain('#4')
+    expect(chip).toContain('keeps restarting')
+    expect(chip).not.toContain('ready')
+    expect(text()).toContain('1 need you')
+    expect(text().match(/web keeps restarting/g)).toHaveLength(1)
+    expect(text()).not.toContain('keeps restarting. web')
+    await click(homeOpen('Shop', 'production'))
+    await settle()
+    expect(uses(h)[0]).toMatchObject({ path: shop.path, environment_id: PROD })
+  })
+
+  it.each([
+    ['down', { health: { status: 'down', checked_at: at, crashlooping: [] } }, 'down', false],
+    ['degraded', { health: { status: 'degraded', checked_at: at, crashlooping: [] } }, 'degraded', false],
+    ['stopped', { status: 'stopped' }, 'stopped', false],
+    ["one that didn't start", { needs: [{ kind: 'start_failed', count: 1 }] }, "didn't start", true],
+    ['well', {}, 'ready', false],
+    ['one whose health is not known', { health: null }, 'ready', false],
+  ] as [string, Partial<EnvironmentSummary>, string, boolean][])('%s', async (_, over, word, counted) => {
+    const { chip } = await home(over)
+    expect(chip).toContain(word)
+    expect(text().includes('need you')).toBe(counted)
   })
 })

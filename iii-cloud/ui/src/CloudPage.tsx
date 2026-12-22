@@ -12,7 +12,7 @@ import { useActions, useStatus } from './hub'
 import { LookArea } from './Look'
 import { ManageArea } from './Manage'
 import { WithMiniChat } from './MiniChat'
-import { drafts, hasAgentContext, needsConnect, needsProject, whoLine } from './model'
+import { drafts, hasAgentContext, needsConnect, needsProject, servingDeploy, whoLine } from './model'
 import { openDeploy } from './openDeploy'
 import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, type RouteAt, routeFromContext } from './route'
@@ -27,10 +27,13 @@ const NARROW_BELOW = 640
 const keptSignedOut = (r: Route, s: Status) =>
   drafts.size > 0 && needsConnect(s) && !needsProject(s) && r.at !== 'start' && r.at !== 'setup' && !!r.env
 
-/** Details of the environment in use is the environment's own page, or the record of the deployment it named. */
+/**
+ * Details of the environment in use is the environment's own page, or the record of the deployment it named. What
+ * serves is the environment: how it does is on its page, not in the record of a deployment that went out well.
+ */
 function landed(r: RouteAt<'env'>, number: number | undefined, s: Status): Route {
   if (needsProject(s) || s.project?.environment?.id !== r.env) return r
-  if (!number) return { at: 'env', env: r.env }
+  if (!number || number === servingDeploy(s, r.env)?.number) return { at: 'env', env: r.env }
   const d = s.deploys.find((x) => x.environment_id === r.env && x.number === number)
   return d ? openDeploy(d) : r
 }
@@ -105,7 +108,7 @@ export function CloudPage({
   useEffect(() => clearRefusal, [routeKey])
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
-  // One that is only looked at (`of`) selects nothing.
+  // One that is only looked at (`of`) is `LookArea`'s: it opens the project when its folder is here.
   const env = route && !of && route.at !== 'start' && route.at !== 'setup' ? route.env : null
   const state = status && env ? envState(status, env) : null
   const want = state === 'switching' ? env : null
@@ -223,7 +226,14 @@ export function CloudPage({
           notes={notes}
         >
           <Guard host={host} what="This part of the page" resetOn={JSON.stringify(route)}>
-            <LookArea host={host} status={status} route={{ ...route, of }} go={go} refresh={() => refresh(true)} />
+            <LookArea
+              host={host}
+              status={status}
+              route={{ ...route, of }}
+              go={go}
+              refresh={() => refresh(true)}
+              arrived={navigated}
+            />
           </Guard>
         </ProjectShell>
       </PageShell>

@@ -1,9 +1,9 @@
-// A deployment of a project this page was not opened on (Details, in the Console), read from iii cloud. Looking
-// selects nothing: the project the person has open stays, and Open is what changes it.
+// Details, in the Console, of a project this page is not on: it opens the project on the folder it is linked to. The
+// deployment its line speaks of is read from iii cloud meanwhile, and stays when the project can't be opened here.
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, EmptyState, PageMain, Skeleton } from '@iii-dev/console-ui'
-import type { ReactNode } from 'react'
+import { type ReactNode, type RefObject, useEffect } from 'react'
 import { useCloud } from './api'
 import * as cl from './cloud'
 import { StateChip } from './EnvOverview'
@@ -38,6 +38,7 @@ export function LookArea({
   route,
   go,
   refresh,
+  arrived,
 }: {
   host: Host
   status: Status
@@ -45,6 +46,8 @@ export function LookArea({
   go: (r: Route) => void
   /** Asks the worker for its status again. */
   refresh: () => Promise<unknown> | undefined
+  /** The person just asked for this place: it opens by itself, once. A reload, or a "no", leaves it to the button. */
+  arrived: RefObject<boolean>
 }) {
   const { project, number } = route.of
   const link = status.linked_projects?.find((p) => p.cloud_project_id === project)
@@ -76,18 +79,28 @@ export function LookArea({
     <LinkButton href={found ? `${page}/${found.number}` : page}>Open in iii cloud</LinkButton>
   ) : null
   // Without a folder of its repository there is nothing to open here: iii cloud's own page is the way on.
-  const open =
-    place && envId && !place.lookOnly && !place.missing ? (
-      <Button
-        size="sm"
-        variant="primary"
-        disabled={locked || !!switching}
-        title={locked ? LOCKED_WHY : undefined}
-        onClick={() => switchTo(place.key, name, openPayload(place, envId), env?.name, route)}
-      >
-        {`Open ${name}`}
-      </Button>
-    ) : null
+  const openIt =
+    place && envId && !place.lookOnly && !place.missing
+      ? () => switchTo(place.key, name, openPayload(place, envId), env?.name, { ...route, env: envId })
+      : null
+  const ready = !!openIt && !locked && status.project?.environment?.id !== envId
+  useEffect(() => {
+    if (!ready || !arrived.current) return
+    arrived.current = false
+    openIt?.()
+    // Once, when it can be: what `openIt` holds may change under it.
+  }, [ready])
+  const open = openIt ? (
+    <Button
+      size="sm"
+      variant="primary"
+      disabled={locked || !!switching}
+      title={locked ? LOCKED_WHY : undefined}
+      onClick={openIt}
+    >
+      {`Open ${name}`}
+    </Button>
+  ) : null
   const shell = (title: string, chip: ReactNode, body: ReactNode) => (
     <PageMain className="iii-cloud-main" data-stale={stale ? '' : undefined}>
       <div className="iii-cloud-body iii-cloud-mng iii-cloud-scroll iii-cloud-place" data-page="look">

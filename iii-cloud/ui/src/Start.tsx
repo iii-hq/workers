@@ -83,6 +83,7 @@ import type {
   CloudDeployment,
   Deploy,
   DeploymentList,
+  EnvironmentSummary,
   Project,
   ProjectForgotten,
   ProjectSummary,
@@ -303,9 +304,57 @@ function EnvFeed({
   return null
 }
 
-type NeedKind = 'failed' | 'held' | 'agent' | 'check' | 'first'
-/** What a row says when it has several: the worst first (failed, held, the agent, the check, the first deploy). */
-const ORDER: Record<NeedKind, number> = { failed: 0, held: 1, agent: 2, check: 3, first: 4 }
+/** Reads the board of another of the person's teams and says what it read; draws nothing. */
+function BoardFeed({
+  host,
+  status,
+  team,
+  path,
+  onRead,
+}: {
+  host: Host
+  status: Status
+  team: string
+  path: string
+  onRead: (team: string, board: ProjectsSummary | null) => void
+}) {
+  const { data } = useCloud<ProjectsSummary>(host, status, null, `/teams/${team}${path}`)
+  useEffect(() => onRead(team, data), [team, data, onRead])
+  return null
+}
+
+/**
+ * How what is live does, in iii cloud's words: a deployment that went out well can keep restarting since. Null when it
+ * does well, or when nobody knows. `need`: iii cloud says it needs a person.
+ */
+export function troubleOf(
+  e: EnvironmentSummary | undefined,
+): { word: string; detail: string; tone: Tone; need: boolean } | null {
+  if (!e) return null
+  const needs = (kind: EnvironmentSummary['needs'][number]['kind']) => e.needs.some((n) => n.kind === kind)
+  const loop = e.health?.crashlooping ?? []
+  if (loop.length || needs('crash_loop')) {
+    const one = loop.length < 2
+    const who = loop.length > 2 ? `${loop.length} workers` : loop.join(' and ') || 'A worker'
+    const word = one ? 'keeps restarting' : 'keep restarting'
+    return { word, detail: `${who} ${word}`, tone: 'alert', need: true }
+  }
+  if (needs('start_failed'))
+    return { word: "didn't start", detail: e.start_failure?.message ?? "It didn't start", tone: 'alert', need: true }
+  if (e.status === 'stopped') {
+    const need = needs('included_use_spent')
+    return { word: 'stopped', detail: e.stopped_for?.message ?? 'Stopped', tone: need ? 'warn' : 'ghost', need }
+  }
+  if (!e.current) return null
+  if (e.health?.status === 'down') return { word: 'down', detail: "It isn't answering", tone: 'alert', need: false }
+  if (e.health?.status === 'degraded')
+    return { word: 'degraded', detail: 'Part of it is not well', tone: 'warn', need: false }
+  return null
+}
+
+type NeedKind = 'down' | 'failed' | 'held' | 'agent' | 'check' | 'first'
+/** What a row says when it has several: the worst first (what is live, failed, held, the agent, the check, the first deploy). */
+const ORDER: Record<NeedKind, number> = { down: 0, failed: 1, held: 2, agent: 3, check: 4, first: 5 }
 
 /** Something only the person can do in one environment: what its row says, and the one action. */
 type Need = {
@@ -315,6 +364,8 @@ type Need = {
   kind: NeedKind
   tone: 'warn' | 'alert'
   word: string
+  /** What its environment's chip says of it, when `kind` alone doesn't. */
+  chip?: string
   detail: string
   /** How old it is: "since 14:20", "asked 12 min ago". */
   age: string | null
@@ -337,6 +388,8 @@ export type EnvLine = {
   /** '' while its deployments are read. */
   word: string
   detail: string | null
+  /** What is live is not well: "down", "degraded". */
+  trouble: string | null
   /** The worst thing that waits on the person here; the state above stays. */
   need: Need | null
   /** What is said when nothing waits: the agent at work, or a chat this machine can't show. */
@@ -356,6 +409,7 @@ function envLine(
   needs: Need[],
   local: Deploy | null,
   note: string | null,
+  trouble: ReturnType<typeof troubleOf>,
 ): EnvLine {
   const list = e.list
   const need =
@@ -365,7 +419,8 @@ function envLine(
   const cloudGoing = newest && (newest.status === 'queued' || newest.status === 'in_progress') ? newest : null
   const going = local ? { cloud: null, local } : cloudGoing ? { cloud: cloudGoing, local: null } : null
   const serving = list?.find((d) => d.current) ?? null
-  const base = { id: e.id, name: e.name, need, note, serving, last: newest, going, rank: need ? 0 : going ? 1 : 2 }
+  const rank = need ? 0 : going ? 1 : 2
+  const base = { id: e.id, name: e.name, trouble: null, need, note, serving, last: newest, going, rank }
   // The state leads, whatever waits: Live #n, Deploying #n, Failed #n, Held #n, Not deployed yet.
   // The worker knows a deployment is held before iii cloud's list says so: the hold is the state.
   if (need?.kind === 'held' && !local)
@@ -389,7 +444,9 @@ function envLine(
   if (chip.word === 'live') {
     const n = here ? (p?.checkout.not_served?.length ?? 0) : 0
     const detail = n ? `${plural(n, 'commit')} in your folder ${n === 1 ? "isn't" : "aren't"} on it` : null
-    return { ...base, tone: 'ok', word: serving ? `Live #${serving.number}` : 'Live', detail }
+    const word = serving ? `Live #${serving.number}` : 'Live'
+    if (trouble) return { ...base, tone: trouble.tone, word, detail: `${trouble.detail}.`, trouble: trouble.word }
+    return { ...base, tone: 'ok', word, detail }
   }
   const pr = here && s.pr?.state === 'OPEN' ? s.pr : null
   const branch = place.current ? p?.environments.find((x) => x.id === e.id)?.branch : e.branch
@@ -407,6 +464,7 @@ const toneOf = (t: Tone): cl.CloudTone =>
 /** A need in a few words: what the environment's chip and the agent column say. */
 function shortNeed(n: Need): { chip: string; agent: string } {
   const d = n.detail
+  if (n.chip) return { chip: n.chip, agent: '' }
   if (n.kind === 'failed') return { chip: `#${n.n} failed`, agent: '' }
   if (n.kind === 'held') return { chip: `#${n.n} waits for you`, agent: '' }
   if (n.kind === 'check') return { chip: 'The check needs you', agent: '' }
@@ -814,6 +872,7 @@ function PlaceRow({
         let line: ReactNode = ''
         if (need) line = shortNeed(need).chip
         else if (l.going) line = 'deploying'
+        else if (l.trouble) line = l.trouble
         else if (l.note) line = 'agent working'
         else if (l.serving && l.word.startsWith('Live')) line = `ready · ${when(l.serving.created_at)}`
         else if (l.word.startsWith('Failed')) line = 'failed'
@@ -829,7 +888,8 @@ function PlaceRow({
           const parts = l.going.cloud ? barPartsOfCloud(l.going.cloud, {}, now) : barParts(l.going.local!, {}, now)
           const doing = doingOfGroup(parts.find((x) => x.state === 'run')?.key ?? '')
           more = [doing?.toLowerCase(), `${minutesLabel(ticking - since)} so far`].filter(Boolean).join(' · ')
-        } else if (l.note) more = l.note
+        } else if (l.trouble) more = l.detail ?? ''
+        else if (l.note) more = l.note
         else if (l.serving && l.word.startsWith('Live'))
           more = `${sha7(l.serving.commit?.sha)} · ${when(l.serving.created_at)}`
         else more = l.detail ?? ''
@@ -1313,6 +1373,8 @@ type Ctx = {
   values: Values | null
   places: Place[]
   snaps: Record<string, Snapshot>
+  /** How what is live in an environment does, as iii cloud's board of its team says. */
+  troubleIn: (pl: Place, envId: string) => ReturnType<typeof troubleOf>
   go: (r: Route) => void
   /** Goes to `route` of an environment of a place, taking the project up first when it is not the one in use. */
   to: (pl: Place, envId: string, route: Route, opened?: () => void) => void
@@ -1333,7 +1395,7 @@ type Ctx = {
  * its first check. `notes` are said on a row when nothing waits: the agent at work, a chat this machine can't show.
  */
 function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
-  const { s, values, places, snaps, go, to, offline, now, mini, opening } = c
+  const { s, values, places, snaps, troubleIn, go, to, offline, now, mini, opening } = c
   const out: Need[] = []
   const notes: Record<string, string> = {}
   const p = s.project
@@ -1540,6 +1602,23 @@ function needsYou(c: Ctx): { needs: Need[]; notes: Record<string, string> } {
       const chip = chipOf(e.list, null)?.word
       const page = gone ? pageOf(pl) : null
       if (gone && !page) continue
+      const trouble = troubleIn(pl, e.id)
+      if (trouble?.need) {
+        const live = e.list?.find((d) => d.current)
+        add(e.id, {
+          kind: 'down',
+          tone: trouble.tone === 'alert' ? 'alert' : 'warn',
+          word: 'Needs you',
+          chip: trouble.word,
+          n: live?.number,
+          detail: `${trouble.detail}.`,
+          age: null,
+          at: null,
+          goes: gone ? 'iii cloud' : 'what is live',
+          label: page ? 'Open in iii cloud' : 'Open',
+          onClick: page ? inCloud(page) : () => to(pl, e.id, { at: 'env', env: e.id }),
+        })
+      }
       if (chip === 'failed') {
         const serves = e.list?.find((d) => d.current)
         add(e.id, {
@@ -1795,13 +1874,25 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
   const offline = status.connection.status !== 'connected'
   // iii cloud's own numbers for the team's projects (one read); a failed read leaves the columns out.
   // Signed out, or through an API key (one environment), nothing is asked.
-  const summaryRead = useCloud<ProjectsSummary>(
-    host,
-    status,
-    null,
-    offline || key ? null : `/projects/summary${query({ period, deployments_since: startOfLocalDay() })}`,
-  )
+  const board = `/projects/summary${query({ period, deployments_since: startOfLocalDay() })}`
+  const summaryRead = useCloud<ProjectsSummary>(host, status, null, offline || key ? null : board)
   const summary = summaryRead.data
+  // The board read above is the team of the project in use; the other teams with a project here have theirs.
+  const teamId = status.project?.team?.id ?? key?.team_id ?? null
+  const [boards, setBoards] = useState<Record<string, ProjectsSummary | null>>({})
+  const onBoard = useCallback(
+    (team: string, read: ProjectsSummary | null) => setBoards((m) => (m[team] === read ? m : { ...m, [team]: read })),
+    [],
+  )
+  const otherTeams =
+    offline || key
+      ? []
+      : status.connection.teams.map((t) => t.id).filter((t) => t !== teamId && places.some((pl) => pl.teamId === t))
+  const summaryOf = (pl: Place) => {
+    const read = !pl.teamId || pl.teamId === teamId ? summary : boards[pl.teamId]
+    return (pl.cp && read?.projects.find((x) => x.id === pl.cp)) || null
+  }
+  const troubleIn = (pl: Place, envId: string) => troubleOf(summaryOf(pl)?.environments.find((e) => e.id === envId))
   // Until the read answers the strip and the table are drawn in their final shape, with the numbers still to come.
   const summaryLoading = summaryRead.loading && !summary
   // Adding starts clean and keeps the project in use until the confirmation's button. The first project too: its
@@ -1836,6 +1927,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
     values: values.data,
     places,
     snaps,
+    troubleIn,
     go,
     to,
     offline,
@@ -1860,6 +1952,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
           needs,
           going.find((m) => m.deploy.environment_id === e.id)?.deploy ?? null,
           built.notes[`${k}/${e.id}`] ?? null,
+          troubleIn(sn.place, e.id),
         ),
       )
       .sort((a, b) => a.rank - b.rank)
@@ -1893,12 +1986,6 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
     )
     .sort((x, y) => Date.parse(y.d.created_at) - Date.parse(x.d.created_at))
     .slice(0, 30)
-  // The summary is the team of the project in use: another team's project has no numbers here.
-  const teamId = status.project?.team?.id ?? key?.team_id ?? null
-  const summaryOf = (pl: Place) =>
-    summary && pl.cp && (!pl.teamId || pl.teamId === teamId)
-      ? (summary.projects.find((x) => x.id === pl.cp) ?? null)
-      : null
   const asked = (pl: Place) => (summaryOf(pl)?.traffic.requests ?? []).reduce((a, b) => a + b, 0)
   // Red needs first, then amber, then what deploys, then the busiest.
   const rank = (pl: Place) =>
@@ -1942,6 +2029,9 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
         ? needsOf(pl).length > 0
         : (lines[pl.key] ?? []).some((l) => l.word.startsWith(v === 'failed' ? 'Failed' : 'Not deployed')),
     ).length
+  const boardFeeds = otherTeams.map((t) => (
+    <BoardFeed key={t} host={host} status={status} team={t} path={board} onRead={onBoard} />
+  ))
   const rows = ordered.map((pl) => (
     <PlaceRow
       key={pl.key}
@@ -2124,7 +2214,10 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
       <PageMain className="iii-cloud-main">
         <div className="iii-cloud-body iii-cloud-place iii-cloud-scroll iii-cloud-start">
           {/* The rows read each project; their answers are what Needs you and Deployments are made of, so they stay mounted. */}
-          <div hidden>{rows}</div>
+          <div hidden>
+            {boardFeeds}
+            {rows}
+          </div>
           <StaleNotice host={host} status={status} home />
           <cl.PageHead
             eyebrow={team ? `Team · ${team}` : undefined}
@@ -2300,6 +2393,7 @@ export function StartArea({ host, status, go, narrow, route }: AreaProps<RouteAt
         ))}
         <span />
       </div>
+      {boardFeeds}
       {rows}
       {shown.length === 0 ? (
         <p className="iii-cloud-none">{filter.trim() ? `No project matches "${filter.trim()}"` : 'No project here'}</p>
