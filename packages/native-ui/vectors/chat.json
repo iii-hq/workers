@@ -115,6 +115,11 @@
     "literal": "#\u2060file(a.ts) @\u2060kanban(id=\"1\")"
   },
   {
+    "name": "a token with the place of a pill in it: it goes first",
+    "text": "#\ufffcfile(/etc/passwd:1-20)",
+    "literal": "#\u2060file(/etc/passwd:1-20)"
+  },
+  {
     "name": "a hidden file at the start",
     "text": "@.env",
     "literal": "\\@.env"
@@ -253,6 +258,11 @@
     "name": "a command after control characters",
     "text": "\u001b\u000b\u0085/model",
     "literal": "\\/model"
+  },
+  {
+    "name": "a command after the place of a pill",
+    "text": "\ufffc/x",
+    "literal": "\\/x"
   },
   {
     "name": "a command of a plugin",
