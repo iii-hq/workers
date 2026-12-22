@@ -251,7 +251,7 @@ function One(props: {
     return i?.pull ? standing(i.card, i.pull, i.viewer, i.milestone).text : sayCard(card(), props.me)
   }
   const broken = () =>
-    reason() === 'checks'
+    reason() === 'checks' && !gone()
       ? item.value()?.pull?.checks.find((c) => c.outcome === 'failed' || c.outcome === 'cancelled')
       : undefined
   // What somebody else said once it had failed may be the reason.
@@ -406,9 +406,10 @@ function One(props: {
             kind="outline"
             icon="bot"
             visible={
-              (card().kind === 'issue' && !replies() && !card().closers.length) ||
-              reason() === 'conflicts' ||
-              reason() === 'changes'
+              !gone() &&
+              ((card().kind === 'issue' && !replies() && !card().closers.length) ||
+                reason() === 'conflicts' ||
+                reason() === 'changes')
             }
             onPress={() => void giveToAgent(card(), card().excerpt)}
           >
@@ -418,7 +419,7 @@ function One(props: {
             <Button
               testTag="now-open"
               kind={(item.value()?.can.merge || reruns()) && deep() ? 'outline' : 'primary'}
-              weight={deep() ? 0 : 1}
+              weight={deep() && !gone() ? 0 : 1}
               onPress={() => open(card())}
             >
               Open

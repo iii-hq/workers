@@ -202,6 +202,12 @@ export const keyFor = (fn: string, payload: Json): string => {
   return `${fn} ${sorted(rest)}`
 }
 
+/**
+ * The device's own watch on a step is wall time. On a machine that does much
+ * else it says nothing of the script: test/work.ts looks at what a step takes.
+ */
+const NET = { stepBudgetMs: 5_000 } as const
+
 export async function app(w: World = world(), options: Partial<TestHostOptions> = {}): Promise<TestHost> {
   const fails = (fn: string) => {
     if (w.broken[fn]) throw w.broken[fn]
@@ -238,6 +244,7 @@ export async function app(w: World = world(), options: Partial<TestHostOptions> 
     bundle: inject('bundle'),
     ns: 'github',
     now: NOW,
+    ...NET,
     ...options,
     env: { timeZone: 'America/Sao_Paulo', ...options.env },
     calls: { ...calls, ...options.calls } as TestHostOptions['calls'],

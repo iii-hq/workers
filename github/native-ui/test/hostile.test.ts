@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { app, itemOf, type Json, leave, read, sent, WIDE, type World, world } from './fake'
-import { look, NET, pressAll, type Step } from './work'
+import { look, pressAll, type Step } from './work'
 
 const LONG = 20_000
 const fill = (piece: string, all = LONG) => piece.repeat(Math.ceil(all / piece.length)).slice(0, all)
@@ -81,7 +81,7 @@ describe('the text of an issue or a pull request', () => {
   it.each(Object.entries({ ...BROKEN, ...VALID }))('%s', async (name, body) => {
     const w = world()
     itemOf(w, 482).body = body
-    await look(name, () => app(w, NET), [
+    await look(name, () => app(w), [
       mount('item', PULL),
       ...more(),
       ['say', async (host) => expect(read(host, 'title')).toEqual(['Retry warehouse-api with backoff'])],
@@ -104,12 +104,12 @@ describe('everywhere a stranger writes', () => {
   }
   it.each(Object.entries(VALID))('80 comments of %s, on a wide first page and on a phone', async (name, body) => {
     const w = alone(body)
-    await look(`desk, ${name}`, () => app(w, { ...WIDE, ...NET }), [
+    await look(`desk, ${name}`, () => app(w, WIDE), [
       mount('root', {}),
       ...more().slice(0, 2),
       ...pressAll('earlier', 3),
     ])
-    await look(`phone, ${name}`, () => app(w, NET), [
+    await look(`phone, ${name}`, () => app(w), [
       mount('item', { repo: 'acme/shop', number: 478 }),
       ...pressAll('earlier', 3),
     ])
@@ -120,11 +120,9 @@ describe('everywhere a stranger writes', () => {
     const made = w.day['github::pr::artifact {"artifact":1,"number":482,"repo":"acme/shop"}']
     made.body = body
     const at = { ...PULL, artifact: 1 }
-    await look(`artifact, ${name}`, () => app(w, NET), [mount('artifact', at), ...more()])
-    await look(`gallery, ${name}`, () => app(w, { ...WIDE, ...NET }), [mount('artifact', at)])
-    await look(`picture, ${name}`, () => app(w, NET), [
-      mount('picture', { ...at, url: 'https://github.com/a/b/raw/c/1' }),
-    ])
+    await look(`artifact, ${name}`, () => app(w), [mount('artifact', at), ...more()])
+    await look(`gallery, ${name}`, () => app(w, WIDE), [mount('artifact', at)])
+    await look(`picture, ${name}`, () => app(w), [mount('picture', { ...at, url: 'https://github.com/a/b/raw/c/1' })])
   })
 
   it.each(Object.entries(VALID))('threads on lines of %s', async (name, body) => {
@@ -139,7 +137,7 @@ describe('everywhere a stranger writes', () => {
       line: i < 8 ? 40 : 40 + (i % 8),
       comments: i === 8 ? all.slice(8, 60) : [all[i], all[60 + i]],
     }))
-    await look(`file, ${name}`, () => app(w, NET), [
+    await look(`file, ${name}`, () => app(w), [
       mount('file', { ...PULL, path: 'inventory/src/sync.ts' }),
       ...pressAll('more-lines', 4),
       ...pressAll('more-of-it', 4),

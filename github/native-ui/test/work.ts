@@ -1,7 +1,7 @@
 /**
  * How much the script works in one step. On a device a step past 250 ms of
  * wall time ends the whole app. A busy machine makes that time long by
- * itself, so here it is only the last net, twenty times as wide, and what is
+ * itself, so here it is only the last net (NET, in fake.ts), and what is
  * looked at is what the script does: how much it draws, and the processor's
  * time its longest step takes, at best of three.
  */
@@ -10,8 +10,6 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { expect } from 'vitest'
 import type { Json } from './fake'
 
-/** For `app`: the device's own watch, for a machine that does much else. */
-export const NET = { stepBudgetMs: 5_000 } as const
 /** The longest a step may take of the processor here: a phone takes three times as long. */
 export const MOST_MS = 60
 /** What `slower` measures where MOST_MS was set. */

@@ -21,7 +21,7 @@ import {
   Text,
   untrack,
 } from '@iii-dev/native-ui'
-import type { Files, Card as GitHubCard, Item, Pending, Person, Ref } from './model/api'
+import type { Files, Card as GitHubCard, Item, Pending, Person, Ref, Told } from './model/api'
 import { count, isMe, nameOf, same } from './model/say'
 import { itemSlot, type Reading, useSlot } from './store'
 import { Act } from './ui'
@@ -46,6 +46,18 @@ export function useSeen(head: Accessor<string>, from = ''): Seen {
 }
 export const headOf = (of: Reading<Item>): string => of.value()?.card.pr?.head ?? ''
 
+type Answer = Pick<Reading<Told>, 'value' | 'order'>
+/**
+ * The one that says how it is now: GitHub was read for it last. The one asked
+ * for last is not always that one, for the worker lends what it has when
+ * GitHub gives nothing new.
+ */
+function newerOf(a: Answer, b: Answer): Answer {
+  const [x, y] = [a.value(), b.value()]
+  if (!x || !y) return x ? a : b
+  return ((x.readAt ?? 0) - (y.readAt ?? 0) || a.order() - b.order()) > 0 ? a : b
+}
+
 /** Of a pull request two things are read: when they are not of the same commit, the older one is read again. */
 export function useSame(files: Reading<Files>, item: Reading<Item>): void {
   const apart = createMemo(() => {
@@ -53,7 +65,7 @@ export function useSame(files: Reading<Files>, item: Reading<Item>): void {
     return a && b && a !== b ? `${a} ${b}` : ''
   })
   createEffect(() => {
-    if (apart()) untrack(() => void (files.order() < item.order() ? files : item).load(true))
+    if (apart()) untrack(() => void (newerOf(files, item) === item ? files : item).load(true))
   })
 }
 
@@ -104,26 +116,27 @@ export function stillIn<T extends Ref>(p: Pending | null, c: T): T | GitHubCard 
 /**
  * The one a person is at, taken out of a list. It stays, with what it waited
  * for when it came, until the person moves on: what the list says of it
- * since is in `card`, and `gone` once it waits no more. `deep`: all of it is
+ * since is in `card`, and `gone` once it waits no more, whichever of the two
+ * readings says so first. `deep`: all of it is
  * needed; `busy`: the person is answering it right now.
  */
 export function useFront(
   props: { card: GitHubCard },
   now: () => GitHubCard | undefined,
-  list: Reading<unknown>,
+  list: Reading<Told>,
   deep = () => false,
   busy = () => false,
 ) {
   const it = props.card
   const known = () => itemSlot(it)
-  const head = () => {
-    const newer = known().value() && known().order() > list.order() ? known().value()?.card : now()
-    return (newer ?? it).pr?.head ?? ''
-  }
+  /** Itself, when it was read after the list. */
+  const newer = () => (newerOf(known(), list) === known() ? known().value()?.card : undefined)
+  const head = () => (newer() ?? now() ?? it).pr?.head ?? ''
   const seen = useSeen(head, it.pr?.head)
   const item = useSlot(() => (deep() || !now() || seen.moved() ? itemSlot(it) : null))
   const card = createMemo<GitHubCard>(() => ({ ...(now() ?? it), waits: it.waits }))
-  const gone = () => !now() && !busy() && (item.value() ? !item.value()?.card.waits : !!item.error())
+  const ended = () => (newer()?.state ?? 'OPEN') !== 'OPEN'
+  const gone = () => !busy() && (ended() || (!now() && (item.value() ? !item.value()?.card.waits : !!item.error())))
   return { card, seen, item, gone }
 }
 

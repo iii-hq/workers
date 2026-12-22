@@ -14,7 +14,7 @@ import {
 } from '@iii-dev/native-ui'
 import { answer, approve, open } from '../actions'
 import { Body } from '../body'
-import { type Card, keyOf, type Person } from '../model/api'
+import { type Card, keyOf, type Person, type Told } from '../model/api'
 import { nameOf, sayCard } from '../model/say'
 import { Gone, Moved, useFront } from '../seen'
 import { type Reading, useWords } from '../store'
@@ -26,7 +26,7 @@ export const quick = (c: Card): boolean => c.waits?.reason === 'reply' || c.wait
 
 interface Peeked {
   me: Person | null
-  list: Reading<unknown>
+  list: Reading<Told>
   /** The card as the list has it now, nothing once it left. */
   now: (c: Card) => Card | undefined
   onClose: () => void

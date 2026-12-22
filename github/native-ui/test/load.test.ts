@@ -7,7 +7,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, it } from 'vitest'
 import { app, type Json, sent, WIDE, type World, world } from './fake'
-import { look, NET, type Step } from './work'
+import { look, type Step } from './work'
 
 const REPO = 'acme/shop'
 const PULL = { repo: REPO, number: 482 }
@@ -114,7 +114,7 @@ const see = (
   steps: [string, (host: TestHost) => Promise<unknown>][] = [],
 ) => {
   const w = crowd()
-  return look(name, () => app(w, { ...env, ...NET }), [
+  return look(name, () => app(w, env), [
     [
       'open',
       (host) => (page ? host.mount(page, params) : host.mountWidget(name, params, { size: 'L', w: 358, h: 358 })),

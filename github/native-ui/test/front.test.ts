@@ -208,6 +208,45 @@ describe('the one in front', () => {
     expect(shown(host, 'now-95')).toBe(true)
   })
 
+  it('is done as soon as its own page says so, also before the list does', async () => {
+    const w = only(482, 95)
+    await open('next', {}, w)
+    expect(shown(host, 'now-again')).toBe(true)
+    Object.assign(itemOf(w, 482).card, { state: 'MERGED' })
+    itemOf(w, 482).pull.merged_by = { login: 'mira', name: 'Mira', bot: false }
+    // Its checks are read once a minute, the list every two.
+    await host.tick(MINUTE)
+    await host.settle()
+    expect(read(host, 'gone')[0]).toBe('This one is done, by Mira')
+    for (const tag of ['now-again', 'now-merge', 'later', 'failed']) expect(shown(host, tag), tag).toBe(false)
+    leave(w, 482)
+    await later()
+    expect(read(host, 'gone')[0]).toBe('This one is done, by Mira')
+    expect(shown(host, 'now-again')).toBe(false)
+    await press('gone-next')
+    expect(shown(host, 'now-95')).toBe(true)
+  })
+
+  it('is of no older commit because the worker lent an older list', async () => {
+    const w = only(482, 95)
+    await open('next', {}, w)
+    const p = w.day['github::pending {}']
+    const listed = p.repos.flatMap((r: Json) => r.items).find((c: Json) => c.number === 482)
+    const before = listed.pr.head_sha
+    push(w, 482, ['Take the check out'])
+    // GitHub is asked for the pull request, and the list is from before.
+    listed.pr.head_sha = before
+    Object.assign(itemOf(w, 482), { read_at: new Date(NOW + 60_000).toISOString(), refresh_ms: 60 * MINUTE })
+    p.read_at = new Date(NOW).toISOString()
+    await host.tick(MINUTE)
+    expect(shown(host, 'moved')).toBe(true)
+    await press('seen-it')
+    p.late = { code: 'rate_limited', message: 'x' }
+    await later(2 * MINUTE)
+    expect(called(host, 'github::pending').length).toBeGreaterThan(1)
+    expect(shown(host, 'moved')).toBe(false)
+  })
+
   it('stays while its repository can’t be read, and nobody says that it is done', async () => {
     const w = only(212, 95)
     await open('next', {}, w)
