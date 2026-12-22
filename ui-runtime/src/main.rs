@@ -42,8 +42,28 @@ fn worker_metadata() -> WorkerMetadata {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// Turns off the payloads iii-sdk records on every handler's span (`iii.invocation.input` and
+/// `iii.invocation.output`): what the person types in a worker's screen comes in through `ui-runtime::post`, what the
+/// screen shows goes out through `ui-runtime::on-vm-event`, and the engine's trace store would keep both. Always,
+/// whatever the environment says.
+///
+/// # Safety
+/// The entire process must be single-threaded.
+unsafe fn disable_trace_payloads() {
+    // SAFETY: the caller guarantees the process is single-threaded.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+}
+
+fn main() -> Result<()> {
+    // SAFETY: runs first in main, before the runtime or any other thread.
+    unsafe { disable_trace_payloads() };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();

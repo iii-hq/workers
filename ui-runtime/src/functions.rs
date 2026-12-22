@@ -6,7 +6,11 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use schemars::r#gen::SchemaGenerator;
+use schemars::schema::Schema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::bundle;
 use crate::quickjs;
@@ -23,6 +27,46 @@ fn remote(e: RtError) -> Error {
         code: e.code().to_string(),
         message: e.message(),
         stacktrace: None,
+    }
+}
+
+/// An input whose error never repeats a value of it. serde's own words quote one of the wrong type, an error goes to
+/// the engine's traces, and this one may be what the person typed: it says where, and what was expected there.
+#[derive(Debug, Clone)]
+pub struct Unquoted<T>(pub T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Unquoted<T> {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let input = Value::deserialize(input)?;
+        serde_path_to_error::deserialize(input)
+            .map(Self)
+            .map_err(|e| {
+                let (at, said) = (e.path().to_string(), e.inner().to_string());
+                // Both ends are the type's own words: the name of a field, and what follows the value.
+                let said = if said.starts_with("missing field `") {
+                    &said
+                } else if let Some(expected) = said.rfind("expected ") {
+                    &said[expected..]
+                } else {
+                    "not valid"
+                };
+                serde::de::Error::custom(format_args!("{at}: {said}"))
+            })
+    }
+}
+
+impl<T: JsonSchema> JsonSchema for Unquoted<T> {
+    fn is_referenceable() -> bool {
+        T::is_referenceable()
+    }
+    fn schema_name() -> String {
+        T::schema_name()
+    }
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        T::schema_id()
+    }
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        T::json_schema(generator)
     }
 }
 
@@ -116,7 +160,7 @@ pub fn register(iii: &Arc<IIIClient>, runtime: &Runtime) {
     let (rt, client) = (runtime.clone(), iii.clone());
     iii.register_function(
         OPEN_FN,
-        RegisterFunction::new_async(move |input: OpenInput| {
+        RegisterFunction::new_async(move |Unquoted(input): Unquoted<OpenInput>| {
             let (rt, client) = (rt.clone(), client.clone());
             async move {
                 check_open(&input).map_err(remote)?;
@@ -142,7 +186,7 @@ pub fn register(iii: &Arc<IIIClient>, runtime: &Runtime) {
     let rt = runtime.clone();
     iii.register_function(
         POST_FN,
-        RegisterFunction::new(move |input: PostInput| {
+        RegisterFunction::new(move |Unquoted(input): Unquoted<PostInput>| {
             let entries = check_entries(input.entries).map_err(remote)?;
             rt.post(&input.vm_id, input.seq, entries).map_err(remote)?;
             Ok::<_, Error>(Empty {})
@@ -155,7 +199,7 @@ pub fn register(iii: &Arc<IIIClient>, runtime: &Runtime) {
     let rt = runtime.clone();
     iii.register_function(
         RENEW_FN,
-        RegisterFunction::new(move |input: VmIdInput| {
+        RegisterFunction::new(move |Unquoted(input): Unquoted<VmIdInput>| {
             let lease = rt.renew(&input.vm_id).map_err(remote)?;
             Ok::<_, Error>(RenewOutput {
                 lease_ms: lease.as_millis() as u64,
@@ -167,7 +211,7 @@ pub fn register(iii: &Arc<IIIClient>, runtime: &Runtime) {
     let rt = runtime.clone();
     iii.register_function(
         CLOSE_FN,
-        RegisterFunction::new(move |input: VmIdInput| {
+        RegisterFunction::new(move |Unquoted(input): Unquoted<VmIdInput>| {
             rt.close(&input.vm_id);
             Ok::<_, Error>(Empty {})
         })
@@ -177,7 +221,7 @@ pub fn register(iii: &Arc<IIIClient>, runtime: &Runtime) {
     let rt = runtime.clone();
     iii.register_function(
         GC_FN,
-        RegisterFunction::new(move |input: VmIdInput| {
+        RegisterFunction::new(move |Unquoted(input): Unquoted<VmIdInput>| {
             rt.gc(&input.vm_id).map_err(remote)?;
             Ok::<_, Error>(Empty {})
         })
@@ -188,6 +232,7 @@ pub fn register(iii: &Arc<IIIClient>, runtime: &Runtime) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn entries_must_be_arrays() {
@@ -207,6 +252,52 @@ mod tests {
             .unwrap_err();
             assert_eq!(e.code(), "INVALID_ARGS", "{bad}");
         }
+    }
+
+    #[test]
+    fn an_inputs_error_says_where_and_what_not_the_value() {
+        let error = |input: Value| {
+            serde_json::from_value::<Unquoted<PostInput>>(input)
+                .unwrap_err()
+                .to_string()
+        };
+        let post = |entry: Value| json!({ "vm_id": "a", "seq": 0, "entries": [entry] });
+        for (input, says) in [
+            (json!("tea, expected late"), ".: expected struct PostInput"),
+            (
+                json!({ "vm_id": "a", "entries": [] }),
+                ".: missing field `seq`",
+            ),
+            (
+                json!({ "vm_id": 5, "seq": 0, "entries": [] }),
+                "vm_id: expected a string",
+            ),
+            (
+                json!({ "vm_id": "a", "seq": "tea", "entries": [] }),
+                "seq: expected u64",
+            ),
+            (
+                json!({ "vm_id": "a", "seq": -5, "entries": [] }),
+                "seq: expected u64",
+            ),
+            (
+                post(json!({ "key": "tea" })),
+                "entries[0]: missing field `text`",
+            ),
+            (
+                post(json!({ "text": "[]", "drop": "tea, expected late" })),
+                "entries[0].drop: expected a boolean",
+            ),
+        ] {
+            assert_eq!(error(input), says);
+        }
+        let right = post(json!({ "text": "[1]", "more": "of a newer app" }));
+        let Unquoted(read) = serde_json::from_value::<Unquoted<PostInput>>(right).unwrap();
+        assert_eq!(read.entries[0].text, "[1]");
+        assert_eq!(
+            schemars::schema_for!(Unquoted<PostInput>),
+            schemars::schema_for!(PostInput)
+        );
     }
 
     #[test]
