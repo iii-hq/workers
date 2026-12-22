@@ -88,7 +88,9 @@ export function VoicesSection({
   const lastFailure = useRef<string | null>(null)
   const reads = useRef(new SettingsReads())
   const previews = useRef(new PreviewRuns())
-  const { models } = useRouterSpeechModels(host.iii, 'tts', true)
+  const catalog = useRouterSpeechModels(host.iii, 'tts', true)
+  // A failed lookup cannot rule out a literal id containing "::".
+  const models = catalog.error === null ? catalog.models : null
   const playback = useBrowserPlayback()
 
   /** Read the record again; `false` (with the reason in `loadError`) when that failed. */

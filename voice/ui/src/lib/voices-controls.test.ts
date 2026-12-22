@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { VoicesSection } from '../page/VoicesSection'
 import { PresetEditor } from '../page/PresetEditor'
 import { ChainSettingsNote } from '../page/ChainSettingsNote'
+import { useRouterSpeechModels } from './router'
+import { settingsFate } from './provider-settings'
 import { useSettingsChanged } from './settings-events'
 
 // Run the section's handlers and hooks without a DOM, as in controls.test.
@@ -25,9 +27,9 @@ vi.mock('react', async (original) => ({
 vi.mock('@iii-dev/console-ui', () => ({
   ShadcnInput: 'input', ShadcnButton: 'button', IconButton: 'button', ConfirmDialog: 'dialog', StatusPanel: 'aside',
 }))
-vi.mock('./router', () => ({ useRouterSpeechModels: () => ({ models: [] }), routerModelOptions: () => [] }))
+vi.mock('./router', () => ({ useRouterSpeechModels: vi.fn(() => ({ models: [], error: null })), routerModelOptions: () => [] }))
 vi.mock('./playback', () => ({ useBrowserPlayback: () => ({
-  state: { phase: 'idle' }, play: (synthesize: () => Promise<unknown>) => synthesize(),
+  state: { phase: 'idle' }, stop: vi.fn(), play: (synthesize: () => Promise<unknown>) => synthesize(),
 }) }))
 
 function elements(node: ReactNode): ReactElement<any>[] {
@@ -89,6 +91,16 @@ function section() {
   hooks.effects[0]()
   return { view, call, settings }
 }
+
+it('treats a failed catalog lookup as unknown when carrying provider settings forward', async () => {
+  const { view } = section()
+  await Promise.resolve()
+  view().find(({ props }) => props['aria-label'] === 'Edit a')!.props.onClick()
+  vi.mocked(useRouterSpeechModels).mockReturnValueOnce({ models: [], error: 'offline' })
+  const { models } = view().find((item) => item.type === PresetEditor)!.props
+  const original = { model: 'odd::id', settings: { stability: 0.5 } }
+  expect(settingsFate({ ...original, model: 'local::m' }, original, models)).toBe('unresolved')
+})
 
 it('asks storage for changes and previews the displayed revision', async () => {
   const { view, call } = section()
