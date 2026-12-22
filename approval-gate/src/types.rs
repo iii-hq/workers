@@ -303,6 +303,12 @@ pub struct HookCall {
     pub implicit_namespace: Option<String>,
     #[serde(default)]
     pub arguments: Value,
+    /// This gate held the call and a person's allow released it. The harness
+    /// says so to the gate's later observers of the same call: by then the
+    /// pending record is gone. Absent from an older harness, which still has
+    /// the marked record there.
+    #[serde(default)]
+    pub released: bool,
 }
 
 /// `result.details.error` on a dispatch failure. New harness versions fill
@@ -441,9 +447,11 @@ pub struct ResolveRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ResolveResponse {
-    /// false: unknown/already-resolved pending call.
+    /// true: the decision was taken, and an allowed function runs after this
+    /// answer. false: unknown/already-resolved pending call.
     pub resolved: bool,
-    /// Passthrough from harness::function::resolve.
+    /// Passthrough from harness::function::resolve: whether the turn goes on
+    /// without another decision.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_resumed: Option<bool>,
 }

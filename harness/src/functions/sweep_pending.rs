@@ -52,6 +52,7 @@ pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, Ha
             0
         }
     };
+    crate::decisions::recover(deps).await;
     let compacted = crate::turn_compaction::compact(deps, &listing, AgentMessage::now_ms()).await;
     Ok(SweepResponse {
         ok: true,

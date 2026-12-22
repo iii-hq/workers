@@ -238,7 +238,11 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         approved: false,
     };
 
-    match pending::put(iii, &record).await {
+    let written = {
+        let _handover = deps.handover.lock().await;
+        pending::put(iii, &record).await
+    };
+    match written {
         Err(e) => {
             tracing::warn!(
                 session_id = %input.session_id,
@@ -250,7 +254,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         }
         Ok(Some(prior)) => {
             // A generic pre-call approval can transition into this
-            // filesystem approval while approval::resolve is still running.
+            // filesystem approval while approval::resolve still cleans up.
             // put() has already replaced it atomically; emit the new request
             // so the UI explains why the call remains paused. Same-kind
             // duplicates were returned by evaluate() before reaching here.
@@ -737,6 +741,32 @@ mod tests {
 
             settle().await;
             assert_eq!(log_snapshot(&stack.created).len(), 1);
+        })
+        .await;
+    }
+
+    /// The approved function may fail on a folder while `approval::resolve`
+    /// still removes the record of its approval: the new request waits for
+    /// that, so the removal never takes it along.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_request_is_not_written_while_the_last_answer_is_cleaned_up() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            let cleaning = stack.deps.handover.lock().await;
+            let watch = handle(&stack.deps, jail_input("s_1", "c_1", "/data"));
+            tokio::pin!(watch);
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut watch)
+                .await
+                .expect_err("the request was written over the clean-up");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            drop(cleaning);
+            assert_eq!(watch.await.unwrap(), HookOutput::Hold);
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record["kind"], json!("filesystem_access"));
         })
         .await;
     }

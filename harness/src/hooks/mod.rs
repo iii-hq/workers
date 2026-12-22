@@ -210,6 +210,10 @@ pub struct CallInput {
     /// `description` of this call, when the model gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// on-pre-call only: this hook held the call and the hold was released, so
+    /// a later observer of the same function need not hold it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
 }
 
 /// `harness::hook::on-pre-call` input.

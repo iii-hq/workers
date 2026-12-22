@@ -30,6 +30,11 @@
               "string",
               "null"
             ]
+          },
+          "released": {
+            "default": false,
+            "description": "This gate held the call and a person's allow released it. The harness says so to the gate's later observers of the same call: by then the pending record is gone. Absent from an older harness, which still has the marked record there.",
+            "type": "boolean"
           }
         },
         "required": [

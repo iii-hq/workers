@@ -520,6 +520,10 @@ impl HookRegistry {
 /// The chain reads it and removes it before calling any target.
 const RESUME_AFTER: &str = "resume_after";
 
+/// The `call` field that tells the holder, observing again further down the
+/// chain, that its hold was released.
+const RELEASED: &str = "released";
+
 /// How the chain calls one observer's target.
 #[async_trait]
 pub(crate) trait HookInvoker: Send + Sync {
@@ -1025,6 +1029,12 @@ async fn chain_pre_call(
     let mut annotations = Map::new();
     for binding in chain_slice(bindings, &namespace, &function_id, resume_after) {
         input["call"]["arguments"] = args.clone();
+        if let Some(call) = input["call"].as_object_mut() {
+            call.remove(RELEASED);
+            if resume_after == Some(binding.target.as_str()) {
+                call.insert(RELEASED.into(), Value::Bool(true));
+            }
+        }
         match invoke(invoker, &binding, input.clone()).await {
             HookOutcome::Continue(m) => {
                 if let Some(a) = m.arguments {
@@ -1342,7 +1352,7 @@ fn append_prompt(base: Option<String>, injected: &str) -> Option<String> {
 /// double-apply mutations (and re-hold). The chain resumes after the holder's
 /// first matched binding and keeps every later binding, the holder's own
 /// included: each is a hook of its own. A later `approval::gate` lets the
-/// released call pass because its record is marked approved. If the
+/// released call pass because the chain tells it so ([`RELEASED`]). If the
 /// holder no longer observes the point, nothing runs: the chain shape changed
 /// under the hold and the safe resume point is unknowable.
 fn chain_slice(
@@ -2113,6 +2123,35 @@ mod tests {
         let calls = invoker.calls();
         assert_eq!(ids_of(&calls), vec!["audit"]);
         assert!(calls[0].1.get(RESUME_AFTER).is_none());
+    }
+
+    /// The holder, observing again further down, reads that its hold was
+    /// released: the record it kept of the call is gone by then. Nobody else
+    /// is told, and nobody in a chain that no release resumed.
+    #[tokio::test]
+    async fn a_released_hold_is_told_to_its_later_observers_only() {
+        let chain = || {
+            vec![
+                binding("gate", 10),
+                binding("audit", 20),
+                binding("gate", 30),
+            ]
+        };
+        for (resumed, told) in [(true, vec![false, true]), (false, vec![false; 3])] {
+            let invoker = Scripted::new(&[]);
+            let mut input = call_input("shell::run", json!({}));
+            input["call"][RELEASED] = json!(true);
+            if resumed {
+                input[RESUME_AFTER] = json!("gate");
+            }
+            run_chain(HookPoint::PreCall, &invoker, chain(), input).await;
+            let seen: Vec<bool> = invoker
+                .calls()
+                .iter()
+                .map(|(_, input)| input["call"][RELEASED] == true)
+                .collect();
+            assert_eq!(seen, told, "resumed: {resumed}");
+        }
     }
 
     /// A failing fail-closed hook denies; a failing fail-open one is skipped.

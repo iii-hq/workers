@@ -201,6 +201,7 @@ async fn main() -> Result<()> {
         iii: iii.clone(),
         sink,
         config: cell.clone(),
+        handover: Default::default(),
     });
 
     functions::register_all(&iii, &deps);

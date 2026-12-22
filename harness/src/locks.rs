@@ -66,6 +66,14 @@ impl SessionLocks {
         }
     }
 
+    /// Whether someone holds or waits for the lock of `session_id`.
+    pub fn in_use(&self, session_id: &str) -> bool {
+        self.map
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains_key(session_id)
+    }
+
     /// Keys with an entry (held, waited for, or not yet cleaned).
     #[cfg(test)]
     fn len(&self) -> usize {

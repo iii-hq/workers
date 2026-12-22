@@ -3,6 +3,9 @@
 //! binary (`CARGO_BIN_EXE_harness`) is unavailable.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use approval_gate::testkit::{BootOpts, call, hook_input, state_get, state_set, with_stack};
 use harness::types::TurnRecord;
@@ -70,6 +73,18 @@ async fn seed_held_turn(
     );
     let record = turn_record(session_id, "awaiting_functions", json!(calls));
     state_set(&stack.iii, "harness_turn", session_id, record).await;
+}
+
+/// The harness takes a decision before it carries it out: wait for the call.
+async fn until_done(iii: &iii_sdk::IIIClient, session_id: &str, call_id: &str) {
+    for _ in 0..200 {
+        let turn = state_get(iii, "harness_turn", session_id).await;
+        if turn["calls"][call_id]["state"] == json!("done") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{call_id} never settled");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -198,6 +213,8 @@ async fn resolve_deny_delivers_is_error_through_harness() {
             assert_eq!(res["resolved"], json!(true));
             assert_eq!(res["turn_resumed"], json!(false));
 
+            until_done(iii, "s_2", "c_deny").await;
+
             // The harness wrote the denial into the transcript as an error result.
             let transcript = call(iii, "session::messages", json!({"session_id":"s_2"}))
                 .await
@@ -210,8 +227,84 @@ async fn resolve_deny_delivers_is_error_through_harness() {
             assert_eq!(message["is_error"], json!(true));
 
             let turn = state_get(iii, "harness_turn", "s_2").await;
-            assert_eq!(turn["calls"]["c_deny"]["state"], json!("done"));
             assert_eq!(turn["calls"]["c_other"]["state"], json!("pending"));
+        },
+    )
+    .await;
+}
+
+/// Whoever approves a function that takes long reads at once that the decision
+/// was taken, and the request leaves the inbox while the function runs. Two
+/// people who allow it at the same moment run it once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_does_not_wait_for_the_approved_function() {
+    const TAKES: Duration = Duration::from_secs(4);
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            call(iii, "session::ensure", json!({"session_id":"s_slow"}))
+                .await
+                .expect("ensure session");
+            let (started, ended) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let (starts, ends) = (started.clone(), ended.clone());
+            iii.register_function(
+                "shell::run",
+                RegisterFunction::new_async(move |_req: Value| {
+                    let (starts, ends) = (starts.clone(), ends.clone());
+                    async move {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(TAKES).await;
+                        ends.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+                    }
+                }),
+            );
+            // `c_other` keeps the turn parked after `c_slow`: no model runs.
+            let held = json!({"state": "pending", "function_id": "shell::run",
+                "held_by": "approval::gate"});
+            let calls = json!({"c_slow": held, "c_other": held});
+            let turn = turn_record("s_slow", "awaiting_functions", calls);
+            state_set(iii, "harness_turn", "s_slow", turn).await;
+            for call_id in ["c_slow", "c_other"] {
+                let input = hook_input("s_slow", call_id, "shell::run");
+                let gate = call(iii, "approval::gate", input).await.expect("gate");
+                assert_eq!(gate["decision"], json!("hold"));
+            }
+
+            let allow = json!({"session_id": "s_slow", "function_call_id": "c_slow",
+                "decision": "allow"});
+            let asked = Instant::now();
+            let (one, other) = tokio::join!(
+                call(iii, "approval::resolve", allow.clone()),
+                call(iii, "approval::resolve", allow.clone())
+            );
+            let waited = asked.elapsed();
+            assert!(waited < TAKES / 2, "the approvals waited {waited:?}");
+            let taken = [one.expect("one"), other.expect("other")]
+                .iter()
+                .filter(|answer| answer["resolved"] == json!(true))
+                .count();
+            assert_eq!(taken, 1, "one of the two allows is the decision");
+            let listed = call(
+                iii,
+                "approval::list-pending",
+                json!({"session_id": "s_slow"}),
+            )
+            .await
+            .expect("list");
+            let waiting: Vec<&Value> = listed["pending"]
+                .as_array()
+                .expect("pending")
+                .iter()
+                .map(|record| &record["function_call_id"])
+                .collect();
+            assert_eq!(waiting, [&json!("c_other")]);
+            assert_eq!(ended.load(Ordering::SeqCst), 0, "the function still runs");
+
+            until_done(iii, "s_slow", "c_slow").await;
+            assert_eq!(started.load(Ordering::SeqCst), 1);
+            assert_eq!(ended.load(Ordering::SeqCst), 1);
         },
     )
     .await;

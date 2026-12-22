@@ -114,6 +114,10 @@
           "namespace": {
             "description": "The engine namespace the call runs in.",
             "type": "string"
+          },
+          "released": {
+            "description": "on-pre-call only: this hook held the call and the hold was released, so a later observer of the same function need not hold it again.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -215,6 +219,10 @@
           "namespace": {
             "description": "The engine namespace the call runs in.",
             "type": "string"
+          },
+          "released": {
+            "description": "on-pre-call only: this hook held the call and the hold was released, so a later observer of the same function need not hold it again.",
+            "type": "boolean"
           }
         },
         "required": [

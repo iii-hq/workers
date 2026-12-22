@@ -5378,7 +5378,7 @@ fn retryable_function_result_append_error(error: &HarnessError) -> bool {
             || message.contains("timed out"))
 }
 
-fn interrupted_result() -> call::ResultData {
+pub(crate) fn interrupted_result() -> call::ResultData {
     call::ResultData {
         content: vec![ContentBlock::text(
             "interrupted: executed at most once, result unknown (restart during execution)"

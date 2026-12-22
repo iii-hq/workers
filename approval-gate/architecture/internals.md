@@ -189,7 +189,13 @@ live value and double-emit.
 
 Resolve order: read the record, then the approval mark (an `allow` on a
 `function` record only), then `harness::function::resolve`, then delete,
-then emit. An `allow` the floor refuses asks the harness to deny the call;
+then emit. The harness answers once it has the decision on record, and runs
+the released call after, so `approval::resolve` never waits for the approved
+function. That function may then fail on a folder it needs while resolve still
+cleans up: `Deps.handover` makes the watch's write of the new record and
+resolve's check-and-delete take turns, so the new request is never removed
+with the old one. A later `approval::gate` observer of the released call finds
+no record; the harness tells it `call.released`. An `allow` the floor refuses asks the harness to deny the call;
 when the harness answers `resolved: false` (it no longer holds the call),
 resolve answers `resolved: false` too, and still removes a record that
 describes that hold and emits its event with outcome `aborted` (the call
@@ -219,7 +225,9 @@ carries the mark, so a `deny` that read it unmarked still settles it.
 
 Crash ordering in resolve: `harness::function::resolve` **first**, then
 delete, then emit. A crash between resolve and delete leaks one record until
-turn/session cleanup collects it; a decision is never lost.
+turn/session cleanup collects it; a decision is never lost: a harness that
+dies after its answer carries it out when it is back. An error from
+`harness::function::resolve` means it did not take the decision.
 
 ## Settings: lazy seeding
 

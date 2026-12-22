@@ -103,8 +103,10 @@ sequenceDiagram
   AG--)N: approval::on-pending-created
   UI->>AG: approval::resolve { decision: "allow" }
   AG->>H: harness::function::resolve { action: "execute" }
-  Note over H: re-enqueue turn; run the released call through the remaining call pipeline
+  H-->>AG: { resolved: true } (the decision is on record)
   AG--)N: approval::on-pending-resolved { outcome: "allow" }
+  AG-->>UI: { resolved: true }
+  Note over H: run the released call through the remaining call pipeline, then the next step
 ```
 
 On `deny`, the gate calls `harness::function::resolve` with
@@ -129,7 +131,8 @@ by the test suites when the harness binary is not available:
   `{ session_id, turn_id, function_call_id, action: "execute" }` (release a
   held call) and `{ ..., action: "deliver", is_error, content, details }`
   (settle with a result), idempotent on the deterministic entry id,
-  returning `{ resolved, turn_resumed }`.
+  returning `{ resolved, turn_resumed }` once the answer is on record, without
+  waiting for the released function. An error means it was not taken.
 - **`harness::on-turn-completed`** with at least `turn_id` in the event
   (terminal-turn purge).
 

@@ -7,6 +7,8 @@ use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
+mod decisions;
+
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
     fn future_size<F: std::future::Future>(
@@ -4594,6 +4596,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
         let mut queue = serde_json::Map::new();
         let mut prompts = serde_json::Map::new();
         let mut bindings = serde_json::Map::new();
+        // `decisions`: the answers to held calls already on record, by key.
+        let mut answers = hooks["decisions"].as_object().cloned().unwrap_or_default();
         let mut pending_append = None;
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -4691,6 +4695,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     turn[field] = value.clone();
                 }
             }
+            // `never_answers`: a function that runs for longer than the test.
+            if hooks["never_answers"] == function.as_str() {
+                continue;
+            }
             if refuse(&function, &data) {
                 if lands(&function, &data) {
                     *stored_turn.lock().unwrap() = data["value"].clone();
@@ -4760,6 +4768,20 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                         *stored_turn.lock().unwrap() = hooks["turn_seeded_by_an_observer"].clone();
                     }
                     Value::Array(bindings.values().cloned().collect())
+                }
+                "harness::state::list" if data["scope"] == crate::decisions::SCOPE => {
+                    Value::Array(answers.values().cloned().collect())
+                }
+                "harness::state::compare-and-set" if data["scope"] == crate::decisions::SCOPE => {
+                    let key = data["key"].as_str().unwrap().to_string();
+                    let current = answers.get(&key).cloned().unwrap_or(Value::Null);
+                    let swapped = current == data["expected"];
+                    if swapped && data["value"].is_null() {
+                        answers.remove(&key);
+                    } else if swapped {
+                        answers.insert(key, data["value"].clone());
+                    }
+                    json!({"swapped": swapped, "current": current})
                 }
                 "state::list" | "harness::state::list" => json!([]),
                 "state::list_keys" if data["scope"] == "harness_turn" => json!({"keys": ["s"]}),

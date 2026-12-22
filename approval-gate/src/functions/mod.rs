@@ -94,6 +94,10 @@ pub struct Deps {
     /// Hot-swappable config snapshot, sourced from the `configuration`
     /// worker and reloaded live (see [`crate::configuration`]).
     pub config: ConfigCell,
+    /// Held while a record is replaced by the call's next hold, or removed
+    /// after its answer: the released function may already run, and fail on a
+    /// folder it needs, while `approval::resolve` still cleans up.
+    pub handover: tokio::sync::Mutex<()>,
 }
 
 impl Deps {

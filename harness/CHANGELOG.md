@@ -243,6 +243,14 @@
 - A question's attention item carries the question, whole, as its `description`
   (it carried the conversation's title, so the Console and the channels showed
   the title instead of what was asked).
+- **An approval is taken at once, however long the approved function runs.**
+  `harness::function::resolve` answered only when the released function ended, under the session's
+  lock: past 30 s whoever approved read a timeout, the request stayed listed while its function ran,
+  and an answer to a second call of the same step waited behind the first. It now records the answer
+  and returns, and the call runs after. The answer stays on record until the call settled: one a
+  harness took before it died is carried out by the next, and a call that was already running then is
+  closed as interrupted, not run again. An error means that the answer was not taken. A hook that
+  held a call and observes it again after the release reads `call.released: true`.
 - **A message sent right after a Stop is answered.** While the stopped turn still ended, the
   message joined its queue and the turn's end dropped it: the person saw it in the chat with
   nothing after it. A person's message that comes after `harness::stop` now gets the next turn; so

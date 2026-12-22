@@ -21,9 +21,16 @@
 //! `filesystem_access` records are never marked: their `allow` ignores the
 //! `approved` field.
 //!
+//! Nobody waits for the function: `harness::function::resolve` answers once
+//! the decision is on record there, and the harness runs the call after. So
+//! `resolved: true` says the decision was taken, and the record leaves the
+//! inbox at once, on every surface. An error says the harness did not take
+//! it: the record stays and the person can decide again.
+//!
 //! Crash ordering: `harness::function::resolve` FIRST, then delete, then
 //! emit — a crash between the first two leaks one record until turn/session
-//! cleanup; it can never lose a decision.
+//! cleanup; it can never lose a decision, which a harness that dies after its
+//! answer carries out when it is back.
 //!
 //! `filesystem_access` records (held by `approval::filesystem-access-watch`) additionally
 //! apply `req.access_duration` on allow (spec-pr3-approval-gate.md § Resolve
@@ -220,13 +227,15 @@ async fn resolve_record(
         });
     }
 
-    // Executing an approved call can synchronously hit another hold, most
-    // notably the filesystem-access post-call hook. That follow-up replaces
-    // the original record under the same session/call key before harness
-    // returns. Delete only when the key still contains the record we resolved;
-    // otherwise preserve the replacement. A verification failure is also
-    // cleanup-only: the function has already executed, so returning an error
-    // here could encourage a duplicate retry.
+    // The approved call may already run, and hit another hold, most notably
+    // the filesystem-access post-call hook. That follow-up replaces the
+    // original record under the same session/call key, before this point or
+    // after the lock is released, never in between. Delete only when the key
+    // still contains the record we resolved; otherwise preserve the
+    // replacement. A verification failure is also cleanup-only: the harness
+    // has the decision, so returning an error here could encourage a
+    // duplicate retry.
+    let _handover = deps.handover.lock().await;
     let next_pending = match pending::get(iii, &req.session_id, &req.function_call_id).await {
         Ok(current) => current.filter(|current| !same_hold(current, &record)),
         Err(e) => {

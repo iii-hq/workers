@@ -559,6 +559,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
         iii: iii.clone(),
         sink: Arc::new(Emitter::new(iii.clone())),
         config: config.clone(),
+        handover: Default::default(),
     });
     functions::register_all(&iii, &deps);
 

@@ -15,12 +15,14 @@
 //! floor's denials (`never`, the configuration-write guard) run before that
 //! check, so a call added to `never` after it was held is denied.
 //!
-//! A call a person approved passes: while `approval::resolve` resumes it,
-//! its `function` record is marked approved, and a later binding of this
-//! gate on the same function id and namespace in the same turn answers
-//! `continue` (after the human-only, id, `never` and deny-rule checks, which
-//! still deny). With a policy configured, such a call walks the ladder
-//! without asking the policy again: the person's allow stands over it.
+//! A call a person approved passes: a later binding of this gate on the same
+//! call answers `continue`, because the harness says the hold was released
+//! (`call.released`) or, with a harness that does not, because
+//! `approval::resolve` marked the `function` record approved while it resumes
+//! the call (same function id, namespace and turn). It does so after the
+//! human-only, id, `never` and deny-rule checks, which still deny. With a
+//! policy configured, such a call walks the ladder without asking the policy
+//! again: the person's allow stands over it.
 
 use super::Deps;
 use crate::decision;
@@ -110,6 +112,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         // person approved for this very call: that one walks the ladder
         // without asking the policy again.
         match pending::stored(deps.iii.as_ref(), &input.session_id, &call.id).await {
+            _ if call.released => asker = Asker::Approved,
             Ok(Some(value))
                 if pending::parse_record(&value)
                     .is_some_and(|record| approves(&record, &call, &input.turn_id)) =>
@@ -279,6 +282,9 @@ async fn hold(
     started: std::time::Instant,
 ) -> HookOutput {
     let iii = deps.iii.as_ref();
+    if call.released {
+        return HookOutput::Continue;
+    }
 
     // Idempotency backstop: a duplicate that raced past the check in
     // `handle` re-holds the same call, unless a person already approved it
@@ -1123,6 +1129,43 @@ mod tests {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_held(&stack.iii, &approved_call()).await;
             handle(&stack.deps, hook_input("shell::run")).await.unwrap();
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
+        })
+        .await;
+    }
+
+    /// The harness runs an approved call after `approval::resolve` removed its
+    /// record, and says so to a later observer of this gate: it asks nobody
+    /// again, not the policy either. `never` and a deny rule still deny.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_released_call_passes_with_its_record_gone() {
+        let released = |function_id: &str| {
+            let mut input = hook_input(function_id);
+            input.call.as_mut().unwrap().released = true;
+            input
+        };
+        let absent_policy = || crate::config::PolicyConfig {
+            function_id: "test-policy::absent".into(),
+            timeout_ms: 500,
+        };
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for policy in [None, Some(absent_policy())] {
+                *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                    rules: vec![json!("!mail::delete")],
+                    never: vec!["mail::send".into()],
+                    policy,
+                    ..crate::config::WorkerConfig::default()
+                });
+                assert_eq!(
+                    handle(&stack.deps, released("shell::run")).await.unwrap(),
+                    HookOutput::Continue
+                );
+                for denied in ["mail::delete", "mail::send", "approval::resolve"] {
+                    let answer = handle(&stack.deps, released(denied)).await.unwrap();
+                    assert!(matches!(answer, HookOutput::Deny { .. }), "{denied}");
+                }
+            }
             settle().await;
             assert!(log_snapshot(&stack.created).is_empty());
         })

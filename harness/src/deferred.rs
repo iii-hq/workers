@@ -27,10 +27,30 @@ fn apply_deferred_contract_updates_after_append(
     crate::call::apply_contract_updates_after_append(ledger, call_id, updates);
 }
 
-/// Settle a pending call and resume the parked turn.
+/// Settle a pending call and resume the parked turn. Returns once the call
+/// settled: for a released one, once its function ended. A person's answer
+/// goes through [`crate::decisions::accept`], which does not wait.
 pub async fn resolve(
     deps: &Deps,
     req: FunctionResolveRequest,
+) -> Result<FunctionResolveResponse, HarnessError> {
+    settle(deps, req, None).await
+}
+
+/// [`resolve`] for an answer on record, which names the hold it answers by its
+/// `pending_at`: a later hold of the same call is not touched.
+pub(crate) async fn resolve_recorded(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+    pending_at: Option<i64>,
+) -> Result<FunctionResolveResponse, HarnessError> {
+    settle(deps, req, Some(pending_at)).await
+}
+
+async fn settle(
+    deps: &Deps,
+    mut req: FunctionResolveRequest,
+    answered_hold: Option<Option<i64>>,
 ) -> Result<FunctionResolveResponse, HarnessError> {
     let _guard = deps.locks.guard(&req.session_id).await;
     let cfg = deps.cfg().await;
@@ -53,9 +73,23 @@ pub async fn resolve(
     let Some(checkpoint) = record.calls.get(&req.function_call_id).cloned() else {
         return Ok(not_resolved());
     };
-    if checkpoint.state != CallState::Pending {
+    match (checkpoint.state, answered_hold) {
+        (CallState::Pending, None) => {}
+        (CallState::Pending, Some(pending_at)) if pending_at == checkpoint.pending_at => {}
+        // A released call runs only under this lock: found dispatched here, it
+        // was cut off (the harness died, or the store failed after it ran).
+        (CallState::Dispatched, Some(_)) => {
+            let interrupted = crate::turn_loop::interrupted_result();
+            req = FunctionResolveRequest {
+                action: Some("deliver".into()),
+                content: Some(interrupted.content),
+                is_error: Some(interrupted.is_error),
+                details: Some(interrupted.details),
+                ..req
+            };
+        }
         // Already delivered / unknown — duplicate resolves are no-ops.
-        return Ok(not_resolved());
+        _ => return Ok(not_resolved()),
     }
 
     let action = req.action.as_deref().unwrap_or("deliver");

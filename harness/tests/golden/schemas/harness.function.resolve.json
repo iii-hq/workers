@@ -255,11 +255,11 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "resolved": {
-        "description": "False when the call is unknown, already done, or (execute) not held.",
+        "description": "False when the call is unknown, already done or answered, or (execute) not held. True for a held call says that the answer is recorded and will be carried out, not that the released function ended.",
         "type": "boolean"
       },
       "turn_resumed": {
-        "description": "True when this resolve re-enqueued the turn.",
+        "description": "True when the turn goes on without another answer.",
         "type": "boolean"
       }
     },

@@ -11,13 +11,13 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ResolveFsScope {
     #[serde(default)]
     pub grants: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct FunctionResolveRequest {
     pub session_id: String,
     pub turn_id: String,
@@ -41,9 +41,11 @@ pub struct FunctionResolveRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FunctionResolveResponse {
-    /// False when the call is unknown, already done, or (execute) not held.
+    /// False when the call is unknown, already done or answered, or (execute)
+    /// not held. True for a held call says that the answer is recorded and
+    /// will be carried out, not that the released function ended.
     pub resolved: bool,
-    /// True when this resolve re-enqueued the turn.
+    /// True when the turn goes on without another answer.
     pub turn_resumed: bool,
 }
 
@@ -51,5 +53,5 @@ pub async fn handle(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
-    crate::deferred::resolve(deps, req).await
+    crate::decisions::accept(deps, req).await
 }
