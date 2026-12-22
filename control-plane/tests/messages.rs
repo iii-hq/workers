@@ -645,6 +645,13 @@ async fn the_agents_reply_carries_the_mark_and_a_draft_is_edited_before_it_is_se
     .unwrap();
     assert_eq!(thread["messages"][1]["role"], "agent");
     assert!(w.items("open").await.is_empty());
+    // The item says the agent answered it, asked for on this machine.
+    let closed = w.items("resolved").await;
+    assert_eq!(
+        closed[0]["resolved_by"]["actor"]["type"], "agent",
+        "{closed:?}"
+    );
+    assert_eq!(closed[0]["resolved_by"]["origin"], "local", "{closed:?}");
     // The person's own edited text has no mark.
     let id2 = w.receive(inbound("T:D5", "m1", "Again?")).await;
     let item2 = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
