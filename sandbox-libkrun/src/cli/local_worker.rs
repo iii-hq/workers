@@ -1563,12 +1563,13 @@ pub(crate) async fn start_worker_impl(
     // fails the start cleanly (rather than inside the detached __vm-boot child),
     // and never silently falls back to a per-worker clone.
     let (rootfs_lower, rootfs_mode, rootfs_upper) = if overlay {
-        let erofs_img = match crate::cli::erofs::ensure_base_erofs(&base_rootfs) {
-            Ok(s) => s,
-            Err(e) => {
-                return Err(format!("failed to build base erofs: {}", e));
-            }
-        };
+        // Off this thread: it can take minutes on a slow disk, and the keepalive runs here.
+        let base = base_rootfs.clone();
+        let erofs_img =
+            tokio::task::spawn_blocking(move || crate::cli::erofs::ensure_base_erofs(&base))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("failed to build base erofs: {e}"))?;
         let upper = if crate::cli::upper::has_golden() {
             match crate::cli::upper::ensure_upper_ext4(&managed_dir) {
                 Ok(p) => Some(p),

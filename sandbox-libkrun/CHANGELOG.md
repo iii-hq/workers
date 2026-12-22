@@ -372,6 +372,13 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
 
 ### Fixed
 
+- **A first pull on a slow disk.** The adapter extracted an image on the thread
+  that also sends its keepalive, so an extraction of over 60 s made the engine
+  drop the adapter, and `sandbox::create` failed with S301 (`adapter
+  sandbox-libkrun not connected`). The extraction and the cleanup before it now
+  run on a blocking thread, which holds the pull lock of the image until they
+  end. The read-only image of a `worker::start` with no build, and the removal
+  of the folder of a stopped sandbox, leave the thread of the keepalive too.
 - **A sandbox shows its whole RAM.** A `vm` sandbox got the worker VM's
   memory cap: `/proc/meminfo` showed `MemTotal` as 3/4 of `memory_mb` (768
   MiB for 1024), but `sandbox::exec` commands run outside the worker cgroup,

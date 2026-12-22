@@ -126,6 +126,13 @@ impl OverlayLayout {
     }
 }
 
+/// [`OverlayLayout::cleanup`] of a sandbox, off this thread: the upper of a jail can hold a large
+/// tree, and the keepalive of the adapter runs on the thread of its handlers.
+pub async fn remove_sandbox(id: Uuid) {
+    let remove = move || OverlayLayout::for_sandbox(id).cleanup();
+    let _ = tokio::task::spawn_blocking(remove).await;
+}
+
 /// Removes `path` and all under it, a folder or a file (a link itself, never
 /// its target); a path already gone is no error. See [`remove_tree_at`].
 pub(crate) fn remove_tree(path: &Path) -> io::Result<()> {
