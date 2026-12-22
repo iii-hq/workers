@@ -230,12 +230,35 @@ active.
 ```yaml
 gh_executable: ""            # path to gh; empty = `gh` on PATH
 token: "${GH_TOKEN}"         # secret://NAME, env://NAME, ${VAR} or the token; empty = ambient `gh auth login`
+allowed_hosts: []            # other hosts a call may name; empty = "owner/name" only
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
 ```
 
 Other keys (and their defaults) live in [`src/config.rs`](src/config.rs).
+
+### Which server a call reaches
+
+gh calls whatever host a repository names (`HOST/OWNER/REPO`, or a whole
+address), with the names in the path and with `GH_ENTERPRISE_TOKEN` when it is
+set. An agent that something it read talked into such a call would hand data
+to a stranger's server. So `repo` is `owner/name` in every function that takes
+one, and the call goes to the host gh itself uses: github.com, or `GH_HOST` of
+the worker's environment.
+
+To name another host in a call (`ghe.example.com/owner/name`), list it in
+`allowed_hosts`. Only that host is taken: no pattern, no subdomain, no other
+port (`github::pr::attention` and `github::pr::reply` need a host without a
+port: `gh api` takes none). gh sends `GH_ENTERPRISE_TOKEN` to every host
+listed. The next call follows a change. Everything else is refused before gh
+starts, with an error that names the setting and does not repeat the value.
+
+`github::info` answers `repo_boundary: true` when the worker holds to this; an
+older worker has no such function and passes any host on.
+
+`github::exec` and `github::api` are outside it: they run what they are given,
+so they can reach any host. That is one reason they wait for an approval.
 
 ### The token
 

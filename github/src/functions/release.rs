@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{argv, push_bool, push_opt};
+use crate::repo::{Repo, Word};
 
 pub const LIST_ID: &str = "github::release::list";
 pub const LIST_DESC: &str =
@@ -20,7 +21,7 @@ pub const CREATE_DESC: &str = "Create a GitHub release for a tag, optionally as 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Maximum number of results (gh default: 30).
     pub limit: Option<u32>,
 }
@@ -41,9 +42,9 @@ pub fn list_args(r: &ListRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ViewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Release tag (e.g. "v1.2.0").
-    pub tag: String,
+    pub tag: Word,
 }
 
 pub fn view_args(r: &ViewRequest) -> Vec<String> {
@@ -61,9 +62,9 @@ pub fn view_args(r: &ViewRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Tag to release (created at target if it does not exist).
-    pub tag: String,
+    pub tag: Word,
     /// Release title.
     pub title: Option<String>,
     /// Release notes body (markdown).

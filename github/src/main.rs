@@ -9,7 +9,6 @@ use anyhow::Result;
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
-use tokio::sync::RwLock;
 
 use github::config::Config;
 use github::configuration;
@@ -87,7 +86,7 @@ async fn main() -> Result<()> {
         }
     };
 
-    let cell: configuration::ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
+    let cell = configuration::config_cell(cfg);
 
     configuration::observe_config_changes(&iii, cell.clone());
     configuration::reconcile(&iii, &cell).await;
@@ -104,7 +103,7 @@ async fn main() -> Result<()> {
     // attribute the assets.
     github::ui::register(&iii);
 
-    tracing::info!("github worker ready: 32 typed functions + github::exec + github::api");
+    tracing::info!("github worker ready: 33 typed functions + github::exec + github::api");
 
     wait_for_shutdown_signal().await?;
     tracing::info!("github worker shutting down");

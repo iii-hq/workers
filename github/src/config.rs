@@ -27,6 +27,12 @@ pub struct Config {
     /// the token itself. Empty = the child inherits the worker's environment
     /// (ambient `gh auth login` state or an already-exported GH_TOKEN).
     pub token: String,
+    /// Other hosts that a call may name, as in `ghe.example.com/owner/name`:
+    /// each as gh takes it, with its port when it has one. Empty = a call
+    /// names `owner/name` only, on the host gh itself uses (github.com, or
+    /// `GH_HOST` of the worker's environment). gh sends its enterprise token
+    /// (`GH_ENTERPRISE_TOKEN`) to every host listed here.
+    pub allowed_hosts: Vec<String>,
     /// Timeout applied when a call does not pass `timeout_ms`, in ms.
     pub default_timeout_ms: u64,
     /// Upper clamp for any per-call `timeout_ms`, in ms.
@@ -42,6 +48,7 @@ impl Default for Config {
             webhooks: Default::default(),
             gh_executable: String::new(),
             token: String::new(),
+            allowed_hosts: Vec::new(),
             default_timeout_ms: 30_000,
             max_timeout_ms: 120_000,
             max_output_bytes: 1_048_576,
@@ -99,6 +106,9 @@ impl Config {
         }
         if config.webhooks.orphan_grace_minutes > crate::webhooks::MAX_ORPHAN_GRACE_MINUTES {
             anyhow::bail!("webhooks.orphan_grace_minutes must be 0..=1440");
+        }
+        if !config.allowed_hosts.iter().all(|h| crate::repo::is_host(h)) {
+            anyhow::bail!("allowed_hosts takes hosts like ghe.example.com or ghe.example.com:8443");
         }
         Ok(config)
     }

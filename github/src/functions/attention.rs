@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::{CHECKS_OK, OK, argv, expect_ok, parse_stdout, pr, push_opt};
 use crate::config::Config;
 use crate::gh;
+use crate::repo::Repo;
 
 pub const ATTENTION_ID: &str = "github::pr::attention";
 pub const ATTENTION_DESC: &str = "Say what a pull request still needs: one verdict, with the checks that are pending or failed, the review threads of a bot that are waiting for an answer, and what a person must look at. Only `clean` means done: a green check does not mean a clean review.";
@@ -53,7 +54,7 @@ const BODY_MAX_CHARS: usize = 1500;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AttentionRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
 }
@@ -141,51 +142,13 @@ pub struct AttentionThread {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReplyRequest {
     /// Target repository, "owner/name".
-    #[serde(deserialize_with = "reply_repo")]
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// Id of the review comment to reply to: the first comment of its thread.
     pub comment_id: u64,
     /// Reply body (markdown).
     pub body: String,
-}
-
-/// `owner/name`, or `host/owner/name` for a GitHub Enterprise host, as
-/// (host, owner, name). owner and name are GitHub names (`[A-Za-z0-9._-]`,
-/// never `.` or `..`): the reply puts them into a REST path, where `?`, `#`
-/// or `..` would reach another endpoint.
-fn split_repo(repo: &str) -> Option<(Option<&str>, &str, &str)> {
-    let parts: Vec<&str> = repo.split('/').collect();
-    if parts.iter().any(|p| p.is_empty()) {
-        return None;
-    }
-    let (host, owner, name) = match parts[..] {
-        [owner, name] => (None, owner, name),
-        [host, owner, name] => (Some(host), owner, name),
-        _ => return None,
-    };
-    let named = |p: &str| {
-        p != "."
-            && p != ".."
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    };
-    (named(owner) && named(name)).then_some((host, owner, name))
-}
-
-fn bad_repo(repo: &str) -> String {
-    format!("repo must be \"owner/name\" or \"host/owner/name\", got {repo:?}")
-}
-
-/// `ReplyRequest::repo`: rejected while deserializing, because
-/// `register_text`'s argv builder cannot fail.
-fn reply_repo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let repo = String::deserialize(d)?;
-    match split_repo(&repo) {
-        Some(_) => Ok(repo),
-        None => Err(serde::de::Error::custom(bad_repo(&repo))),
-    }
 }
 
 /// The existing `github::pr::checks` argv for this pull request.
@@ -199,9 +162,8 @@ pub fn checks_args(r: &AttentionRequest) -> Vec<String> {
 /// `gh api graphql` argv for [`QUERY`]. owner and name go as `-f` (raw
 /// strings): `-F` would read a value starting with `@` as a file and turn a
 /// numeric one into an Int.
-pub fn graphql_args(r: &AttentionRequest) -> Result<Vec<String>, Error> {
-    let (host, owner, name) = split_repo(&r.repo)
-        .ok_or_else(|| Error::Handler(format!("{ATTENTION_ID}: {}", bad_repo(&r.repo))))?;
+pub fn graphql_args(r: &AttentionRequest) -> Vec<String> {
+    let (host, owner, name) = r.repo.parts();
     let mut a = argv([
         "api",
         "graphql",
@@ -215,15 +177,13 @@ pub fn graphql_args(r: &AttentionRequest) -> Result<Vec<String>, Error> {
         &format!("query={QUERY}"),
     ]);
     push_opt(&mut a, "--hostname", host);
-    Ok(a)
+    a
 }
 
 /// `gh api` argv that posts a reply. `-f`, never `-F`: `-F` would read a body
 /// starting with `@` as a file.
 pub fn reply_args(r: &ReplyRequest) -> Vec<String> {
-    // Deserializing rejected a repo split_repo does not accept; one built in
-    // code that does not split leaves owner and name empty, never verbatim.
-    let (host, owner, name) = split_repo(&r.repo).unwrap_or((None, "", ""));
+    let (host, owner, name) = r.repo.parts();
     let mut a = argv([
         "api",
         "-X",
@@ -247,7 +207,7 @@ pub(crate) async fn attention(
     cfg: &Config,
     r: &AttentionRequest,
 ) -> Result<AttentionResponse, Error> {
-    let query = graphql_args(r)?;
+    let query = graphql_args(r);
     let out = gh::run(cfg, &checks_args(r), None, None)
         .await
         .map_err(Error::from)?;
@@ -967,7 +927,7 @@ mod tests {
     #[test]
     fn graphql_args_pass_variables_and_the_query() {
         assert_eq!(
-            graphql_args(&attention_req("o/r")).unwrap(),
+            graphql_args(&attention_req("o/r")),
             vec![
                 "api".to_string(),
                 "graphql".into(),
@@ -981,13 +941,6 @@ mod tests {
                 format!("query={QUERY}"),
             ]
         );
-    }
-
-    #[test]
-    fn graphql_args_add_the_enterprise_host() {
-        let a = graphql_args(&attention_req("ghe.example.com/o/r")).unwrap();
-        assert_eq!(a[3..6], ["owner=o", "-f", "name=r"]);
-        assert_eq!(a[a.len() - 2..], ["--hostname", "ghe.example.com"]);
     }
 
     fn outcome(exit: i32, stdout: &str, stderr: &str) -> gh::GhOutcome {
@@ -1021,19 +974,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_repo_is_a_handler_error_naming_it() {
-        for repo in [
-            "o", "o/", "/r", "a/b/c/d", "", "o/r?x=", "o/r#x", "o/..", "./r", "h/o/r ",
-        ] {
-            let err = graphql_args(&attention_req(repo)).unwrap_err();
-            assert!(
-                matches!(&err, Error::Handler(m) if m.contains(&format!("{repo:?}"))),
-                "{err}"
-            );
-        }
-    }
-
-    #[test]
     fn checks_args_reuse_the_checks_call() {
         assert_eq!(
             checks_args(&attention_req("o/r")),
@@ -1064,28 +1004,16 @@ mod tests {
     }
 
     #[test]
-    fn reply_adds_the_enterprise_host() {
+    fn a_host_that_is_listed_goes_apart_from_the_path() {
+        crate::repo::allow_hosts(&["ghe.example.com".into()]);
+        let a = graphql_args(&attention_req("ghe.example.com/o/r"));
+        assert_eq!(a[3..6], ["owner=o", "-f", "name=r"]);
+        assert_eq!(a[a.len() - 2..], ["--hostname", "ghe.example.com"]);
         let a = reply_args(&reply_req("ghe.example.com/o/r", "ok"));
         assert_eq!(a[3], "repos/o/r/pulls/7/comments/42/replies");
         assert_eq!(a[a.len() - 2..], ["--hostname", "ghe.example.com"]);
         let a = reply_args(&reply_req("o/my-repo.rs_2", "ok"));
         assert_eq!(a[3], "repos/o/my-repo.rs_2/pulls/7/comments/42/replies");
-    }
-
-    #[test]
-    fn reply_rejects_a_repo_that_would_leave_the_replies_path() {
-        for repo in ["o/r?x=", "o/r#x", "o/r/../../../user/repos?x=", "o/..", "o"] {
-            let req = json!({ "repo": repo, "number": 7, "comment_id": 42, "body": "x" });
-            let err = serde_json::from_value::<ReplyRequest>(req).unwrap_err();
-            assert!(err.to_string().contains(&format!("{repo:?}")), "{err}");
-        }
-        let built = ReplyRequest {
-            repo: "o/r?x=".into(),
-            number: 7,
-            comment_id: 42,
-            body: "x".into(),
-        };
-        assert_eq!(reply_args(&built)[3], "repos///pulls/7/comments/42/replies");
     }
 
     /// The shape of a CodeRabbit inline finding, with made-up text.

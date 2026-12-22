@@ -28,6 +28,7 @@ rules:
   - '!github::on-secret-change'
   - '!github::on-called'
   - '!github::pr::on-event'
+  - github::info
   - github::pr::list
   - github::pr::view
   - github::pr::diff
