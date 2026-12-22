@@ -591,7 +591,7 @@ export function ProjectPanel({
   const [finishedOpen, setFinishedOpen] = useState(false)
   const [scheduledOpen, setScheduledOpen] = useState(false)
   const roots = useMemo(() => (visibleIds ? pruneTree(group.roots, visibleIds) : group.roots), [group.roots, visibleIds])
-  const items = useMemo(() => flattenRows(roots, closed, shownAll, openGroups, FIRST_CHILDREN), [roots, closed, shownAll, openGroups])
+  const items = useMemo(() => flattenRows(roots, closed, shownAll, openGroups, FIRST_CHILDREN, ctx.flags.orphans), [roots, closed, shownAll, openGroups, ctx.flags.orphans])
   const isOpen = open || forceOpen
   const h = ctx.handlers
   const running = ctx.running(group.projectId) ?? group.running

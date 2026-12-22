@@ -18,6 +18,7 @@ import {
   leavesFor,
   marksOf,
   matchesStartedBy,
+  money,
   moreLine,
   originKey,
   projectBadge,
@@ -26,6 +27,7 @@ import {
   splitBriefing,
   startRefusal,
   startedByOf,
+  stuckTotal,
   terminalStatus,
   terminalWaiting,
   CONTEXT_BODY,
@@ -50,7 +52,7 @@ function counts(over: Partial<SummaryCounts> = {}): SummaryCounts {
     stuck: { failed: 0, unknown: 0, orphan: 0, queued: 0 },
     waiting_on_you: { approval: 0, question: 0, action_required: 0, conflict: 0 },
     running: 0,
-    spend: { cost_usd: null, input_tokens: 0, output_tokens: 0 },
+    spend: { cost_usd: 0, input_tokens: 0, output_tokens: 0 },
     ...over,
   }
 }
@@ -151,6 +153,14 @@ describe('the briefing', () => {
     const stuck = briefingProject('p', 'A', counts({ stuck: { failed: 3, unknown: 0, orphan: 0, queued: 0 } }))
     expect(projectBadge(stuck)).toEqual({ tone: 'alert', text: '3 stuck' })
     expect(projectBadge(briefingProject('p', 'A', counts()))).toBeNull()
+  })
+
+  it('counts everything stopped as stuck, what no worker takes included', () => {
+    expect(stuckTotal(counts({ stuck: { failed: 1, unknown: 2, orphan: 3, queued: 4 } }))).toBe(10)
+  })
+
+  it('tells nothing spent from a cost nobody measured', () => {
+    expect([money(0), money(undefined), money(null)]).toEqual(['$0.00', '$0.00', 'not measured'])
   })
 
   it('phrases tickets, spend and long strips', () => {

@@ -20,7 +20,7 @@ import {
   ticketKey,
   ticketTitle,
 } from './company'
-import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideKind, outsideStartedBy, outsideStatus, outsideTitle } from './model-outside'
+import { inOutsidePart, isOutside, outsideActions, outsideKind, outsideStartedBy, outsideStatus, outsideTitle } from './model-outside'
 import { buildTree, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
 import type { ActivitySummary, AttentionItem, ProjectRow } from './types'
 
@@ -52,18 +52,18 @@ export function isWorker(a: Pick<ActivitySummary, 'kind'>): boolean {
   return a.kind.startsWith('worker.')
 }
 
-const NOT_WORK = new Set(['workflow.node', 'worker.instance', 'process.listener', 'process.outside', 'container'])
+/** Parts of other work, and what holds work without doing it (a ticket, a schedule): never "running". */
+const NEVER_RUNS = new Set(['workflow.node', 'worker.instance', 'process.listener', 'process.outside', 'container', 'message.thread', 'ticket', 'schedule'])
+const IN_PROGRESS = new Set(['starting', 'running', 'stopping'])
 
 /**
- * The one definition of "running" in the Console: what `control-plane::summary::get`
- * counts (summary.rs: not finished, and not a workflow node, worker instance or
- * listener). Queued, waiting and paused work, scheduled tasks and a terminal agent
- * idle at its prompt all count, as they do in the summary.
+ * The one definition of "running" in the Console, the rule of
+ * `control-plane::summary::get` (summary.rs): work in progress now. What
+ * waits, is paused, is queued, sits idle at its prompt or is an orphan does
+ * not run. `tests/fixtures/running.json` holds both to the same answers.
  */
-export function countsAsRunning(a: Pick<ActivitySummary, 'kind' | 'observed_state' | 'attributes'>): boolean {
-  // An outside agent nobody can see (the other outside kinds are never work) is not said to be running.
-  if (a.observed_state === 'unknown' && isOutsideAgent(a)) return false
-  return isActive(a) && !NOT_WORK.has(a.kind)
+export function countsAsRunning(a: Pick<ActivitySummary, 'id' | 'kind' | 'observed_state' | 'reason'>, orphans?: ReadonlySet<string>): boolean {
+  return IN_PROGRESS.has(a.observed_state) && a.reason !== 'idle' && !NEVER_RUNS.has(a.kind) && !orphans?.has(a.id)
 }
 
 /** A ticket with no agent offers "Assign" in its status line, wide or narrow. */
@@ -465,7 +465,7 @@ export interface WorkGroups {
   workers: ActivitySummary[]
 }
 
-function groupOf(id: string, title: string, projectId: string | null, rows: ActivitySummary[], finished: ActivitySummary[], needYou: number): ProjectGroup {
+function groupOf(id: string, title: string, projectId: string | null, rows: ActivitySummary[], finished: ActivitySummary[], needYou: number, orphans: ReadonlySet<string>): ProjectGroup {
   const scheduled = rows.filter(isScheduled)
   const live = rows.filter((a) => !isScheduled(a))
   const roots = buildTree(live)
@@ -479,7 +479,7 @@ function groupOf(id: string, title: string, projectId: string | null, rows: Acti
     scheduled,
     finished: [...finished].sort((a, b) => (b.finished_at ?? 0) - (a.finished_at ?? 0)),
     totals: totalsOf(live),
-    running: rows.filter(countsAsRunning).length,
+    running: rows.filter((a) => countsAsRunning(a, orphans)).length,
     needYou,
   }
 }
@@ -492,6 +492,7 @@ function groupOf(id: string, title: string, projectId: string | null, rows: Acti
 export function workGroups(active: ActivitySummary[], completed: ActivitySummary[], projects: ProjectRow[], attention: AttentionItem[], order: readonly string[] = []): WorkGroups {
   const names = new Map(projects.map((p) => [p.id, p.name || p.id]))
   const needByProject = new Map<string, number>()
+  const orphans = new Set(attention.filter((i) => i.kind === 'orphan').map((i) => i.activity_id ?? ''))
   let needNone = 0
   for (const item of attention) {
     if (item.kind === 'resource_warning') continue
@@ -512,8 +513,8 @@ export function workGroups(active: ActivitySummary[], completed: ActivitySummary
   const groups: ProjectGroup[] = []
   let other: ProjectGroup | null = null
   for (const [key, b] of buckets) {
-    if (key === '') other = groupOf('other', 'Other work', null, b.rows, b.done, needNone)
-    else groups.push(groupOf(`project:${key}`, names.get(key) ?? key, key, b.rows, b.done, needByProject.get(key) ?? 0))
+    if (key === '') other = groupOf('other', 'Other work', null, b.rows, b.done, needNone, orphans)
+    else groups.push(groupOf(`project:${key}`, names.get(key) ?? key, key, b.rows, b.done, needByProject.get(key) ?? 0, orphans))
   }
   const place = (g: ProjectGroup) => {
     const at = order.indexOf(g.projectId ?? '')
@@ -538,7 +539,7 @@ export const GROUP_MIN = 3
 export const FIRST_CHILDREN = 8
 
 /** Siblings of the same kind and name with nothing under them group as "Step name × n". */
-export function groupSiblings(nodes: TreeNode[], parent: ActivitySummary | null, expanded: ReadonlySet<string>): Entry[] {
+export function groupSiblings(nodes: TreeNode[], parent: ActivitySummary | null, expanded: ReadonlySet<string>, orphans?: ReadonlySet<string>): Entry[] {
   const counts = new Map<string, TreeNode[]>()
   const keyOf = (n: TreeNode) => `${rowKindOf(n.activity, parent)}:${rowTitle(n.activity, rowKindOf(n.activity, parent)).name}`
   for (const n of nodes) {
@@ -558,7 +559,7 @@ export function groupSiblings(nodes: TreeNode[], parent: ActivitySummary | null,
         label: rowTitle(n.activity, rowKindOf(n.activity, parent)).name,
         kind: rowKindOf(n.activity, parent),
         nodes: group,
-        running: group.filter((g) => countsAsRunning(g.activity)).length,
+        running: group.filter((g) => countsAsRunning(g.activity, orphans)).length,
         waiting: group.filter((g) => g.activity.observed_state === 'waiting' || g.activity.attention_count > 0).length,
       })
     } else out.push({ type: 'row', node: n })
@@ -590,11 +591,12 @@ export function flattenRows(
   shownAll: ReadonlySet<string>,
   openGroups: ReadonlySet<string> = new Set(),
   cap = FIRST_CHILDREN,
+  orphans?: ReadonlySet<string>,
 ): FlatItem[] {
   const out: FlatItem[] = []
   const walk = (list: TreeNode[], depth: number, parent: ActivitySummary | null, guides: ('line' | 'blank')[]) => {
     const capped = depth > 0 && !shownAll.has(parent?.id ?? '') && list.length > cap + 1
-    const entries = groupSiblings(capped ? list.slice(0, cap) : list, parent, openGroups)
+    const entries = groupSiblings(capped ? list.slice(0, cap) : list, parent, openGroups, orphans)
     entries.forEach((entry, i) => {
       const last = i === entries.length - 1 && !capped
       if (entry.type === 'group') {

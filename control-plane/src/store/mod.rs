@@ -257,30 +257,6 @@ impl Store {
             .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))?)
     }
 
-    /// Per project: `(active activities, open attention items)`.
-    pub fn project_counts(&self) -> Result<std::collections::HashMap<String, (u32, u32)>> {
-        let conn = self.conn();
-        let mut map: std::collections::HashMap<String, (u32, u32)> =
-            std::collections::HashMap::new();
-        let mut active = conn.prepare(
-            "SELECT project_id, COUNT(*) FROM activities WHERE project_id IS NOT NULL
-               AND observed_state NOT IN ('stopped','completed','failed') GROUP BY project_id",
-        )?;
-        for row in active.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (id, n) = row?;
-            map.entry(id).or_default().0 = n as u32;
-        }
-        let mut attention = conn.prepare(
-            "SELECT a.project_id, COUNT(*) FROM attention t JOIN activities a ON a.id = t.activity_id
-             WHERE t.state = 'open' AND a.project_id IS NOT NULL GROUP BY a.project_id",
-        )?;
-        for row in attention.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (id, n) = row?;
-            map.entry(id).or_default().1 = n as u32;
-        }
-        Ok(map)
-    }
-
     pub fn providers(&self) -> Result<Vec<ProviderRow>> {
         let conn = self.conn();
         let mut statement = conn.prepare(

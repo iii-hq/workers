@@ -59,7 +59,7 @@ pub fn summary(ctx: &Ctx, scope: Option<&Scope>) -> Result<ResourcesSummary, Sto
     let today = usage::day_start(iii_activity::now_ms(), settings.day_offset_minutes);
     let costs = ctx.store.with_conn(|c| usage::by_project(c, today))?;
     let total = ctx.store.with_conn(|c| usage::totals(c, None, today))?;
-    let counts = ctx.store.project_counts()?;
+    let counts = crate::summary::per_project(&ctx.store)?;
     let mut projects: Vec<&String> = counts.keys().chain(costs.keys()).collect();
     projects.sort();
     projects.dedup();
@@ -72,7 +72,7 @@ pub fn summary(ctx: &Ctx, scope: Option<&Scope>) -> Result<ResourcesSummary, Sto
             json!({
                 "project_id": id, "active_count": active, "attention_count": attention,
                 "cpu_percent": ctx.resources.project_cpu(id), "rss_bytes": ctx.resources.project_rss(id),
-                "cost_today_usd": cost.usd, "tokens_today": cost.tokens,
+                "cost_today_usd": cost.cost(), "tokens_today": cost.tokens,
             })
         })
         .collect();
@@ -105,7 +105,7 @@ pub fn summary(ctx: &Ctx, scope: Option<&Scope>) -> Result<ResourcesSummary, Sto
         top: ctx.store.with_conn(|c| top(c, scope))?,
         heavy: Vec::new(),
         ports,
-        cost_today: Some(json!({ "usd": total.usd, "tokens": total.tokens })),
+        cost_today: Some(json!({ "usd": total.cost(), "tokens": total.tokens })),
         capabilities: ctx.resources.capabilities(),
         system_worker: ctx.resources.system().as_str().to_owned(),
     })

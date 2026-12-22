@@ -266,7 +266,11 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         }
         let history_seq = newest_history(conn, &grants, &chosen, since)?;
         let mut active: HashMap<String, i64> = HashMap::new();
-        for row in rows.iter().filter(|r| r.finished.is_none() && !is_final(&r.value)) {
+        for row in rows.iter().filter(|r| {
+            r.finished.is_none()
+                && !is_final(&r.value)
+                && r.value["kind"].as_str().is_some_and(crate::summary::is_work)
+        }) {
             *active.entry(row.project.clone()).or_default() += 1;
         }
         let mut attention_count: HashMap<String, i64> = HashMap::new();
