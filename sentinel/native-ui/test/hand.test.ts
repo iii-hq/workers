@@ -73,6 +73,57 @@ describe('a reading that ranks another first', () => {
     expect(called(host, 'sentinel::investigate')).toEqual([{ group_id: 'grp_smtp' }])
   })
 
+  it('comes back to the one it was left from, though another ranks before it by then', async () => {
+    let page = 0
+    const ways: [string, (host: TestHost) => Promise<unknown>, (host: TestHost) => Promise<unknown>][] = [
+      [
+        'handed to a chat',
+        async (host) => {
+          await host.press('fix')
+          await host.env({ visible: false })
+        },
+        (host) => host.env({ visible: true }),
+      ],
+      [
+        'an error of it opened',
+        async (host) => {
+          page = await host.mount('error', { id: 'grp_wh', error: 'occ_wh_0' })
+        },
+        (host) => host.unmount(page),
+      ],
+      ['the lanes looked at', (host) => host.shortcut('l'), (host) => host.shortcut('l')],
+    ]
+    for (const [why, leave, back] of ways) {
+      const w = two()
+      w.groups.smtp.row.status = 'resolved'
+      const host = await on('root', {}, w, WIDE)
+      expect(read(host, 'desk-title')).toEqual(['warehouse-api sent no reply'])
+      await leave(host)
+      const g = w.groups.stock
+      g.times.push(...[3, 2, 1].map((s) => host.clock - s * SECOND))
+      Object.assign(g.row, { status: 'regressed', regressed_at_ms: host.clock - 3000, last_seen_ms: host.clock - 1000 })
+      await changed(host, 'stock')
+      await back(host)
+      expect(tagged(host, 'pick:')[0].props?.testTag, why).toBe('pick:grp_stock')
+      expect(read(host, 'desk-title'), why).toEqual(['warehouse-api sent no reply'])
+      host.dispose()
+    }
+  })
+
+  it('a window out of sight is no pick: it begins with what ranks first', async () => {
+    const w = two()
+    const host = await on('root', {}, w, WIDE)
+    expect(read(host, 'desk-title')).toEqual(['SMTP 421 too many connections'])
+    urgent(w)
+    w.groups.smtp.times = w.groups.smtp.times.map((t) => t - 3 * HOUR)
+    w.groups.smtp.row.last_seen_ms = w.groups.smtp.times.at(-1)
+    await changed(host, 'stock')
+    expect(read(host, 'desk-title')).toEqual(['SMTP 421 too many connections'])
+    await host.env({ visible: false })
+    await host.env({ visible: true })
+    expect(read(host, 'desk-title')).toEqual([read(host, 'pick:grp_stock')[0]])
+  })
+
   it('keeps the one shown on a desk also when somebody else closed it', async () => {
     const w = two()
     const host = await on('root', {}, w, WIDE)

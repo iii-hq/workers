@@ -5,9 +5,9 @@ import { apart, chainOf, isSame, shapeOf, stepsOf, wholeText } from '../src/mode
 import { dailyOf, goingUntil, hasStopped, heatOf, isGoing, likeLastWeek, paceText, stretchOf } from '../src/model/hours'
 import { HUES, huesOf, readKept } from '../src/model/hues'
 import { windowOf } from '../src/model/lanes'
-import { isFound, near, silence } from '../src/model/problems'
+import { cardsOf, isFound, near, silence } from '../src/model/problems'
 import { DAY, HOUR, MINUTE } from '../src/model/time'
-import { aboutText, firstSentence, why } from '../src/model/words'
+import { aboutText, firstSentence, labelOf, why } from '../src/model/words'
 import { at, clockOf, GROUPS, NOW } from './data'
 
 const clock = clockOf(NOW)
@@ -86,6 +86,20 @@ describe('the days by hour', () => {
     expect(likeLastWeek(hours(friday(0, [10])), clock, NOW)).toBe(null)
   })
 
+  it('say of an hour what is of that hour, and of the day what is of the day', () => {
+    const times = [at(-1, 10, 21), at(-1, 13, 46), at(-1, 15, 37), at(0, 9, 5), at(0, 9, 40)]
+    const heat = heatOf(hours(times), clock, NOW, { ...KNOWN, first: times[0] })
+    const text = (r: number, hour: number) => heat?.tell(r, hour - Number(heat.columns[0])).text
+    expect(text(0, 13)).toBe('At 13:46. The first day, from 10:21 to 15:37.')
+    // All of the day is in that hour.
+    expect(text(1, 9)).toBe('09:05 to 09:40.')
+    const later = heatOf(hours(times), clock, NOW, { ...KNOWN, first: at(-9, 1) })
+    expect(later?.tell(0, 13 - Number(later.columns[0])).text).toBe('At 13:46. That day from 10:21 to 15:37.')
+    // Without the moments, the hour of an error is all that is known of it.
+    const rough = heatOf(hours(times, false), clock, NOW, KNOWN)
+    expect(rough?.tell(0, 13 - Number(rough.columns[0])).text).toBe('That day from 10:00 to 16:00.')
+  })
+
   it('make a habit of one that comes most days', () => {
     const nights = hours([-5, -4, -3, -2, -1, 0].map((d) => at(d, 3, 1)))
     expect(dailyOf(nights, clock, NOW)).toBe('1 a night')
@@ -128,6 +142,25 @@ describe('a silence', () => {
   it('is not measured without where it began', () => {
     const old = problem({ status: 'ignored', ignore_rule: { kind: 'occurrences', count: 50 } })
     expect(silence(old)).toBe(null)
+  })
+})
+
+describe('where a problem stands', () => {
+  const stands = (more: object) => {
+    const watch = { on: true, since: 0, lost: null }
+    const around = { day: null, clock, looks: new Map(), allLooks: true, sent: {}, now: NOW, watch }
+    const { word, detail } = labelOf(cardsOf([problem(more)], around)[0], clock, NOW)
+    return `${word} ${detail}`
+  }
+  it('is not open once it was closed or silenced', () => {
+    const silent = (ignore_rule: object) => stands({ status: 'ignored', ignore_rule })
+    expect(silent({ kind: 'forever' })).toBe('Silenced for good')
+    expect(silent({ kind: 'occurrences', count: 50 })).toBe('Silenced until 50 more')
+    expect(silent({ kind: 'version_change' })).toBe('Silenced until a new version runs')
+    const closed = { status: 'resolved', resolved_at_ms: at(0, 13, 46) }
+    expect(stands(closed)).toBe('Closed at 13:46')
+    expect(stands({ ...closed, resolve_until_version_change: true })).toBe('Closed until a new version runs')
+    expect(stands({ status: 'new' })).toMatch(/^(New|Open|Still going) /)
   })
 })
 
@@ -262,6 +295,15 @@ describe('what comes from outside', () => {
     expect(problem({ title: 'Error: no reply in <n> s for <str>' }).title).toBe('no reply in … s for …')
     expect(problem({ title: 'TypeError: x is <n>' }).title).toBe('TypeError: x is …')
     expect(problem({ title: 'Error: ' }).title).toBe('An error without a message')
+    // As the worker's own test has them: a conversation is called what its page is.
+    for (const [title, said] of [
+      ['TypeError: <str> is not a function', 'TypeError: … is not a function'],
+      ['SmtpError: <n> <n>.<n> too many connections from <n>', 'SmtpError: … too many connections from …'],
+      ['login of [redacted:email] failed', 'login of … failed'],
+      ['a <b> and [x]', 'a <b> and [x]'],
+      [`E: ${'word <id> '.repeat(20)}`.slice(0, 120), `E: ${'word … '.repeat(11)}word…`],
+    ])
+      expect(problem({ title }).title).toBe(said)
   })
 
   it('an error in the words of a person', () => {

@@ -154,6 +154,8 @@ interface Day {
   start: number
   /** Errors by hour of the day. */
   hours: number[]
+  /** The first and the last of each hour that had any. */
+  within: Map<number, { first: number; last: number }>
   first: number
   last: number
   /** Whether first and last are to the minute. */
@@ -175,8 +177,18 @@ function reckon(h: Hours, clock: Clock): Day[] {
   const days = new Map<number, Day>()
   const add = (at: number, n: number, until: number, exact: boolean) => {
     const start = midnight(clock, at)
-    const day = days.get(start) ?? { start, hours: new Array<number>(24).fill(0), first: at, last: until, exact }
-    day.hours[parts(clock, at).hour] += n
+    const day = days.get(start) ?? {
+      start,
+      hours: new Array<number>(24).fill(0),
+      within: new Map(),
+      first: at,
+      last: until,
+      exact,
+    }
+    const { hour } = parts(clock, at)
+    day.hours[hour] += n
+    const own = day.within.get(hour) ?? { first: at, last: until }
+    day.within.set(hour, { first: Math.min(own.first, at), last: Math.max(own.last, until) })
     day.first = Math.min(day.first, at)
     day.last = Math.max(day.last, until)
     days.set(start, day)
@@ -192,8 +204,8 @@ const minuteOf = (clock: Clock, at: number) => {
   return p.hour * 60 + p.minute
 }
 
-const spanText = (clock: Clock, day: Day) => {
-  const [a, b] = [clockTime(clock, day.first).slice(0, 5), clockTime(clock, day.last).slice(0, 5)]
+const spanText = (clock: Clock, of: { first: number; last: number }) => {
+  const [a, b] = [clockTime(clock, of.first).slice(0, 5), clockTime(clock, of.last).slice(0, 5)]
   return a === b ? `At ${a}` : `${a} to ${b}`
 }
 
@@ -269,13 +281,21 @@ export function heatOf(h: Hours, clock: Clock, now: number, known: Known, least 
       const before = all.find((x) => daysAway(clock, x.start, d.start) === -7)
       const same = before && sameHours(clock, before, d)
       const weekday = WEEKDAY_NAMES[parts(clock, d.start).weekday]
-      const then = daysAway(clock, d.start, now) === 0 ? `last ${weekday}` : `the ${weekday} before`
-      const on = going && d === newest && daysAway(clock, d.start, now) === 0
+      const today = daysAway(clock, d.start, now) === 0
+      const then = today ? `last ${weekday}` : `the ${weekday} before`
+      const on = going && d === newest && today
+      const born = known.first !== null && daysAway(clock, known.first, d.start) === 0
+      const own = d.within.get(hour)
+      // The card is of one hour: what is of the whole day says so.
+      const span =
+        n === d.hours.reduce((a, b) => a + b, 0)
+          ? `${born ? 'The first time: ' : ''}${spanText(clock, d)}`
+          : `${own && d.exact ? `${spanText(clock, own)}. ` : ''}${born ? 'The first day, from' : today ? 'Today from' : 'That day from'} ${spanText(clock, d)}`
       return {
         title,
         errors: counted(n, 'error'),
         text: [
-          `${known.first !== null && daysAway(clock, known.first, d.start) === 0 ? 'The first time: ' : ''}${spanText(clock, d)}${same ? `, the same hours as ${then}` : ''}.`,
+          `${span}${same ? `, the same hours as ${then}` : ''}.`,
           on
             ? 'It is still going.'
             : known.stopped && d === newest

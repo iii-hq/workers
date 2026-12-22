@@ -57,6 +57,8 @@ export const gapText = (watch: Watch, from: number, clock: Clock, now: number): 
 
 /** So many wait that what is on screen is behind. */
 export const FAR = 25
+/** What failed lately may not be here yet. */
+export const isBehind = (h: Health): boolean => h.cleaning || h.waiting >= FAR
 
 /** `412 still to read`, `3 lost since 14:05`: what is known to be missing here. */
 export const missingText = (h: Health, clock: Clock, now: number): string[] => [
@@ -78,9 +80,25 @@ export interface Label {
   detail: string
 }
 
-/** Where a problem stands: red only while it goes on, amber when it came back. */
+/** `until 50 more`, `for good`: how long a problem stays silent. */
+const silentFor = (rule: Rule | null): string => {
+  if (rule?.kind === 'occurrences') return `until ${grouped(rule.count)} more`
+  return rule?.kind === 'version_change' ? 'until a new version runs' : 'for good'
+}
+
+/** Where a problem stands: red only while it goes on, amber when it came back; one put aside says how. */
 export function labelOf(c: Card, clock: Clock, now: number): Label {
   const p = c.problem
+  if (p.status === 'ignored') return { word: 'Silenced', tone: 'default', icon: 'bell', detail: silentFor(p.rule) }
+  if (p.status === 'resolved') {
+    const when = p.closedAt === null ? '' : atText(clock, p.closedAt, now)
+    return {
+      word: 'Closed',
+      tone: 'default',
+      icon: 'circle-check',
+      detail: p.untilVersion ? 'until a new version runs' : when,
+    }
+  }
   const closed = p.closedAt === null ? 'it came back' : `you closed it ${dayName(clock, p.closedAt, now)}`
   const begun =
     daysAway(clock, p.first, now) === 0
@@ -244,9 +262,7 @@ export function ruleSaid(rule: Rule, worker: string): string {
 export function silentLine(p: Problem): string {
   const s = silence(p)
   if (s && s.done / s.of > 0.5) return `${p.worker} · ${grouped(s.left)} more and you hear it`
-  if (p.rule?.kind === 'occurrences') return `${p.worker} · until ${grouped(p.rule.count)} more`
-  if (p.rule?.kind === 'version_change') return `${p.worker} · until a new version runs`
-  return `${p.worker} · for good`
+  return `${p.worker} · ${silentFor(p.rule)}`
 }
 
 /** `About 7 hours, at its pace`: how long `errors` more take. */

@@ -31,7 +31,7 @@ import type { Health, Problem } from '../model/api'
 import { habitOf, hoursOf } from '../model/hours'
 import { near, type Card as ProblemCard, quietSince, sawAll } from '../model/problems'
 import { count, DAY, grouped, listText } from '../model/time'
-import { atText, dayName, FAR, missingText, silentLine, sinceText } from '../model/words'
+import { atText, dayName, isBehind, missingText, silentLine, sinceText } from '../model/words'
 import {
   cards,
   clock,
@@ -172,7 +172,7 @@ function Watching(props: { open?: boolean }) {
         <Column padding={[0, 16]}>
           <Card testTag="watching" onPress={() => setOpen(true)}>
             <Row gap={12} align="center">
-              <StatusDot tone={watch().on && !h().lost && h().waiting < FAR ? 'ok' : 'warn'} />
+              <StatusDot tone={watch().on && !h().lost && !isBehind(h()) ? 'ok' : 'warn'} />
               <Column weight={1}>
                 <Text role="strong">{watchingText(h(), stoppedAt())}</Text>
                 <Text role="small" tone="secondary">

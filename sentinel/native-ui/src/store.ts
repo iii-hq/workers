@@ -48,7 +48,7 @@ import {
   type Watch,
 } from './model/problems'
 import { type Clock, DAY, HOUR, MINUTE, SECOND, UTC } from './model/time'
-import { codeOfError, FAR, gapText, heroOf, why } from './model/words'
+import { codeOfError, gapText, heroOf, isBehind, why } from './model/words'
 
 export const FN = {
   list: 'sentinel::groups::list',
@@ -199,7 +199,7 @@ const derived = createRoot(() => {
     if (stopped() !== null) return { on: false, since: null, lost: h.lostLast }
     if (loadError()) return UNSURE
     // While it catches its breath or is far behind, what came is not here yet.
-    const behind = (h.pausedUntil ?? 0) > now() || h.waiting >= FAR
+    const behind = (h.pausedUntil ?? 0) > now() || isBehind(h)
     return { on: h.on, since: h.on && !behind ? h.since : null, lost: h.lostLast }
   })
   const latest = createMemo(() => latestLooks(looks()))

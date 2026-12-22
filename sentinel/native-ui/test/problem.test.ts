@@ -29,7 +29,7 @@ describe('a problem with its cause', () => {
     expect(read(host, 'cell')).toEqual([
       'Today, 11:00',
       '40 errors',
-      '10:45 to 11:30, the same hours as last Friday. It stopped by itself again.',
+      '11:00 to 11:30. Today from 10:45 to 11:30, the same hours as last Friday. It stopped by itself again.',
     ])
     await host.select('heat', 0, 0)
     expect(read(host, 'cell')).toEqual([

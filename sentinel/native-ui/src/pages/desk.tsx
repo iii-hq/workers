@@ -18,6 +18,7 @@ import {
   Scroll,
   Show,
   Text,
+  untrack,
   useContext,
 } from '@iii-dev/native-ui'
 import type { Problem } from '../model/api'
@@ -51,6 +52,11 @@ const first = createRoot(() =>
 )
 /** What was picked, else the first. */
 export const shownId = (): string => picked() ?? first()
+/** To act on the one shown is to pick it, and so is to go elsewhere from it: the way back leads to it. */
+export const hold = (): void => {
+  const id = untrack(shownId)
+  if (id) setPicked(id)
+}
 
 interface Group {
   tag: string
@@ -101,6 +107,8 @@ export function Desk(props: { found: readonly ProblemCard[] | null; asked: Asked
     setPiece(0)
   })
   createEffect(() => {
+    // Another page came over it. A window out of sight is no pick.
+    if (!onScreen()) hold()
     setOpen(iii.env.visible && onScreen())
     onCleanup(() => setOpen(false))
   })

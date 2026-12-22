@@ -25,7 +25,7 @@ import { headerDay, why } from '../model/words'
 import { call, cardFor, cards, clock, done, FN, load, now, reading, view } from '../store'
 import { isWide, Notice, Waiting, zoneLine } from '../ui'
 import { Lanes, range, setRange } from './day'
-import { Desk, step } from './desk'
+import { Desk, hold, step } from './desk'
 import { Quiet } from './quiet'
 import { type Asked, Found, Today } from './today'
 
@@ -129,6 +129,10 @@ const KEYS = [
 function Wide() {
   const search = useSearch()
   const found = () => (search.searching() && search.words() ? search.found() : null)
+  const swap = (to: boolean) => {
+    if (to) hold()
+    setLanes(to)
+  }
   const actions = (): JSX.Element => (
     <Row gap={8} align="center">
       <Show
@@ -159,7 +163,7 @@ function Wide() {
         compact
         options={['Problems', 'Lanes']}
         selected={lanes() ? 1 : 0}
-        onSelect={(i: number) => setLanes(i === 1)}
+        onSelect={(i: number) => swap(i === 1)}
       />
       <IconButton
         testTag="watches-it"
@@ -178,7 +182,7 @@ function Wide() {
       top={<Notice />}
       shortcuts={KEYS}
       onShortcut={(id: string) => {
-        if (id === 'lanes') setLanes(!lanes())
+        if (id === 'lanes') swap(!lanes())
         else if (!lanes()) step(found(), id === 'next' ? 1 : -1)
       }}
     >

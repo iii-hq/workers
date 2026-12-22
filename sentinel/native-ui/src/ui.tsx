@@ -314,6 +314,12 @@ export function Notice() {
         detail: 'Too many errors came at once. It goes on by itself.',
       }
     }
+    if (h?.cleaning) {
+      return {
+        headline: 'Cleaning up what is stored',
+        detail: 'New errors wait for it, ten minutes at most.',
+      }
+    }
     if (h && h.waiting >= FAR) {
       return {
         headline: `${grouped(h.waiting)} still to read`,

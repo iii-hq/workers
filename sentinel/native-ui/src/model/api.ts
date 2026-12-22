@@ -113,6 +113,8 @@ export interface Occurrence {
 export interface Details {
   problem: Problem
   message: string
+  /** The problem that counts its errors now: the two read the same since a secret went from this one. */
+  sameAs: string | null
   latest: Occurrence | null
   cause: Cause | null
   look: Look | null
@@ -162,6 +164,8 @@ export interface Health {
   /** Since when the queue takes nothing: what fails waits in memory. */
   stuckSince: number | null
   pausedUntil: number | null
+  /** It takes secrets out of what is stored, and what fails now waits for that. */
+  cleaning: boolean
   repositories: readonly { id: string; exists: boolean; workers: readonly string[] }[]
   unread: readonly string[]
   problem: string | null
@@ -242,13 +246,21 @@ function readBrief(v: unknown): Brief | null {
   }
 }
 
+/** The longest title the worker keeps: one as long as that was cut, in the middle of a word or of a mark. */
+const TITLE_CHARS = 120
+
 /**
  * A group's title as a person reads it. The worker writes `<n>` or `<id>`
- * where the errors of the group differ, and puts the exception's type in
- * front, which says nothing when it is only `Error`.
+ * where the errors of the group differ, and `[redacted:…]` where a secret was,
+ * and puts the exception's type in front, which says nothing when it is only
+ * `Error`. The worker names its conversations by the same rule (`readable`).
  */
 export function titleText(title: string): string {
-  const said = title.replace(/^Error: /, '').replace(/<(?:n|id|hex|path|str)>/g, '…')
+  const cut = [...title].length >= TITLE_CHARS
+  const said = (cut ? title.replace(/\s+\S*$/, '…') : title)
+    .replace(/^Error: /, '')
+    .replace(/<(?:n|id|hex|path|str)>|\[redacted:[^\]\s]*\]/g, '…')
+    .replace(/…(?:[\s.,:;/-]*…)+/g, '…')
   return said.trim() || 'An error without a message'
 }
 
@@ -393,6 +405,7 @@ export function readDetails(v: unknown): Details | null {
   return {
     problem,
     message: str(o.message_sample) ?? '',
+    sameAs: str(o.same_as),
     latest: readOccurrence(o.latest_occurrence),
     cause: readCause(o.diagnosis),
     look: readLook(o.active_investigation) ?? readLook(o.latest_investigation),
@@ -495,6 +508,7 @@ export function readHealth(v: unknown): Health | null {
     waiting: n('queued') + n('tick_backlog'),
     stuckSince: num(ingest?.queue_down_since_ms),
     pausedUntil: num(ingest?.paused_until),
+    cleaning: obj(o.stored)?.failures_wait === true,
     repositories: each(o.repositories, (r) => {
       const id = str(r.id)
       return id ? { id, exists: r.exists === true, workers: texts(r.workers) } : null

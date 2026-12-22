@@ -100,6 +100,8 @@ export interface Subject {
   setFixing: (open: boolean) => void
   /** Goes to another problem, where the page is not the way: on a desk it is picked. */
   open?: (id: string) => void
+  /** Before anything done to it, or that leads away from it: then it is the one picked. */
+  hold: () => void
 }
 
 /** The errors read with a problem: enough for its bars and the last ones. */
@@ -155,6 +157,9 @@ export function useSubject(id: Accessor<string>, open?: (id: string) => void): S
     fixing,
     setFixing,
     open,
+    hold: () => {
+      if (id()) open?.(id())
+    },
   }
 }
 
@@ -210,6 +215,23 @@ export function Body(props: {
         }
       >
         <Look subject={props.subject} />
+      </Show>
+      <Show when={props.subject.details()?.sameAs}>
+        {(other: Accessor<string>) => (
+          <Section testTag="same-as" title="THE SAME AS ANOTHER ONE">
+            <Text tone="secondary">
+              Only a secret told the two apart, and it is gone. New errors count in the other one.
+            </Text>
+            <Button
+              testTag="go-same-as"
+              kind="outline"
+              small
+              onPress={() => (props.subject.open ?? openProblem)(other())}
+            >
+              Open the other one
+            </Button>
+          </Section>
+        )}
       </Show>
       <Show when={same.head()}>
         {(head: Accessor<ProblemCard>) => (
@@ -614,7 +636,10 @@ function WhatToDo(props: { cause: Cause; subject: Subject }) {
                 subtitle={link().url}
                 subtitleMono
                 trailing={<Icon name="external-link" size={16} tone="muted" />}
-                onPress={() => openLink(link().url)}
+                onPress={() => {
+                  props.subject.hold()
+                  openLink(link().url)
+                }}
               />
             )}
           </Show>
@@ -622,7 +647,15 @@ function WhatToDo(props: { cause: Cause; subject: Subject }) {
             <Row gap={8} align="center" testTag="sent">
               <Icon name="circle-check" size={18} />
               <Text weight={1}>It is in a new chat</Text>
-              <Button testTag="send-again" kind="outline" small onPress={() => props.subject.setFixing(true)}>
+              <Button
+                testTag="send-again"
+                kind="outline"
+                small
+                onPress={() => {
+                  props.subject.hold()
+                  props.subject.setFixing(true)
+                }}
+              >
                 Send again
               </Button>
             </Row>
@@ -766,6 +799,10 @@ export function Actions(props: {
   /** Those with the same cause, and of them how many would be closed with it: one that still fails is not. */
   const others = () => same.open().map((o) => o.problem)
   const can = () => iii.env.online && !busy() && props.steady !== false
+  const held = (run: () => void) => () => {
+    props.subject.hold()
+    run()
+  }
   const one: Record<Act, () => { tag: string; text: string; icon?: string; enabled?: boolean; run: () => void }> = {
     stop: () => ({
       tag: 'stop',
@@ -823,11 +860,11 @@ export function Actions(props: {
     <Column>
       <Row gap={8} padding={props.inline ? 0 : [10, 16]} testTag="actions" wrap={props.inline}>
         <Show when={props.see?.first}>
-          <Button testTag="open" kind="primary" small onPress={() => props.see?.run()}>
+          <Button testTag="open" kind="primary" small onPress={held(() => props.see?.run())}>
             {props.see?.text ?? ''}
           </Button>
         </Show>
-        <Show when={!closed()} fallback={<Closed card={c()} small={props.inline} steady={props.steady} />}>
+        <Show when={!closed()} fallback={<Closed card={c()} small={props.inline} steady={props.steady} held={held} />}>
           <For each={acts()}>
             {(act) => (
               <Button
@@ -838,7 +875,7 @@ export function Actions(props: {
                 small={props.inline}
                 loading={busy() && (act === 'stop' || act === 'find' || act === 'until')}
                 enabled={can() && one[act]().enabled !== false}
-                onPress={() => one[act]().run()}
+                onPress={held(() => one[act]().run())}
               >
                 {one[act]().text}
               </Button>
@@ -846,7 +883,7 @@ export function Actions(props: {
           </For>
         </Show>
         <Show when={props.see && !props.see.first}>
-          <Button testTag="open" kind="outline" small onPress={() => props.see?.run()}>
+          <Button testTag="open" kind="outline" small onPress={held(() => props.see?.run())}>
             {props.see?.text ?? ''}
           </Button>
         </Show>
@@ -878,7 +915,12 @@ export function Actions(props: {
 }
 
 /** One that is closed or silenced: until when, and the way back. */
-function Closed(props: { card: ProblemCard; small?: boolean; steady?: boolean }) {
+function Closed(props: {
+  card: ProblemCard
+  small?: boolean
+  steady?: boolean
+  held: (run: () => void) => () => void
+}) {
   const p = () => props.card.problem
   const here = () => done().find((d) => d.id === p().id)
   const silent = () => p().status === 'ignored'
@@ -914,7 +956,7 @@ function Closed(props: { card: ProblemCard; small?: boolean; steady?: boolean })
           testTag="change"
           kind="outline"
           small={props.small}
-          onPress={() => void iii.nav.push('silence', { id: p().id })}
+          onPress={props.held(() => void iii.nav.push('silence', { id: p().id }))}
         >
           Change
         </Button>
@@ -925,7 +967,7 @@ function Closed(props: { card: ProblemCard; small?: boolean; steady?: boolean })
         small={props.small}
         loading={isActing(p().id)}
         enabled={iii.env.online && props.steady !== false}
-        onPress={back}
+        onPress={props.held(back)}
       >
         {here() ? 'Undo' : silent() ? 'Hear it again' : 'Open it again'}
       </Button>

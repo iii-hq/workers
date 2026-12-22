@@ -50,8 +50,8 @@ import {
 import { count, grouped, midnight } from './model/time'
 import {
   errorsText,
-  FAR,
   firstSentence,
+  isBehind,
   labelOf,
   lookedText,
   missingText,
@@ -140,7 +140,7 @@ function QuietFor(props: { small?: boolean }) {
   const on = () => watch().on
   const missing = () => {
     const h = health()
-    return h ? missingText(h.waiting < FAR ? { ...h, waiting: 0 } : h, clock(), now()) : []
+    return h ? missingText(isBehind(h) ? h : { ...h, waiting: 0 }, clock(), now()) : []
   }
   return (
     <Column weight={1} gap={2} testTag="widget-quiet">

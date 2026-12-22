@@ -132,7 +132,10 @@ export function Look(props: { subject: Subject }) {
               kind={asksYou(c()) ? 'primary' : 'outline'}
               small
               icon="message-circle"
-              onPress={() => void openChat(session())}
+              onPress={() => {
+                props.subject.hold()
+                void openChat(session())
+              }}
             >
               Open the conversation
             </Button>
