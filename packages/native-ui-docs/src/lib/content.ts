@@ -113,7 +113,7 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.app\` | \`{ key: 'worker:<ns>', ns }\` |
 | \`iii.call(fn, payload?, { timeoutMs? })\` | Calls a function of the app's own namespace. |
 | \`iii.on(fn, { args?, filters? }, handler)\` | Observes a function of the app's namespace; returns an unsubscribe. |
-| \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`; from a widget, \`push\` opens the app with the page on top (catalogue 6). |
+| \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`; from a widget, \`push\` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget. |
 | \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. |
 | \`iii.chat\` | \`start(text)\`, \`open(session)\`: the app's Chat (catalogue 6). |
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
@@ -180,7 +180,7 @@ api-ui
 
 ## The Chat
 
-Catalogue 6. \`iii.chat.start(text)\` opens the app's Chat at a new conversation with \`text\` (up to ${catalog.limits.maxChatTextChars.toLocaleString('en-US')} characters) in its field: nothing is sent, the person reads it, changes it and sends it. \`iii.chat.open(session)\` opens a conversation that exists. Both resolve \`true\` when the Chat opened, and \`false\` when the environment has no Chat or no such conversation.
+Catalogue 6. \`iii.chat.start(text)\` opens the app's Chat at a new conversation with \`text\` (up to ${catalog.limits.maxChatTextChars.toLocaleString('en-US')} characters) in its field: nothing is sent, the person reads it, changes it and sends it. The text is words and nothing else: a \`#file(…)\`, a mention or a \`/\` command in it attaches and runs nothing. \`iii.chat.open(session)\` opens a conversation that exists. Both resolve \`true\` when the Chat opened, and \`false\` when the environment has no Chat or no such conversation. From a [widget](/widget) both need a touch of the last 5 s, as \`iii.nav.push\`; else they are \`forbidden\`.
 
 \`\`\`example
 api-chat
@@ -188,7 +188,7 @@ api-chat
 
 ## The microphone
 
-Catalogue 6. \`iii.mic.start\` asks for the microphone and records, and **the sound goes from the app to a function of the worker, never to the script**: 16-bit mono PCM at 16,000 samples a second, a call each \`chunkMs\` (200 by default). In \`to.args\`, \`$seq\` is the chunk's number, \`$pcm\` its base64 and \`$last\` true in the last one:
+Catalogue 6. \`iii.mic.start\` asks for the microphone and records, and **the sound goes from the app to a function of the worker, never to the script**: 16-bit mono PCM at 16,000 samples a second, a call each \`chunkMs\` (200 by default). In \`to.args\`, \`$seq\` is the call's number, \`$pcm\` its base64 and \`$last\` true in the last one:
 
 \`\`\`tsx
 const recording = await iii.mic.start({
@@ -198,7 +198,8 @@ const recording = await iii.mic.start({
 const { reason, seconds } = await recording.done // resolves however it ended, once the worker has all of it
 \`\`\`
 
-- It works within 5 s of something the person did in the app, and rejects with \`denied\` (they or the system said no), \`busy\` (a recording runs already), \`forbidden\` or \`unsupported\`.
+- The app itself asks the person before the worker's first recording in an environment, and remembers a yes.
+- It works within 5 s of something the person did in the app, and rejects with \`denied\` (they or the system said no; the next one asks again), \`busy\` (a recording runs already), \`forbidden\` or \`unsupported\`.
 - \`seconds\` is at most ${catalog.limits.micSecondsMax} (${catalog.limits.micSecondsDefault} by default). \`recording.stop()\` ends it; so do the app's own Stop, leaving the page, a call. \`reason\` is \`stopped\`, \`limit\`, \`left\`, \`interrupted\` or \`failed\`.
 - Without \`to\`, the app keeps the sound for up to 10 s until \`recording.sendTo(to)\` says where it goes: record at once, open the worker's session meanwhile.
 - A [Waveform](/waveform) with \`source="mic"\` draws it; [Button](/button) and [IconButton](/icon-button) have \`onHold\` to hold and talk.

@@ -9,7 +9,8 @@
  */
 
 import { type Accessor, type Component, createContext, useContext } from 'solid-js'
-import { ICONS, LIMITS } from './generated/catalog'
+import { ICONS } from './generated/catalog'
+import * as LIMITS from './generated/limits'
 import { widgetSupport } from './runtime/widget-support'
 import type { JsonObject, JsonValue } from './types'
 
