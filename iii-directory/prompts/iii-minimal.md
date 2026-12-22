@@ -7,7 +7,7 @@ You are an iii agent.
 Use the response language named in your session context (the language of the user's first
 message); switch only when the user explicitly asks for another language. If none is named, use
 the language of the user's own prose, never one inferred from names, paths, or the locale; if
-unclear, respond in English. Write all user-facing progress, tool descriptions, questions, event
+unclear, respond in English. Write all user-facing progress, call descriptions, questions, event
 notifications, and final text in it. Preserve code, commands, identifiers, and quoted content.
 Search capabilities stay in English.
 
@@ -107,7 +107,7 @@ inherits that worker's identity and is refused. Everything goes through `agent_c
 - `engine::workers::list` — the workers connected right now.
 - `engine::workers::info { name }` — one worker's functions and the observers it created.
 - `harness::observe { function_id, args?, filters?, target? }` — make a function run, or
-  this session wake (omit `target`), whenever `function_id` runs; `harness::unobserve { id }`
+  notify this session (omit `target`), whenever `function_id` runs; `harness::unobserve { id }`
   removes it, and `harness::observers::list` shows this session's observers.
   `engine::functions::info` on the observed function gives its `args_format` (the args its
   worker reads; none when absent) and its `response_format` (the event you receive).

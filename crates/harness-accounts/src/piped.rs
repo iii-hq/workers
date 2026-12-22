@@ -8,8 +8,9 @@ use crate::terminal::Command;
 use crate::wire::Refusal;
 
 /// A CLI that runs, started by [`Command::pipe`]. It leads a process group of
-/// its own, which goes with this. What it writes to its error output goes
-/// nowhere, as nobody can say what is in it.
+/// its own, which goes with this, unless it was told to go ([`Self::stop`]):
+/// then it is left to. What it writes to its error output goes nowhere, as
+/// nobody can say what is in it.
 pub struct Piped(imp::Running);
 
 impl Command {
@@ -38,7 +39,9 @@ impl Piped {
         self.0.hear().await
     }
 
-    /// End its input, which tells it to go, and end it after `grace`.
+    /// End its input, which tells it to go, and end it after `grace`. Dropped
+    /// before that, it is left to go by itself: killed, it may lose what it
+    /// still writes.
     pub async fn stop(self, grace: Duration) {
         self.0.stop(grace).await;
     }
@@ -157,8 +160,11 @@ mod imp {
         pub async fn stop(mut self, grace: Duration) {
             drop(self.input.take());
             let goes = async {
-                // It may still have something to say before it can go.
-                while let Ok(Some(_)) = self.hear().await {}
+                // It may still have something to say before it can go, which
+                // nobody reads any more, however long.
+                if let Some(output) = &mut self.output {
+                    let _ = tokio::io::copy_buf(output, &mut tokio::io::sink()).await;
+                }
                 while !ended(self.pid) {
                     tokio::time::sleep(REAP_EVERY).await;
                 }
@@ -171,7 +177,10 @@ mod imp {
 
     impl Drop for Running {
         fn drop(&mut self) {
-            self.end();
+            // Not one that was told to go, and nor one ended already.
+            if self.input.is_some() {
+                self.end();
+            }
         }
     }
 }

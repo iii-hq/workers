@@ -29,12 +29,12 @@ namespace `laptop`, from the hub or from another machine, with the usual input
 for that path. Resolve it under laptop's configured roots, using laptop's
 filesystem; the caller's paths and roots do not apply. In namespace `hub` the
 hub's filesystem and roots apply.
-Retrieve the usual tool's schema when its input fields are unknown.
+Retrieve the usual function's schema when its input fields are unknown.
 
 An offline machine has **no functions**. A machine exposes only the workers and
-single functions its owner shares; a missing tool means it is not shared. A
+single functions its owner shares; a missing function means it is not shared. A
 function shared alone may be internal: it is not in the default function list
-or tool catalog, but calling its id in the owner's namespace works. A machine's
+or an agent's function catalog, but calling its id in the owner's namespace works. A machine's
 own functions stay in its own namespace. A call in namespace `hub` or another
 machine's namespace fails with `mesh_offline` while this machine is not connected or
 the hub, just restarted, has not read it yet, `FORBIDDEN` when the function is
@@ -72,7 +72,7 @@ to the hub. Build and isolation instructions are in [the Mesh README](../README.
 Hub integrations observe `mesh::on-node-changed` using the SDK's `Observe`,
 with optional args `{"node":"laptop"}`. Register a callback, wait for observer
 readiness, and dispose it when finished. This private producer is unavailable
-as a direct tool call and is not a default node grant. Use machine discovery
+as a direct function call and is not a default node grant. Use machine discovery
 for the current snapshot; observations contain no queued/unadmitted history.
 An already-admitted SDK callback may enqueue after reconnect to the same
 retained observer. Prefer generated observer IDs; explicit IDs are global.
@@ -81,5 +81,5 @@ retained observer. Prefer generated observer IDs; explicit IDs are global.
 
 Never call `mesh-node::*` in any namespace, including `mesh-node::workers::apply`
 in namespace `laptop`. These are signed hub-to-node control calls, denied to
-agents. A missing tool is
+agents. A missing function is
 fixed by the machine's owner sharing that worker in their Mesh page.

@@ -165,7 +165,7 @@ describe('the agent at work', () => {
     expect(box().value).toBe('')
   })
 
-  it("a tool line that names a file opens it in the IDE, in the agent's folder", async () => {
+  it("a function call line that names a file opens it in the IDE, in the agent's folder", async () => {
     const st = withAgent('working')
     const h = await mount(
       st,

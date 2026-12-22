@@ -27,7 +27,7 @@ function formatJson(v: unknown): string {
 
 /**
  * One function call as copyable plain text: `ƒ <id>` and its arguments. The
- * call is what the model emitted; the tool result (output) is copyable from
+ * call is what the model emitted; the function result (output) is copyable from
  * the call card itself and is deliberately left out of the message-level copy.
  *
  * `redact`, when given, is applied to `m.input` before it is serialized —

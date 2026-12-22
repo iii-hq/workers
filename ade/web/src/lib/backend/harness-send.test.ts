@@ -83,8 +83,8 @@ describe('getTurnStatus', () => {
       partial_result_available: true,
       pending_function_calls: [],
       children: [],
-      expects_wake: false,
-      armed_wakes: [],
+      observing: false,
+      observers: [],
     }
     const client = fakeClient(() => report)
     expect(await getTurnStatus(client, 's-1')).toEqual(report)

@@ -226,6 +226,11 @@ def test_harness_benchmark_is_manual_and_keeps_cold_caches_isolated() -> None:
     reusable = workflow("_harness-integration.yml")
     stack = named_step(reusable["jobs"]["build"]["steps"], "Build integration stack once")
     assert stack["with"]["endpoint"] == "${{ inputs.use-cache && secrets.CI_CACHE_ENDPOINT || '' }}"
+    # A cold run is cold on every cache: no prebuilt binary, no sccache.
+    assert stack["with"]["compile-cache"] == "${{ inputs.use-cache }}"
+    validate = workflow("_harness-integration.yml")["jobs"]["validate"]["steps"]
+    sccache = next(step for step in validate if step.get("uses") == "./.github/actions/sccache")
+    assert sccache["if"] == "inputs.use-cache"
 
 
 def test_actionlint_knows_the_repository_runner_pool_labels() -> None:

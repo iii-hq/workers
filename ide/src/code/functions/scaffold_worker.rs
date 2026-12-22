@@ -52,7 +52,7 @@ pub struct ScaffoldWorkerInput {
     pub start: bool,
     /// With start: the compose::add operation id. Pick one and observe
     /// compose::on-operation-progress with a filter on input.operation_id
-    /// before this call to be woken when it ends; compose picks one when
+    /// before this call to be notified when it ends; compose picks one when
     /// omitted.
     #[serde(default)]
     pub operation_id: Option<String>,

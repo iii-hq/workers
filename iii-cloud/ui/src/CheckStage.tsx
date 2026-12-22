@@ -258,7 +258,7 @@ export const heldElsewhere = (d: Deploy) =>
 /** `check` for this screen: it runs the local run and keeps to a picked compose file (the worker decides on `push`). */
 export function checkPayload(s: Status, manifest = appFile(s).path): CheckRequest {
   // Always named: a check with none stays on the newest check's file, so going back to the environment's own is an ask too.
-  // `from_page`: the person asked for it here (the worker wakes a waiting agent only for such a check).
+  // `from_page`: the person asked for it here (the worker notifies a waiting agent only for such a check).
   return { expected_environment_id: s.project?.environment?.id, run: true, from_page: true, manifest }
 }
 

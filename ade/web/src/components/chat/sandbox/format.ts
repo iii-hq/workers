@@ -1,7 +1,7 @@
 /* Pure formatting helpers shared by every sandbox renderer. No React,
    no DOM access — these are deterministic transforms over the parsed
    sandbox payloads. Kept colocated with the renderers so the
-   per-tool views stay terse. */
+   per-function views stay terse. */
 
 import type { EnvShape } from './parsers'
 

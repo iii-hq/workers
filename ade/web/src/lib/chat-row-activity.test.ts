@@ -8,6 +8,7 @@ describe('rowActivity', () => {
     expect(phase()).toBe('thinking')
     expect(phase('waiting for gpt-5')).toBe('thinking')
     expect(phase('running tools')).toBe('functions')
+    expect(phase('running functions')).toBe('functions')
     expect(phase('preparing context')).toBe('preparing')
     expect(phase('queueing next step')).toBe('preparing')
     expect(phase('waiting for pending calls')).toBe('pending')

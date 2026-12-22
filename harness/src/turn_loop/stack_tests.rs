@@ -234,7 +234,7 @@ async fn complete_child(parent_prompt_present: bool) {
 }
 
 /// A completing turn decides once whether it ends the exchange. Its extraction
-/// proof and its completion event agree even when the session's wake store
+/// proof and its completion event agree even when the session's observer store
 /// answers differently between the two writes (unreadable, then empty). Memory
 /// acknowledged the turn and left before it ended: no pre_generate observer is
 /// left, and the boundary is still recorded.
@@ -259,7 +259,7 @@ async fn a_completion_gives_its_proof_and_its_event_one_terminal_decision() {
             "query": null, "continuation": null, "extraction": [{"version": 1,
             "session_id": "s", "turn_id": "t1", "entry_id": "e_user", "text_sha256": "h",
             "policy": "on", "bank": "b"}]}]);
-        let mut wake_reads = 0;
+        let mut observer_reads = 0;
         while let Some(Ok(frame)) = socket.next().await {
             let Ok(text) = frame.to_text() else { continue };
             let Ok(message) = serde_json::from_str::<Value>(text) else {
@@ -285,8 +285,8 @@ async fn a_completion_gives_its_proof_and_its_event_one_terminal_decision() {
                 "invocation_id": message["invocation_id"], "function_id": function});
             match (function.as_str(), scope) {
                 ("harness::state::list", crate::state::BINDING_SCOPE) => {
-                    wake_reads += 1;
-                    if wake_reads == 1 {
+                    observer_reads += 1;
+                    if observer_reads == 1 {
                         reply["error"] = json!({"code": "UNAVAILABLE", "message": "store busy"});
                     } else {
                         reply["result"] = json!([]);
@@ -2115,26 +2115,26 @@ async fn resolves_after_a_stop_keep_its_stopping_ack() {
     );
 }
 
-/// A wake queued during a parking turn's final step reseeds the session once
+/// A notification queued during a parking turn's final step reseeds the session once
 /// the turn finishes. The parking turn is not the run's outcome: a consumer
-/// that settled on it lost the woken turn.
+/// that settled on it lost the reseeded turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finalize_that_drains_a_wake_reports_the_turn_as_continuing() {
+async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() {
     let hooks = json!({ "harness::on-turn-completed": {} });
     let (result, calls, turn) =
         run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
             let cfg = deps.cfg().await;
-            let wake = crate::state::QueuedMessage {
-                id: "q_wake".into(),
+            let notice = crate::state::QueuedMessage {
+                id: "q_notice".into(),
                 session_id: "s".into(),
-                message: AgentMessage::user_text("[notification] woke"),
+                message: AgentMessage::user_text("[notification] fired"),
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
                 channel: None,
                 turn_opts: None,
                 queued_at: 1,
             };
-            crate::state::enqueue_message(&deps.iii, &wake, cfg.session_timeout_ms)
+            crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
                 .await
                 .unwrap();
             let mut record =
@@ -2155,7 +2155,7 @@ async fn a_finalize_that_drains_a_wake_reports_the_turn_as_continuing() {
     assert_eq!(completed[0]["turn_id"], "t1");
     assert_eq!(completed[0]["terminal"], false);
     // `harness::status` reads `continues` on every write of the finished turn,
-    // so it reports `expects_wake` until the reseed replaces the record.
+    // so it reports `observing` until the reseed replaces the record.
     let finished: Vec<&Value> = calls
         .iter()
         .filter(|(function, data)| {
@@ -2175,7 +2175,7 @@ async fn a_finalize_that_drains_a_wake_reports_the_turn_as_continuing() {
     assert_eq!(turn["status"], "running");
     assert_ne!(
         turn["turn_id"], "t1",
-        "the drained wake reseeds the session"
+        "the drained notification reseeds the session"
     );
     assert!(turn.get("continues").is_none(), "{turn}");
 }
@@ -2185,7 +2185,7 @@ async fn a_finalize_that_drains_a_wake_reports_the_turn_as_continuing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_reseed_ends_the_exchange() {
     let refuse = |function: &str, data: &Value| function == "state::set" && reseeds(data);
-    let (status, calls, turn) = finalize_with_a_queued_wake(refuse, false).await;
+    let (status, calls, turn) = finalize_with_a_queued_notification(refuse, false).await;
     assert_eq!(
         completions(&calls),
         [(json!("t1"), json!(false)), (json!("t1"), json!(true))]
@@ -2194,16 +2194,16 @@ async fn a_failed_reseed_ends_the_exchange() {
     assert_eq!(turn["status"], "completed");
     assert!(turn.get("continues").is_none(), "{turn}");
     assert_eq!(turn["exchange_finished"], true, "{turn}");
-    assert!(!status.expects_wake);
+    assert!(!status.observing);
     assert_eq!(
-        turn["took_wakes"],
+        turn["fired_observers"],
         json!(["sub"]),
-        "its finalize drained the wake"
+        "its finalize drained the notification"
     );
 }
 
-/// A turn that completes terminally stores it: a stop's closer that dropped a wake
-/// the turn no longer waited on must not complete it a second time.
+/// A turn that completes terminally stores it: a stop's closer that dropped an
+/// observer the turn no longer waited on must not complete it a second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_completion_marks_its_exchange_finished() {
     let hooks = json!({ "harness::on-turn-completed": {} });
@@ -2383,10 +2383,10 @@ async fn a_drain_reports_the_append_even_when_deletion_fails() {
     assert_eq!(remaining, ["e_1", "e_2", "e_3"]);
 }
 
-/// A step whose drain fails after it delivered a wake still notes the wake:
+/// A step whose drain fails after it delivered a notification still notes it:
 /// the re-drain on a retry no longer lists that row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_step_drain_failing_after_a_wake_still_notes_it() {
+async fn a_step_drain_failing_after_a_notification_still_notes_it() {
     let refuse = |function: &str, data: &Value| {
         function == "session::append" && data["entry_id"] == "e_user_2"
     };
@@ -2397,19 +2397,19 @@ async fn a_step_drain_failing_after_a_wake_still_notes_it() {
         json!({}),
         refuse,
         |deps| async move {
-            queue_wake_then_message(&deps).await;
+            queue_notification_then_message(&deps).await;
             let result = step_one(deps.clone()).await;
             (result, queued_entries(&deps).await)
         },
     )
     .await;
     assert!(result.is_err());
-    assert_eq!(turn["took_wakes"], json!(["sub"]), "{turn}");
+    assert_eq!(turn["fired_observers"], json!(["sub"]), "{turn}");
     assert_eq!(queued, ["e_user_2"]);
 }
 
-/// A stuck delete must wake a turn for the delivered message, but must
-/// not keep starting new turns if the woken step fails on that same row.
+/// A stuck delete must start a turn for the delivered message, but must
+/// not keep starting new turns if the reseeded step fails on that same row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finalize_drain_with_a_stuck_delete_reseeds_once() {
     assert_stuck_delete_reseeds_once(None).await;
@@ -2418,7 +2418,7 @@ async fn a_finalize_drain_with_a_stuck_delete_reseeds_once() {
 }
 
 async fn assert_stuck_delete_reseeds_once(failure: Option<FailureInfo<'static>>) {
-    let (woken_id, _, turn) = run_on_faulty_engine(
+    let (reseeded_id, _, turn) = run_on_faulty_engine(
         json!({}),
         json!([]),
         None,
@@ -2434,7 +2434,7 @@ async fn assert_stuck_delete_reseeds_once(failure: Option<FailureInfo<'static>>)
                         .unwrap();
                 record.step = 0;
                 record.turn_count = 0;
-                queue_wake_then_message(&deps).await;
+                queue_notification_then_message(&deps).await;
                 Box::pin(finalize_failed(
                     &deps,
                     &deps.session().await,
@@ -2445,20 +2445,21 @@ async fn assert_stuck_delete_reseeds_once(failure: Option<FailureInfo<'static>>)
                 .await
                 .unwrap();
             } else {
-                finalize_t1_with_a_queued_wake(&deps, false).await;
+                finalize_t1_with_a_queued_notification(&deps, false).await;
             }
-            let woken = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_ne!(woken.turn_id, "t1");
-            assert_eq!(woken.status, TurnStatus::Running);
+            let reseeded =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_ne!(reseeded.turn_id, "t1");
+            assert_eq!(reseeded.status, TurnStatus::Running);
             let payload = serde_json::from_value(json!({
-                "session_id": "s", "turn_id": woken.turn_id, "step": 0
+                "session_id": "s", "turn_id": reseeded.turn_id, "step": 0
             }))
             .unwrap();
             let error = Box::pin(run_step(&deps, payload)).await.unwrap_err();
-            Box::pin(fail_turn(&deps, "s", &woken.turn_id, &error.to_string()))
+            Box::pin(fail_turn(&deps, "s", &reseeded.turn_id, &error.to_string()))
                 .await
                 .unwrap();
             let queued = queued_entries(&deps).await;
@@ -2467,11 +2468,11 @@ async fn assert_stuck_delete_reseeds_once(failure: Option<FailureInfo<'static>>)
             } else {
                 assert_eq!(queued, ["e_fire_sub_1"]);
             }
-            woken.turn_id
+            reseeded.turn_id
         },
     )
     .await;
-    assert_eq!(turn["turn_id"], woken_id);
+    assert_eq!(turn["turn_id"], reseeded_id);
     assert_eq!(turn["status"], "failed");
 }
 
@@ -2479,7 +2480,7 @@ async fn assert_stuck_delete_reseeds_once(failure: Option<FailureInfo<'static>>)
 /// recursively start another turn when scheduling its retry fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stuck_delete_and_failed_enqueue_do_not_recurse() {
-    let (status, calls, turn) = finalize_with_a_queued_wake(
+    let (status, calls, turn) = finalize_with_a_queued_notification(
         |function, data| {
             (function == "state::delete" && data["scope"] == crate::state::QUEUE_SCOPE)
                 || (function == "harness::turn" && reseeds(data))
@@ -2499,20 +2500,20 @@ async fn a_stuck_delete_and_failed_enqueue_do_not_recurse() {
     assert_eq!(starts.len(), 1);
     assert_eq!(turn["turn_id"], starts[0].1["value"]["turn_id"]);
     assert_eq!(turn["status"], "failed");
-    assert!(!status.expects_wake);
+    assert!(!status.observing);
 }
 
-/// A later append failure must not strand an already delivered wake.
+/// A later append failure must not strand an already delivered notification.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finalize_drain_failing_after_a_wake_still_reseeds() {
-    let ((took_wakes, reseeds, queued), _, _) = run_on_faulty_engine(
+async fn a_finalize_drain_failing_after_a_notification_still_reseeds() {
+    let ((fired_observers, reseeds, queued), _, _) = run_on_faulty_engine(
         json!({}),
         json!([]),
         None,
         json!({}),
         |function, data| function == "session::append" && data["entry_id"] == "e_user_2",
         |deps| async move {
-            queue_wake_then_message(&deps).await;
+            queue_notification_then_message(&deps).await;
             let cfg = deps.cfg().await;
             let mut record =
                 crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
@@ -2521,12 +2522,12 @@ async fn a_finalize_drain_failing_after_a_wake_still_reseeds() {
                     .unwrap();
             let session = deps.session().await;
             let reseeds = drain_queued_best_effort(&deps, &session, &mut record, None).await;
-            (record.took_wakes, reseeds, queued_entries(&deps).await)
+            (record.fired_observers, reseeds, queued_entries(&deps).await)
         },
     )
     .await;
-    assert_eq!(took_wakes, ["sub"]);
-    assert!(reseeds, "the delivered wake needs a turn");
+    assert_eq!(fired_observers, ["sub"]);
+    assert!(reseeds, "the delivered notification needs a turn");
     assert_eq!(queued, ["e_user_2"]);
 }
 
@@ -2542,7 +2543,7 @@ async fn a_row_taken_back_for_an_edit_is_not_drained() {
         json!({}),
         |_, _| false,
         |deps| async move {
-            queue_wake_then_message(&deps).await;
+            queue_notification_then_message(&deps).await;
             let cfg = deps.cfg().await;
             let rows = crate::state::list_queued(&deps.iii, "s", cfg.session_timeout_ms)
                 .await
@@ -2675,8 +2676,8 @@ async fn a_move_that_fails_partway_leaves_the_queue_as_it_was() {
     assert_eq!(order, ["e_1", "e_2", "e_3"], "the old order is restored");
 }
 
-/// Queue a wake fire, then a user message behind it.
-async fn queue_wake_then_message(deps: &Deps) {
+/// Queue an observer's notification, then a user message behind it.
+async fn queue_notification_then_message(deps: &Deps) {
     let cfg = deps.cfg().await;
     let rows = [
         (
@@ -2719,10 +2720,10 @@ async fn queued_entries(deps: &Deps) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reseed_that_cannot_be_scheduled_is_not_settled_over() {
     let refuse = |function: &str, data: &Value| function == "harness::turn" && reseeds(data);
-    let (status, calls, turn) = finalize_with_a_queued_wake(refuse, false).await;
+    let (status, calls, turn) = finalize_with_a_queued_notification(refuse, false).await;
     assert_ne!(turn["turn_id"], "t1", "{turn}");
     assert_eq!(turn["status"], "failed", "{turn}");
-    assert!(!status.expects_wake);
+    assert!(!status.observing);
     assert!(
         !completions(&calls).contains(&(json!("t1"), json!(true))),
         "{calls:?}"
@@ -2734,7 +2735,7 @@ async fn a_reseed_that_cannot_be_scheduled_is_not_settled_over() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_turn_whose_reseed_fails_ends_the_exchange() {
     let refuse = |function: &str, data: &Value| function == "state::set" && reseeds(data);
-    let (status, calls, turn) = finalize_with_a_queued_wake(refuse, true).await;
+    let (status, calls, turn) = finalize_with_a_queued_notification(refuse, true).await;
     assert_eq!(
         completions(&calls),
         [(json!("t1"), json!(false)), (json!("t1"), json!(true))]
@@ -2752,7 +2753,7 @@ async fn a_failed_turn_whose_reseed_fails_ends_the_exchange() {
     assert_eq!(turn["exchange_finished"], true, "{turn}");
     assert!(turn.get("continues").is_none(), "{turn}");
     assert!(turn.get("owes_completion").is_none(), "{turn}");
-    assert!(!status.expects_wake);
+    assert!(!status.observing);
 }
 
 /// A store that also refuses the settling write gets no terminal completion
@@ -2762,7 +2763,7 @@ async fn a_failed_turn_whose_reseed_fails_ends_the_exchange() {
 async fn a_reseed_failure_whose_settle_write_fails_completes_nothing_yet() {
     let refuse =
         |function: &str, data: &Value| function == "state::set" && (reseeds(data) || settles(data));
-    let (_, calls, turn) = finalize_with_a_queued_wake(refuse, false).await;
+    let (_, calls, turn) = finalize_with_a_queued_notification(refuse, false).await;
     assert_eq!(
         turn["continues"], true,
         "the settle write was refused: {turn}"
@@ -2789,7 +2790,7 @@ async fn a_settle_write_that_lands_despite_its_error_still_completes() {
         refuse,
         |function, data| function == "state::set" && settles(data),
         |deps| async move {
-            finalize_t1_with_a_queued_wake(&deps, false).await;
+            finalize_t1_with_a_queued_notification(&deps, false).await;
             let cfg = deps.cfg().await;
             let after = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
                 .await
@@ -2842,7 +2843,7 @@ async fn a_redelivered_finished_step_whose_reseed_fails_ends_the_exchange() {
     assert_eq!(completions(&calls), [(json!("t1"), json!(true))]);
     assert_eq!(turn["turn_id"], "t1");
     assert!(turn.get("continues").is_none(), "{turn}");
-    assert!(!report.expects_wake);
+    assert!(!report.observing);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2902,7 +2903,7 @@ async fn a_stop_before_the_redelivery_takes_back_the_promised_turn() {
                 ),
             "{calls:?}"
         );
-        assert!(!report.expects_wake);
+        assert!(!report.observing);
     }
 }
 
@@ -3016,7 +3017,7 @@ async fn a_stop_that_cannot_end_the_exchange_leaves_its_completion_owed() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static LISTED: AtomicBool = AtomicBool::new(false);
     static CANCELLED: AtomicBool = AtomicBool::new(false);
-    fn wake_list(function: &str, data: &Value) -> bool {
+    fn observer_list(function: &str, data: &Value) -> bool {
         function == "harness::state::list"
             && data["scope"] == crate::state::BINDING_SCOPE
             && !LISTED.swap(true, Ordering::SeqCst)
@@ -3027,7 +3028,7 @@ async fn a_stop_that_cannot_end_the_exchange_leaves_its_completion_owed() {
             && data["value"]["status"] == "cancelled"
             && !CANCELLED.swap(true, Ordering::SeqCst)
     }
-    let faults: [fn(&str, &Value) -> bool; 2] = [wake_list, cancel_write];
+    let faults: [fn(&str, &Value) -> bool; 2] = [observer_list, cancel_write];
     for refuse in faults {
         let hooks = json!({ "harness::on-turn-completed": {} });
         let ((stopped, after, steps), calls, turn) = run_on_faulty_engine(
@@ -3322,11 +3323,11 @@ async fn a_redelivered_finished_step_retries_when_its_prompt_cannot_be_read() {
     assert!(turn.get("continues").is_none(), "{turn}");
 }
 
-/// Any stop takes back the promised turn, quiet or not. With a wake left the
-/// exchange is not over: the stop only records the abort, ends nothing, and
+/// Any stop takes back the promised turn, quiet or not. With an observer left
+/// the exchange is not over: the stop only records the abort, ends nothing, and
 /// still keeps the redelivery from seeding the turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_with_a_wake_left_takes_back_the_promised_turn_and_ends_nothing() {
+async fn a_stop_with_an_observer_left_takes_back_the_promised_turn_and_ends_nothing() {
     let hooks = json!({ "harness::on-turn-completed": {} });
     let ((stopping, result), calls, turn) =
         run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
@@ -3341,14 +3342,14 @@ async fn a_stop_with_a_wake_left_takes_back_the_promised_turn_and_ends_nothing()
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
                 .await
                 .unwrap();
-            let wake = json!({"id": "w", "owner": {"session_id": "s"},
+            let observer = json!({"id": "w", "owner": {"session_id": "s"},
                 "target": {"function_id": crate::functions::SEND_ID},
                 "lifecycle": {"once": true}, "created_at": 1});
             crate::state::state_set(
                 &deps.iii,
                 crate::state::BINDING_SCOPE,
                 "w",
-                wake,
+                observer,
                 cfg.session_timeout_ms,
             )
             .await
@@ -3498,10 +3499,10 @@ fn reseeds(data: &Value) -> bool {
         .is_some_and(|id| id != "t1")
 }
 
-/// Finalize `t1` with a wake queued, completed or `failed`, refusing every
+/// Finalize `t1` with a notification queued, completed or `failed`, refusing every
 /// engine call `refuse` matches; returns the status after it, the engine
 /// calls and the stored turn.
-async fn finalize_with_a_queued_wake(
+async fn finalize_with_a_queued_notification(
     refuse: fn(&str, &Value) -> bool,
     failed: bool,
 ) -> (
@@ -3517,7 +3518,7 @@ async fn finalize_with_a_queued_wake(
         hooks,
         refuse,
         |deps| async move {
-            finalize_t1_with_a_queued_wake(&deps, failed).await;
+            finalize_t1_with_a_queued_notification(&deps, failed).await;
             let req = crate::functions::status::StatusRequest {
                 session_id: "s".into(),
                 verbose: false,
@@ -3531,29 +3532,29 @@ async fn finalize_with_a_queued_wake(
     .await
 }
 
-async fn finalize_t1_with_a_queued_wake(deps: &Deps, failed: bool) {
-    let finalized = finalize_t1_after_queueing_a_wake(deps, failed).await;
+async fn finalize_t1_with_a_queued_notification(deps: &Deps, failed: bool) {
+    let finalized = finalize_t1_after_queueing_a_notification(deps, failed).await;
     assert!(finalized.unwrap().status.is_terminal());
 }
 
-/// Queue a wake for `s`, then finalize `t1` completed or `failed`; returns
+/// Queue a notification for `s`, then finalize `t1` completed or `failed`; returns
 /// what the finalize returned.
-async fn finalize_t1_after_queueing_a_wake(
+async fn finalize_t1_after_queueing_a_notification(
     deps: &Deps,
     failed: bool,
 ) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
-    let wake = crate::state::QueuedMessage {
-        id: "q_wake".into(),
+    let notice = crate::state::QueuedMessage {
+        id: "q_notice".into(),
         session_id: "s".into(),
-        message: AgentMessage::user_text("[notification] woke"),
+        message: AgentMessage::user_text("[notification] fired"),
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         queued_at: 1,
         channel: None,
         turn_opts: None,
     };
-    crate::state::enqueue_message(&deps.iii, &wake, cfg.session_timeout_ms)
+    crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
         .await
         .unwrap();
     let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
@@ -3569,7 +3570,7 @@ async fn finalize_t1_after_queueing_a_wake(
 }
 
 /// Whether an engine call writes `t1` failed and continuing: the terminal
-/// write of a failed turn whose finalize drained a queued wake.
+/// write of a failed turn whose finalize drained a queued notification.
 fn writes_t1_failed(function: &str, data: &Value) -> bool {
     function == "state::set"
         && data["scope"] == "harness_turn"
@@ -3583,7 +3584,7 @@ fn timed_out() -> Value {
     json!({"code": "TIMEOUT", "message": "invocation timed out"})
 }
 
-/// Finalize `t1` failed with a wake queued, on an engine whose failed-turn
+/// Finalize `t1` failed with a notification queued, on an engine whose failed-turn
 /// write of `t1` (the write and its retry) answers `refused_with`, stored all
 /// the same when `lands`. Returns what the finalize returned, the engine
 /// calls and the stored turn.
@@ -3610,7 +3611,7 @@ async fn finalize_failed_with_its_write_refused(
         landing,
         refused_with,
         None,
-        |deps| async move { finalize_t1_after_queueing_a_wake(&deps, true).await },
+        |deps| async move { finalize_t1_after_queueing_a_notification(&deps, true).await },
     )
     .await
 }
@@ -3626,7 +3627,7 @@ fn t1_completion_statuses(calls: &[(String, Value)]) -> Vec<Value> {
         .collect()
 }
 
-/// Whether the finalize started the turn its queued wake asked for.
+/// Whether the finalize started the turn its queued notification asked for.
 fn started_a_queued_turn(calls: &[(String, Value)], turn: &Value) -> bool {
     turn["turn_id"] != "t1"
         && calls
@@ -3721,9 +3722,9 @@ fn completions(calls: &[(String, Value)]) -> Vec<(Value, Value)> {
         .collect()
 }
 
-/// `continues` alone keeps `expects_wake` up once the wake's record is gone.
+/// `continues` alone keeps `observing` up once the observer's record is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn status_expects_a_wake_on_a_finished_turn_that_continues() {
+async fn status_reports_observing_on_a_finished_turn_that_continues() {
     let (expects, _, _) =
         run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
             let cfg = deps.cfg().await;
@@ -3744,7 +3745,7 @@ async fn status_expects_a_wake_on_a_finished_turn_that_continues() {
                     verbose: false,
                 };
                 let report = crate::functions::status::handle(&deps, req).await.unwrap();
-                expects.push(report.unwrap().expects_wake);
+                expects.push(report.unwrap().observing);
             }
             expects
         })
@@ -3752,17 +3753,17 @@ async fn status_expects_a_wake_on_a_finished_turn_that_continues() {
     assert_eq!(expects, [true, false], "no binding is stored");
 }
 
-/// A wake that seeds the next turn and retires between the turn read and the
-/// wakes read leaves no wake row: the newer turn must win, not the stale one.
+/// An observer that seeds the next turn and retires between the turn read and
+/// the observers read leaves no observer row: the newer turn must win, not the stale one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn status_does_not_call_final_a_turn_a_wake_replaced_under_the_read() {
+async fn status_does_not_call_final_a_turn_an_observer_replaced_under_the_read() {
     let seeded = json!({
         "session_id": "s", "turn_id": "t2", "status": "running",
         "step": 0, "turn_count": 3, "depth": 0,
         "options": {"model": "fake", "max_turns": 16},
         "created_at": 5, "updated_at": 5
     });
-    let hooks = json!({ "turn_seeded_by_a_wake": seeded });
+    let hooks = json!({ "turn_seeded_by_an_observer": seeded });
     let (report, _, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
         let cfg = deps.cfg().await;
         let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
@@ -3797,7 +3798,7 @@ async fn status_does_not_call_final_a_turn_a_queue_drain_continued_under_the_rea
         "options": {"model": "fake", "max_turns": 16},
         "created_at": 5, "updated_at": 5
     });
-    let hooks = json!({ "turn_seeded_by_a_wake": continued });
+    let hooks = json!({ "turn_seeded_by_an_observer": continued });
     let (report, _, _) = run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
         let cfg = deps.cfg().await;
         let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
@@ -3821,19 +3822,20 @@ async fn status_does_not_call_final_a_turn_a_queue_drain_continued_under_the_rea
     })
     .await;
     assert_eq!(report.turn_id.as_deref(), Some("t1"));
-    assert!(report.expects_wake);
+    assert!(report.observing);
 }
 
 /// A failed re-check keeps the first read's answer and fails closed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn status_keeps_the_first_read_when_the_turn_re_read_fails() {
-    static WAKES_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    fn after_wakes_read(function: &str, data: &Value) -> bool {
+    static OBSERVERS_READ: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    fn after_observers_read(function: &str, data: &Value) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         if function == "harness::state::list" && data["scope"] == crate::state::BINDING_SCOPE {
-            WAKES_READ.store(true, SeqCst);
+            OBSERVERS_READ.store(true, SeqCst);
         }
-        WAKES_READ.load(SeqCst)
+        OBSERVERS_READ.load(SeqCst)
             && function.ends_with("state::get")
             && data["scope"] == "harness_turn"
     }
@@ -3842,7 +3844,7 @@ async fn status_keeps_the_first_read_when_the_turn_re_read_fails() {
         json!([]),
         None,
         json!({}),
-        after_wakes_read,
+        after_observers_read,
         |deps| async move {
             let cfg = deps.cfg().await;
             let mut record =
@@ -3868,10 +3870,7 @@ async fn status_keeps_the_first_read_when_the_turn_re_read_fails() {
     .await;
     assert_eq!(report.turn_id.as_deref(), Some("t1"));
     assert_eq!(report.status, TurnStatus::Completed);
-    assert!(
-        report.expects_wake,
-        "an unconfirmed final answer fails closed"
-    );
+    assert!(report.observing, "an unconfirmed final answer fails closed");
 }
 
 /// The ide's post_call answer after a `git worktree add`: move the session to
@@ -4545,9 +4544,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     json!({})
                 }
                 "harness::state::list" if data["scope"] == crate::state::BINDING_SCOPE => {
-                    // A wake that fired, seeded this turn and retired just before this read.
-                    if !hooks["turn_seeded_by_a_wake"].is_null() {
-                        *stored_turn.lock().unwrap() = hooks["turn_seeded_by_a_wake"].clone();
+                    // An observer that fired, seeded this turn and retired just before this read.
+                    if !hooks["turn_seeded_by_an_observer"].is_null() {
+                        *stored_turn.lock().unwrap() = hooks["turn_seeded_by_an_observer"].clone();
                     }
                     Value::Array(bindings.values().cloned().collect())
                 }

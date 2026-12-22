@@ -57,7 +57,7 @@ performs one recovery scan of pending operations. A malformed stored row is
 logged and skipped (its guards stay, so that subtree remains fail-closed) and
 an enqueue failure is logged; neither blocks startup, and a repeated pending
 command re-enqueues the operation. No extra runtime process,
-HTTP server, or polling task is introduced. A persisted deadline and turn/tool
+HTTP server, or polling task is introduced. A persisted deadline and turn/function-call
 completion notifications bound the wait; the deadline is recomputed on recovery.
 
 The state worker's private harness namespace owns `harness_deletion`,
@@ -73,7 +73,7 @@ ancestor operations are never treated as stale. Command transitions and `run`
 share an operation lock; pending/completed read-only repeats do not wait for the
 runner. Lock order is operation -> topology, with no nested operation locks.
 Tombstones intentionally survive completion and execution failure;
-a deleted id is not reusable. Unknown remote tool completion is retained as a
+a deleted id is not reusable. Unknown remote function-call completion is retained as a
 durable witness, not reclassified as cancellation just because its caller timed
 out. The harness classifies this from the structured SDK error (transport,
 timeout, and engine interruption/restart codes), never from result text. A
@@ -97,7 +97,7 @@ it wrote. A live dispatch therefore adds two CAS calls and, while the memo
 holds, no lineage reads.
 Enumeration uses `session_tree::collect` / `SessionClient::children`, not the
 last turn's spawn checkpoints. Creation metadata is serialized against tree
-planning. All members receive cancellation signals before the first busy tool
+planning. All members receive cancellation signals before the first busy function-call
 lock is awaited. Deletion waits for terminal records and the full running-turn
 lifetime, including generation outside the record lock. Parked approval holds
 can finalize as cancelled; unknown external pending jobs cannot. Their late
@@ -130,7 +130,7 @@ The ordinary turn drain appends it to history and model context. A terminal
 parent gets a new turn with its existing options; a running parent continues
 unchanged. An approval-parked parent keeps its pending calls and consumes the
 message when its normal continuation resumes. Missing/tombstoned parents are
-never created or woken. Cancellation is never supplied as a successful child
+never created or notified. Cancellation is never supplied as a successful child
 result to a legacy wait.
 
 ## Safety boundaries and remaining limitations

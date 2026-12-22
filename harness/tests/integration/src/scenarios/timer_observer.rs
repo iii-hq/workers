@@ -7,11 +7,11 @@
 //! immortal, and discovery run 3 re-rolled an unbounded cron three times
 //! rather than apply `once: true`. Here the whole deadline is ONE observe:
 //! args `{ "in_ms": 6000 }`, resolved to an absolute `at` when observing,
-//! armed by the harness's own timer function, delivered through the ordinary
-//! binding hop (claim → wake → record → retire).
+//! scheduled by the harness's own timer function, delivered through the ordinary
+//! binding hop (claim → notify → record → retire).
 //!
-//! Shape mirrors INT-017: the arm turn is a PARKED completion, the fire is an
-//! externally initiated wake turn with its own trace. No sweep-interval env
+//! Shape mirrors INT-017: the observe turn is a PARKED completion, the fire is an
+//! externally initiated notified turn with its own trace. No sweep-interval env
 //! and no `{{now_plus_…ms}}` token — `in_ms` is run-relative by nature, which
 //! is the point of the feature.
 
@@ -27,7 +27,7 @@ const OBSERVE: &str = "harness::observe";
 
 pub(super) fn scenario() -> ScenarioFixture {
     const ID: &str = "INT-013";
-    const MESSAGE: &str = "Arm a deadline.";
+    const MESSAGE: &str = "Observe a deadline.";
 
     let model = Model::scripted("fixture-model");
     // Never called — exposes a native tool so every generation pins
@@ -41,7 +41,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         }))
         .returns_text("recorded");
 
-    // Six seconds: comfortably after the scripted arm turn completes (~2s),
+    // Six seconds: comfortably after the scripted observe turn completes (~2s),
     // comfortably inside the scenario deadline.
     let register_args = json!({
         "function_id": "harness::on-timer",
@@ -51,8 +51,8 @@ pub(super) fn scenario() -> ScenarioFixture {
 
     Scenario::new(
         ID,
-        "timer-wake",
-        "A one-shot timer registration parks the session and wakes it exactly once when the \
+        "timer-observer",
+        "A one-shot timer registration parks the session and notifies it exactly once when the \
          deadline passes.",
         ScenarioDriver::Direct,
         model.clone(),
@@ -65,7 +65,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .allow_id("harness::on-timer")
             .allow_function(&record),
     )
-    // The arm turn completes PARKED (a timer notify is an armed once-wake);
+    // The observe turn completes PARKED (a timer observer that notifies is once and active);
     // only the fired turn is terminal.
     .terminal_turn_statuses(["completed", "completed"])
     .parked_completions(1)
@@ -81,7 +81,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 register_args,
                 8,
@@ -97,16 +97,16 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
-            .respond(Response::text("armed and parked", 10, 2)),
+            .respond(Response::text("observing and parked", 10, 2)),
     )
-    // The fired turn. Retirement (observer disposal) races the woken turn's
+    // The fired turn. Retirement (observer disposal) races the notified turn's
     // start, so the registry-staleness prompt note is not deterministic here
     // — match the prompt loosely, the INT-008 way.
     .generation(
@@ -127,7 +127,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             .respond(Response::text("deadline hit", 10, 2)),
     )
     .verify(|run| {
-        run.expect_assistant_texts(["armed and parked", "deadline hit"])?;
+        run.expect_assistant_texts(["observing and parked", "deadline hit"])?;
 
         // Exactly one notification, carrying the timer event.
         let notifications: Vec<String> = run
@@ -190,18 +190,18 @@ pub(super) fn scenario() -> ScenarioFixture {
             "a timer binding is once by definition: {data}"
         );
 
-        // The park resolved: nothing armed, nothing expected.
+        // The park resolved: no observer left, nothing expected.
         anyhow::ensure!(
-            run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
-            "the session must not expect a wake after the timer fired: {}",
+            run.status.get("observing").and_then(Value::as_bool) == Some(false),
+            "the session must not be observing after the timer fired: {}",
             run.status
         );
         anyhow::ensure!(
             run.status
-                .get("armed_wakes")
+                .get("observers")
                 .and_then(Value::as_array)
                 .is_none_or(Vec::is_empty),
-            "no armed wake may survive the fire: {}",
+            "no active observer may survive the fire: {}",
             run.status
         );
         run.expect_no_duplicate_messages()

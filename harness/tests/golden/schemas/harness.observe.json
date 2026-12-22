@@ -5,7 +5,7 @@
     "definitions": {
       "BindingTarget": {
         "additionalProperties": false,
-        "description": "What a delivery dispatches. `function_id` is any iii function — `harness::send` for a wake, anything else for a mechanical reaction. Strict: an unknown key (sub-agent fields such as `task`) is refused when the agent observes, never silently dropped.",
+        "description": "What a delivery dispatches. `function_id` is any iii function — `harness::send` for an observer that notifies the session, anything else for a mechanical reaction. Strict: an unknown key (sub-agent fields such as `task`) is refused when the agent observes, never silently dropped.",
         "properties": {
           "event_into": {
             "description": "JSON pointer where the event lands inside the payload (default `/event`).",
@@ -46,7 +46,7 @@
         "description": "The caller-settable half of a binding's lifecycle. Strict on purpose: an unknown key here (the retired `expires_at` above all) is a dropped deadline, so it must error naming the accepted fields, never pass.",
         "properties": {
           "expires_in_ms": {
-            "description": "Relative deadline: the observer stops this many milliseconds after it was created (the only deadline form). Set it on every wake except a timer, to how long the work should take: if nothing fires by then, the session is woken with a notice. A one-shot wake without it expires after 10 minutes.",
+            "description": "Relative deadline: the observer stops this many milliseconds after it was created (the only deadline form). Set it on every observer without a `target` except a timer, to how long the work should take: if nothing fires by then, the session is notified with a notice. A one-shot observer without a `target` or this expires after 10 minutes.",
             "format": "int64",
             "type": [
               "integer",
@@ -137,7 +137,7 @@
         ]
       },
       "once": {
-        "description": "Remove the observer after its first delivery; defaults to true for a wake (no `target`) and `harness::on-timer`, false for a call target and `cron::on-tick`.",
+        "description": "Remove the observer after its first delivery; defaults to true for a notifying observer (no `target`) and `harness::on-timer`, false for a call target and `cron::on-tick`.",
         "type": [
           "boolean",
           "null"

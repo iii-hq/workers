@@ -41,7 +41,7 @@ describe('resolveSpanLabel', () => {
   it('suppresses the override on baggage echoes (same name inherited)', () => {
     // The regression this guards: baggage copies `iii.tag.display_name`
     // onto EVERY span started inside a sub-agent turn, so its session
-    // writes, LLM calls, and tool spans all repeated the sub-agent title
+    // writes, LLM calls, and function-call spans all repeated the sub-agent title
     // (trace f6292958dfe97afbd87e323d4f4541b6 — 69 of 129 spans).
     expect(
       resolveSpanLabel(

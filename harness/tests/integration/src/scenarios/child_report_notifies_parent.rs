@@ -1,11 +1,11 @@
 //! INT-052 — a spawned child reports back: the parent spawns a reply-only
-//! child and parks on nothing it armed itself; when the child ends, its final
-//! reply wakes the parent once, as `[notification] child <name> finished: …`,
+//! child and parks on nothing it observes itself; when the child ends, its final
+//! reply notifies the parent once, as `[notification] child <name> finished: …`,
 //! through one engine activation of the report observer on
 //! `harness::child-report`, stamped for the parent.
 //!
 //! The child is held at a gate until the parent parked, so the report always
-//! wakes a parked turn rather than being drained into a running one.
+//! notifies a parked turn rather than being drained into a running one.
 
 use serde_json::{Value, json};
 
@@ -25,8 +25,8 @@ pub(super) fn scenario() -> ScenarioFixture {
 
     Scenario::new(
         ID,
-        "child-report-wakes-parent",
-        "A parent that spawns a reply-only child parks on its report and is woken once with \
+        "child-report-notifies-parent",
+        "A parent that spawns a reply-only child parks on its report and is notified once with \
          the child's final reply.",
         ScenarioDriver::Direct,
         model.clone(),
@@ -119,13 +119,13 @@ pub(super) fn scenario() -> ScenarioFixture {
                 && notifications[0].starts_with("[notification] child Reader finished: session ")
                 && notifications[0].contains("status=completed")
                 && notifications[0].contains("child result 42"),
-            "the child's report must wake the parent once with its final reply: {notifications:?}"
+            "the child's report must notify the parent once with its final reply: {notifications:?}"
         );
         let spawned =
             Value::Array(run.function_results(SPAWN).into_iter().cloned().collect()).to_string();
         anyhow::ensure!(
-            spawned.contains("When it ends, its final reply wakes you"),
-            "the spawn result must say the reply wakes the parent: {spawned}"
+            spawned.contains("When it ends, its final reply notifies you"),
+            "the spawn result must say the reply notifies the parent: {spawned}"
         );
         let fired: Vec<&Value> = run
             .transcript
@@ -160,8 +160,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             "one engine activation of the report observer, stamped for the parent: {activations:?}"
         );
         anyhow::ensure!(
-            run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
-            "the delivered report must leave no wake expected: {}",
+            run.status.get("observing").and_then(Value::as_bool) == Some(false),
+            "the delivered report must leave the parent no longer observing: {}",
             run.status
         );
         run.expect_no_duplicate_messages()

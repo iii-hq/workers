@@ -679,7 +679,7 @@ async fn a_rename_while_the_model_answers_is_kept() {
                       "description_at_ms": 30 },
     }));
     assert_eq!(
-        refresh(&fake.deps, &wake_turn()).await,
+        refresh(&fake.deps, &notified_turn()).await,
         Outcome::Skipped("changed meanwhile")
     );
     assert!(fake.calls_to("session::patch-meta").is_empty());
@@ -694,13 +694,13 @@ fn described(description_at_ms: i64, harness_at_ms: i64) -> Value {
             "message_count": 6, "created_at": 1, "updated_at": 2 })
 }
 
-fn wake_turn() -> TurnRecord {
+fn notified_turn() -> TurnRecord {
     let mut record = turn();
     record.turn_id = "t_2".into();
     record
 }
 
-const WAKE_REPLY: &str =
+const NOTIFIED_REPLY: &str =
     "All three sub-agents have finished: no TODOs, one lint finding, Node 26 ends 2029-04-30.";
 
 async fn with_children(meta: Value, status: &str) -> Fake {
@@ -711,7 +711,7 @@ async fn with_children(meta: Value, status: &str) -> Fake {
             user("e_u1", FIRST),
             assistant("e_t_1_0_assistant", "Starting three sub-agents."),
             user("e_fire_1", "[notification] child Lint finished"),
-            assistant("e_t_2_0_assistant", WAKE_REPLY),
+            assistant("e_t_2_0_assistant", NOTIFIED_REPLY),
         ];
         data.sessions = vec![json!({ "session_id": "s_child", "status": status,
             "metadata": { "parent_session_id": "s_main", "parent_turn_id": "t_1" } })];
@@ -763,11 +763,11 @@ fn the_latest_exchange_is_the_first_message_and_this_turn_s_reply() {
         user("e_u1", FIRST),
         assistant("e_t_1_0_assistant", "Starting three sub-agents."),
         user("e_fire_1", "[notification] child Lint finished"),
-        assistant("e_t_2_0_assistant", WAKE_REPLY),
+        assistant("e_t_2_0_assistant", NOTIFIED_REPLY),
     ]);
     let exchange = latest_exchange(&list, "t_2").unwrap();
     assert_eq!(exchange.first_message, FIRST);
-    assert_eq!(exchange.reply, WAKE_REPLY);
+    assert_eq!(exchange.reply, NOTIFIED_REPLY);
     assert_eq!(
         latest_exchange(&list, "t_1").unwrap().reply,
         "Starting three sub-agents."
@@ -781,7 +781,7 @@ fn the_latest_exchange_is_the_first_message_and_this_turn_s_reply() {
 async fn the_description_is_refreshed_once_after_the_subagents() {
     let fake = with_children(described(10, 10), "done").await;
     assert!(matches!(
-        refresh(&fake.deps, &wake_turn()).await,
+        refresh(&fake.deps, &notified_turn()).await,
         Outcome::Written(_)
     ));
     let completes = fake.calls_to("router::complete");
@@ -789,7 +789,7 @@ async fn the_description_is_refreshed_once_after_the_subagents() {
     let asked = completes[0]["messages"][0]["content"][0]["text"]
         .as_str()
         .unwrap();
-    assert!(asked.contains(WAKE_REPLY), "{asked}");
+    assert!(asked.contains(NOTIFIED_REPLY), "{asked}");
     let patches = fake.calls_to("session::patch-meta");
     assert_eq!(patches.len(), 1);
     assert_eq!(
@@ -805,7 +805,7 @@ async fn the_description_is_refreshed_once_after_the_subagents() {
     assert!(patches[0]["set"].get("harness_description_at_ms").is_none());
     // Once: the description moved past the title job's stamp.
     assert_eq!(
-        refresh(&fake.deps, &wake_turn()).await,
+        refresh(&fake.deps, &notified_turn()).await,
         Outcome::Skipped("not the harness's description")
     );
     assert_eq!(fake.calls_to("router::complete").len(), 1);
@@ -815,7 +815,7 @@ async fn the_description_is_refreshed_once_after_the_subagents() {
 async fn no_refresh_while_a_subagent_works_or_someone_wrote_one() {
     let fake = with_children(described(10, 10), "working").await;
     assert_eq!(
-        refresh(&fake.deps, &wake_turn()).await,
+        refresh(&fake.deps, &notified_turn()).await,
         Outcome::Skipped("a subagent is working")
     );
     let mut manual = described(30, 10);
@@ -824,13 +824,13 @@ async fn no_refresh_while_a_subagent_works_or_someone_wrote_one() {
     manual["metadata"]["description_manual"] = json!(true);
     let fake_manual = with_children(manual, "done").await;
     assert_eq!(
-        refresh(&fake_manual.deps, &wake_turn()).await,
+        refresh(&fake_manual.deps, &notified_turn()).await,
         Outcome::Skipped("not the harness's description")
     );
     let fake_none = with_children(described(10, 10), "done").await;
     fake_none.data.lock().unwrap().sessions.clear();
     assert_eq!(
-        refresh(&fake_none.deps, &wake_turn()).await,
+        refresh(&fake_none.deps, &notified_turn()).await,
         Outcome::Skipped("no subagents")
     );
     for fake in [&fake, &fake_manual, &fake_none] {

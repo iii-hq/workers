@@ -195,7 +195,7 @@ encoded bytes; the same pixels encode to the same bytes) in the session's
 single `latest_frame` slot, replacing (and freeing) the previous one. A
 capture equal to the stored frame is dropped unannounced, so a still screen
 costs viewers nothing; after 2 s without a change the pump polls at most 4
-times a second, and every `computer::act` wakes it (`Session::frame_soon`) to
+times a second, and every `computer::act` prompts it (`Session::frame_soon`) to
 capture about 30 ms later, never faster than the fps. Resident frame memory
 is at most one frame per live session (`max_sessions` caps sessions), and
 there is no frame history.

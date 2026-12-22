@@ -1,7 +1,7 @@
 //! `harness::spawn` — spawn a sub-agent in a child session (harness.md §
 //! Sub-agents). Returns the child's ids immediately; a spawn from a turn, or a
-//! direct one naming `parent_session_id`, first arms the parent's child report
-//! (`child_report`), which wakes the parent when the child ends. Designed to be
+//! direct one naming `parent_session_id`, first creates the parent's child report
+//! (`child_report`), which notifies the parent when the child ends. Designed to be
 //! called by the model through `agent_call`; the dispatch layer records the
 //! child linkage on a `Done` checkpoint (creation count, status, stop cascade).
 
@@ -158,7 +158,7 @@ pub struct SpawnRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Parent for the console tree when there is no live parent turn: the
-    /// child's end wakes it with the child's final reply (see `report`); grants
+    /// child's end notifies it with the child's final reply (see `report`); grants
     /// no policy inheritance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
@@ -172,7 +172,7 @@ pub struct SpawnRequest {
     /// runs, the person approves each such spawn, and the task cannot start
     /// with `!`, `/`, `&` or `#`. It
     /// works in your folder with its own tools, its permission questions go to
-    /// the person, never to you, and its end wakes you like any child's. From
+    /// the person, never to you, and its end notifies you like any child's. From
     /// your turn only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -189,10 +189,10 @@ pub struct SpawnResponse {
     /// `session_id`).
     #[serde(default)]
     pub reused: bool,
-    /// What the child's end tells `parent_session_id`: `all` wakes it once
+    /// What the child's end tells `parent_session_id`: `all` notifies it once
     /// with the final reply; `capacity` means no report, as that session
     /// already holds 64 observers; `off` means no report, as no parent was
-    /// named or it cannot take a wake (an iii session that never ran a turn, or
+    /// named or it cannot take a notification (an iii session that never ran a turn, or
     /// whose last turn was stopped), or the task joined a running turn that
     /// reports to another parent.
     pub report: String,

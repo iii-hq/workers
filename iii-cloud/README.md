@@ -184,7 +184,7 @@ auto_fix: false                    # true: a check the person starts hands the a
 
 `terminal` is true when a run or deploy finished, a secret was answered, or a
 sign-in settled. A `project` event whose `record` is `null` says the project in
-use was removed: nothing is selected. Wake an agent only on the end of something:
+use was removed: nothing is selected. Notify an agent only on the end of something:
 
 ```bash
 iii call harness::observe function_id=iii-cloud::on-change \
