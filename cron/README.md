@@ -470,10 +470,12 @@ registers `cron::activities::snapshot` and the private event function
   `stop`, which removes it as the chat itself would
   (`harness::observers::dispose`). The harness is asked whose it is
   (`harness::observers::list { function_id }`) right after it appears, for up
-  to two minutes; with a harness that does not say, it is as any other.
+  to two minutes; with a harness that does not say, it is as any other. It is
+  a child of the chat's session (`parent_id`), which is all it exists for:
+  stopping the session takes it along, after the session, and the chat's own
+  agent stops it without asking.
 - No actions on any other (a schedule belongs to whoever registered the
-  observer) and no
-  parent Execution Context: the control plane makes the owner a `worker`. The
+  observer) and no parent: the control plane makes the owner a `worker`. The
   call each fire makes carries `iii.started_from = cron`, with the schedule's
   activity id as `iii.started_from.ref` when one schedule holds the expression
   (observers of one expression share one call, so with several there is no ref).
@@ -500,7 +502,8 @@ same kind:
   `resume`, `run` and `delete` make; `stop` deletes it.
 - It is in the project of the call that made it (`iii.project_id`, which an
   agent's chat sends): only a schedule in a project the person shares reaches
-  iii cloud.
+  iii cloud. It has no parent, whoever saved it: it goes on when the chat it
+  was saved from is stopped.
 
 ## Configuration
 

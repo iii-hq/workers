@@ -292,8 +292,16 @@ fn of_a_chat(record: &ActivityRecord) -> bool {
     record.attributes.get("target") == Some(&json!(HARNESS_DELIVER_FN))
 }
 
-/// Says that the chat `session_id` made this schedule.
+/// Says that the chat `session_id` made this schedule. It is a child of the chat's session, which
+/// is all it exists for: stopping the session takes it along. One that somebody saved
+/// (`saved_record`) has no parent, and outlives the chat it was saved from.
 fn made_by(record: &mut ActivityRecord, session_id: &str) {
+    record.parent_id = Some(iii_activity::activity_id(
+        &record.namespace,
+        "harness",
+        "agent.session",
+        session_id,
+    ));
     record.context.session_id = Some(session_id.to_owned());
     record.capabilities = vec!["stop".to_owned()];
 }

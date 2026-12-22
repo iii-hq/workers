@@ -322,7 +322,8 @@ measured). What the agent said comes from the provider's `transcript` with `last
 line of an answer that ended stays in memory. `activities::list` takes `filter.started_from_ref`: the runs of a
 schedule are the activities whose origin is its activity id. A schedule a chat made says which one in `chat`
 (`{activity_id, session_id, name}`), in the list and in `activities::get`: the name is the chat's now, and
-`activity_id` and `name` are `null` once its session is no longer here. A `stop` removes it, from the chat too.
+`activity_id` and `name` are `null` once its session is no longer here. A `stop` removes it, from the chat too, and
+stopping the chat's session takes it along: the preview counts it, and it goes last. One that was saved stays.
 
 **Conversations with a scope** (`chat::open`): `company`, a `project` or an `activity`. The scope is written
 before the session starts and says what the conversation is about; it limits nothing. The conversation acts as

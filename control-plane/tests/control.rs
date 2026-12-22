@@ -195,7 +195,8 @@ fn agents(client: &iii_sdk::IIIClient) -> Agents {
     let slot: Arc<OnceLock<ProviderRuntime>> = Arc::default();
     let manifest = ProviderManifest::new("ag", "1.0.0")
         .kind(KindManifest::new("agent.session", "Agent session").capabilities(["stop"]))
-        .kind(KindManifest::new("shell.job", "Shell job").capabilities(["stop"]));
+        .kind(KindManifest::new("shell.job", "Shell job").capabilities(["stop"]))
+        .kind(KindManifest::new("schedule", "Scheduled task").capabilities(["stop"]));
     let (snap, cmd) = (records.clone(), (records.clone(), slot.clone()));
     let handlers = Handlers::new(move |_req| {
         let snap = snap.clone();
@@ -394,6 +395,64 @@ async fn an_agent_acts_in_its_tree_and_needs_a_person_outside_it() {
         .await
         .unwrap();
     assert_eq!(open["open_count"], 0);
+}
+
+/// D-77: the schedule a chat made exists only for its session, and goes with it, last. One that
+/// was saved does not.
+#[tokio::test]
+async fn stopping_a_session_takes_its_own_schedule_along_and_no_saved_one() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "agents-worker").await;
+    let ag = agents(&client);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let id =
+        |kind: &str, external: &str| iii_activity::activity_id("default", "ag", kind, external);
+    let session = id("agent.session", "s1");
+    ag.add("agent.session", "s1", None, Some("s1")).await;
+    ag.add("shell.job", "tests", Some(&session), None).await;
+    ag.add("schedule", "poll", Some(&session), Some("s1")).await;
+    ag.add("schedule", "backup", None, None).await;
+    until(5, || async {
+        (list(&caller, "ag", "active").await.len() == 4).then_some(())
+    })
+    .await
+    .expect("indexed");
+
+    let preview = call(
+        &caller,
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "activity_id": session } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["counts"]["will_apply"], 3, "{preview}");
+    let done = call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "s1" }),
+    )
+    .await
+    .unwrap();
+    let stopped: Vec<&str> = done["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["activity_id"].as_str().unwrap())
+        .collect();
+    let expected = [
+        id("shell.job", "tests"),
+        session.clone(),
+        id("schedule", "poll"),
+    ];
+    assert_eq!(stopped, expected, "the schedule goes after its session");
+    let left = list(&caller, "ag", "active").await;
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["id"], id("schedule", "backup"));
 }
 
 #[tokio::test]

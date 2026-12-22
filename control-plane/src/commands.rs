@@ -797,14 +797,20 @@ fn depth(infos: &HashMap<String, Info>, id: &str) -> usize {
     depth
 }
 
-/// Leaves first, so a parent never runs ahead of its children.
+/// Leaves first, so a parent never runs ahead of its children. The schedule of a chat goes after
+/// everything: a chat that was not stopped yet would be told that it is gone, in a new turn.
 pub fn order(will_apply: &[Info]) -> Vec<Info> {
     let infos: HashMap<String, Info> = will_apply
         .iter()
         .map(|i| (i.id.clone(), i.clone()))
         .collect();
     let mut ordered = will_apply.to_vec();
-    ordered.sort_by_key(|i| std::cmp::Reverse(depth(&infos, &i.id)));
+    ordered.sort_by_key(|i| {
+        (
+            i.kind == "schedule",
+            std::cmp::Reverse(depth(&infos, &i.id)),
+        )
+    });
     ordered
 }
 

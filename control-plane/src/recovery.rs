@@ -356,41 +356,53 @@ pub async fn recompute_derived(ctx: &Arc<Ctx>) {
     ctx.send(emits).await;
 }
 
-/// §4.7: an active, managed activity whose parent or agent owner ended, that
-/// nobody outside its own tree uses. It is never stopped here: an item asks
-/// the person (Stop opens the preview, Keep makes it theirs).
+/// §4.7: the active, managed activities whose parent or agent owner ended, that nobody outside
+/// their own tree uses.
+fn orphans(conn: &rusqlite::Connection, grace_ms: i64, now: i64) -> rusqlite::Result<Vec<String>> {
+    let mut statement = conn.prepare(
+        "SELECT a.id, p.observed_state, COALESCE(p.finished_at, p.updated_at, 0)
+         FROM activities a JOIN activities p ON p.id = a.parent_id
+         WHERE a.observed_state NOT IN ('stopped','completed','failed') AND a.management = 'managed'
+           AND p.observed_state IN ('stopped','failed','completed')
+           AND a.owner_type != 'user'
+           -- The schedule of a chat is what wakes it, however its last turn ended.
+           AND a.kind != 'schedule'",
+    )?;
+    let candidates = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut orphans = Vec::new();
+    for (id, parent_state, ended_at) in candidates {
+        if parent_state == "completed" && now - ended_at < grace_ms {
+            continue;
+        }
+        let tree: std::collections::HashSet<String> = crate::queries::descendants(conn, &id)?
+            .into_iter()
+            .collect();
+        let mut used = false;
+        for member in &tree {
+            used |= !crate::commands::users_outside(conn, member, &tree)?.is_empty();
+        }
+        if !used {
+            orphans.push(id);
+        }
+    }
+    Ok(orphans)
+}
+
+/// An orphan is never stopped here: an item asks the person (Stop opens the
+/// preview, Keep makes it theirs).
 pub async fn scan_orphans(ctx: &Arc<Ctx>) {
     let grace = i64::from(crate::config::current(&ctx.policy).orphans.grace_s) * 1000;
-    let now = now_ms();
-    let found: Vec<String> = ctx
+    let found = ctx
         .store
-        .with_conn(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT a.id, p.observed_state, COALESCE(p.finished_at, p.updated_at, 0)
-                 FROM activities a JOIN activities p ON p.id = a.parent_id
-                 WHERE a.observed_state NOT IN ('stopped','completed','failed') AND a.management = 'managed'
-                   AND p.observed_state IN ('stopped','failed','completed')
-                   AND a.owner_type != 'user'",
-            )?;
-            let candidates = statement
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut orphans = Vec::new();
-            for (id, parent_state, ended_at) in candidates {
-                if parent_state == "completed" && now - ended_at < grace {
-                    continue;
-                }
-                let tree: std::collections::HashSet<String> = crate::queries::descendants(conn, &id)?.into_iter().collect();
-                let mut used = false;
-                for member in &tree {
-                    used |= !crate::commands::users_outside(conn, member, &tree)?.is_empty();
-                }
-                if !used {
-                    orphans.push(id);
-                }
-            }
-            Ok(orphans)
-        })
+        .with_conn(|conn| orphans(conn, grace, now_ms()))
         .unwrap_or_default();
     for id in found {
         let _ = crate::attention::orphan(
@@ -517,6 +529,24 @@ pub async fn safety_loop(ctx: Arc<Ctx>, discovery: Arc<Discovery>, internal: Arc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-77: a chat whose turn ended still has its schedule, which is what wakes it.
+    #[test]
+    fn a_job_left_behind_is_an_orphan_and_a_chats_schedule_is_not() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let found = store
+            .with_conn(|c| {
+                c.execute_batch(
+                    "INSERT INTO activities (id, kind, external_id, parent_id, management, owner_type, observed_state) VALUES
+                       ('chat', 'agent.session', 's1', NULL, 'managed', 'user', 'completed'),
+                       ('job', 'shell.job', 'j1', 'chat', 'managed', 'agent', 'running'),
+                       ('poll', 'schedule', 'o1', 'chat', 'managed', 'agent', 'waiting');",
+                )?;
+                orphans(c, 1_000, 10_000)
+            })
+            .unwrap();
+        assert_eq!(found, vec!["job"]);
+    }
 
     #[test]
     fn a_vanished_process_is_judged_by_the_process_first() {
