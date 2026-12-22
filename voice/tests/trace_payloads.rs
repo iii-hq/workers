@@ -1,0 +1,295 @@
+//! The sound of the microphone and of the voice that answers stays out of the
+//! traces. The real `voice` binary runs against a loopback engine that keeps
+//! every byte the worker sends it, on every connection, with its log at debug
+//! and traces on. Only the answers of the calls may hold any of it.
+
+#![cfg(unix)]
+
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+/// Said to the worker and read aloud by it. Spelled only here.
+const WORDS: &str = "Zanzibar marmalade";
+
+/// Every frame the worker sent: the path of its connection, and its bytes.
+type Wire = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+struct Engine {
+    port: u16,
+    wire: Wire,
+    configuration: Value,
+    /// Frames for the worker's bus connection.
+    to_worker: mpsc::UnboundedSender<Value>,
+    answers: Mutex<Vec<Value>>,
+    registered: Mutex<Vec<String>>,
+}
+
+impl Engine {
+    async fn start(configuration: Value) -> Arc<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (to_worker, from_test) = mpsc::unbounded_channel();
+        let engine = Arc::new(Self {
+            port: listener.local_addr().unwrap().port(),
+            wire: Wire::default(),
+            configuration,
+            to_worker,
+            answers: Mutex::default(),
+            registered: Mutex::default(),
+        });
+        let from_test = Arc::new(tokio::sync::Mutex::new(from_test));
+        let accepting = engine.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                tokio::spawn(accepting.clone().serve(tcp, from_test.clone()));
+            }
+        });
+        engine
+    }
+
+    async fn serve(
+        self: Arc<Self>,
+        tcp: TcpStream,
+        from_test: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>>,
+    ) {
+        let mut path = String::new();
+        #[allow(clippy::result_large_err)]
+        let seen = |request: &Request, response: Response| {
+            path = request.uri().path().to_string();
+            Ok(response)
+        };
+        let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(tcp, seen).await else {
+            return;
+        };
+        let bus = path == "/" || path.is_empty();
+        let mut from_test = if bus {
+            let hello = json!({
+                "type": "workerregistered",
+                "worker_id": "voice-test",
+                "features": ["observe.v1", "observe.v2"],
+            });
+            let _ = ws.send(WsMessage::Text(hello.to_string().into())).await;
+            Some(from_test.lock().await)
+        } else {
+            None
+        };
+        loop {
+            let inbound = tokio::select! {
+                outbound = async { from_test.as_mut().unwrap().recv().await }, if bus => {
+                    let Some(outbound) = outbound else { return };
+                    let _ = ws.send(WsMessage::Text(outbound.to_string().into())).await;
+                    continue;
+                }
+                inbound = ws.next() => inbound,
+            };
+            let Some(Ok(message)) = inbound else { return };
+            let bytes = match &message {
+                WsMessage::Text(text) => text.as_bytes().to_vec(),
+                WsMessage::Binary(bytes) => bytes.to_vec(),
+                _ => continue,
+            };
+            self.wire
+                .lock()
+                .unwrap()
+                .push((path.clone(), bytes.clone()));
+            let Some(frame) = bus
+                .then(|| serde_json::from_slice::<Value>(&bytes).ok())
+                .flatten()
+            else {
+                continue;
+            };
+            match frame["type"].as_str() {
+                Some("registerfunction") => self
+                    .registered
+                    .lock()
+                    .unwrap()
+                    .push(frame["id"].as_str().unwrap().to_string()),
+                Some("invocationresult") => self.answers.lock().unwrap().push(frame),
+                Some("invokefunction") if frame["invocation_id"].is_string() => {
+                    let answer = json!({
+                        "type": "invocationresult",
+                        "invocation_id": frame["invocation_id"],
+                        "function_id": frame["function_id"],
+                        "result": { "value": self.configuration },
+                    });
+                    let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn until<T>(&self, what: &str, mut look: impl FnMut(&Self) -> Option<T>) -> T {
+        for _ in 0..600 {
+            if let Some(found) = look(self) {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what} never came");
+    }
+
+    /// Calls the worker as anybody on the bus does; the whole answer.
+    async fn call(&self, number: u32, function_id: &str, data: Value) -> Value {
+        let id = format!("00000000-0000-4000-8000-{number:012}");
+        self.to_worker
+            .send(json!({
+                "type": "invokefunction",
+                "invocation_id": id,
+                "function_id": function_id,
+                "data": data,
+            }))
+            .unwrap();
+        self.until(function_id, |engine| {
+            let answers = engine.answers.lock().unwrap();
+            answers.iter().find(|a| a["invocation_id"] == id).cloned()
+        })
+        .await
+    }
+}
+
+/// The worker under test, which never outlives it, passed or failed.
+struct Worker(Child);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A speech service that answers every text with `sound`.
+async fn speech_service(sound: Vec<u8>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let mut asked = Vec::new();
+            // The request is small, and its body ends with a brace.
+            while !asked.ends_with(b"}") {
+                let mut part = [0; 4096];
+                match tcp.read(&mut part).await {
+                    Ok(read) if read > 0 => asked.extend_from_slice(&part[..read]),
+                    _ => break,
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                sound.len()
+            );
+            let _ = tcp.write_all(head.as_bytes()).await;
+            let _ = tcp.write_all(&sound).await;
+        }
+    });
+    port
+}
+
+fn holds(bytes: &[u8], what: &str) -> bool {
+    bytes.windows(what.len()).any(|w| w == what.as_bytes())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_sound_and_no_words_go_to_the_traces() {
+    let base64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let microphone: Vec<u8> = (0..3_200u32).map(|i| (i * 7 % 251) as u8).collect();
+    let voice: Vec<u8> = (0..4_800u32).map(|i| (i * 11 % 241) as u8).collect();
+    let service = speech_service(voice.clone()).await;
+    let engine = Engine::start(json!({
+        "tts": {
+            "backend": "openai",
+            "openai": { "base_url": format!("http://127.0.0.1:{service}/v1") },
+        },
+    }))
+    .await;
+    let log = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("trace-payloads-{}.log", std::process::id()));
+    let out = std::fs::File::create(&log).unwrap();
+    let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
+        .env("III_URL", format!("ws://127.0.0.1:{}", engine.port))
+        // Asked to keep payloads and to log more: neither may bring them back.
+        .env("III_DISABLE_TRACE_PAYLOADS", "0")
+        .env("RUST_LOG", "debug")
+        .env_remove("OTEL_ENABLED")
+        .env("NO_PROXY", "127.0.0.1")
+        .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+        .stdout(Stdio::from(out.try_clone().unwrap()))
+        .stderr(Stdio::from(out))
+        .spawn()
+        .expect("spawn voice");
+    let mut worker = Worker(worker);
+    let calls = [
+        (
+            "voice::dictation::push",
+            json!({ "session_id": "d_0", "seq": 1, "pcm16_base64": base64(&microphone) }),
+        ),
+        ("voice::speak", json!({ "text": WORDS })),
+        ("voice::doctor", json!({})),
+    ];
+    for (function_id, _) in &calls {
+        engine
+            .until(function_id, |engine| {
+                let registered = engine.registered.lock().unwrap();
+                registered.iter().any(|id| id == function_id).then_some(())
+            })
+            .await;
+    }
+
+    let mut answers = std::collections::HashMap::new();
+    for (number, (function_id, data)) in (1..).zip(&calls) {
+        let answer = engine.call(number, function_id, data.clone()).await;
+        answers.insert(*function_id, answer);
+    }
+    let spoken = &answers["voice::speak"];
+    assert_eq!(spoken["result"]["audio_base64"], base64(&voice), "{spoken}");
+    // The worker says what the rest of this test finds.
+    let doctor = &answers["voice::doctor"];
+    assert_eq!(
+        doctor["result"]["keeps"],
+        json!({ "sound": false, "words": false }),
+        "{doctor}"
+    );
+
+    // Its spans leave in batches, the last one as it stops.
+    let stopped = Command::new("kill")
+        .args(["-TERM", &worker.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    tokio::task::spawn_blocking(move || worker.0.wait())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let wire = std::mem::take(&mut *engine.wire.lock().unwrap());
+    let traces: Vec<_> = wire.iter().filter(|(path, _)| path == "/otel").collect();
+    let logged = std::fs::read(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    assert!(holds(&logged, "voice worker ready"), "the log was not kept");
+    for (function_id, _) in &calls {
+        let span = format!("execute {function_id}");
+        assert!(
+            traces.iter().any(|(_, bytes)| holds(bytes, &span)),
+            "the trace of {function_id} never arrived: nothing was checked"
+        );
+    }
+    // Any part of it, wherever it would start.
+    let marks = [
+        ("the microphone", base64(&microphone)[400..480].to_string()),
+        ("the voice", base64(&voice)[400..480].to_string()),
+        ("the words", WORDS.to_string()),
+    ];
+    for (what, mark) in marks {
+        let kept = traces.iter().any(|(_, bytes)| holds(bytes, &mark));
+        assert!(!kept, "{what} went to the traces");
+        assert!(!holds(&logged, &mark), "{what} went to the log");
+    }
+}
