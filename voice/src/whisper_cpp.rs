@@ -20,7 +20,6 @@ use crate::config::{WhisperDevice, WorkerConfig};
 use crate::engine::{Segment, Transcript, join_segments};
 use crate::models::{self, ModelKind};
 
-const STDERR_LIMIT: usize = 600;
 const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
 // Vulkan registration mutates ggml's process-wide backend registry.
 static EMBEDDED_INFERENCE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
@@ -668,7 +667,7 @@ async fn transcribe_cli(
         return Err(format!(
             "whisper.cpp exited with {}: {}",
             output.status,
-            crate::refusal::printed(&clipped_stderr(&output.stderr), language)
+            crate::refusal::printed(&output.stderr, &[language])
         ));
     }
 
@@ -677,14 +676,6 @@ async fn transcribe_cli(
         .await
         .map_err(|e| format!("read whisper.cpp output {}: {e}", output_path.display()))?;
     parse_output(&body, duration_secs)
-}
-
-fn clipped_stderr(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr)
-        .trim()
-        .chars()
-        .take(STDERR_LIMIT)
-        .collect()
 }
 
 fn parse_output(body: &str, duration_secs: f32) -> Result<Transcript, String> {

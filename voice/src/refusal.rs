@@ -90,23 +90,42 @@ pub fn service_error(url: &str, status: reqwest::StatusCode, body: &[u8]) -> Str
     format!("{url} answered {status}{names}; its message may repeat the request, so it is not here")
 }
 
-/// What a command printed, unless a part of `given` is in it.
-pub fn printed(output: &str, given: &str) -> String {
+/// The start of what a command printed, unless a part of something it was
+/// `given` is anywhere in it. All of `output`: cut before, it could end in a
+/// part too short to find.
+pub fn printed(output: &[u8], given: &[&str]) -> String {
+    /// Characters of it that are worth keeping.
+    const KEPT: usize = 600;
+    let output = String::from_utf8_lossy(output);
+    if given.iter().any(|given| repeats(&output, given)) {
+        return "what it printed may repeat its input, so it is not here".to_string();
+    }
+    output.trim().chars().take(KEPT).collect()
+}
+
+/// Whether a part of `given` is in `output`, by letters alone.
+fn repeats(output: &str, given: &str) -> bool {
     /// Letters in a row that both have by more than chance.
     const RUN: usize = 12;
-    /// Fewer are part of any message, and say nothing.
+    /// Fewer are part of other words, and are looked for as a word.
     const LEAST: usize = 4;
     let letters = |text: &str| -> Vec<char> {
         let letters = text.chars().filter(|c| c.is_alphanumeric());
         letters.flat_map(char::to_lowercase).collect()
     };
-    let (told, given) = (letters(output), letters(given));
-    let run = given.len().clamp(LEAST, RUN);
-    let given: std::collections::HashSet<&[char]> = given.windows(run).collect();
-    if told.windows(run).any(|part| given.contains(part)) {
-        return "what it printed may repeat its input, so it is not here".to_string();
+    let given = letters(given);
+    if given.is_empty() {
+        return false;
     }
-    output.to_string()
+    if given.len() < LEAST {
+        let mut words = output.split(|c: char| !c.is_alphanumeric());
+        return words.any(|word| letters(word) == given);
+    }
+    let run = given.len().min(RUN);
+    let parts: std::collections::HashSet<&[char]> = given.windows(run).collect();
+    letters(output)
+        .windows(run)
+        .any(|part| parts.contains(part))
 }
 
 /// What serde says of a value it refuses, without the value.
@@ -231,7 +250,7 @@ mod tests {
 
     #[test]
     fn a_command_that_repeats_its_input_is_not_quoted() {
-        let shown = |output: &str, given: &str| printed(output, given) == output;
+        let shown = |output: &str, given: &str| printed(output.as_bytes(), &["", given]) == output;
         let missing = "piper: error while loading shared libraries: libonnxruntime.so.1";
         assert!(shown(missing, WORDS));
         assert!(shown(missing, ""));
@@ -241,6 +260,13 @@ mod tests {
         assert!(!shown("Voice `Mira' not found.", "Mira"));
         let accents = "São Tomé e Príncipe";
         assert!(!shown("não sei ler \"são tomé e príncipe\"", accents));
+        // Too short to be looked for in the middle of a word.
+        assert!(!shown("cannot say: HIV", "HIV"));
+        assert!(shown("no archive here", "HIV"));
+        // Kept to a length once it is known to be clean, not before.
+        let long = format!("{}HIVpositive test result", "!".repeat(289));
+        assert!(!shown(&long, "HIVpositive test result"));
+        assert_eq!(printed(&[b'x'; 900], &[WORDS]).len(), 600);
     }
 
     #[test]
