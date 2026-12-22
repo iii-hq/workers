@@ -714,8 +714,8 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
     return step === 'rerun' ? 'Run again, then merge' : step === 'auto' ? 'Merge when it passes' : 'Merge'
   }
   const Since = () => (
-    <Show when={(reviews() || merges()) && !still()}>
-      <Column padding={props.stacked ? 0 : [12, 16, 0, 16]}>
+    <Show when={(reviews() || merges()) && !still() && props.seen.moved()}>
+      <Column padding={props.stacked ? [0, 0, 12, 0] : [12, 16, 0, 16]}>
         <Moved seen={props.seen} item={props.item} />
       </Column>
     </Show>
