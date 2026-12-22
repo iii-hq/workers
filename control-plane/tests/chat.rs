@@ -2991,6 +2991,41 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
     let ended = w.item(&item["id"]).await;
     assert_eq!(ended["resolved_by"]["actor"]["type"], "user", "{ended}");
 
+    // The same from iii cloud: a refusal leaves the item, and a yes closes it as the person's, there.
+    let answer = w.offer("w1-cloud", &order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    *linked.fixes.lock().unwrap() = fix("ready", "4d2e9a10");
+    w.moved().await;
+    let there = w.fix_waits("for iii cloud").await;
+    let tap = || {
+        w.chat(
+            "deploy_fix",
+            json!({ "activity_id": session_id("s1"), "environment_id": PRODUCTION }),
+        )
+    };
+    linked.deploy.lock().unwrap().answer = Err("VALUES_CHANGED");
+    let (_, answer) = tap().await;
+    assert_eq!(reason(&answer), "values_changed", "{answer}");
+    let refused = w.fix_waits("refused in iii cloud").await;
+    assert_eq!(refused["id"], there["id"]);
+    assert!(
+        refused["description"]
+            .as_str()
+            .unwrap()
+            .contains("A setting changed"),
+        "{refused}"
+    );
+    linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d44", "number": 44 }));
+    let (_, answer) = tap().await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    w.no_fix_waits("it went up from iii cloud").await;
+    let by = w.item(&there["id"]).await["resolved_by"].clone();
+    assert_eq!(
+        (&by["origin"], &by["actor"]["type"]),
+        (&json!("cloud"), &json!("cloud_user")),
+        "{by}"
+    );
+
     // Another one, that the person stops.
     let answer = w.offer("w2", &order).await;
     assert_eq!(answer["status"], "completed", "{answer}");

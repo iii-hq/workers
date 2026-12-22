@@ -5,6 +5,8 @@
 //! follow the two: [`fixes`] leaves open exactly what waits now, however many times it runs, so a
 //! restart in the middle neither loses an item nor raises it twice.
 
+use std::sync::Arc;
+
 use iii_activity::{
     AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject, Authority, now_ms,
 };
@@ -349,9 +351,8 @@ fn closed_by(again: Option<u32>) -> Value {
     }
 }
 
-/// The person's "Deploy the fix", from the item: it closes as theirs, and a refusal opens it again.
-/// How the deploy goes from there is in `fixes`.
-pub(super) async fn deploy(ctx: &std::sync::Arc<Ctx>, id: &str, by: &Authority) -> Value {
+/// The person's "Deploy the fix", from the item.
+pub(super) async fn deploy(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
     let item = ctx
         .store
         .with_conn(raised)
@@ -359,17 +360,36 @@ pub(super) async fn deploy(ctx: &std::sync::Arc<Ctx>, id: &str, by: &Authority) 
         .into_iter()
         .find(|i| i.id == id);
     let sent = match &item {
-        Some(i) => {
-            close_and_tell(ctx, id, by, "resolved").await;
-            crate::federation::fixes::deploy(ctx, &i.activity, Some(&i.of.environment)).await
-        }
+        Some(i) => put_live(ctx, &i.activity, Some(&i.of.environment), by).await,
         None => Err("not_ready".into()),
     };
-    fixes(ctx).await;
     match sent {
         Ok(()) => json!({ "status": "completed" }),
         Err(code) => json!({ "status": "refused", "message": refusal(&code), "reason": code }),
     }
+}
+
+/// Puts the fix of a conversation live, for whoever asked and wherever they did: its item closes as
+/// theirs, and a refusal opens it again. How the deploy goes from there is in `fixes`.
+pub(crate) async fn put_live(
+    ctx: &Arc<Ctx>,
+    activity: &str,
+    environment: Option<&str>,
+    by: &Authority,
+) -> Result<(), String> {
+    let mut open = ctx.store.with_conn(raised).unwrap_or_default();
+    open.retain(|i| {
+        i.state == "open"
+            && i.activity == activity
+            && environment.is_none_or(|e| i.of.environment == e)
+    });
+    // With more than one, the deploy asks which: none of them is on its way.
+    if let [one] = &open[..] {
+        close_and_tell(ctx, &one.id, by, "resolved").await;
+    }
+    let sent = crate::federation::fixes::deploy(ctx, activity, environment).await;
+    fixes(ctx).await;
+    sent
 }
 
 #[cfg(test)]

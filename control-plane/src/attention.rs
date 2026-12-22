@@ -22,6 +22,7 @@ use crate::types::{AttentionEvent, AttentionRespondRequest, PreviewRequest};
 
 mod fix_ready;
 pub use fix_ready::fixes;
+pub(crate) use fix_ready::put_live;
 
 fn remote(code: &str, message: impl Into<String>) -> Error {
     Error::Remote {

@@ -1184,7 +1184,9 @@ async fn deploy_fix(asked: &Asked<'_>) -> Done {
     if !super::remote::in_shared_project(ctx, activity) {
         return Done::refused(activity, "project_not_shared");
     }
-    match super::fixes::deploy(ctx, activity, asked.request["environment_id"].as_str()).await {
+    let by = authority(&asked.key.id, "respond");
+    let environment = asked.request["environment_id"].as_str();
+    match crate::attention::put_live(ctx, activity, environment, &by).await {
         Ok(()) => Done::new(activity, ok()),
         Err(code) => Done::refused(activity, &code),
     }
