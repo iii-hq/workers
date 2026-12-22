@@ -12,8 +12,8 @@
 //! 6. observe configuration updates LAST, so the handler closes over fully
 //!    built state; a config change drops the loaded recognizer so the next
 //!    call reloads it with the new model or endpointing
-//! 7. wait for a signal, close every session so observers see the end,
-//!    then shut the SDK down cleanly
+//! 7. wait for a signal, end every call and close every session so observers
+//!    see the end, then shut the SDK down cleanly
 
 use std::sync::Arc;
 
@@ -23,6 +23,7 @@ use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
+use voice::call::driver::{self, Calls};
 use voice::config::WorkerConfig;
 use voice::configuration::ConfigCell;
 use voice::engine::{Engine, LoadKey};
@@ -156,16 +157,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         emitter.clone(),
         cell.clone(),
     ));
+    let calls = Arc::new(Calls::default());
     let speaker = Arc::new(Speaker::new(emitter.clone()));
     let state = Arc::new(AppState {
         iii: iii.clone(),
         cfg: cell.clone(),
         engine: engine.clone(),
         sessions: sessions.clone(),
+        calls: calls.clone(),
         speaker: speaker.clone(),
         emitter,
     });
 
+    driver::register(&iii, calls.clone());
     functions::register_all(&iii, &state);
     ui::register(&iii);
 
@@ -212,6 +216,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
     wait_for_shutdown().await?;
     sweep.abort();
+    calls.stop_all().await;
     sessions.stop_all().await;
     speaker.stop(None).await;
     iii.shutdown_async().await;

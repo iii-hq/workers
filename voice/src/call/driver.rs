@@ -1,0 +1,1248 @@
+//! Runs one [`Machine`] a call: the person's audio goes to a dictation
+//! session of its own, the harness's events come through observers, and
+//! what the machine decides is sent, stopped and read aloud here.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use iii_sdk::errors::Error;
+use iii_sdk::{Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+
+use super::machine::{Effect, Machine, Message, Sound, idempotency_key};
+use super::{Approval, CallEvent, CallState, CallTurn, EndReason, Playing};
+use crate::events::{EventKind, TranscriptEvent, TranscriptKind};
+use crate::functions::AppState;
+use crate::functions::speak;
+use crate::session::{Output, Session, now_ms};
+use crate::speech_text::TextFormat;
+
+/// The observers of a call call it. Only their activations count.
+pub const DELIVER_FN: &str = "voice::call::deliver";
+
+const TICK: Duration = Duration::from_millis(250);
+/// How long an ended call still answers `voice::call::stop`.
+const REMEMBERED: Duration = Duration::from_secs(600);
+/// Longest wait for a turn to stop.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+/// Longest wait for the sends of a call that ended.
+const SENDS_WAIT: Duration = Duration::from_secs(12);
+const OBSERVE_WAIT: Duration = Duration::from_secs(5);
+const READ_TIMEOUT_MS: u64 = 5_000;
+const SEND_TIMEOUT_MS: u64 = 30_000;
+/// Messages read back when a turn ends.
+const TAIL: usize = 30;
+
+/// Why a send did not arrive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SendError {
+    pub message: String,
+    /// The side chat does not exist any more.
+    pub gone: bool,
+}
+
+/// What a call needs from outside: its side chat, a voice, and the app.
+#[async_trait]
+pub trait World: Send + Sync + 'static {
+    /// Send the person's words; answers the turn that takes them.
+    async fn send(&self, text: &str, key: &str, heard: Option<&str>) -> Result<String, SendError>;
+    /// Stop a turn, or whatever runs, and wait until it has stopped.
+    async fn stop(&self, turn_id: Option<&str>);
+    /// The turn that runs.
+    async fn running(&self) -> Result<Option<String>, String>;
+    /// What waits for the person.
+    async fn waiting(&self) -> Result<Vec<Approval>, String>;
+    /// The messages of a turn.
+    async fn reply(&self, turn_id: &str) -> Vec<Message>;
+    async fn speak(&self, text: &str) -> Result<Sound, String>;
+    async fn emit(&self, event: CallEvent);
+}
+
+/// What happened, for the task that runs a call.
+#[derive(Debug)]
+enum Note {
+    Audio {
+        audible: bool,
+        playing: Option<Playing>,
+        answer: oneshot::Sender<CallState>,
+    },
+    Cut {
+        playing: Option<Playing>,
+        answer: oneshot::Sender<(CallState, Option<String>)>,
+    },
+    End(EndReason),
+    Sent {
+        number: u64,
+        result: Result<String, SendError>,
+    },
+    Sound {
+        index: u64,
+        result: Result<Sound, String>,
+    },
+    Messages(Vec<Message>),
+    ToolDone(String),
+    TurnStarted(String),
+    TurnEnded {
+        turn_id: String,
+        error: Option<String>,
+    },
+    /// Something may wait for the person, or not any more.
+    Look,
+    Looked {
+        asked: f64,
+        running: Option<Option<String>>,
+        waiting: Option<Vec<Approval>>,
+    },
+}
+
+/// A send or a stop: one at a time, in order.
+enum Job {
+    Stop(String),
+    Send {
+        number: u64,
+        text: String,
+        heard: Option<String>,
+    },
+}
+
+/// What a call was, once it is over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Summary {
+    pub reason: EndReason,
+    pub duration_secs: f64,
+    pub turns: Vec<CallTurn>,
+}
+
+/// The person's side: the dictation session that hears them.
+struct Ear {
+    session: Arc<Mutex<Session>>,
+    last_seq: Option<u64>,
+}
+
+pub struct Call {
+    pub id: String,
+    pub session_id: String,
+    language: Option<String>,
+    ear: Mutex<Ear>,
+    words: mpsc::UnboundedSender<TranscriptEvent>,
+    notes: mpsc::UnboundedSender<Note>,
+    observers: Vec<ObserverHandle>,
+    /// Set as soon as it ends.
+    over: watch::Receiver<Option<Summary>>,
+    /// Set once its last turn has stopped too.
+    done: watch::Receiver<bool>,
+}
+
+/// What a push answers.
+pub struct Pushed {
+    pub queued_ms: u32,
+    pub state: CallState,
+}
+
+/// Why a call cannot be used.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refused {
+    NotFound,
+    Ended(EndReason, f64),
+    Other(String),
+}
+
+impl Call {
+    fn ended(&self) -> Option<Refused> {
+        self.over
+            .borrow()
+            .as_ref()
+            .map(|summary| Refused::Ended(summary.reason, summary.duration_secs))
+    }
+
+    async fn answer<T>(&self, note: Note, answer: oneshot::Receiver<T>) -> Result<T, Refused> {
+        let _ = self.notes.send(note);
+        match answer.await {
+            Ok(answer) => Ok(answer),
+            // The task is gone, or about to be: it has said why.
+            Err(_) => Err(self
+                .ended()
+                .unwrap_or(Refused::Ended(EndReason::Shutdown, 0.0))),
+        }
+    }
+
+    /// Feed a chunk of audio. `done` closes the sentence of the person now,
+    /// and so does an empty chunk: a muted microphone never falls silent.
+    pub async fn push(
+        &self,
+        state: &AppState,
+        seq: u64,
+        pcm16_base64: &str,
+        playing: Option<Playing>,
+        done: bool,
+    ) -> Result<Pushed, Refused> {
+        if let Some(ended) = self.ended() {
+            return Err(ended);
+        }
+        let mut ear = self.ear.lock().await;
+        if let Some(last) = ear.last_seq
+            && seq <= last
+        {
+            return Err(Refused::Other(format!(
+                "chunk seq {seq} is not after the last accepted seq {last}"
+            )));
+        }
+        let heard = state
+            .sessions
+            .feed(&ear.session, seq, pcm16_base64)
+            .await
+            .map_err(Refused::Other)?;
+        ear.last_seq = Some(seq);
+        let closes = done || (pcm16_base64.is_empty() && heard.speaking);
+        if closes {
+            let next = state
+                .sessions
+                .open(Output::Reader(self.words.clone()), self.language.clone())
+                .await
+                .map_err(Refused::Other)?;
+            let said = std::mem::replace(&mut ear.session, next);
+            let sessions = state.sessions.clone();
+            // Its last event tells the call that nothing more comes.
+            tokio::spawn(async move { sessions.close(&said, false, "done").await });
+        }
+        drop(ear);
+        let (answer, answered) = oneshot::channel();
+        let note = Note::Audio {
+            audible: heard.speaking && !closes,
+            playing,
+            answer,
+        };
+        Ok(Pushed {
+            queued_ms: heard.queued_ms,
+            state: self.answer(note, answered).await?,
+        })
+    }
+
+    /// Stop what is being said. Answers how far it was heard.
+    pub async fn cut(
+        &self,
+        playing: Option<Playing>,
+    ) -> Result<(CallState, Option<String>), Refused> {
+        let (answer, answered) = oneshot::channel();
+        self.answer(Note::Cut { playing, answer }, answered).await
+    }
+
+    /// End the call, if it has not ended, and wait until its turn has too.
+    pub async fn end(&self, reason: EndReason) -> Summary {
+        let _ = self.notes.send(Note::End(reason));
+        let _ = self.done.clone().wait_for(|done| *done).await;
+        self.over.borrow().clone().unwrap_or(Summary {
+            reason,
+            duration_secs: 0.0,
+            turns: Vec::new(),
+        })
+    }
+
+    fn observed_by(&self, observer_id: &str) -> bool {
+        self.observers
+            .iter()
+            .any(|observer| observer.id() == observer_id)
+    }
+}
+
+/// The calls of this worker: the open ones, and those that ended lately.
+#[derive(Default)]
+pub struct Calls {
+    calls: std::sync::Mutex<HashMap<String, Arc<Call>>>,
+    /// Held while a call takes a side chat over from another.
+    starting: Mutex<()>,
+}
+
+/// A call ready to run: everything was checked.
+pub struct Start {
+    pub session_id: String,
+    pub output_function_id: String,
+    pub language: Option<String>,
+    pub voice: Option<String>,
+    /// The sessions a worker holds at a time.
+    pub most: usize,
+}
+
+impl Calls {
+    pub fn get(&self, id: &str) -> Result<Arc<Call>, Refused> {
+        self.lock().get(id).cloned().ok_or(Refused::NotFound)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Call>>> {
+        self.calls.lock().expect("no panics under this lock")
+    }
+
+    fn open_calls(&self) -> Vec<Arc<Call>> {
+        self.lock()
+            .values()
+            .filter(|call| call.over.borrow().is_none())
+            .cloned()
+            .collect()
+    }
+
+    /// Start a call. An open one of the same side chat ends first.
+    pub async fn start(
+        self: &Arc<Self>,
+        state: &Arc<AppState>,
+        start: Start,
+    ) -> Result<(Arc<Call>, Arc<Mutex<Session>>), String> {
+        let (words, heard) = mpsc::unbounded_channel();
+        let session = state
+            .sessions
+            .open(Output::Reader(words.clone()), start.language.clone())
+            .await?;
+        let _starting = self.starting.lock().await;
+        for call in self.open_calls() {
+            if call.session_id == start.session_id {
+                call.end(EndReason::Replaced).await;
+            }
+        }
+        if self.open_calls().len() >= start.most {
+            return Err(format!(
+                "{} calls are already open (max_sessions); stop one first",
+                start.most
+            ));
+        }
+        let id = format!("c_{}", uuid::Uuid::new_v4().simple());
+        let (notes, inbox) = mpsc::unbounded_channel();
+        let (over_tx, over) = watch::channel(None);
+        let (done_tx, done) = watch::channel(false);
+        let call = Arc::new(Call {
+            id: id.clone(),
+            session_id: start.session_id.clone(),
+            language: start.language.clone(),
+            ear: Mutex::new(Ear {
+                session: session.clone(),
+                last_seq: None,
+            }),
+            words,
+            notes: notes.clone(),
+            observers: observe(&state.iii, &start.session_id),
+            over,
+            done,
+        });
+        // Known before its observers are active: they deliver to it by id.
+        self.lock().insert(id.clone(), call.clone());
+        if let Err(error) = ready(&call.observers).await {
+            self.lock().remove(&id);
+            dispose(&call.observers).await;
+            return Err(format!("the side chat cannot be followed: {error}"));
+        }
+        let world = Arc::new(Chat {
+            state: Arc::downgrade(state),
+            iii: state.iii.clone(),
+            session_id: start.session_id.clone(),
+            output_function_id: start.output_function_id,
+            language: start.language,
+            voice: start.voice,
+        });
+        tracing::info!(call_id = %id, "call started");
+        let calls = Arc::downgrade(self);
+        let (run_call, state) = (call.clone(), state.clone());
+        tokio::spawn(async move {
+            let machine = Machine::new(id.clone(), start.session_id);
+            run(world, machine, notes, inbox, heard, over_tx).await;
+            let ear = run_call.ear.lock().await.session.clone();
+            state.sessions.close(&ear, true, "call ended").await;
+            dispose(&run_call.observers).await;
+            let _ = done_tx.send(true);
+            tokio::time::sleep(REMEMBERED).await;
+            if let Some(calls) = Weak::upgrade(&calls) {
+                calls.lock().remove(&id);
+            }
+        });
+        Ok((call, session))
+    }
+
+    /// End every call: the worker is stopping.
+    pub async fn stop_all(&self) {
+        let mut ends = JoinSet::new();
+        for call in self.open_calls() {
+            ends.spawn(async move { call.end(EndReason::Shutdown).await });
+        }
+        while ends.join_next().await.is_some() {}
+    }
+
+    /// One delivery of an observer of a call.
+    fn deliver(&self, observer_id: &str, function_id: &str, event: Value) -> bool {
+        let Some(call) = self
+            .lock()
+            .values()
+            .find(|call| call.observed_by(observer_id))
+            .cloned()
+        else {
+            return false;
+        };
+        if let Some(note) = read_event(function_id, &event) {
+            let _ = call.notes.send(note);
+        }
+        true
+    }
+}
+
+// -- the loop of one call --------------------------------------------------
+
+/// Run a call to its end, its last turn stopped. `over` is told as soon as
+/// it ends.
+async fn run(
+    world: Arc<dyn World>,
+    mut machine: Machine,
+    notes: mpsc::UnboundedSender<Note>,
+    mut inbox: mpsc::UnboundedReceiver<Note>,
+    mut heard: mpsc::UnboundedReceiver<TranscriptEvent>,
+    over: watch::Sender<Option<Summary>>,
+) {
+    let started = Instant::now();
+    let clock = move || started.elapsed().as_secs_f64();
+    let call_id = machine.call_id().to_string();
+    let closing = Arc::new(AtomicBool::new(false));
+    let (jobs, todo) = mpsc::unbounded_channel();
+    let chat = tokio::spawn(chat(
+        world.clone(),
+        todo,
+        notes.clone(),
+        closing.clone(),
+        call_id.clone(),
+    ));
+    let look = Arc::new(Notify::new());
+    let mut tasks = JoinSet::new();
+    tasks.spawn(looks(world.clone(), look.clone(), notes.clone(), clock));
+
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut chat_gone = false;
+    loop {
+        // An answer is sent once what followed from its note is known.
+        let mut pushed = None;
+        let mut cut = None;
+        tokio::select! {
+            // The volume of a chunk comes before the words made of it.
+            biased;
+            Some(note) = inbox.recv() => {
+                machine.at(clock());
+                match note {
+                    Note::Audio { audible, playing, answer } => {
+                        machine.audio(audible, playing);
+                        pushed = Some(answer);
+                    }
+                    Note::Cut { playing, answer } => {
+                        cut = Some((answer, machine.cut(playing)));
+                    }
+                    Note::End(reason) => machine.end(reason),
+                    Note::Sent { result: Ok(turn_id), .. } => machine.sent(turn_id),
+                    Note::Sent { number, result: Err(error) } => {
+                        machine.send_failed(number, error.message);
+                        if error.gone {
+                            chat_gone = true;
+                            machine.end(EndReason::ChatGone);
+                        }
+                    }
+                    Note::Sound { index, result: Ok(sound) } => machine.spoken(index, sound),
+                    Note::Sound { index, result: Err(error) } => machine.speak_failed(index, error),
+                    Note::Messages(messages) => {
+                        for message in messages {
+                            machine.message(message);
+                        }
+                    }
+                    Note::ToolDone(id) => machine.tool_done(&id),
+                    Note::TurnStarted(turn_id) => machine.turn_started(turn_id),
+                    Note::TurnEnded { turn_id, error } => machine.turn_ended(&turn_id, error),
+                    Note::Look => look.notify_one(),
+                    Note::Looked { asked, running, waiting } => {
+                        if let Some(waiting) = waiting {
+                            machine.waiting(waiting);
+                        }
+                        if let Some(running) = running {
+                            machine.running(running, asked);
+                        }
+                    }
+                }
+            }
+            Some(event) = heard.recv() => {
+                machine.at(clock());
+                match event.kind {
+                    TranscriptKind::Partial => machine.words(event.text),
+                    TranscriptKind::Final => machine.said(&event.text),
+                    TranscriptKind::Error => machine.unheard(event.reason.unwrap_or_default()),
+                    TranscriptKind::Closed => machine.flushed(),
+                }
+            }
+            _ = tick.tick() => { machine.at(clock()); }
+        }
+
+        let (events, effects) = machine.settle();
+        let ended = machine.ended();
+        if let Some(reason) = ended {
+            let _ = over.send(Some(Summary {
+                reason,
+                duration_secs: machine.secs(),
+                turns: machine.turns(),
+            }));
+        }
+        for mut event in events {
+            event.timestamp_ms = now_ms();
+            world.emit(event).await;
+        }
+        for effect in effects {
+            match effect {
+                Effect::Send {
+                    number,
+                    text,
+                    heard,
+                } => {
+                    let _ = jobs.send(Job::Send {
+                        number,
+                        text,
+                        heard,
+                    });
+                }
+                Effect::StopTurn(turn_id) => {
+                    let _ = jobs.send(Job::Stop(turn_id));
+                }
+                Effect::Speak { index, text } => {
+                    let (world, notes) = (world.clone(), notes.clone());
+                    tasks.spawn(async move {
+                        let result = world.speak(&text).await;
+                        let _ = notes.send(Note::Sound { index, result });
+                    });
+                }
+                Effect::Fetch(turn_id) => {
+                    let (world, notes) = (world.clone(), notes.clone());
+                    tasks.spawn(async move {
+                        let messages = world.reply(&turn_id).await;
+                        let _ = notes.send(Note::Messages(messages));
+                    });
+                }
+                Effect::Check => look.notify_one(),
+            }
+        }
+        if let Some(answer) = pushed
+            && ended.is_none()
+        {
+            let _ = answer.send(machine.state());
+        }
+        if let Some((answer, heard)) = cut
+            && ended.is_none()
+        {
+            let _ = answer.send((machine.state(), heard));
+        }
+        if let Some(reason) = ended {
+            tracing::info!(call_id = %call_id, reason = ?reason, secs = machine.secs(), "call ended");
+            break;
+        }
+        while tasks.try_join_next().is_some() {}
+    }
+    inbox.close();
+    drop(tasks);
+
+    // No words are sent any more, and the turn of those that were ends.
+    closing.store(true, Ordering::Relaxed);
+    drop(jobs);
+    let sending = machine.working();
+    if tokio::time::timeout(SENDS_WAIT, chat).await.is_err() {
+        tracing::warn!(call_id = %call_id, "a send of an ended call did not answer");
+    }
+    if !sending || chat_gone {
+        return;
+    }
+    // What waits for the person stays answerable: such a turn spends nothing.
+    let waits = match world.waiting().await {
+        Ok(items) => !items.is_empty(),
+        Err(_) => machine.waits(),
+    };
+    if !waits {
+        world.stop(None).await;
+    }
+}
+
+/// The sends and stops of a call, in order.
+async fn chat(
+    world: Arc<dyn World>,
+    mut todo: mpsc::UnboundedReceiver<Job>,
+    notes: mpsc::UnboundedSender<Note>,
+    closing: Arc<AtomicBool>,
+    call_id: String,
+) {
+    while let Some(job) = todo.recv().await {
+        if closing.load(Ordering::Relaxed) {
+            continue;
+        }
+        match job {
+            Job::Stop(turn_id) => world.stop(Some(&turn_id)).await,
+            Job::Send {
+                number,
+                text,
+                heard,
+            } => {
+                let key = idempotency_key(&call_id, number);
+                let result = world.send(&text, &key, heard.as_deref()).await;
+                let _ = notes.send(Note::Sent { number, result });
+            }
+        }
+    }
+}
+
+/// Look at what runs and what waits, each time somebody asks.
+async fn looks(
+    world: Arc<dyn World>,
+    look: Arc<Notify>,
+    notes: mpsc::UnboundedSender<Note>,
+    clock: impl Fn() -> f64 + Send,
+) {
+    loop {
+        look.notified().await;
+        let asked = clock();
+        let (running, waiting) = tokio::join!(world.running(), world.waiting());
+        let _ = notes.send(Note::Looked {
+            asked,
+            running: running.ok(),
+            waiting: waiting.ok(),
+        });
+    }
+}
+
+// -- iii -------------------------------------------------------------------
+
+/// The real world of a call.
+struct Chat {
+    state: Weak<AppState>,
+    iii: Arc<IIIClient>,
+    session_id: String,
+    output_function_id: String,
+    language: Option<String>,
+    voice: Option<String>,
+}
+
+impl Chat {
+    async fn ask(&self, function_id: &str, payload: Value) -> Result<Value, String> {
+        ask(&self.iii, function_id, payload, READ_TIMEOUT_MS).await
+    }
+}
+
+pub async fn ask(
+    iii: &IIIClient,
+    function_id: &str,
+    payload: Value,
+    timeout_ms: u64,
+) -> Result<Value, String> {
+    iii.call(iii_sdk::CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(timeout_ms),
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[async_trait]
+impl World for Chat {
+    async fn send(&self, text: &str, key: &str, heard: Option<&str>) -> Result<String, SendError> {
+        let mut voice = json!({});
+        if let Some(heard) = heard {
+            voice["heard"] = json!(heard);
+        }
+        let payload = json!({
+            "session_id": self.session_id,
+            "message": text,
+            "idempotency_key": key,
+            // A call never brings a deleted side chat back.
+            "options": { "require_existing_session": true, "voice": voice },
+        });
+        let answer = ask(&self.iii, "harness::send", payload, SEND_TIMEOUT_MS)
+            .await
+            .map_err(|message| SendError {
+                gone: ["session/not_found", "needs an existing session_id"]
+                    .iter()
+                    .any(|sign| message.contains(sign)),
+                message,
+            })?;
+        text_of(&answer, "turn_id").ok_or_else(|| SendError {
+            message: "the harness did not say which turn takes them".into(),
+            gone: false,
+        })
+    }
+
+    async fn stop(&self, turn_id: Option<&str>) {
+        let mut payload = json!({ "session_id": self.session_id });
+        if let Some(turn_id) = turn_id {
+            payload["turn_id"] = json!(turn_id);
+        }
+        match self.ask("harness::stop", payload).await {
+            Ok(answer) if answer["stopping"] == json!(false) => return,
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "the turn of a call was not stopped"),
+        }
+        let until = Instant::now() + STOP_WAIT;
+        while Instant::now() < until {
+            match self.running().await {
+                Ok(None) => return,
+                Ok(Some(running)) if turn_id.is_some_and(|turn| turn != running) => return,
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
+    async fn running(&self) -> Result<Option<String>, String> {
+        let answer = self
+            .ask("harness::status", json!({ "session_id": self.session_id }))
+            .await?;
+        let runs = matches!(
+            answer["status"].as_str(),
+            Some("running" | "awaiting_functions")
+        );
+        Ok(text_of(&answer, "turn_id").filter(|_| runs))
+    }
+
+    async fn waiting(&self) -> Result<Vec<Approval>, String> {
+        waiting(&self.iii, &self.session_id).await
+    }
+
+    async fn reply(&self, turn_id: &str) -> Vec<Message> {
+        let payload = json!({ "session_id": self.session_id, "limit": TAIL });
+        let Ok(page) = self.ask("session::messages-tail", payload).await else {
+            return Vec::new();
+        };
+        let prefix = format!("e_{turn_id}_");
+        page["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let entry_id = item["entry_id"].as_str()?;
+                let ours = item["origin"]["turn_id"].as_str() == Some(turn_id)
+                    || entry_id.starts_with(&prefix);
+                match read_message(item, true)? {
+                    Note::Messages(messages) if ours => messages.into_iter().next(),
+                    _ => None,
+                }
+            })
+            .map(|message| Message {
+                // The turn is over, whatever its last write said.
+                complete: true,
+                ..message
+            })
+            .collect()
+    }
+
+    async fn speak(&self, text: &str) -> Result<Sound, String> {
+        let state = self.state.upgrade().ok_or("the worker is stopping")?;
+        let spoken = speak::handle(
+            &state,
+            speak::Request {
+                text: text.to_string(),
+                // Prose already.
+                text_format: TextFormat::Plain,
+                voice: self.voice.clone(),
+                rate_wpm: None,
+                language: self.language.clone(),
+            },
+        )
+        .await?;
+        Ok(Sound {
+            mime: spoken.mime,
+            audio_base64: spoken.audio_base64,
+            duration_secs: spoken.duration_secs,
+        })
+    }
+
+    async fn emit(&self, event: CallEvent) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        state
+            .emitter
+            .deliver_direct(&self.output_function_id, &event)
+            .await;
+        state
+            .emitter
+            .emit(EventKind::Call, &event.without_sound())
+            .await;
+    }
+}
+
+/// What waits for the person in the tree of a side chat.
+pub async fn waiting(iii: &IIIClient, session_id: &str) -> Result<Vec<Approval>, String> {
+    let list = ask(
+        iii,
+        "harness::needs-you::list",
+        json!({ "root_session_id": session_id }),
+        READ_TIMEOUT_MS,
+    )
+    .await?;
+    let items = list["items"]
+        .as_array()
+        .ok_or("harness::needs-you::list answered no items")?;
+    Ok(items.iter().filter_map(read_approval).collect())
+}
+
+fn read_approval(item: &Value) -> Option<Approval> {
+    Some(Approval {
+        item_id: text_of(item, "id")?,
+        kind: text_of(item, "kind").unwrap_or_default(),
+        summary: text_of(item, "summary").unwrap_or_default(),
+        title: text_of(item, "title"),
+        risk: text_of(item, "risk").unwrap_or_default(),
+        session_id: text_of(item, "session_id").unwrap_or_default(),
+        question_id: text_of(&item["ref"], "question_id"),
+        function_call_id: text_of(&item["ref"], "function_call_id"),
+    })
+}
+
+fn text_of(value: &Value, key: &str) -> Option<String> {
+    value[key]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+const FOLLOWED: [(&str, &str); 5] = [
+    ("session::on-message-added", "input.session_id"),
+    ("session::on-message-updated", "input.session_id"),
+    ("harness::on-turn-started", "input.session_id"),
+    ("harness::on-turn-completed", "input.session_id"),
+    ("harness::on-needs-you", "input.root_session_id"),
+];
+
+fn observe(iii: &IIIClient, session_id: &str) -> Vec<ObserverHandle> {
+    FOLLOWED
+        .iter()
+        .map(|(function_id, field)| {
+            iii.observe(
+                Source::function(*function_id)
+                    .filters(json!({ *field: { "$eq": session_id } }))
+                    .capture([Capture::Output]),
+                DELIVER_FN,
+            )
+        })
+        .collect()
+}
+
+async fn ready(observers: &[ObserverHandle]) -> Result<(), String> {
+    for observer in observers {
+        tokio::time::timeout(OBSERVE_WAIT, observer.ready())
+            .await
+            .map_err(|_| "an observer did not start in time".to_string())?
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+async fn dispose(observers: &[ObserverHandle]) {
+    for observer in observers {
+        let _ = tokio::time::timeout(OBSERVE_WAIT, observer.dispose()).await;
+    }
+}
+
+/// What an event of the harness or of the session tells a call.
+fn read_event(function_id: &str, event: &Value) -> Option<Note> {
+    match function_id {
+        "session::on-message-added" => read_message(event, true),
+        "session::on-message-updated" => {
+            // An edit of an old message is not something the agent says now.
+            read_message(event, event["message"]["streaming"] == json!(true))
+        }
+        "harness::on-turn-started" => Some(Note::TurnStarted(text_of(event, "turn_id")?)),
+        "harness::on-turn-completed" => Some(Note::TurnEnded {
+            turn_id: text_of(event, "turn_id")?,
+            error: (event["status"] == json!("failed")).then(|| {
+                text_of(event, "result_error")
+                    .or_else(|| text_of(event, "reason"))
+                    .unwrap_or_else(|| "The agent could not answer.".into())
+            }),
+        }),
+        "harness::on-needs-you" => Some(Note::Look),
+        _ => None,
+    }
+}
+
+/// An entry of the side chat: what the agent writes, or a function it called
+/// that answered.
+fn read_message(item: &Value, fresh: bool) -> Option<Note> {
+    let message = &item["message"];
+    let blocks = || message["content"].as_array().into_iter().flatten();
+    match message["role"].as_str()? {
+        "assistant" => Some(Note::Messages(vec![Message {
+            entry_id: text_of(item, "entry_id")?,
+            turn_id: text_of(&item["origin"], "turn_id"),
+            text: blocks()
+                .filter(|block| block["type"] == json!("text"))
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            complete: message["streaming"] != json!(true),
+            calls: blocks()
+                .filter(|block| block["type"] == json!("function_call"))
+                .filter_map(|block| {
+                    let name = text_of(block, "function_id")?;
+                    // The wrapper every function is called through.
+                    let target = text_of(&block["arguments"], "function")
+                        .filter(|_| !name.contains("::"))
+                        .unwrap_or(name);
+                    Some((text_of(block, "id")?, target))
+                })
+                .collect(),
+            fresh,
+        }])),
+        "function_result" => Some(Note::ToolDone(text_of(message, "function_call_id")?)),
+        _ => None,
+    }
+}
+
+/// Register the function the observers of the calls call. It trusts the
+/// activation, which only iii stamps, never the payload: anybody may call a
+/// function, nobody else may put words in the agent's mouth.
+pub fn register(iii: &IIIClient, calls: Arc<Calls>) {
+    iii.register_function(
+        DELIVER_FN,
+        RegisterFunction::new_async(move |event: Value| {
+            let calls = calls.clone();
+            async move {
+                let observer_id = iii_sdk::current_invocation()
+                    .and_then(|ctx| ctx.activation)
+                    .map(|activation| activation.observer_id);
+                let ok = observer_id.is_some_and(|observer_id| {
+                    let function_id = event["function_id"].as_str().unwrap_or_default();
+                    calls.deliver(&observer_id, function_id, event["output"].clone())
+                });
+                Ok::<Value, Error>(json!({ "ok": ok }))
+            }
+        })
+        .description(
+            "Internal: the events of a side chat, delivered to the call that follows it. \
+             Answers only the activations of the call's own observers.",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A side chat whose agent is the test.
+    #[derive(Default)]
+    struct Fake {
+        did: std::sync::Mutex<Vec<String>>,
+        events: std::sync::Mutex<Vec<CallEvent>>,
+        waits: std::sync::Mutex<Vec<Approval>>,
+        /// A send takes this long.
+        send_takes: Duration,
+        gone: bool,
+    }
+
+    impl Fake {
+        fn did(&self, what: String) {
+            self.did.lock().unwrap().push(what);
+        }
+
+        fn all(&self) -> Vec<String> {
+            self.did.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl World for Fake {
+        async fn send(
+            &self,
+            text: &str,
+            key: &str,
+            heard: Option<&str>,
+        ) -> Result<String, SendError> {
+            tokio::time::sleep(self.send_takes).await;
+            self.did(format!("send {key} {text} {heard:?}"));
+            if self.gone {
+                return Err(SendError {
+                    message: "session/not_found".into(),
+                    gone: true,
+                });
+            }
+            Ok(format!("t_{}", key.rsplit('-').next().unwrap()))
+        }
+        async fn stop(&self, turn_id: Option<&str>) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            self.did(format!("stop {turn_id:?}"));
+        }
+        async fn running(&self) -> Result<Option<String>, String> {
+            Err("not asked in these tests".into())
+        }
+        async fn waiting(&self) -> Result<Vec<Approval>, String> {
+            Ok(self.waits.lock().unwrap().clone())
+        }
+        async fn reply(&self, _turn_id: &str) -> Vec<Message> {
+            Vec::new()
+        }
+        async fn speak(&self, text: &str) -> Result<Sound, String> {
+            self.did(format!("speak {text}"));
+            Ok(Sound {
+                mime: Some("audio/wav".into()),
+                audio_base64: Some("UklG".into()),
+                duration_secs: Some(2.0),
+            })
+        }
+        async fn emit(&self, event: CallEvent) {
+            self.events.lock().unwrap().push(event);
+        }
+    }
+
+    struct Running {
+        world: Arc<Fake>,
+        notes: mpsc::UnboundedSender<Note>,
+        words: mpsc::UnboundedSender<TranscriptEvent>,
+        over: watch::Receiver<Option<Summary>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Running {
+        fn new(world: Fake) -> Self {
+            let world = Arc::new(world);
+            let (notes, inbox) = mpsc::unbounded_channel();
+            let (words, heard) = mpsc::unbounded_channel();
+            let (over_tx, over) = watch::channel(None);
+            let task = tokio::spawn(run(
+                world.clone(),
+                Machine::new("c_1".into(), "s_side".into()),
+                notes.clone(),
+                inbox,
+                heard,
+                over_tx,
+            ));
+            Self {
+                world,
+                notes,
+                words,
+                over,
+                task,
+            }
+        }
+
+        async fn says(&self, text: &str) {
+            let _ = self.words.send(TranscriptEvent {
+                session_id: "d_1".into(),
+                seq: 1,
+                kind: TranscriptKind::Final,
+                text: text.into(),
+                segment: 0,
+                timestamp_ms: 0,
+                reason: None,
+            });
+            self.settle().await;
+        }
+
+        async fn writes(&self, turn: &str, text: &str, complete: bool) {
+            let _ = self.notes.send(Note::Messages(vec![Message {
+                entry_id: format!("e_{turn}_0"),
+                turn_id: Some(turn.into()),
+                text: text.into(),
+                complete,
+                fresh: true,
+                ..Message::default()
+            }]));
+            self.settle().await;
+        }
+
+        async fn settle(&self) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+
+        async fn end(self, reason: EndReason) -> (Arc<Fake>, Summary) {
+            let _ = self.notes.send(Note::End(reason));
+            self.task.await.unwrap();
+            let summary = self.over.borrow().clone().unwrap();
+            (self.world, summary)
+        }
+    }
+
+    fn waits() -> Vec<Approval> {
+        vec![Approval {
+            item_id: "ny_1".into(),
+            ..Approval::default()
+        }]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_sends_reads_aloud_and_stops_its_last_turn() {
+        let call = Running::new(Fake::default());
+        call.settle().await;
+        call.says("Why five tries?").await;
+        call.writes("t_1", "The wait doubles. So", false).await;
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert_eq!(
+            world.all(),
+            [
+                "send c_1-1 Why five tries? None",
+                "speak The wait doubles.",
+                "stop None",
+            ]
+        );
+        assert_eq!(summary.reason, EndReason::Stopped);
+        assert_eq!(summary.turns.len(), 1, "it was cut before a word was heard");
+        let events = world.events.lock().unwrap();
+        let states: Vec<_> = events.iter().map(|event| event.state).collect();
+        assert_eq!(
+            states,
+            [
+                CallState::Listening,
+                CallState::Thinking,
+                CallState::Speaking,
+                CallState::Speaking,
+                CallState::Ended,
+            ]
+        );
+        assert!(events.iter().map(|event| event.seq).eq(1..=5));
+        assert!(events[3].sentence.as_ref().unwrap().audio_base64.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cut_turn_stops_before_the_next_words_are_sent() {
+        let call = Running::new(Fake::default());
+        call.says("Why five tries?").await;
+        call.writes("t_1", "The wait doubles. So", false).await;
+        call.says("And the last one?").await;
+        let (world, _) = call.end(EndReason::Stopped).await;
+        assert_eq!(
+            world.all()[2..],
+            [
+                "stop Some(\"t_1\")",
+                "send c_1-2 And the last one? Some(\"\")",
+                "stop None",
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_survives_the_end_of_the_call() {
+        let world = Fake::default();
+        *world.waits.lock().unwrap() = waits();
+        let call = Running::new(world);
+        call.settle().await;
+        let (world, summary) = call.end(EndReason::Silence).await;
+        assert!(world.all().is_empty());
+        assert_eq!(summary.reason, EndReason::Silence);
+
+        // Also when it came with the turn that runs, unseen until the end.
+        let call = Running::new(Fake::default());
+        call.says("Run it.").await;
+        *call.world.waits.lock().unwrap() = waits();
+        let (world, _) = call.end(EndReason::AppGone).await;
+        assert_eq!(world.all(), ["send c_1-1 Run it. None"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_on_their_way_when_the_call_ends_do_not_leave_a_turn_running() {
+        let call = Running::new(Fake {
+            send_takes: Duration::from_secs(1),
+            ..Fake::default()
+        });
+        call.says("Run it.").await;
+        let (world, _) = call.end(EndReason::Stopped).await;
+        assert_eq!(world.all(), ["send c_1-1 Run it. None", "stop None"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deleted_side_chat_ends_the_call() {
+        let call = Running::new(Fake {
+            gone: true,
+            ..Fake::default()
+        });
+        call.says("Hello?").await;
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert_eq!(summary.reason, EndReason::ChatGone);
+        assert_eq!(world.all(), ["send c_1-1 Hello? None"]);
+    }
+
+    #[test]
+    fn the_events_of_the_side_chat_are_read() {
+        let added = json!({
+            "session_id": "s_side", "entry_id": "e_t_1_0", "origin": { "turn_id": "t_1" },
+            "message": { "role": "assistant", "content": [
+                { "type": "thinking", "text": "hm" },
+                { "type": "text", "text": "Let me look." },
+                { "type": "function_call", "id": "fc_1", "function_id": "agent_call",
+                  "arguments": { "function": "ide::read", "payload": {} } },
+                { "type": "function_call", "id": "fc_2", "function_id": "ide::search",
+                  "arguments": { "function": "main" } },
+            ] },
+        });
+        let Some(Note::Messages(messages)) = read_event("session::on-message-added", &added) else {
+            panic!("not read");
+        };
+        assert_eq!(messages[0].text, "Let me look.");
+        assert_eq!(messages[0].turn_id.as_deref(), Some("t_1"));
+        assert!(messages[0].complete && messages[0].fresh);
+        assert_eq!(
+            messages[0].calls,
+            [
+                ("fc_1".to_string(), "ide::read".to_string()),
+                ("fc_2".to_string(), "ide::search".to_string())
+            ]
+        );
+
+        // An edit of an old message is not fresh; one being written is.
+        for (streaming, fresh) in [(json!(true), true), (Value::Null, false)] {
+            let mut updated = added.clone();
+            updated["message"]["streaming"] = streaming;
+            let Some(Note::Messages(messages)) =
+                read_event("session::on-message-updated", &updated)
+            else {
+                panic!("not read");
+            };
+            assert_eq!(messages[0].fresh, fresh);
+            assert_eq!(messages[0].complete, !fresh);
+        }
+
+        let result = json!({ "entry_id": "e_1", "message": {
+            "role": "function_result", "function_call_id": "fc_1", "content": [] } });
+        assert!(matches!(
+            read_event("session::on-message-added", &result),
+            Some(Note::ToolDone(id)) if id == "fc_1"
+        ));
+        let person = json!({ "entry_id": "e_2", "message": { "role": "user", "content": [] } });
+        assert!(read_event("session::on-message-added", &person).is_none());
+
+        for (status, says) in [
+            ("completed", None),
+            ("cancelled", None),
+            ("failed", Some("no credit")),
+        ] {
+            let ended = json!({ "turn_id": "t_1", "status": status, "result_error": "no credit" });
+            let Some(Note::TurnEnded { turn_id, error }) =
+                read_event("harness::on-turn-completed", &ended)
+            else {
+                panic!("not read");
+            };
+            assert_eq!(turn_id, "t_1");
+            assert_eq!(error.as_deref(), says);
+        }
+    }
+
+    #[test]
+    fn what_waits_is_read_from_the_harness() {
+        let item = json!({
+            "id": "ny_a_1", "kind": "approval", "session_id": "s_child", "root_session_id": "s_side",
+            "ref": { "function_call_id": "fc_2" }, "summary": "Run inventory::sync",
+            "risk": "normal", "revision": 4,
+        });
+        let approval = read_approval(&item).unwrap();
+        assert_eq!(approval.item_id, "ny_a_1");
+        assert_eq!(approval.session_id, "s_child");
+        assert_eq!(approval.function_call_id.as_deref(), Some("fc_2"));
+        assert_eq!(approval.question_id, None);
+        assert!(read_approval(&json!({ "kind": "approval" })).is_none());
+    }
+
+    #[test]
+    fn only_the_observers_of_a_call_tell_it_something() {
+        assert!(!Calls::default().deliver(
+            "obs_forged",
+            "session::on-message-added",
+            json!({ "entry_id": "e_1" })
+        ));
+    }
+}

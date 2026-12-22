@@ -37,6 +37,9 @@ const MAX_UTTERANCE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 60;
 /// Audio kept from before the streaming recognizer's utterance start, so the
 /// second pass hears the onset of the first word.
 const ONSET_PAD_SAMPLES: usize = 8_000;
+/// Audio a call keeps while the live model has heard no word: it needs up to
+/// a second to write the first one.
+const LIVE_ONSET_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 2;
 /// Loudest 20 ms a session needs for its audio to be written when the volume
 /// never opened an utterance: a quiet microphone, not an open one.
 const FAINT_SPEECH: f32 = 0.0015;
@@ -377,8 +380,19 @@ impl Session {
     /// the silence before it. Before anything was heard it all stays: the
     /// microphone may be fainter than the volume that opens an utterance.
     fn trim(&mut self) {
-        let Ears::Volume(detector) = &self.stream else {
-            return;
+        let detector = match &self.stream {
+            Ears::Volume(detector) => detector,
+            // A call listens for minutes, and hears the agent meanwhile:
+            // the second pass gets the words of the person alone.
+            Ears::Live(_)
+                if matches!(self.output_function_id, Output::Reader(_))
+                    && self.partial.is_empty() =>
+            {
+                let excess = self.utterance.len().saturating_sub(LIVE_ONSET_SAMPLES);
+                self.utterance.drain(..excess);
+                return;
+            }
+            Ears::Live(_) => return,
         };
         let keep = match detector.open_since() {
             Some(start) => detector.fed() - start + ONSET_PAD_SAMPLES,
@@ -876,11 +890,11 @@ pub fn validate_output_function_id(id: &str) -> Result<(), String> {
 }
 
 async fn deliver(emitter: &Emitter, output_function_id: &Output, event: &TranscriptEvent) {
-    // An utterance without words: a noise the volume took for speech.
-    if event.kind == TranscriptKind::Final && event.text.trim().is_empty() {
-        return;
-    }
+    // An utterance without words: a noise the volume took for speech. A call
+    // is told, since it had stopped to listen.
+    let noise = event.kind == TranscriptKind::Final && event.text.trim().is_empty();
     match output_function_id {
+        Output::Function(_) if noise => {}
         Output::Function(id) => {
             emitter.deliver_direct(id, event).await;
             emitter.emit(EventKind::Transcript, event).await;

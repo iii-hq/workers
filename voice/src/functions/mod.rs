@@ -6,6 +6,7 @@
 //! that does reload is the recognizer itself, when the model or endpointing
 //! rules change.
 
+pub mod call;
 pub mod catalog;
 pub mod dictation;
 pub mod doctor;
@@ -19,6 +20,7 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 
+use crate::call::driver::Calls;
 use crate::configuration::ConfigCell;
 use crate::engine::Engine;
 use crate::events::Emitter;
@@ -31,6 +33,7 @@ pub struct AppState {
     pub cfg: ConfigCell,
     pub engine: Arc<Engine>,
     pub sessions: Arc<Sessions>,
+    pub calls: Arc<Calls>,
     pub speaker: Arc<Speaker>,
     pub emitter: Arc<Emitter>,
 }
@@ -84,6 +87,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             dictation::LIST_ID,
             dictation::LIST_DESC,
         ),
+        spec::<call::StartRequest, call::StartResponse>(call::START_ID, call::START_DESC),
+        spec::<call::PushRequest, call::PushResponse>(call::PUSH_ID, call::PUSH_DESC),
+        spec::<call::CutRequest, call::CutResponse>(call::CUT_ID, call::CUT_DESC),
+        spec::<call::StopRequest, call::StopResponse>(call::STOP_ID, call::STOP_DESC),
         spec::<transcribe::Request, transcribe::Response>(transcribe::ID, transcribe::DESC),
         spec::<setup::Request, setup::Response>(setup::ID, setup::DESC),
         spec::<speak::Request, speak::Response>(speak::ID, speak::DESC),
@@ -153,6 +160,10 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         dictation::LIST_DESC,
         dictation::list
     );
+    register!(iii, state, call::START_ID, call::START_DESC, call::start);
+    register!(iii, state, call::PUSH_ID, call::PUSH_DESC, call::push);
+    register!(iii, state, call::CUT_ID, call::CUT_DESC, call::cut);
+    register!(iii, state, call::STOP_ID, call::STOP_DESC, call::stop);
     register!(
         iii,
         state,
@@ -208,7 +219,7 @@ mod tests {
     #[test]
     fn every_function_id_is_namespaced_and_unique() {
         let ids: Vec<&str> = catalog().iter().map(|s| s.function_id).collect();
-        assert_eq!(ids.len(), 14);
+        assert_eq!(ids.len(), 18);
         for id in &ids {
             assert!(id.starts_with("voice::"), "{id}");
         }

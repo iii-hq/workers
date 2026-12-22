@@ -17,12 +17,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::call::CallEvent;
 use crate::hotkey::HotkeyEvent;
 use crate::models::Progress;
 
 pub const ON_TRANSCRIPT_FN: &str = "voice::on-transcript";
 pub const ON_SESSION_STARTED_FN: &str = "voice::on-session-started";
 pub const ON_SESSION_STOPPED_FN: &str = "voice::on-session-stopped";
+pub const ON_CALL_FN: &str = "voice::on-call";
 pub const ON_MODEL_PROGRESS_FN: &str = "voice::on-model-progress";
 pub const ON_HOTKEY_FN: &str = "voice::on-hotkey";
 
@@ -31,6 +33,7 @@ pub enum EventKind {
     Transcript,
     SessionStarted,
     SessionStopped,
+    Call,
     ModelProgress,
     Hotkey,
 }
@@ -42,16 +45,18 @@ impl EventKind {
             EventKind::Transcript => ON_TRANSCRIPT_FN,
             EventKind::SessionStarted => ON_SESSION_STARTED_FN,
             EventKind::SessionStopped => ON_SESSION_STOPPED_FN,
+            EventKind::Call => ON_CALL_FN,
             EventKind::ModelProgress => ON_MODEL_PROGRESS_FN,
             EventKind::Hotkey => ON_HOTKEY_FN,
         }
     }
 
-    pub fn all() -> [EventKind; 5] {
+    pub fn all() -> [EventKind; 6] {
         [
             EventKind::Transcript,
             EventKind::SessionStarted,
             EventKind::SessionStopped,
+            EventKind::Call,
             EventKind::ModelProgress,
             EventKind::Hotkey,
         ]
@@ -126,6 +131,14 @@ pub fn register(iii: &IIIClient) {
         ON_SESSION_STOPPED_FN,
         "A dictation session ended (stopped, discarded, idle, or worker shutdown). Filter \
          on input.session_id.",
+    );
+    register_source::<CallEvent>(
+        iii,
+        ON_CALL_FN,
+        "One step of a call, the live side chat of the Chat spoken: who has the floor, the \
+         words of the person, a sentence of the agent (its sound goes only to the caller's own \
+         function), a tool, something that waits for a tap, and the end with its reason and \
+         turns. Filter on input.session_id (the side chat) or input.call_id.",
     );
     register_source::<Progress>(
         iii,
@@ -303,6 +316,7 @@ mod tests {
                 "voice::on-transcript",
                 "voice::on-session-started",
                 "voice::on-session-stopped",
+                "voice::on-call",
                 "voice::on-model-progress",
                 "voice::on-hotkey",
             ]

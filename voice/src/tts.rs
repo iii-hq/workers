@@ -351,7 +351,6 @@ impl Speaker {
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some("audio/wav".into()),
-                    ..Spoken::default()
                 })
             }
             TtsBackend::Openai => {

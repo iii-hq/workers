@@ -15,6 +15,10 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::dictation::push",
             "voice::dictation::stop",
             "voice::dictation::list",
+            "voice::call::start",
+            "voice::call::push",
+            "voice::call::cut",
+            "voice::call::stop",
             "voice::transcribe",
             "voice::setup::detect_language",
             "voice::speak",
@@ -41,6 +45,7 @@ fn the_event_functions_are_pinned() {
             "voice::on-transcript",
             "voice::on-session-started",
             "voice::on-session-stopped",
+            "voice::on-call",
             "voice::on-model-progress",
             "voice::on-hotkey",
         ]
