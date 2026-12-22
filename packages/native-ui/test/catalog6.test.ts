@@ -387,6 +387,18 @@ describe('a button held', () => {
     expect(row.said()).toBe('x0 first start, x0 first cancel')
   })
 
+  it('is not there to press or hold while it is hidden, by itself or by what holds it', async () => {
+    const { h, step, said } = await holds()
+    await step('hide')
+    await expect(h.press('hides')).rejects.toThrow(/Button \d+ is hidden/)
+    await expect(h.hold('hides', 'start')).rejects.toThrow(/Button \d+ is hidden/)
+    await step('x-hide')
+    await expect(h.itemEmit('kinds', 'x', 'first', 'hold', ['start'])).rejects.toThrow(/Button \d+ is hidden/)
+    await step('show')
+    await h.press('hides')
+    expect(said()).toBe('hides')
+  })
+
   it('has an end when its row goes to another template, with the row as it is now', async () => {
     const { h, step, said } = await holds()
     await h.itemEmit('kinds', 'x', 'first', 'hold', ['start'])
@@ -624,31 +636,27 @@ describe('the columns of a DataGrid, given again', () => {
     expect(h.items('grid').map((r) => (r as unknown as { cells: unknown[] }).cells[0])).toEqual([10, 20, 30])
   })
 
-  it('come right after a function that threw: no row is taken for one that went out', async () => {
+  it('leave a cell empty where a function throws, and say so once: the other rows still change', async () => {
     const { h, tones } = await asked({ strict: false })
     await step(h, 'broken')
-    expect(h.errors.at(-1)?.message).toMatch(/no tone for c/)
-    expect(tones()).toEqual([null, null, null])
+    expect(h.errors.map((e) => e.message)).toEqual(['no tone for c'])
+    expect(tones()).toEqual(['warning', 'warning', null])
     await step(h, 'warm')
     expect(tones()).toEqual(['warning', 'warning', 'warning'])
   })
 
-  it('come right when they are the ones from before the throw, with a row that changed in between', async () => {
-    const { h, tones } = await asked({ strict: false })
-    await step(h, 'broken')
-    await step(h, 'touch')
-    expect(tones()).toEqual(['warning', null, null])
-    await step(h, 'cold')
-    expect(tones()).toEqual([null, null, null])
-  })
-
-  it('and rows come right after one whose function threw as it came', async () => {
-    const { h, tones } = await asked({ strict: false })
+  it('and a row that comes, or takes the place of another, goes out all the same', async () => {
+    const { h } = await asked({ strict: false })
+    const cells = () => h.items('grid').map((r) => (r as unknown as { cells: unknown[] }).cells[0])
     await step(h, 'late')
-    expect(h.keys('grid')).toEqual(['a', 'b', 'c'])
-    await step(h, 'touch')
     expect(h.keys('grid')).toEqual(['bad', 'a', 'b', 'c'])
-    expect(tones()).toEqual([null, null, null, null])
+    expect(cells()).toEqual([null, 1, 2, 3])
+    await step(h, 'worse')
+    expect(cells()).toEqual([null, null, 2, 3])
+    expect(h.errors.map((e) => e.message)).toEqual(['no tries for bad', 'no tries for a'])
+    await step(h, 'touch')
+    expect(cells().slice(2)).toEqual([2, 3])
+    expect(cells()[1]).toBeGreaterThan(1)
   })
 })
 
@@ -665,8 +673,9 @@ describe('iii.chat', () => {
     await h.press('chat')
     await h.press('chat-open')
     await h.press('chat-empty')
+    await h.press('chat-keys')
     expect(h.chats).toEqual([{ text: 'Look at #482' }, { session: 's7' }])
-    expect(log(h)).toBe('chat true, open false, chat invalid')
+    expect(log(h)).toBe('chat true, open false, chat invalid, keys invalid')
   })
 })
 

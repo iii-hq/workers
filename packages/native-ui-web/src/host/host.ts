@@ -740,7 +740,7 @@ export class WebHost {
     const name = requestsByMethod.get(method)?.name
     this.pending.set(reqId, { method: name ?? String(method), args })
     const ns = this.ns
-    if (name && QUESTIONS.has(name) && this.state.widget && !this.state.deck.length) {
+    if (name && QUESTIONS.has(name) && !this.state.deck.length) {
       this.error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
       return
     }
