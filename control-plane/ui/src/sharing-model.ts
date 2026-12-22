@@ -122,11 +122,6 @@ export function budgetLimit(kind: string, limit: number): string {
   return kind === 'daily_cost_usd' ? `$${limit.toFixed(2)} a day` : `${limit} ${limit === 1 ? 'agent' : 'agents'} at once`
 }
 
-/** How a name looks in iii cloud: its first letter, then dots. */
-export function mask(text: string): string {
-  return text.length <= 1 ? '\u00b7' : `${text[0]}${'\u00b7'.repeat(Math.min(8, text.length - 1))}`
-}
-
 export function pendingWords(pending: readonly string[]): string[] {
   return pending.map((p) => (p === 'machine_removal' ? 'Removing what was sent' : p === 'history_deletion' ? 'Deleting synced history' : p))
 }
@@ -214,7 +209,7 @@ export function onlyOffers(rows: readonly RemoteRequest[]): RemoteRequest[] {
   return rows.filter((r) => r.kind === 'work.offer')
 }
 
-type Crossing = { label?: string; project?: string; observed_state?: string }
+type Crossing = { label?: string; project_id?: string | null; observed_state?: string }
 
 const ENDED = new Set(['stopped', 'completed', 'failed'])
 
@@ -225,6 +220,55 @@ export function crossingRows<T extends Crossing>(activities: readonly T[], n: nu
 }
 
 /** A crossing row as iii cloud receives it: its kind, project and state, without the parts it lacks. */
-export function crossingText(x: Crossing): string {
-  return [x.label || 'Activity', x.project, x.observed_state].filter(Boolean).join(' · ')
+export function crossingText(x: Crossing, projects: readonly SharedProjectRow[]): string {
+  return [x.label || 'Activity', projects.find((p) => p.id === x.project_id)?.name, x.observed_state].filter(Boolean).join(' · ')
+}
+
+// --- what leaves, said by row (ARCHITECTURE-empresa 6.8) ----------------------------------------
+
+/** What iii cloud holds without being able to read it, or never gets. Clear text of these is in no answer to it. */
+export const NEVER_READS = ['Commands and arguments', 'URLs', 'Paths', 'Prompts', 'Code', 'Logs', "Senders' addresses and numbers"]
+
+export interface SharedProjectRow {
+  id?: string
+  name?: string
+  /** The iii cloud projects it is linked to, by id. */
+  cloud?: string[]
+}
+
+export interface LeavesRow {
+  term: string
+  /** What is in the view now. */
+  lines: string[]
+  /** What the part is made of. */
+  note?: string
+}
+
+const ENCRYPTED = 'encrypted, only for your browsers'
+
+/** The view, a row per part: what goes in the clear, what goes encrypted, and what is never sent. */
+export function leavesRows(view: { machine: Record<string, unknown>; projects: readonly SharedProjectRow[]; activities: readonly (Crossing & { health?: string | null })[]; attention: readonly unknown[] }, f: Federation): LeavesRow[] {
+  const linked = view.projects.filter((p) => p.cloud?.length)
+  const items = view.attention.length
+  return [
+    { term: 'Machine', lines: [String(view.machine.name ?? f.machine_name)], note: 'Its system, the versions of iii and of the control plane, and the CPU and memory in use.' },
+    { term: 'Projects', lines: [view.projects.map((p) => p.name).join(' · ') || 'None'], note: 'How much work each one has and what it spent.' },
+    {
+      term: 'Projects in iii cloud',
+      lines: linked.map((p) => `${p.name}: ${p.cloud?.join(', ')}`),
+      note: 'Which iii cloud project each project is linked to (its id only). The repository, branch and commits go encrypted, only for your browsers.',
+    },
+    {
+      term: 'Activities',
+      lines: view.activities.length === 0 ? ['None running'] : view.activities.map((a) => [crossingText(a, view.projects), a.health].filter(Boolean).join(' · ')),
+      note: 'With the id, the times, the CPU and the memory of each one, and where it was started from.',
+    },
+    { term: 'Needs you', lines: [items === 0 ? 'Nothing' : `${items} ${items === 1 ? 'item' : 'items'}`], note: 'The kind of each one, and the function an approval is for.' },
+    { term: 'Names of the work', lines: [], note: `What each one is called, the step that failed and which work made which commit: ${ENCRYPTED}.` },
+    { term: 'Messages', lines: [], note: `Who, text, context and brief: ${ENCRYPTED}.` },
+    { term: 'Conversations', lines: f.chat ? [] : ['Off'], note: f.chat ? 'The ones you open in iii cloud, with what an approval or a question asks: encrypted, only for that browser.' : undefined },
+    { term: 'History', lines: [f.history_sync ? 'On' : 'Off'], note: f.history_sync ? 'The states and the commands of the shared work, since you turned it on.' : undefined },
+    { term: 'Grants', lines: [grantsLine(f)] },
+    { term: 'Never sent', lines: [], note: 'The folder of a project, what a commit changes, the output of a command and log lines. An agent may quote them in a conversation, which goes encrypted.' },
+  ]
 }
