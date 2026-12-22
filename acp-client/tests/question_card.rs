@@ -1152,11 +1152,11 @@ async fn at_edits_the_folder_the_agent_runs_in_decides() {
     );
 }
 
-/// The folder is the one the agent was started in: a link that leads to
-/// another folder later does not move it.
+/// A turn starts the agent again when the chat's folder leads elsewhere than
+/// where its process started, and the level follows it there.
 #[cfg(unix)]
 #[tokio::test]
-async fn at_edits_the_folder_stays_the_one_the_agent_started_in() {
+async fn at_edits_a_folder_that_leads_elsewhere_starts_the_agent_again() {
     use std::os::unix::fs::symlink;
     let top = json!({"auto_allow": "edits"});
     let s = boot_with(json!({}), json!({}), top, fast_run(), None).await;
@@ -1167,13 +1167,7 @@ async fn at_edits_the_folder_stays_the_one_the_agent_started_in() {
     );
     symlink(s.folder.path(), &alias).unwrap();
     std::fs::create_dir(&other).unwrap();
-    // The second turn asks for a change where the agent runs, then for one
-    // where the link leads by then.
-    let here = change("edit", &[&inside(&s)], allow_reject());
-    let mut there = change("edit", &[&alias.join("a.txt")], allow_reject());
-    there["toolCall"]["toolCallId"] = json!("t2");
-    s.agent
-        .rewrite(json!({"prompts": [{"updates": []}, {"permission": [here, there]}]}));
+    s.agent.rewrite(json!({"prompts": [{"updates": []}]}));
     ask_open_echo(&s.host);
     let at = json!({"cwd": alias});
     s.turn("s1", "t1", at.clone()).await.unwrap();
@@ -1181,6 +1175,13 @@ async fn at_edits_the_folder_stays_the_one_the_agent_started_in() {
 
     std::fs::remove_file(&alias).unwrap();
     symlink(&other, &alias).unwrap();
+    // The process that starts now asks for a change where the link leads by
+    // then, then for one where the agent ran before.
+    let there = change("edit", &[&alias.join("a.txt")], allow_reject());
+    let mut before = change("edit", &[&inside(&s)], allow_reject());
+    before["toolCall"]["toolCallId"] = json!("t2");
+    s.agent
+        .rewrite(json!({"prompts": [{"permission": [there, before]}]}));
     s.turn("s1", "t2", at).await.unwrap();
     eventually("the second request's card is written", || async {
         entry(&s, "e_t2_q_t2_2").is_some()
@@ -1188,6 +1189,14 @@ async fn at_edits_the_folder_stays_the_one_the_agent_started_in() {
     .await;
     assert!(entry(&s, "e_t2_q_t2_1").is_none());
     assert_eq!(calls_to(&s, OPEN).len(), 1);
+    let opened =
+        |m: &&String| ["session/new", "session/load", "session/resume"].contains(&m.as_str());
+    assert_eq!(
+        s.methods().iter().filter(opened).count(),
+        2,
+        "{:?}",
+        s.methods()
+    );
 }
 
 /// An edit tool call named `c1`, with `lists` as its `locations` and `content`.

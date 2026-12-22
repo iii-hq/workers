@@ -9,7 +9,7 @@
 //! the boot sweep that settles the turns a stopped worker left.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
-use crate::allow::Named;
+use crate::allow::{ChatFolder, Named};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
@@ -384,9 +384,9 @@ pub(crate) struct Live {
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,
     pub(crate) cwd: String,
-    /// `cwd` as it resolved when the process started. What the level `edits`
-    /// allows is in it, wherever a link in `cwd` leads later.
-    pub(crate) folder: Option<PathBuf>,
+    /// The folder `cwd` led to when the process started. What the level
+    /// `edits` allows is in it, wherever `cwd` leads later.
+    pub(crate) folder: Option<ChatFolder>,
     /// The session was opened new, or an adopted one was resumed, with the
     /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,

@@ -413,7 +413,7 @@ async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, par
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
     let level = manager.allows_alone(&live.session_id, &live.key);
-    let folder = live.folder.as_deref();
+    let folder = live.folder.as_ref();
     let allow = match permission {
         true => allow::answer(level, params, folder, &live.named),
         false => None,

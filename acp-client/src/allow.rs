@@ -18,7 +18,7 @@ use crate::permission;
 pub(crate) fn answer(
     level: AutoAllow,
     params: &Value,
-    folder: Option<&Path>,
+    folder: Option<&ChatFolder>,
     named: &Named,
 ) -> Option<String> {
     if !allows(level, params, folder, named) {
@@ -31,6 +31,48 @@ pub(crate) fn answer(
         AutoAllow::Edits => permission::allow_once_option(params),
         AutoAllow::Off => None,
     }
+}
+
+/// The folder a chat's agent started in: its path as it resolved then, and
+/// which folder that was.
+#[derive(PartialEq)]
+pub(crate) struct ChatFolder {
+    path: PathBuf,
+    id: (u64, u64),
+}
+
+impl ChatFolder {
+    /// The folder `cwd` leads to now. `None` when there is none.
+    pub(crate) fn at(cwd: &Path) -> Option<Self> {
+        let path = std::fs::canonicalize(cwd).ok()?;
+        let id = identity(&path)?;
+        Some(Self { path, id })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Its path, while that still names it. Renamed away, or with another
+    /// folder under its name, the agent no longer runs where the path leads.
+    fn still(&self) -> Option<&Path> {
+        (identity(&self.path) == Some(self.id)).then_some(&self.path)
+    }
+}
+
+/// Which folder is at `path`: its device and inode.
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let folder = path.metadata().ok().filter(|at| at.is_dir())?;
+    Some((folder.dev(), folder.ino()))
+}
+
+// shortcut: std tells no two folders apart off Unix, so only a missing one
+// is seen there; compare its file index once std has one.
+#[cfg(not(unix))]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    path.is_dir().then_some((0, 0))
 }
 
 /// The paths the running tool calls of an agent process named so far, by
@@ -89,12 +131,11 @@ fn key(session: Option<&str>, call: &Value) -> Option<(String, String)> {
 }
 
 /// Whether `level` allows this `session/request_permission` with no card.
-/// `folder`: where the chat's agent runs, as it resolved when the agent
-/// started.
+/// `folder`: the one the chat's agent started in.
 pub(crate) fn allows(
     level: AutoAllow,
     params: &Value,
-    folder: Option<&Path>,
+    folder: Option<&ChatFolder>,
     named: &Named,
 ) -> bool {
     match level {
@@ -102,9 +143,11 @@ pub(crate) fn allows(
         AutoAllow::Off => false,
         AutoAllow::Edits => match params.pointer("/toolCall/kind").and_then(Value::as_str) {
             Some("read" | "search") => true,
-            Some("edit" | "delete" | "move") => folder.is_some_and(|folder| {
-                changes_stay_in(&params["toolCall"], folder) && named.stay_in(params, folder)
-            }),
+            Some("edit" | "delete" | "move") => {
+                folder.and_then(ChatFolder::still).is_some_and(|folder| {
+                    changes_stay_in(&params["toolCall"], folder) && named.stay_in(params, folder)
+                })
+            }
             _ => false,
         },
     }
@@ -264,8 +307,8 @@ mod tests {
     /// As `super::allows`, for a call the agent gave no list for before, with
     /// `folder` resolved as the worker does when the agent starts.
     fn allows(level: AutoAllow, params: &Value, folder: Option<&Path>) -> bool {
-        let folder = folder.and_then(|folder| fs::canonicalize(folder).ok());
-        super::allows(level, params, folder.as_deref(), &Named::default())
+        let folder = folder.and_then(ChatFolder::at);
+        super::allows(level, params, folder.as_ref(), &Named::default())
     }
 
     /// The chat's folder `proj`, with `a.txt` and `sub`, and `proj-other` beside it.
@@ -604,10 +647,31 @@ mod tests {
     fn the_folder_is_not_resolved_again() {
         use std::os::unix::fs::symlink;
         let d = disk();
+        let folder = ChatFolder::at(&d.proj);
         fs::rename(&d.proj, d.root.path().join("moved")).unwrap();
         symlink(&d.other, &d.proj).unwrap();
         let asks = ask("edit", &[&d.proj.join("a.txt")]);
-        assert!(!super::allows(E, &asks, Some(&d.proj), &Named::default()));
+        assert!(!super::allows(E, &asks, folder.as_ref(), &Named::default()));
+    }
+
+    /// The folder is the one the agent started in, not what its path names
+    /// later.
+    #[test]
+    fn a_folder_renamed_away_or_replaced_gets_a_card() {
+        let d = disk();
+        let folder = ChatFolder::at(&d.proj);
+        let asks = ask("edit", &[&d.proj.join("a.txt")]);
+        let allows = || super::allows(E, &asks, folder.as_ref(), &Named::default());
+        assert!(allows());
+        let moved = d.root.path().join("moved");
+        fs::rename(&d.proj, &moved).unwrap();
+        assert!(!allows());
+        // Another folder under its name. Off Unix the two cannot be told apart.
+        fs::create_dir(&d.proj).unwrap();
+        assert_eq!(allows(), !cfg!(unix));
+        fs::remove_dir(&d.proj).unwrap();
+        fs::rename(&moved, &d.proj).unwrap();
+        assert!(allows());
     }
 
     #[test]
@@ -646,7 +710,7 @@ mod tests {
         let allows = |session: &str, named: &Named| {
             let mut asks = edit_of(json!({"locations": [{"path": file}]}));
             asks["sessionId"] = json!(session);
-            super::allows(E, &asks, Some(&d.proj), named)
+            super::allows(E, &asks, ChatFolder::at(&d.proj).as_ref(), named)
         };
         let diff =
             |path: &Path| json!({"toolCallId": "t", "content": [{"type": "diff", "path": path}]});
@@ -714,8 +778,8 @@ mod tests {
     fn the_answer_follows_the_level() {
         let d = disk();
         let file = d.proj.join("a.txt");
-        let folder = Some(d.proj.as_path());
-        let answer = |level, asks: &Value| answer(level, asks, folder, &Named::default());
+        let folder = ChatFolder::at(&d.proj);
+        let answer = |level, asks: &Value| answer(level, asks, folder.as_ref(), &Named::default());
         let mut edit = ask("edit", &[&file]);
         edit["options"] = json!([
             {"optionId": "always", "kind": "allow_always"},

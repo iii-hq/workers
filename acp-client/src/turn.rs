@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use crate::allow::{self, Named};
+use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::AgentEntry;
@@ -420,6 +420,8 @@ impl Turn {
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
+                // `cwd` still leads to the folder the process started in.
+                && left.folder == ChatFolder::at(Path::new(cwd))
                 && !left.process.rpc.is_closed()
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
@@ -461,6 +463,15 @@ impl Turn {
         self.sign_ins = self.manager.sign_in_count(&self.entry.key);
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
+            // Before the process starts: `cwd` can lead elsewhere later. The
+            // process starts in that same folder.
+            // shortcut: off Unix a resolved path is a verbatim one, which programs
+            // refuse as their folder; `cwd` as given there.
+            let folder = ChatFolder::at(Path::new(cwd));
+            let start = match &folder {
+                Some(folder) if cfg!(unix) => folder.path(),
+                _ => Path::new(cwd),
+            };
             let spec = SpawnSpec {
                 command: &entry.command,
                 args: &entry.args,
@@ -470,11 +481,9 @@ impl Turn {
                 // A process serves one conversation for its whole life.
                 session: Some((&self.req.session_id, &harness_id)),
                 path: agent_path.as_deref(),
-                cwd: Path::new(cwd),
+                cwd: start,
                 also: &[],
             };
-            // Before the process starts: a link in `cwd` can lead elsewhere later.
-            let folder = std::fs::canonicalize(cwd).ok();
             let (process, mut inbound) = process::spawn(&spec).map_err(|error| match error {
                 SpawnError::NotFound(_) => Failure::Other(format!(
                     "`{}` was not found on the worker's PATH.",
@@ -1603,7 +1612,7 @@ impl Turn {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
-                        let (rpc, folder) = (&live.process.rpc, live.folder.as_deref());
+                        let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
                         self.permission(rpc, folder, &mut live.named, id, params)
                             .await
                     }
@@ -1733,7 +1742,7 @@ impl Turn {
     async fn permission(
         &mut self,
         rpc: &RpcClient,
-        folder: Option<&Path>,
+        folder: Option<&ChatFolder>,
         named: &mut Named,
         mut id: Value,
         mut params: Value,

@@ -1159,7 +1159,7 @@ mod tests {
     /// sent it: the old path of a move, and a change with no path.
     #[test]
     fn the_edits_level_sees_what_a_v2_diff_names() {
-        use crate::allow::{self, Named};
+        use crate::allow::{self, ChatFolder, Named};
         use crate::config::AutoAllow;
         use std::path::PathBuf;
         let dir = tempfile::tempdir().unwrap();
@@ -1177,7 +1177,12 @@ mod tests {
             for update in updates(&v2(&mut Normalizer::default(), "t", u, now())) {
                 named.note(Some("t"), &update);
             }
-            allow::allows(AutoAllow::Edits, &asks, Some(&proj), &named)
+            allow::allows(
+                AutoAllow::Edits,
+                &asks,
+                ChatFolder::at(&proj).as_ref(),
+                &named,
+            )
         };
         let moved = |from: PathBuf| json!([{"operation": "move", "oldPath": from, "path": file}]);
         assert!(allowed(moved(proj.join("b.txt"))));
