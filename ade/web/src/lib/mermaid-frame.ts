@@ -41,8 +41,8 @@ function open(): Promise<MermaidFrame> {
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
   // Laid out, not `display: none`: the drawing measures its own text.
-  frame.style.cssText =
-    'position:fixed;left:0;top:0;width:1200px;height:800px;border:0;visibility:hidden;pointer-events:none'
+  frame.className =
+    'pointer-events-none invisible fixed top-0 left-0 h-200 w-300 border-0'
   return new Promise((resolve, reject) => {
     frame.onload = () => {
       const inside = frame.contentWindow as

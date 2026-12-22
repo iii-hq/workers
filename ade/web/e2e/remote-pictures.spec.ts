@@ -110,6 +110,9 @@ for (const [form, reply] of Object.entries(FORMS)) {
   test(`asks another origin once, after the tap: ${form}`, async ({ page }) => {
     const left = await open(page)
     await show(page, reply)
+    await settle(page)
+    expect(left).toEqual([])
+
     const button = page.getByRole('button', { name: 'Show picture' })
     await page.locator('[data-image-chip]').hover()
     await settle(page)
