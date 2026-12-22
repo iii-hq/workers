@@ -562,7 +562,10 @@ mod tests {
         );
     }
 
-    /// The parts of `names-v1.json` as `(aad, plaintext)`, made from its ids and its `joined` set.
+    /// The two sets of names both sides keep: the second also says what iii cloud runs (§6.1.5).
+    const NAMES_FIXTURES: [&str; 2] = ["names-v1.json", "names-v1-places.json"];
+
+    /// The parts of a set of names as `(aad, plaintext)`, made from its ids.
     fn names_parts(v: &Value) -> Vec<(String, String)> {
         let (local, key, rev) = (
             v["local_id"].as_str().unwrap(),
@@ -582,38 +585,46 @@ mod tests {
             .collect()
     }
 
-    /// Seals the parts of `names-v1.json` again, from its keys and its plaintexts:
-    /// `cargo test --lib seals_the_names_fixture_again -- --ignored`. iii cloud's web keeps a copy.
+    /// Seals the parts that have no `ct` yet, from the fixture's keys and plaintexts:
+    /// `cargo test --lib seals_the_names_fixtures -- --ignored`. iii cloud's web keeps a copy of
+    /// them, so what is sealed stays as it is.
     #[test]
-    #[ignore = "writes tests/fixtures/names-v1.json"]
-    fn seals_the_names_fixture_again() {
-        let mut v = fixture("names-v1.json");
-        let text = |side: &str, key: &str| v[side][key].as_str().unwrap().to_owned();
-        let (ms, mp) = (
-            text("machine", "private_key"),
-            text("machine", "public_key"),
-        );
-        let bp = text("browser", "public_key");
-        for (i, (aad, plaintext)) in names_parts(&v).into_iter().enumerate() {
-            let (enc, ct) =
-                seal_auth(&ms, &mp, &bp, plaintext.as_bytes(), &aad, NAMES_INFO).unwrap();
-            v["parts"][i]["aad"] = Value::String(aad);
-            v["parts"][i]["sealed"] = serde_json::json!({ "enc": enc, "ct": ct });
+    #[ignore = "writes tests/fixtures/names-v1*.json"]
+    fn seals_the_names_fixtures() {
+        for name in NAMES_FIXTURES {
+            let mut v = fixture(name);
+            let text = |side: &str, key: &str| v[side][key].as_str().unwrap().to_owned();
+            let (ms, mp) = (
+                text("machine", "private_key"),
+                text("machine", "public_key"),
+            );
+            let bp = text("browser", "public_key");
+            for (i, (aad, plaintext)) in names_parts(&v).into_iter().enumerate() {
+                if v["parts"][i]["sealed"]["ct"] != "" {
+                    continue;
+                }
+                let (enc, ct) =
+                    seal_auth(&ms, &mp, &bp, plaintext.as_bytes(), &aad, NAMES_INFO).unwrap();
+                v["parts"][i]["aad"] = Value::String(aad);
+                v["parts"][i]["sealed"] = serde_json::json!({ "enc": enc, "ct": ct });
+            }
+            std::fs::write(
+                format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR")),
+                format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
+            )
+            .unwrap();
         }
-        let path = format!(
-            "{}/tests/fixtures/names-v1.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        std::fs::write(
-            path,
-            format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
-        )
-        .unwrap();
     }
 
     #[test]
-    fn names_v1_fixture_opens_for_its_browser_and_only_as_the_part_it_is() {
-        let v = fixture("names-v1.json");
+    fn the_names_fixtures_open_for_their_browser_and_only_as_the_part_they_are() {
+        for name in NAMES_FIXTURES {
+            the_fixture_opens(name);
+        }
+    }
+
+    fn the_fixture_opens(name: &str) {
+        let v = fixture(name);
         assert_eq!(v["info"].as_str().unwrap().as_bytes(), NAMES_INFO);
         let (bs, bp, mp) = (
             v["browser"]["private_key"].as_str().unwrap(),
@@ -622,7 +633,7 @@ mod tests {
         );
         let parts = names_parts(&v);
         assert_eq!(parts.len(), 2);
-        let mut joined = serde_json::json!({ "names": {}, "items": {} });
+        let mut joined = serde_json::json!({});
         for (i, (aad, plaintext)) in parts.iter().enumerate() {
             let sealed = &v["parts"][i]["sealed"];
             assert_eq!(aad, v["parts"][i]["aad"].as_str().unwrap());
@@ -659,12 +670,17 @@ mod tests {
                 (&body["v"], &body["part"], &body["of"]),
                 (&1.into(), &i.into(), &2.into())
             );
-            for map in ["names", "items"] {
-                for (id, value) in body[map].as_object().unwrap() {
+            // `places`, `made` and `fixes` are only in a part that has something to say in them.
+            for map in ["names", "items", "places", "made", "fixes"] {
+                for (id, value) in body[map].as_object().into_iter().flatten() {
                     joined[map][id] = value.clone();
                 }
             }
         }
-        assert_eq!(joined, v["joined"]);
+        let mut told = v["joined"].clone();
+        told.as_object_mut()
+            .unwrap()
+            .retain(|_, map| map.as_object().is_none_or(|m| !m.is_empty()));
+        assert_eq!(joined, told, "{name}");
     }
 }
