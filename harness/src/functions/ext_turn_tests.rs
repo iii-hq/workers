@@ -658,10 +658,10 @@ async fn a_send_repeated_after_a_crash_is_known_from_its_turn() {
 // crash passes for one its agent has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repeated_send_its_agent_never_answered_is_new() {
-    for stopped in [true, false] {
+    for ended in ["stopping", "stopped", "cancelled", "undelivered"] {
         let stack = Stack::new().await.with_fake_worker().await;
         foreign_session(&stack);
-        stack.data.lock().unwrap().fail_turn = !stopped;
+        stack.data.lock().unwrap().fail_turn = ended == "undelivered";
         let send = || {
             handle(
                 &stack.deps,
@@ -669,22 +669,46 @@ async fn a_repeated_send_its_agent_never_answered_is_new() {
             )
         };
         let first = send().await.unwrap();
-        if stopped {
-            stop_with_deadline(&stack.deps, &stop_req(None), 50)
-                .await
-                .unwrap();
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(stack.record("s1").await.status, TurnStatus::Cancelled);
-        } else {
-            assert!(stack.record("s1").await.undelivered_entry_id.is_some());
-            stack.data.lock().unwrap().fail_turn = false;
+        match ended {
+            // Its agent is told, and has not ended yet.
+            "stopping" => {
+                stop_with_deadline(&stack.deps, &stop_req(None), 60_000)
+                    .await
+                    .unwrap();
+                assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+            }
+            "stopped" => {
+                stop_with_deadline(&stack.deps, &stop_req(None), 50)
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert_eq!(stack.record("s1").await.status, TurnStatus::Cancelled);
+            }
+            // The person stopped the agent itself, not through the harness.
+            "cancelled" => {
+                let ack = report(
+                    &stack.deps,
+                    report_req(json!({ "session_id": "s1", "turn_id": first.turn_id,
+                                       "kind": "completed", "status": "cancelled" })),
+                );
+                assert!(ack.await.unwrap().ok);
+                assert!(!stack.record("s1").await.stopping);
+            }
+            _ => {
+                assert!(stack.record("s1").await.undelivered_entry_id.is_some());
+                stack.data.lock().unwrap().fail_turn = false;
+            }
         }
         let key = (crate::state::IDEM_SCOPE.to_string(), "k1".to_string());
         stack.data.lock().unwrap().state.remove(&key).unwrap();
 
         let again = send().await.unwrap();
-        assert_eq!(again.deduplicated, None);
-        assert_ne!(again.turn_id, first.turn_id);
+        assert_eq!(again.deduplicated, None, "{ended}");
+        if ended == "stopping" {
+            assert_eq!(again.queued, Some(true));
+            continue;
+        }
+        assert_ne!(again.turn_id, first.turn_id, "{ended}");
         assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
     }
 }
