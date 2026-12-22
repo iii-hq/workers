@@ -13,9 +13,11 @@ use schemars::{JsonSchema, schema::RootSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::asker::{self, Agent, Gate};
 use crate::configuration::ConfigCell;
 use crate::events::Emitter;
-use crate::iii_runtime::{IiiDb, IngestQueue};
+use crate::handover::Handover;
+use crate::iii_runtime::IiiDb;
 use crate::ingest::{Ingest, IngestJob};
 use crate::investigation::proxies::Proxies;
 use crate::investigation::record::Caller;
@@ -212,7 +214,8 @@ pub struct Deps<E: EngineRegistry + 'static> {
     pub ingest: Arc<Ingest<IiiDb, E>>,
     pub investigations: Arc<Investigations<IiiDb>>,
     pub proxies: Arc<Proxies>,
-    pub queue: Arc<IngestQueue>,
+    pub handover: Arc<Handover>,
+    pub gate: Arc<dyn Gate>,
     pub emitter: Arc<Emitter>,
 }
 
@@ -279,6 +282,11 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: ResolveRequestV1| {
             let deps = current.clone();
             async move {
+                let arguments = json!({
+                    "group_id": request.group_id,
+                    "until_version_change": request.until_version_change,
+                });
+                decides(&deps, GROUPS_RESOLVE_ID, arguments).await?;
                 let response = deps.service.resolve(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
@@ -293,6 +301,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: IgnoreRequestV1| {
             let deps = current.clone();
             async move {
+                let arguments = json!({ "group_id": request.group_id, "rule": request.rule });
+                decides(&deps, GROUPS_IGNORE_ID, arguments).await?;
                 let response = deps.service.ignore(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
@@ -335,6 +345,9 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: GroupActionRequestV1| {
             let deps = current.clone();
             async move {
+                // It may close again what a person reopened.
+                let arguments = json!({ "group_id": request.group_id });
+                decides(&deps, GROUPS_UNDO_ID, arguments).await?;
                 let response = deps.service.undo(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
@@ -423,7 +436,10 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: crate::InvestigateManyRequestV1| {
             let deps = current.clone();
             async move {
-                let outcome = deps.investigations.investigate_many(request).await?;
+                let outcome = deps
+                    .investigations
+                    .investigate_many_for(request, Agent::calling())
+                    .await?;
                 broadcast(&deps, outcome.events).await;
                 Ok::<crate::InvestigateManyResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
@@ -438,7 +454,10 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: InvestigateRequestV1| {
             let deps = current.clone();
             async move {
-                let outcome = deps.investigations.investigate(request).await?;
+                let outcome = deps
+                    .investigations
+                    .investigate_for(request, Agent::calling())
+                    .await?;
                 broadcast(&deps, outcome.events).await;
                 Ok::<InvestigateResponseV1, iii_sdk::errors::Error>(outcome.value)
             }
@@ -645,6 +664,16 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
     );
 }
 
+/// Stops a decision that is a person's, asked for by an agent alone.
+async fn decides<E: EngineRegistry>(
+    deps: &Deps<E>,
+    function_id: &str,
+    arguments: Value,
+) -> Result<(), crate::SentinelError> {
+    let agent = Agent::calling();
+    asker::may_decide(deps.gate.as_ref(), agent.as_ref(), function_id, &arguments).await
+}
+
 async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
     let config = deps.config.read().await.clone();
     let config_error = deps.config_error.read().await.clone();
@@ -653,6 +682,8 @@ async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
     if let Ok(pending) = deps.store.pending_log_count().await {
         deps.counters.set_logs_pending_join(pending);
     }
+    deps.counters
+        .set_tick_backlog(deps.ingest.tick_backlog_len());
     deps.counters
         .snapshot(&config, ids::now_ms(), groups, investigations, config_error)
 }
@@ -684,13 +715,7 @@ async fn on_trace_activity<E: EngineRegistry + 'static>(
 async fn queue_traces<E: EngineRegistry>(deps: &Deps<E>, trace_ids: Vec<String>) -> u64 {
     let mut queued = 0;
     for trace_id in trace_ids {
-        let job = IngestJob::Trace { trace_id };
-        if let Err(error) = deps.queue.enqueue(&job).await {
-            tracing::warn!(%error, "could not queue a trace for ingest");
-            continue;
-        }
-        deps.counters.add_queued(1);
-        queued += 1;
+        queued += u64::from(deps.handover.hand(IngestJob::Trace { trace_id }).await);
     }
     queued
 }
@@ -724,13 +749,12 @@ fn drain_tick_backlog_later<E: EngineRegistry + 'static>(deps: &Arc<Deps<E>>) {
 }
 
 async fn on_log<E: EngineRegistry>(deps: &Deps<E>, log: StoredLogEventV1) -> QueuedResponseV1 {
-    let idle = QueuedResponseV1 {
-        queued: 0,
-        phantom_dropped: 0,
-    };
     if !deps.counters.is_ready() {
         deps.counters.add_dropped_not_ready(1);
-        return idle;
+        return QueuedResponseV1 {
+            queued: 0,
+            phantom_dropped: 0,
+        };
     }
     let trace_id = log
         .trace_id
@@ -738,19 +762,10 @@ async fn on_log<E: EngineRegistry>(deps: &Deps<E>, log: StoredLogEventV1) -> Que
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "-".into());
     let log = serde_json::to_value(log).unwrap_or(Value::Null);
-    let job = IngestJob::Log { trace_id, log };
-    match deps.queue.enqueue(&job).await {
-        Ok(()) => {
-            deps.counters.add_queued(1);
-            QueuedResponseV1 {
-                queued: 1,
-                phantom_dropped: 0,
-            }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "could not queue a log for ingest");
-            idle
-        }
+    let taken = deps.handover.hand(IngestJob::Log { trace_id, log }).await;
+    QueuedResponseV1 {
+        queued: u64::from(taken),
+        phantom_dropped: 0,
     }
 }
 
@@ -788,11 +803,7 @@ async fn ingest<E: EngineRegistry>(
             .await;
     }
     for follow_up in report.follow_up {
-        if let Err(error) = deps.queue.enqueue(&follow_up).await {
-            tracing::warn!(%error, "could not queue follow-up ingest work");
-        } else {
-            deps.counters.add_queued(1);
-        }
+        deps.handover.hand(follow_up).await;
     }
     Ok(IngestResponseV1 {
         recorded: report.recorded,
@@ -1046,7 +1057,7 @@ pub fn investigation_allow(reads_code: bool) -> Vec<&'static str> {
 
 /// Denied outright. Deny wins over allow in the harness policy, so a function
 /// added to this worker later is refused until somebody decides otherwise.
-pub const INVESTIGATION_DENY: [&str; 23] = [
+pub const INVESTIGATION_DENY: [&str; 24] = [
     SOURCE_READ_ID,
     "shell::*",
     "state::*",

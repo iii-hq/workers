@@ -113,11 +113,13 @@ impl EngineRegistry for FakeRegistry {
                 name: "state".into(),
                 namespace: "default".into(),
                 version: Some("0.23.0".into()),
+                ..WorkerEntry::default()
             },
             WorkerEntry {
                 name: "queue".into(),
                 namespace: "default".into(),
                 version: Some("0.22.1-dev".into()),
+                ..WorkerEntry::default()
             },
         ])
     }
@@ -138,6 +140,7 @@ struct Harness {
     store: Arc<Store<TestDb>>,
     counters: Arc<Counters>,
     ring: Arc<PhantomRing>,
+    telemetry: Arc<FakeEngineTelemetry>,
     config: WorkerConfig,
 }
 
@@ -146,9 +149,10 @@ async fn harness(telemetry: FakeEngineTelemetry) -> Harness {
     store.migrate().await.expect("migrate");
     let counters = Arc::new(Counters::default());
     let ring = Arc::new(PhantomRing::default());
+    let telemetry = Arc::new(telemetry);
     let ingest = Ingest::new(
         store.clone(),
-        Arc::new(telemetry),
+        telemetry.clone(),
         Arc::new(Registry::new(FakeRegistry, Duration::from_secs(60))),
         Arc::new(FakeCheckouts),
         counters.clone(),
@@ -159,6 +163,7 @@ async fn harness(telemetry: FakeEngineTelemetry) -> Harness {
         store,
         counters,
         ring,
+        telemetry,
         config: WorkerConfig::default(),
     }
 }
@@ -1294,4 +1299,166 @@ fn rename_spans(node: &mut Value) {
             rename_spans(child);
         }
     }
+}
+
+/// A trace of its own for each failure, all of one problem.
+fn failing(telemetry: &mut FakeEngineTelemetry, n: usize) -> IngestJob {
+    let (mut summary, tree) = cas_trace();
+    summary.trace_id = format!("t{n}");
+    telemetry
+        .summaries
+        .insert(summary.trace_id.clone(), summary);
+    telemetry.trees.insert(format!("t{n}"), tree);
+    IngestJob::Trace {
+        trace_id: format!("t{n}"),
+    }
+}
+
+#[tokio::test]
+async fn a_problem_that_fails_without_end_is_pruned_as_it_comes_in() {
+    let mut telemetry = FakeEngineTelemetry::default();
+    let jobs: Vec<_> = (0..120).map(|n| failing(&mut telemetry, n)).collect();
+    let mut harness = harness(telemetry).await;
+    harness.config.retention.evidence_per_group = 5;
+    for job in jobs {
+        harness.ingest.handle(job, &harness.config).await.unwrap();
+    }
+    let bundles = "SELECT COUNT(*) FROM sentinel_occurrences WHERE evidence IS NOT NULL";
+    let kept = count(&harness.store, bundles).await;
+    assert!(kept <= 30, "{kept} of 120, long before the daily pass");
+    assert_eq!(
+        count(
+            &harness.store,
+            "SELECT occurrence_count FROM sentinel_groups"
+        )
+        .await,
+        120
+    );
+}
+
+#[tokio::test]
+async fn a_full_day_keeps_counting_and_keeps_the_evidence_of_what_is_new() {
+    let mut telemetry = FakeEngineTelemetry::default();
+    let jobs: Vec<_> = (0..30).map(|n| failing(&mut telemetry, n)).collect();
+    let (mut other, mut tree) = cas_trace();
+    other.trace_id = "other".into();
+    let raised = json!([
+        ["exception.type", "Timeout"],
+        ["exception.message", "no answer in time"],
+    ]);
+    tree[0]["children"][0]["children"][0]["events"][0]["attributes"] = raised;
+    telemetry.summaries.insert("other".into(), other);
+    telemetry.trees.insert("other".into(), tree);
+    let mut harness = harness(telemetry).await;
+    harness.config.retention.evidence_mb_per_day = 1;
+    harness.config.retention.evidence_per_group = 1_000;
+    // Somebody else's megabyte of today.
+    harness
+        .ingest
+        .handle(jobs[0].clone(), &harness.config)
+        .await
+        .unwrap();
+    harness
+        .store
+        .db()
+        .execute(
+            "UPDATE sentinel_occurrences SET evidence_bytes = 1048576, at_ms = ?",
+            vec![json!(sentinel::ids::now_ms())],
+        )
+        .await
+        .unwrap();
+    // Counted when the store is asked again, at most a minute later.
+    let ingest = Ingest::new(
+        harness.store.clone(),
+        harness.telemetry.clone(),
+        Arc::new(Registry::new(FakeRegistry, Duration::from_secs(60))),
+        Arc::new(FakeCheckouts),
+        harness.counters.clone(),
+        harness.ring.clone(),
+    );
+    for job in &jobs[1..] {
+        ingest.handle(job.clone(), &harness.config).await.unwrap();
+    }
+    let bundles = "SELECT COUNT(*) FROM sentinel_occurrences WHERE evidence IS NOT NULL";
+    assert_eq!(count(&harness.store, bundles).await, 1);
+    assert_eq!(harness.counters.ingest_snapshot(0).evidence_left_out, 29);
+    assert_eq!(
+        count(
+            &harness.store,
+            "SELECT occurrence_count FROM sentinel_groups"
+        )
+        .await,
+        30
+    );
+    ingest
+        .handle(
+            IngestJob::Trace {
+                trace_id: "other".into(),
+            },
+            &harness.config,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&harness.store, bundles).await,
+        2,
+        "a new one is worth it"
+    );
+}
+
+/// Of a trace too big to read whole the engine hands over its first errors.
+#[tokio::test]
+async fn what_a_big_trace_leaves_out_is_counted_once_and_its_evidence_kept_once() {
+    let mut telemetry = FakeEngineTelemetry::default();
+    let (mut summary, mut tree) = cas_trace();
+    let leaf = tree[0]["children"][0]["children"][0].clone();
+    let leaves: Vec<Value> = (0..200)
+        .map(|n| {
+            let mut one = leaf.clone();
+            one["span_id"] = json!(format!("leaf{n}"));
+            one["end_time_unix_nano"] = json!(NOW_NANOS + n * 1_000_000);
+            one
+        })
+        .collect();
+    tree[0]["children"][0]["children"] = json!(leaves);
+    summary.span_count = 6_010;
+    summary.error_count = 6_002;
+    telemetry.summaries.insert("t1".into(), summary);
+    telemetry.trees.insert("t1".into(), tree);
+    let harness = harness(telemetry).await;
+    // A trace ticks each time it grows, and is read again.
+    for _ in 0..3 {
+        harness
+            .ingest
+            .handle(
+                IngestJob::Trace {
+                    trace_id: "t1".into(),
+                },
+                &harness.config,
+            )
+            .await
+            .unwrap();
+    }
+    let seen = harness.counters.ingest_snapshot(0);
+    assert_eq!((seen.cut_from_traces, seen.lost_total), (5_800, 5_800));
+    assert!(seen.lost_since_ms.is_some());
+    assert_eq!(
+        count(
+            &harness.store,
+            "SELECT occurrence_count FROM sentinel_groups"
+        )
+        .await,
+        200
+    );
+    let bundles = "SELECT COUNT(*) FROM sentinel_occurrences WHERE evidence IS NOT NULL";
+    assert_eq!(count(&harness.store, bundles).await, 1);
+    assert_eq!(
+        one(
+            &harness.store,
+            "SELECT span_id FROM sentinel_occurrences WHERE evidence IS NOT NULL"
+        )
+        .await,
+        json!("leaf199"),
+        "the last one, which the page shows"
+    );
 }

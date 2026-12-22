@@ -35,8 +35,9 @@ pub fn migrations() -> Vec<(u32, Vec<&'static str>)> {
     vec![(1, v1()), (2, v2()), (3, v3()), (4, v4())]
 }
 
-/// v4 keeps three things the app shows next to a group: how to take the last
-/// decision back, where its fix is, and what the agent noted on the way.
+/// v4 keeps what the app shows next to a group: how to take the last decision
+/// back, where its fix is, what the agent noted on the way, and whether it had
+/// the code to read.
 ///
 /// `sentinel_undo` holds one row per group, the columns the last decision
 /// replaced, and names the move it wrote: an undo is only good while that is
@@ -63,6 +64,12 @@ fn v4() -> Vec<&'static str> {
   at_ms             BIGINT NOT NULL
 )"#,
         "CREATE INDEX IF NOT EXISTS sentinel_notes_investigation ON sentinel_notes (investigation_id, id)",
+        // A table and not a column: `ADD COLUMN` can't run twice. An
+        // investigation from before it was kept has no row.
+        r#"CREATE TABLE IF NOT EXISTS sentinel_investigation_code (
+  investigation_id  TEXT PRIMARY KEY REFERENCES sentinel_investigations(id),
+  reads_code        INTEGER NOT NULL
+)"#,
     ]
 }
 

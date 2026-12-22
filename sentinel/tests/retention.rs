@@ -47,6 +47,7 @@ fn write(dedupe: &str, at_ms: i64, version: &str) -> OccurrenceWrite {
         evidence: Some(format!(
             r#"{{"version":1,"captured_at_ms":{at_ms},"settled":true,"trace_id":"t","origin_span_id":"s","propagated_through":[],"trace_tags":{{}},"spans":[],"logs":[],"worker":{{"service_name":"compose"}},"truncated":{{"spans":0,"logs":0,"attributes":0}}}}"#
         )),
+        never_versioned: false,
         namespace_ambiguous: false,
         pending_occurrence_id: None,
     }
@@ -318,5 +319,67 @@ struct Gone;
 impl sentinel::service::TraceAvailability for Gone {
     async fn trace_exists(&self, _trace_id: &str) -> bool {
         false
+    }
+}
+
+#[tokio::test]
+async fn a_quiet_group_nobody_acted_on_leaves_the_store_and_comes_back_when_it_fails_again() {
+    let mut config = WorkerConfig::default();
+    config.retention.resolved_ttl_days = 30;
+    for (status, leaves) in [
+        ("new", true),
+        ("ignored", true),
+        ("resolved", true),
+        // An answer nobody acted on yet, and a fix that did not hold.
+        ("diagnosed", false),
+        ("regressed", false),
+    ] {
+        let store = store().await;
+        let group_id = seed(&store).await;
+        store
+            .db()
+            .execute(
+                "UPDATE sentinel_groups SET status = ?, last_seen_ms = ?, updated_ms = ? \
+                 WHERE id = ?",
+                vec![
+                    json!(status),
+                    json!(NOW - 60 * DAY),
+                    json!(NOW + 5),
+                    json!(group_id),
+                ],
+            )
+            .await
+            .unwrap();
+        let outcome = sentinel::retention::prune_at(&store, &config, NOW)
+            .await
+            .expect("prune");
+        assert_eq!(outcome.groups_archived, u64::from(leaves), "{status}");
+        assert_eq!(kept(&store, &group_id).await.is_empty(), leaves, "{status}");
+        let row = |sql: &'static str| {
+            let (store, id) = (store.clone(), group_id.clone());
+            async move {
+                let rows = store.db().query(sql, vec![json!(id)]).await.unwrap();
+                db::plain(rows[0].values().next().unwrap().clone())
+            }
+        };
+        assert!(
+            row("SELECT updated_ms FROM sentinel_groups WHERE id = ?")
+                .await
+                .as_i64()
+                >= Some(NOW + 5),
+            "{status}: a slow writer must not find the time it read"
+        );
+        if !leaves {
+            continue;
+        }
+        store
+            .record_occurrence(&write("trace:back:s1", NOW + DAY, "0.25.0"))
+            .await
+            .expect("record");
+        assert_eq!(
+            row("SELECT archived FROM sentinel_groups WHERE id = ?").await,
+            json!(0),
+            "{status}: it is failing, so it is listed"
+        );
     }
 }

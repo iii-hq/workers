@@ -351,6 +351,7 @@ pub fn event_for(
         session_id: context.session_id().map(str::to_string),
         turn_id: context.trace_tags.get("iii.message.id").cloned(),
         worker_version: None,
+        never_versioned: false,
         namespace_ambiguous: false,
         evidence: None,
     }

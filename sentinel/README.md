@@ -109,13 +109,24 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-Four fields carry most of the diagnostic weight:
+A few fields carry most of the diagnostic weight:
 
 - `enabled` is false while the store or the queue has not registered yet —
   the worker is up, ingest is closed, and nothing is being dropped silently.
-- `lost_before_capture` counts traces that left the engine's ring before the
-  tick's read or the job got to them. A number that climbs is the signal to
-  raise the engine's `memory_max_spans`, not a bug in a group.
+- `ingest.lost_total` is every error this run knows it lost, and
+  `lost_since_ms` and `lost_last_ms` when. It is the sum of what left the
+  engine's ring before it was read (`lost_before_capture`: raise the engine's
+  `memory_max_spans`), what a too long backlog dropped
+  (`tick_backlog_dropped`), jobs that failed for good (`dropped_failed`), jobs
+  the queue stayed away too long for (`dropped_unqueued`), and errors beyond
+  the 200 read of one trace (`cut_from_traces`). At zero, every error since
+  `reading_since_ms` is on record or still waiting.
+- `ingest.queued` and `ingest.tick_backlog` are what still waits. The queue is
+  asked once a minute. While it takes nothing, `queue_down_since_ms` says since
+  when, and up to 5,000 jobs (16 MiB) are kept in memory and handed over once it
+  answers; a restart in between loses them uncounted.
+- `ingest.evidence_left_out` counts errors kept without their evidence because
+  the day was full (`retention.evidence_mb_per_day`).
 - `ingest.reading_since_ms` is since when this run watches every source that
   is on, and it is absent while it watches none. What failed before it was not
   read: a problem with no error since is only quiet from there on. The iii app
@@ -139,9 +150,13 @@ notes on the way are the only writes its policy allows. Besides that it reads:
 the evidence, the code of that one checkout, and GitHub (issues, PRs, runs and
 releases, never a comment or a merge). It has no web, since an address can
 carry a file out, and the engine's raw telemetry is not on the list at all.
-Each recording is a version;
-the most recent one stands and the earlier ones stay, so the same failure
-diagnosed twice can be compared.
+Each recording is a version; the most recent one stands and the earlier ones
+stay, so the same failure diagnosed twice can be compared.
+
+Stopping one stops its agent first. When the harness can't be reached the call
+fails, and the investigation stays open so that it can be stopped again. One
+that stands still because approval-gate waits for an answer says so
+(`awaits_person`).
 
 **Open in chat** does the same thing without running anything: the session is
 created with the evidence already in the transcript and waits for you to
@@ -171,7 +186,31 @@ a click away. `sentinel::groups::list` takes the same choice as `relevance`.
 Resolving and ignoring are yours. An ignore can last forever, for a number of
 further occurrences, or until the worker version changes — and the counters
 keep running either way, so an ignored group still tells you how often it
-happened.
+happened. The version is the one the worker registers with. A worker that sets
+none registers with its SDK's, which says nothing about its own code: the
+commit of its mapped checkout stands in for it, and with neither there is no
+version to wait for, `last_version` is absent, and what waits for another one
+ends with the next error.
+
+An error is a comeback only when it happened after the group was closed: one
+that failed before and was read after is counted and reopens nothing.
+
+### When an agent asks
+
+Any agent's chat on the engine can call these functions, and an agent can be
+talked into it. The harness marks the calls it makes for an agent, and those
+have limits a person's calls don't:
+
+- `sentinel::investigate` and `sentinel::investigate_many`: at most **3** at
+  the same time and **12** an hour, all agents together (`too_many`). One that
+  already runs is handed back as always.
+- `sentinel::groups::resolve`, `::ignore` and `::undo` are refused
+  (`forbidden`) unless a person had the say:
+  [`approval-gate`](../approval-gate/) runs, and either asked them about the
+  call or knows that they allow it without being asked.
+
+An agent that calls through the `iii` command line in a shell carries no mark
+and counts as a person.
 
 What was decided can be taken back:
 `sentinel::groups::undo` puts a group as it was before its last resolve,
@@ -292,7 +331,8 @@ evidence:
 retention:
   evidence_per_group: 5                 # bundles kept per group, plus the first and one per worker version
   occurrences_per_group: 1000
-  resolved_ttl_days: 90
+  evidence_mb_per_day: 256              # past it an error keeps its message and its count, not its evidence; 0 is no limit
+  resolved_ttl_days: 90                 # quiet for this long, a resolved, ignored or never handled group leaves the lists
 investigation:
   model: ""                             # catalog id an investigation opens with; each run may pick another
 triage:
@@ -329,8 +369,18 @@ The message it opens with begins with a sentence of Sentinel's and quotes the
 rest line by line, with no control character in it. What that text could talk
 the agent into is bounded by what the agent can call: it is held to the
 checkout of the worker that failed (`projects`), whatever the harness's own
-filesystem boundary is, and gets no code at all when no checkout is mapped, or
-when the harness is too old to hold a session to a folder.
+filesystem boundary is, and gets no code at all when no checkout is mapped.
+
+A `harness` from before it could hold a session to one folder
+(`harness::filesystem::info` does not answer `session_boundary: true`) gets
+investigations that read no code either: the agent is told so, works from the
+evidence, and the page says "no checkout — evidence only". Update `harness` to
+have it read code again.
+
+On SQLite, the store is a file of the `database` worker's
+(`./data/iii.db` unless its `url` says otherwise), created with the rights any
+new file gets there: on most systems the machine's other users can read it.
+Where that matters, take the right to its folder away from them.
 
 Every field and its default lives in
 [`src/config.rs`](src/config.rs).
@@ -376,9 +426,33 @@ worth knowing before you share:
 
 MySQL is refused at boot: the store relies on `RETURNING`.
 
+A group is pruned while its errors come in, every 20 of them or 4 MiB, and once
+a day. A group that left the lists keeps its row and its count, and is back with
+its next error.
+
 The whole suite runs against Postgres too:
 
 ```bash
 docker run -d --rm -p 127.0.0.1:5439:5432 -e POSTGRES_PASSWORD=pg postgres:17-alpine
 SENTINEL_TEST_POSTGRES_URL=postgres://postgres:pg@127.0.0.1:5439/postgres cargo test
 ```
+
+Two tests need an engine and say so when they are skipped: `event_functions`,
+on an engine without a sentinel, and `e2e_ingest`, on one where a sentinel
+runs. `III_URL` names it, with no default there, and port 49134, where an
+engine in use listens, is refused:
+
+```bash
+III_URL=ws://127.0.0.1:49500 III_E2E_REQUIRE=1 cargo test --test event_functions
+```
+
+## Known
+
+- Two messages that differ only in a quoted name are one group, so ignoring
+  one ignores the other. Telling them apart would split the groups people
+  already have.
+- An error that is read after its worker left, as one that comes out of a queue
+  that was away, goes by the name its process reports, which may not be the
+  worker's: it can stand beside the group it belongs to.
+- Up to version 0.2 an hour could count an error twice when many came at once.
+  Hours written then stay as they are.

@@ -12,6 +12,7 @@ pub const WORKER_NAME: &str = "sentinel";
 
 mod activity;
 pub mod adapters;
+pub mod asker;
 mod config;
 pub mod configuration;
 mod contract;
@@ -21,6 +22,7 @@ pub mod events;
 pub mod evidence;
 pub mod fingerprint;
 pub mod functions;
+pub mod handover;
 pub mod ids;
 pub mod iii_runtime;
 pub mod ingest;

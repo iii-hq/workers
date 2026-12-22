@@ -150,9 +150,14 @@ pub struct RetentionConfigV1 {
     /// evidence.
     pub evidence_per_group: u32,
     pub occurrences_per_group: u32,
+    /// Evidence one UTC day may add to the store, in MB, all groups together.
+    /// Past it an error is still counted and recorded, without its trace; the
+    /// first one of a new group keeps it. 0 takes the limit off.
+    pub evidence_mb_per_day: u32,
     pub buckets_days: u32,
-    /// Resolved groups with no occurrence for this long are archived: the row
-    /// stays, the evidence goes.
+    /// Groups with no occurrence for this long that are resolved, ignored or
+    /// that nobody ever looked at are archived: the row stays, the evidence
+    /// goes. One that fails again comes back.
     pub resolved_ttl_days: u32,
     /// Six- or seven-field UTC cron expression for the daily prune.
     pub cron: String,
@@ -163,6 +168,7 @@ impl Default for RetentionConfigV1 {
         Self {
             evidence_per_group: 5,
             occurrences_per_group: 1_000,
+            evidence_mb_per_day: 256,
             buckets_days: 30,
             resolved_ttl_days: 90,
             cron: "0 0 3 * * *".into(),

@@ -681,8 +681,14 @@ pub struct SourcesStatusV1 {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IngestStatusV1 {
-    /// Jobs handed to the durable queue and not yet completed.
+    /// Jobs handed to the durable queue and not yet completed: errors that
+    /// were seen and are not on record yet. The queue's own count, once a
+    /// minute, and what was handed over and done since.
     pub queued: u64,
+    /// What waits in this worker before the queue: traces still to be read,
+    /// and jobs the queue did not take, which are handed over again.
+    #[serde(default)]
+    pub tick_backlog: u64,
     pub processed_total: u64,
     pub deduped: u64,
     /// Traces whose root is this worker — the cut that stops the monitor from
@@ -709,8 +715,35 @@ pub struct IngestStatusV1 {
     /// Deliveries refused because the durable dependencies were not claimed
     /// yet. They are redelivered, not lost.
     pub dropped_not_ready: u64,
-    /// Jobs that exhausted their retries.
+    /// Jobs that exhausted their retries since this run began.
     pub dropped_failed: u64,
+    /// Jobs given up, oldest first, because the queue stayed away for longer
+    /// than this worker can hold them.
+    #[serde(default)]
+    pub dropped_unqueued: u64,
+    /// Errors of a trace too big to read whole that were left out: of one
+    /// trace at most 200 are read.
+    #[serde(default)]
+    pub cut_from_traces: u64,
+    /// Everything this run knows it lost: `lost_before_capture`,
+    /// `tick_backlog_dropped`, `dropped_failed`, `dropped_unqueued` and
+    /// `cut_from_traces`. At zero, every error since `reading_since_ms` is on
+    /// record or still waiting (`queued`, `tick_backlog`).
+    #[serde(default)]
+    pub lost_total: u64,
+    /// When this run lost the first of them, epoch ms, and the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_since_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_last_ms: Option<i64>,
+    /// Set while the queue does not answer, epoch ms: nothing seen since then
+    /// is on record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_down_since_ms: Option<i64>,
+    /// Errors recorded without their trace, because the day's evidence had
+    /// taken the room it may (`retention.evidence_mb_per_day`).
+    #[serde(default)]
+    pub evidence_left_out: u64,
     /// Since when this run watches every source that is on, epoch ms. Absent
     /// while it watches none. What failed before it was not read: only from
     /// here on does no error mean that there was none.
@@ -861,6 +894,11 @@ pub struct InvestigationSummaryV1 {
     /// The commit the mapped checkout was on when the pass started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_ref: Option<String>,
+    /// Whether the agent had a checkout to read. False with `repository_id`
+    /// set: the harness is too old to hold a session to one folder, and is to
+    /// be updated. Absent on those from before this was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads_code: Option<bool>,
     /// The worker version the investigated occurrence ran on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub investigated_version: Option<String>,
@@ -878,6 +916,10 @@ pub struct InvestigationSummaryV1 {
     pub created_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_ms: Option<i64>,
+    /// It is running and stands still: approval-gate holds a call of its agent
+    /// until somebody answers, in the conversation `session_id` names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaits_person: bool,
 }
 
 // ── the diagnosis an agent records ───────────────────────────────────────

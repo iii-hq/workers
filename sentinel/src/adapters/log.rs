@@ -147,6 +147,7 @@ pub fn event_for(
         session_id,
         turn_id: None,
         worker_version: None,
+        never_versioned: false,
         namespace_ambiguous: false,
         evidence: None,
     }

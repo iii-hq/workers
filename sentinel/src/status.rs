@@ -39,6 +39,19 @@ pub struct Counters {
     tick_backlog_dropped: AtomicU64,
     dropped_not_ready: AtomicU64,
     dropped_failed: AtomicU64,
+    dropped_unqueued: AtomicU64,
+    cut_from_traces: AtomicU64,
+    evidence_left_out: AtomicU64,
+    /// When the first and the last loss were noticed: 0 while there is none.
+    lost_since_ms: AtomicI64,
+    lost_last_ms: AtomicI64,
+    /// Traces to read and jobs to hand over, before the queue.
+    tick_backlog: AtomicU64,
+    kept: AtomicU64,
+    /// Since when the queue takes nothing: 0 while it does.
+    queue_down_since_ms: AtomicI64,
+    /// Jobs the queue had given up when last asked, -1 before the first time.
+    failed_seen: AtomicI64,
     paused_until_ms: AtomicI64,
     /// The sources watched, and since when: 0 while there is none.
     watched: AtomicU8,
@@ -67,6 +80,15 @@ impl Default for Counters {
             tick_backlog_dropped: AtomicU64::new(0),
             dropped_not_ready: AtomicU64::new(0),
             dropped_failed: AtomicU64::new(0),
+            dropped_unqueued: AtomicU64::new(0),
+            cut_from_traces: AtomicU64::new(0),
+            evidence_left_out: AtomicU64::new(0),
+            lost_since_ms: AtomicI64::new(0),
+            lost_last_ms: AtomicI64::new(0),
+            tick_backlog: AtomicU64::new(0),
+            kept: AtomicU64::new(0),
+            queue_down_since_ms: AtomicI64::new(0),
+            failed_seen: AtomicI64::new(-1),
             paused_until_ms: AtomicI64::new(0),
             watched: AtomicU8::new(0),
             reading_since_ms: AtomicI64::new(0),
@@ -86,6 +108,35 @@ macro_rules! counter {
     };
 }
 
+/// What is gone: counted, and noted when.
+macro_rules! loss {
+    ($( $field:ident => $add:ident ),+ $(,)?) => {
+        impl Counters {
+            $(
+                pub fn $add(&self, by: u64) {
+                    self.$field.fetch_add(by, Ordering::Relaxed);
+                    self.note_loss(by, crate::ids::now_ms());
+                }
+            )+
+
+            fn lost_total(&self) -> u64 {
+                [$( &self.$field ),+]
+                    .into_iter()
+                    .map(|lost| lost.load(Ordering::Relaxed))
+                    .sum()
+            }
+        }
+    };
+}
+
+loss! {
+    lost_before_capture => add_lost_before_capture,
+    tick_backlog_dropped => add_tick_backlog_dropped,
+    dropped_failed => add_dropped_failed,
+    dropped_unqueued => add_dropped_unqueued,
+    cut_from_traces => add_cut_from_traces,
+}
+
 counter! {
     processed_total => add_processed,
     deduped => add_deduped,
@@ -95,10 +146,8 @@ counter! {
     phantom_ticks_dropped => add_phantom_ticks_dropped,
     logs_unattributed => add_logs_unattributed,
     redactions => add_redactions,
-    lost_before_capture => add_lost_before_capture,
-    tick_backlog_dropped => add_tick_backlog_dropped,
     dropped_not_ready => add_dropped_not_ready,
-    dropped_failed => add_dropped_failed,
+    evidence_left_out => add_evidence_left_out,
 }
 
 impl Counters {
@@ -145,6 +194,56 @@ impl Counters {
             });
     }
 
+    fn note_loss(&self, by: u64, now_ms: i64) {
+        if by > 0 {
+            let _ = self.lost_since_ms.compare_exchange(
+                0,
+                now_ms,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            self.lost_last_ms.fetch_max(now_ms, Ordering::Relaxed);
+        }
+    }
+
+    /// What the queue says it holds, and how many jobs it has given up. The
+    /// ones it had given up before this run asked are not this run's.
+    pub fn queue_holds(&self, waiting: u64, failed: u64) {
+        self.queued.store(waiting, Ordering::Relaxed);
+        let failed = i64::try_from(failed).unwrap_or(i64::MAX);
+        let before = self.failed_seen.swap(failed, Ordering::Relaxed);
+        if before >= 0 && failed > before {
+            self.add_dropped_failed((failed - before) as u64);
+        }
+        self.queue_up();
+    }
+
+    pub fn queue_up(&self) {
+        self.queue_down_since_ms.store(0, Ordering::Relaxed);
+    }
+
+    /// The queue did not take a job, or did not answer.
+    pub fn queue_down(&self, now_ms: i64) {
+        let _ = self.queue_down_since_ms.compare_exchange(
+            0,
+            now_ms,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn is_queue_down(&self) -> bool {
+        self.queue_down_since_ms.load(Ordering::Relaxed) != 0
+    }
+
+    pub fn set_tick_backlog(&self, waiting: usize) {
+        self.tick_backlog.store(waiting as u64, Ordering::Relaxed);
+    }
+
+    pub fn set_kept(&self, waiting: usize) {
+        self.kept.store(waiting as u64, Ordering::Relaxed);
+    }
+
     /// ERROR logs currently holding for the span of their own trace.
     pub fn set_logs_pending_join(&self, pending: u64) {
         self.logs_pending_join.store(pending, Ordering::Relaxed);
@@ -180,8 +279,18 @@ impl Counters {
     }
 
     pub fn ingest_snapshot(&self, now_ms: i64) -> IngestStatusV1 {
+        let time = |at: &AtomicI64| Some(at.load(Ordering::Relaxed)).filter(|at| *at > 0);
         IngestStatusV1 {
             queued: self.queued.load(Ordering::Relaxed),
+            tick_backlog: self.tick_backlog.load(Ordering::Relaxed)
+                + self.kept.load(Ordering::Relaxed),
+            dropped_unqueued: self.dropped_unqueued.load(Ordering::Relaxed),
+            cut_from_traces: self.cut_from_traces.load(Ordering::Relaxed),
+            lost_total: self.lost_total(),
+            lost_since_ms: time(&self.lost_since_ms),
+            lost_last_ms: time(&self.lost_last_ms),
+            queue_down_since_ms: time(&self.queue_down_since_ms),
+            evidence_left_out: self.evidence_left_out.load(Ordering::Relaxed),
             processed_total: self.processed_total.load(Ordering::Relaxed),
             deduped: self.deduped.load(Ordering::Relaxed),
             dropped_own_trace: self.dropped_own_trace.load(Ordering::Relaxed),
@@ -341,6 +450,83 @@ mod tests {
         counters.add_queued(2);
         counters.sub_queued(5);
         assert_eq!(counters.ingest_snapshot(0).queued, 0);
+    }
+
+    #[test]
+    fn whatever_is_lost_counts_and_says_since_when() {
+        let quiet = Counters::default();
+        quiet.add_lost_before_capture(0);
+        quiet.add_dropped_not_ready(3);
+        quiet.add_evidence_left_out(3);
+        let quiet = quiet.ingest_snapshot(0);
+        assert_eq!(
+            (quiet.lost_total, quiet.lost_since_ms, quiet.lost_last_ms),
+            (0, None, None),
+            "refused and delivered again is not lost, nor is an error without its trace"
+        );
+
+        for lose in [
+            Counters::add_lost_before_capture,
+            Counters::add_tick_backlog_dropped,
+            Counters::add_dropped_failed,
+            Counters::add_dropped_unqueued,
+            Counters::add_cut_from_traces,
+        ] {
+            let counters = Counters::default();
+            lose(&counters, 2);
+            let seen = counters.ingest_snapshot(0);
+            assert_eq!(seen.lost_total, 2);
+            assert!(seen.lost_since_ms.is_some() && seen.lost_last_ms.is_some());
+        }
+
+        let counters = Counters::default();
+        counters.note_loss(1, 1_000);
+        counters.note_loss(1, 9_000);
+        let seen = counters.ingest_snapshot(0);
+        assert_eq!(
+            (seen.lost_since_ms, seen.lost_last_ms),
+            (Some(1_000), Some(9_000))
+        );
+    }
+
+    #[test]
+    fn the_jobs_a_queue_gives_up_in_this_run_are_lost() {
+        let counters = Counters::default();
+        counters.add_queued(40);
+        counters.queue_holds(7, 3);
+        let first = counters.ingest_snapshot(0);
+        assert_eq!(
+            (first.queued, first.lost_total),
+            (7, 0),
+            "the 3 are from before"
+        );
+        counters.queue_holds(0, 5);
+        assert_eq!(counters.ingest_snapshot(0).dropped_failed, 2);
+        // Somebody handed them back to the queue: that is no loss undone.
+        counters.queue_holds(5, 0);
+        counters.queue_holds(4, 1);
+        assert_eq!(counters.ingest_snapshot(0).dropped_failed, 3);
+    }
+
+    #[test]
+    fn it_says_since_when_the_queue_is_away() {
+        let counters = Counters::default();
+        let since = || counters.ingest_snapshot(0).queue_down_since_ms;
+        counters.queue_down(1_000);
+        counters.queue_down(2_000);
+        assert_eq!(since(), Some(1_000));
+        counters.queue_holds(0, 0);
+        assert_eq!(since(), None);
+        counters.queue_down(3_000);
+        assert_eq!(since(), Some(3_000));
+    }
+
+    #[test]
+    fn what_waits_is_what_is_read_and_what_is_handed_over() {
+        let counters = Counters::default();
+        counters.set_tick_backlog(4);
+        counters.set_kept(3);
+        assert_eq!(counters.ingest_snapshot(0).tick_backlog, 7);
     }
 
     #[test]

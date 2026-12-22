@@ -47,6 +47,7 @@ async fn stored(store: &Store<TestDb>, message: &str, fingerprint: &str) -> Stri
             json!({ "logs": [{ "body": message, "attributes": { "cookie": "s3cr3t" } }] })
                 .to_string(),
         ),
+        never_versioned: false,
         namespace_ambiguous: false,
         pending_occurrence_id: None,
     };

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::store::{Db, Statement, Store, integer, number};
+use crate::store::{Db, Held, Statement, Store, integer, number};
 use crate::triage;
 use crate::{
     DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisBriefV1, DiagnosisV1, ErrorSourceV1,
@@ -654,17 +654,25 @@ impl<D: Db> Service<D> {
         group_id: &str,
         decision: Decision,
     ) -> Result<bool, SentinelError> {
-        let seen = number(row, "updated_ms").unwrap_or_default();
+        let held = Held {
+            group_id,
+            updated_ms: number(row, "updated_ms").unwrap_or_default(),
+        };
         let now = ids::now_ms();
-        // Later than what it replaces, so the two statements below can tell
-        // this write from the one that got there first.
-        let updated_ms = now.max(seen + 1);
-        let transition_id = ids::transition_id();
-        const APPLIED: &str =
-            "WHERE EXISTS (SELECT 1 FROM sentinel_groups WHERE id = ? AND updated_ms = ?)";
-
+        let moved = held.transition(
+            decision.from,
+            &Transition {
+                status: decision.to,
+                reason: decision.reason,
+                clear_ignore: false,
+            },
+            crate::store::Actor::Console,
+            now,
+        );
+        let transition_id = moved.params[0].clone();
         let mut group = decision.values;
-        group.extend([json!(updated_ms), json!(group_id), json!(seen)]);
+        group.push(json!(held.next_ms(now)));
+        group.extend(held.params());
         let restores: serde_json::Map<String, Value> = RESTORED
             .iter()
             .map(|column| {
@@ -682,64 +690,52 @@ impl<D: Db> Service<D> {
         // An undo leaves nothing to undo: asking twice, as a retry does, must
         // not bring the decision back.
         let remember = if decision.reason == Some(GroupChangeReasonV1::Undone) {
+            let mut params = vec![json!(group_id)];
+            params.extend(held.params());
             Statement::new(
-                format!("DELETE FROM sentinel_undo {APPLIED} AND group_id = ?"),
-                vec![json!(group_id), json!(updated_ms), json!(group_id)],
+                format!(
+                    "DELETE FROM sentinel_undo WHERE group_id = ? AND {}",
+                    Held::STILL
+                ),
+                params,
             )
         } else {
+            let mut params = vec![
+                json!(group_id),
+                transition_id,
+                json!(text(row, "diagnosis_id")),
+                json!(serde_json::to_string(&restores).unwrap_or_default()),
+            ];
+            params.extend(held.params());
             Statement::new(
                 format!(
                     "INSERT INTO sentinel_undo (group_id, transition_id, diagnosis_id, restores) \
-                     SELECT ?, ?, ?, ? {APPLIED} ON CONFLICT (group_id) DO UPDATE SET \
+                     SELECT ?, ?, ?, ? WHERE {} ON CONFLICT (group_id) DO UPDATE SET \
                      transition_id = excluded.transition_id, \
-                     diagnosis_id = excluded.diagnosis_id, restores = excluded.restores"
+                     diagnosis_id = excluded.diagnosis_id, restores = excluded.restores",
+                    Held::STILL
                 ),
-                vec![
-                    json!(group_id),
-                    json!(transition_id),
-                    json!(text(row, "diagnosis_id")),
-                    json!(serde_json::to_string(&restores).unwrap_or_default()),
-                    json!(group_id),
-                    json!(updated_ms),
-                ],
+                params,
             )
         };
         let results = self
             .store
             .db()
             .transaction(&[
+                held.take(),
+                moved,
+                remember,
                 Statement::new(
                     format!(
                         "UPDATE sentinel_groups SET {}, updated_ms = ? WHERE id = ? AND \
-                         updated_ms = ? RETURNING id",
+                         updated_ms = ?",
                         decision.set
                     ),
                     group,
                 ),
-                Statement::new(
-                    format!(
-                        "INSERT INTO sentinel_transitions \
-                         (id, group_id, from_status, to_status, reason, actor, at_ms) \
-                         SELECT ?, ?, ?, ?, ?, ?, ? {APPLIED}"
-                    ),
-                    vec![
-                        json!(transition_id),
-                        json!(group_id),
-                        json!(decision.from.as_str()),
-                        json!(decision.to.as_str()),
-                        json!(decision.reason),
-                        json!(crate::store::Actor::Console.as_str()),
-                        json!(now),
-                        json!(group_id),
-                        json!(updated_ms),
-                    ],
-                ),
-                remember,
             ])
             .await?;
-        Ok(results
-            .first()
-            .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty()))
+        Ok(Held::is_held(&results))
     }
 
     /// Put a link to its fix on a group, or take it off.

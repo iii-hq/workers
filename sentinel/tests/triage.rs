@@ -143,6 +143,7 @@ async fn group(
                 turn_id: None,
                 worker_version: None,
                 evidence: None,
+                never_versioned: false,
                 namespace_ambiguous: false,
                 pending_occurrence_id: None,
             })

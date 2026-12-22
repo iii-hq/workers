@@ -20,6 +20,7 @@ pub struct GroupState {
     /// Occurrences recorded *before* the one being handled.
     pub occurrence_count: u64,
     pub previous_status: Option<Status>,
+    pub resolved_at_ms: Option<i64>,
     pub resolved_version: Option<String>,
     pub resolve_until_version_change: bool,
     pub ignore_rule: Option<IgnoreRuleV1>,
@@ -64,12 +65,30 @@ impl Transition {
     }
 }
 
+/// What an occurrence says about the moment and the code it failed in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seen<'a> {
+    pub at_ms: i64,
+    pub worker_version: Option<&'a str>,
+    /// The worker says nothing that changes with its code: it reports its
+    /// SDK's version, and no checkout is mapped to it. No failure of it will
+    /// ever carry another version.
+    pub never_versioned: bool,
+}
+
 /// A new occurrence arrived. Counting always happens; this decides whether
 /// the group also changes state.
-pub fn on_occurrence(state: &GroupState, worker_version: Option<&str>) -> Transition {
+pub fn on_occurrence(state: &GroupState, seen: Seen<'_>) -> Transition {
     match state.status {
         Status::Resolved => {
-            if regresses(state, worker_version) {
+            if state
+                .resolved_at_ms
+                .is_some_and(|closed| seen.at_ms <= closed)
+            {
+                // It failed before it was closed and was read after: a late
+                // one, which says nothing about the fix.
+                Transition::stay(Status::Resolved)
+            } else if regresses(state, seen) {
                 Transition::to(Status::Regressed, Reason::Regression)
             } else {
                 // The fix is not deployed here yet: keep counting without
@@ -78,7 +97,7 @@ pub fn on_occurrence(state: &GroupState, worker_version: Option<&str>) -> Transi
             }
         }
         Status::Ignored => {
-            if ignore_expired(state, worker_version) {
+            if ignore_expired(state, seen) {
                 Transition::to(Status::New, Reason::IgnoreExpired).clearing()
             } else {
                 Transition::stay(Status::Ignored)
@@ -88,11 +107,13 @@ pub fn on_occurrence(state: &GroupState, worker_version: Option<&str>) -> Transi
     }
 }
 
-fn regresses(state: &GroupState, worker_version: Option<&str>) -> bool {
-    if !state.resolve_until_version_change {
+fn regresses(state: &GroupState, seen: Seen<'_>) -> bool {
+    // "Until another version" cannot end where no version is ever another:
+    // kept to the letter it would hide the problem for good.
+    if !state.resolve_until_version_change || seen.never_versioned {
         return true;
     }
-    match (worker_version, state.resolved_version.as_deref()) {
+    match (seen.worker_version, state.resolved_version.as_deref()) {
         // A different version is running: the fix shipped and the failure is
         // back.
         (Some(seen), Some(resolved)) => seen != resolved,
@@ -103,7 +124,7 @@ fn regresses(state: &GroupState, worker_version: Option<&str>) -> bool {
     }
 }
 
-fn ignore_expired(state: &GroupState, worker_version: Option<&str>) -> bool {
+fn ignore_expired(state: &GroupState, seen: Seen<'_>) -> bool {
     let Some(rule) = &state.ignore_rule else {
         // Ignored with no rule is a broken row, not a permanent ignore.
         return true;
@@ -115,10 +136,13 @@ fn ignore_expired(state: &GroupState, worker_version: Option<&str>) -> bool {
             let since = (state.occurrence_count + 1).saturating_sub(baseline.occurrence_count);
             since >= *count
         }
-        IgnoreRuleV1::VersionChange => match (worker_version, baseline.worker_version.as_deref()) {
-            (Some(seen), Some(base)) => seen != base,
-            _ => false,
-        },
+        IgnoreRuleV1::VersionChange if seen.never_versioned => true,
+        IgnoreRuleV1::VersionChange => {
+            match (seen.worker_version, baseline.worker_version.as_deref()) {
+                (Some(seen), Some(base)) => seen != base,
+                _ => false,
+            }
+        }
     }
 }
 
@@ -232,6 +256,14 @@ fn invalid(from: Status, to: Status) -> SentinelError {
 mod tests {
     use super::*;
 
+    fn on(worker_version: Option<&str>) -> Seen<'_> {
+        Seen {
+            at_ms: 5_000,
+            worker_version,
+            never_versioned: false,
+        }
+    }
+
     fn state(status: Status) -> GroupState {
         GroupState {
             status,
@@ -247,7 +279,7 @@ mod tests {
             Status::Diagnosed,
             Status::Regressed,
         ] {
-            let transition = on_occurrence(&state(status), Some("1.2.3"));
+            let transition = on_occurrence(&state(status), on(Some("1.2.3")));
             assert_eq!(transition.status, status);
             assert_eq!(transition.reason, None);
         }
@@ -260,7 +292,7 @@ mod tests {
             resolved_version: Some("1.2.3".into()),
             ..GroupState::default()
         };
-        let transition = on_occurrence(&resolved, Some("1.2.3"));
+        let transition = on_occurrence(&resolved, on(Some("1.2.3")));
         assert_eq!(transition.status, Status::Regressed);
         assert_eq!(transition.reason, Some(Reason::Regression));
     }
@@ -274,14 +306,14 @@ mod tests {
             ..GroupState::default()
         };
 
-        let same = on_occurrence(&resolved, Some("1.2.3"));
+        let same = on_occurrence(&resolved, on(Some("1.2.3")));
         assert_eq!(same.status, Status::Resolved, "the fix is not deployed yet");
         assert_eq!(same.reason, None);
 
-        let shipped = on_occurrence(&resolved, Some("1.3.0"));
+        let shipped = on_occurrence(&resolved, on(Some("1.3.0")));
         assert_eq!(shipped.status, Status::Regressed);
 
-        let unknown = on_occurrence(&resolved, None);
+        let unknown = on_occurrence(&resolved, on(None));
         assert_eq!(
             unknown.status,
             Status::Resolved,
@@ -302,13 +334,13 @@ mod tests {
             ..GroupState::default()
         };
         // 109th occurrence is the 49th since the baseline: still ignored.
-        assert_eq!(on_occurrence(&ignored, None).status, Status::Ignored);
+        assert_eq!(on_occurrence(&ignored, on(None)).status, Status::Ignored);
 
         let one_more = GroupState {
             occurrence_count: 109,
             ..ignored
         };
-        let transition = on_occurrence(&one_more, None);
+        let transition = on_occurrence(&one_more, on(None));
         assert_eq!(transition.status, Status::New);
         assert_eq!(transition.reason, Some(Reason::IgnoreExpired));
         assert!(transition.clear_ignore);
@@ -326,11 +358,14 @@ mod tests {
             ..GroupState::default()
         };
         assert_eq!(
-            on_occurrence(&ignored, Some("0.23.0")).status,
+            on_occurrence(&ignored, on(Some("0.23.0"))).status,
             Status::Ignored
         );
-        assert_eq!(on_occurrence(&ignored, None).status, Status::Ignored);
-        assert_eq!(on_occurrence(&ignored, Some("0.23.1")).status, Status::New);
+        assert_eq!(on_occurrence(&ignored, on(None)).status, Status::Ignored);
+        assert_eq!(
+            on_occurrence(&ignored, on(Some("0.23.1"))).status,
+            Status::New
+        );
     }
 
     #[test]
@@ -343,7 +378,7 @@ mod tests {
             ..GroupState::default()
         };
         assert_eq!(
-            on_occurrence(&ignored, Some("9.9.9")).status,
+            on_occurrence(&ignored, on(Some("9.9.9"))).status,
             Status::Ignored
         );
     }
@@ -475,5 +510,46 @@ mod tests {
         );
         assert!(on_investigate(&state(Status::Resolved)).is_err());
         assert!(on_investigate(&state(Status::Ignored)).is_err());
+    }
+
+    #[test]
+    fn one_that_failed_before_the_close_and_was_read_after_does_not_reopen_it() {
+        let closed = GroupState {
+            resolved_at_ms: Some(5_000),
+            ..state(Status::Resolved)
+        };
+        let failed_at = |at_ms| on_occurrence(&closed, Seen { at_ms, ..on(None) }).status;
+        assert_eq!(failed_at(1_000), Status::Resolved);
+        assert_eq!(failed_at(5_000), Status::Resolved);
+        assert_eq!(failed_at(5_001), Status::Regressed);
+    }
+
+    #[test]
+    fn until_a_new_version_ends_where_no_version_is_ever_new() {
+        let never = Seen {
+            never_versioned: true,
+            ..on(None)
+        };
+        // Closed when the SDK's version still passed for the worker's.
+        let closed = GroupState {
+            resolved_version: Some("0.27.0".into()),
+            resolve_until_version_change: true,
+            ..state(Status::Resolved)
+        };
+        assert_eq!(on_occurrence(&closed, never).status, Status::Regressed);
+        // Nobody knows the worker this one time: that says nothing.
+        assert_eq!(on_occurrence(&closed, on(None)).status, Status::Resolved);
+
+        let ignored = GroupState {
+            ignore_rule: Some(IgnoreRuleV1::VersionChange),
+            ..state(Status::Ignored)
+        };
+        assert_eq!(on_occurrence(&ignored, never).status, Status::New);
+        assert_eq!(on_occurrence(&ignored, on(None)).status, Status::Ignored);
+        let forever = GroupState {
+            ignore_rule: Some(IgnoreRuleV1::Forever),
+            ..state(Status::Ignored)
+        };
+        assert_eq!(on_occurrence(&forever, never).status, Status::Ignored);
     }
 }

@@ -1,11 +1,14 @@
 //! The surface the console calls, over a real store.
 
+#[path = "support/busy_db.rs"]
+mod busy_db;
 #[path = "support/db.rs"]
 mod db;
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use busy_db::BusyDb;
 use db::TestDb;
 use sentinel::service::TraceAvailability;
 use sentinel::store::Db;
@@ -61,6 +64,7 @@ fn write(fingerprint: &str, dedupe: &str, service_name: &str, at_ms: i64) -> Occ
         turn_id: None,
         worker_version: Some("0.23.0".into()),
         evidence: Some(r#"{"version":1,"captured_at_ms":1,"settled":false,"trace_id":"t","origin_span_id":"s","propagated_through":[],"trace_tags":{},"spans":[],"logs":[],"worker":{"service_name":"harness"},"truncated":{"spans":0,"logs":0,"attributes":0}}"#.into()),
+        never_versioned: false,
         namespace_ambiguous: false,
         pending_occurrence_id: None,
     }
@@ -589,10 +593,16 @@ async fn came_back(store: &Store<TestDb>, service: &Service<TestDb>) -> String {
         .await
         .expect("resolve");
     store
-        .record_occurrence(&write("fp", "back", "queue", NOW + 1))
+        .record_occurrence(&write("fp", "back", "queue", after_the_close()))
         .await
         .expect("record");
     group
+}
+
+/// A moment after any decision of a test: the service stamps them with the
+/// clock, which is years past `NOW`.
+fn after_the_close() -> i64 {
+    sentinel::ids::now_ms() + 60_000
 }
 
 #[tokio::test]
@@ -662,11 +672,20 @@ async fn undo_is_refused_once_anything_else_happened() {
 
     refused(undo().await.expect_err("no decision yet"));
 
-    // The failure came back: at a moment before the decision, as a late
-    // capture does.
+    // One that failed before the decision and was read after it: it counts,
+    // and moves nothing.
     resolve().await.expect("resolve");
     store
         .record_occurrence(&write("fp", "late", "queue", NOW - 5))
+        .await
+        .expect("record");
+    assert_eq!(whole(&store, &group).await["status"], json!("resolved"));
+    undo().await.expect("nothing happened since");
+
+    // The failure came back.
+    resolve().await.expect("resolve");
+    store
+        .record_occurrence(&write("fp", "back", "queue", after_the_close()))
         .await
         .expect("record");
     refused(undo().await.expect_err("it came back meanwhile"));
@@ -802,4 +821,52 @@ async fn a_decision_the_lifecycle_refuses_comes_back_as_an_invalid_transition() 
         .await
         .expect_err("no such group");
     assert_eq!(missing.code(), "not_found");
+}
+
+/// A decision is taken on what the person saw. When the group moved in
+/// between, it is taken again on what is there, and its undo gives that back.
+#[tokio::test]
+async fn a_decision_on_a_group_that_moved_meanwhile_does_not_write_over_the_move() {
+    let db = BusyDb::new(db::test_db().await);
+    let store = Arc::new(Store::new(db.clone()));
+    store.migrate().await.expect("migrate");
+    let service = Service::new(store.clone(), Arc::new(AlwaysGone));
+    let RecordOutcome::Created { group_id } = store
+        .record_occurrence(&write("fp", "a", "mail", 1_000))
+        .await
+        .expect("record")
+    else {
+        panic!("expected a new group");
+    };
+    db.slip_in(
+        "UPDATE sentinel_groups SET status = 'diagnosed', updated_ms = updated_ms + 1 WHERE id = ?",
+        vec![json!(group_id)],
+    );
+    service
+        .resolve(ResolveRequestV1 {
+            group_id: group_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("closed");
+    let moves = db
+        .query(
+            "SELECT from_status, to_status FROM sentinel_transitions \
+             WHERE group_id = ? AND from_status IS NOT NULL",
+            vec![json!(group_id)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moves.len(), 1, "one decision is one line: {moves:?}");
+    assert_eq!(moves[0]["from_status"], "diagnosed");
+
+    service
+        .undo(sentinel::GroupActionRequestV1 {
+            group_id: group_id.clone(),
+            _caller_worker_id: None,
+        })
+        .await
+        .expect("undone");
+    let group = store.group_by_id(&group_id).await.unwrap().unwrap();
+    assert_eq!(group.state.status, GroupStatusV1::Diagnosed);
 }

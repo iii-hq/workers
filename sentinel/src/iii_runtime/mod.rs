@@ -19,6 +19,8 @@ use iii_sdk::{CallAction, CallRequest, IIIClient};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
+use crate::asker::{self, Gate, Verdict};
+use crate::handover::{JobQueue, QueueDepth};
 use crate::ingest::{CheckoutVersions, IngestJob, Telemetry, TraceSummary, ring::PhantomRing};
 use crate::registry::{EngineRegistry, FunctionEntry, WorkerEntry};
 use crate::service::TraceAvailability;
@@ -59,6 +61,31 @@ impl Runtime {
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, SentinelError> {
         self.call_within(function_id, payload, CALL_TIMEOUT_MS)
             .await
+    }
+
+    /// Whether a function is registered. The engine writes a call to one that
+    /// is not down as an error, and this worker would read its own question
+    /// back as a problem; asking writes nothing.
+    async fn is_there(&self, function_id: &str) -> Result<bool, SentinelError> {
+        let asked = json!({ "function_id": function_id });
+        match self.call("engine::functions::info", asked).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.to_string().to_lowercase().contains("not_found") => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// [`Self::call`] of a worker that need not be there: `None` when it is
+    /// not.
+    async fn call_if_there(
+        &self,
+        function_id: &str,
+        payload: Value,
+    ) -> Result<Option<Value>, SentinelError> {
+        if !self.is_there(function_id).await? {
+            return Ok(None);
+        }
+        self.call(function_id, payload).await.map(Some)
     }
 
     /// [`Self::call`] for an ingest job's trace reads. The engine answers
@@ -583,16 +610,19 @@ impl EngineRegistry for IiiRegistry {
                                 .and_then(Value::as_str)
                                 .unwrap_or("default")
                                 .to_string(),
-                            version: entry
-                                .get("version")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
+                            version: word(entry, "version"),
+                            runtime: word(entry, "runtime"),
+                            os: word(entry, "os"),
                         })
                     })
                     .collect()
             })
             .unwrap_or_default())
     }
+}
+
+fn word(entry: &Value, key: &str) -> Option<String> {
+    entry.get(key)?.as_str().map(str::to_string)
 }
 
 /// The durable ingest queue.
@@ -653,9 +683,33 @@ impl IngestQueue {
             }
         }
     }
+}
+
+#[async_trait]
+impl JobQueue for IngestQueue {
+    async fn depth(&self) -> Result<Option<QueueDepth>, SentinelError> {
+        let answer = self
+            .runtime
+            .call_if_there("engine::queue::topic_stats", json!({ "queue": QUEUE_NAME }))
+            .await;
+        match answer {
+            Ok(Some(stats)) => Ok(stats["depth"].as_u64().map(|waiting| QueueDepth {
+                waiting,
+                failed: stats["dlq_depth"].as_u64().unwrap_or(0),
+            })),
+            // No queue worker, or one that does not count: defining the queue
+            // again tells them apart, and changes nothing where it is.
+            Ok(None) | Err(_) => {
+                if !self.runtime.is_there("queue::define").await? {
+                    return Err(SentinelError::dependency("no queue worker runs"));
+                }
+                self.ensure().await.map(|()| None)
+            }
+        }
+    }
 
     /// Hand a job to the queue rather than running it inline.
-    pub async fn enqueue(&self, job: &IngestJob) -> Result<(), SentinelError> {
+    async fn enqueue(&self, job: &IngestJob) -> Result<(), SentinelError> {
         let payload = serde_json::to_value(job)
             .map_err(|error| SentinelError::dependency(error.to_string()))?;
         let iii = self.runtime.iii.clone();
@@ -677,6 +731,39 @@ impl IngestQueue {
         })
         .await?;
         Ok(())
+    }
+}
+
+/// approval-gate, asked about a call without making it.
+pub struct IiiGate {
+    runtime: Runtime,
+}
+
+impl IiiGate {
+    pub fn new(runtime: Runtime) -> Self {
+        Self { runtime }
+    }
+}
+
+#[async_trait]
+impl Gate for IiiGate {
+    async fn verdict(
+        &self,
+        session_id: &str,
+        function_id: &str,
+        arguments: &Value,
+    ) -> Result<Option<Verdict>, SentinelError> {
+        let question = asker::question(session_id, function_id, arguments);
+        let answer = self
+            .runtime
+            .call_if_there("approval::evaluate", question)
+            .await?;
+        answer
+            .map(|answer| {
+                asker::verdict_of(&answer)
+                    .ok_or_else(|| SentinelError::dependency("approval::evaluate: no verdict"))
+            })
+            .transpose()
     }
 }
 

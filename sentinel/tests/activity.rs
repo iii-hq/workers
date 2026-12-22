@@ -61,6 +61,7 @@ async fn errors(store: &Store<TestDb>, worker: &str, moments: &[i64]) -> String 
                 turn_id: None,
                 worker_version: None,
                 evidence: None,
+                never_versioned: false,
                 namespace_ambiguous: false,
                 pending_occurrence_id: None,
             })
