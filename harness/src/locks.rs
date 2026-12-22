@@ -81,7 +81,22 @@ impl SessionLocks {
 /// `SessionLocks` above.
 #[derive(Clone, Default)]
 pub struct TurnCancels {
-    map: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
+    map: Arc<Mutex<HashMap<String, Cancel>>>,
+}
+
+struct Cancel {
+    fired: tokio::sync::watch::Sender<bool>,
+    /// When the latest `harness::stop` of the turn was asked for.
+    stopped_at: Option<i64>,
+}
+
+impl Default for Cancel {
+    fn default() -> Self {
+        Self {
+            fired: tokio::sync::watch::channel(false).0,
+            stopped_at: None,
+        }
+    }
 }
 
 impl TurnCancels {
@@ -93,20 +108,36 @@ impl TurnCancels {
     pub fn fire(&self, turn_id: &str) {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
         map.entry(turn_id.to_string())
-            .or_insert_with(|| tokio::sync::watch::channel(false).0)
+            .or_default()
+            .fired
             .send_replace(true);
+    }
+
+    /// [`Self::fire`] for a `harness::stop` asked for at `asked_at`.
+    pub fn stop(&self, turn_id: &str, asked_at: i64) {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        let cancel = map.entry(turn_id.to_string()).or_default();
+        cancel.stopped_at = cancel.stopped_at.max(Some(asked_at));
+        cancel.fired.send_replace(true);
+    }
+
+    /// When the latest [`Self::stop`] of `turn_id` was asked for.
+    pub fn stopped_at(&self, turn_id: &str) -> Option<i64> {
+        let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(turn_id)?.stopped_at
     }
 
     pub fn is_fired(&self, turn_id: &str) -> bool {
         let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(turn_id).is_some_and(|s| *s.borrow())
+        map.get(turn_id).is_some_and(|c| *c.fired.borrow())
     }
 
     /// Subscribe to `turn_id`'s cancel signal, creating it on first use.
     pub fn watch(&self, turn_id: &str) -> tokio::sync::watch::Receiver<bool> {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
         map.entry(turn_id.to_string())
-            .or_insert_with(|| tokio::sync::watch::channel(false).0)
+            .or_default()
+            .fired
             .subscribe()
     }
 

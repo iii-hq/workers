@@ -2131,6 +2131,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
                 channel: None,
+                written_at: None,
                 turn_opts: None,
                 queued_at: 1,
             };
@@ -2606,6 +2607,7 @@ async fn queue_three_messages(deps: &Deps) {
             entry_id: format!("e_{queued_at}"),
             origin: None,
             channel: None,
+            written_at: None,
             turn_opts: None,
             queued_at,
         };
@@ -2695,6 +2697,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             entry_id: entry_id.into(),
             origin,
             channel: None,
+            written_at: None,
             turn_opts: None,
             queued_at,
         };
@@ -3552,6 +3555,7 @@ async fn finalize_t1_after_queueing_a_notification(
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         queued_at: 1,
         channel: None,
+        written_at: None,
         turn_opts: None,
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)

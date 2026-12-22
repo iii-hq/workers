@@ -596,9 +596,10 @@ pub async fn run_step(
     Box::pin(finish_step(deps, generated)).await
 }
 
-/// A redelivered step of a finished turn that still promised a reseed, or still owes its
-/// completion. Only this redelivery can still seed that turn, so a failed store read fails
-/// it for the queue to retry; only a prompt gone for good settles the exchange instead.
+/// A finished turn that promises a reseed, or still owes its completion: a stopped one at
+/// its end, or any whose step is redelivered. Only that redelivery can still seed the turn,
+/// so a failed store read fails it for the queue to retry; only a prompt gone for good
+/// settles the exchange instead.
 async fn redeliver_finished(
     deps: &Deps,
     mut record: TurnRecord,
@@ -710,7 +711,7 @@ async fn generate_step(
     // Stored now, even when the drain failed part-way: a step that fails next
     // is finalized from the stored record. A re-drain may append one of these
     // rows again (its delete failed); the append and the fired-observer note are idempotent.
-    if note_fired_observers(&mut record, &drained) {
+    if note_delivered(&mut record, &drained) {
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
     drain?;
@@ -2040,6 +2041,8 @@ async fn generate_step(
         .as_ref()
         .filter(|durable| durable.turn_id == record.turn_id)
     {
+        record.stopped_at = record.stopped_at.max(durable.stopped_at);
+        record.written_at = record.written_at.max(durable.written_at);
         record.options.functions = durable.options.functions.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
     }
@@ -3666,12 +3669,21 @@ async fn drain_rows(
     Ok(())
 }
 
-/// [`crate::bindings::note_fired_observer`] for every row a drain delivered. True
-/// when one was new.
-fn note_fired_observers(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
-    rows.iter().fold(false, |new, row| {
-        crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
-    })
+/// Note on `record` what a drain delivered: the observers that fired
+/// ([`crate::bindings::note_fired_observer`]) and when a person last wrote.
+/// True when something was new.
+fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
+    note_written(record, rows)
+        | rows.iter().fold(false, |new, row| {
+            crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
+        })
+}
+
+fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
+    let written_at = rows.iter().filter_map(|row| row.written_at).max();
+    let new = written_at > record.written_at;
+    record.written_at = record.written_at.max(written_at);
+    new
 }
 
 /// Finalize drain: a message that parked after the loop's last in-step queue
@@ -3689,7 +3701,7 @@ async fn drain_queued_best_effort(
 ) -> bool {
     let mut rows = Vec::new();
     let drained = drain_rows(deps, session, &record.session_id, &mut rows).await;
-    note_fired_observers(record, &rows);
+    note_delivered(record, &rows);
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
         // Only the last append may still be queued. Give it one turn,
@@ -3746,7 +3758,10 @@ async fn reseed_after_finalize_drain(
         &record.session_id,
         record.options.clone(),
         Some(&*record),
-        None,
+        crate::functions::send::Opening {
+            written_at: record.written_at,
+            ..Default::default()
+        },
         &lineage,
     )
     .await
@@ -3780,6 +3795,11 @@ async fn settle_unreseeded(
     record.owes_completion = true;
     let terminal = turn_is_terminal(deps, record).await;
     let failed = record.status == TurnStatus::Failed;
+    let status = match record.status {
+        TurnStatus::Failed => "failed",
+        TurnStatus::Cancelled => "cancelled",
+        _ => "completed",
+    };
     record.exchange_finished = terminal;
     // Written before the completion: the orphan redrive reseeds a stored
     // `continues`, which must not happen after a terminal completion.
@@ -3790,7 +3810,7 @@ async fn settle_unreseeded(
         .emit_completed(
             &record.session_id,
             &record.turn_id,
-            if failed { "failed" } else { "completed" },
+            status,
             record.result.as_ref(),
             error,
             error,
@@ -3802,12 +3822,7 @@ async fn settle_unreseeded(
             record.account.as_ref(),
         )
         .await;
-    crate::child_report::on_completed(
-        deps,
-        record,
-        terminal,
-        if failed { "failed" } else { "completed" },
-    );
+    crate::child_report::on_completed(deps, record, terminal, status);
     // A failed write leaves the marker: the completion can repeat, never be lost.
     record.owes_completion = false;
     crate::state::put_turn(&deps.iii, record, timeout_ms).await
@@ -4873,26 +4888,49 @@ pub(crate) async fn finalize_cancelled(
     record: &mut TurnRecord,
     reason: &str,
 ) -> Result<TurnStepResult, HarnessError> {
-    // Deliver any parked rows to the transcript but do NOT reseed: the user
-    // stopped this turn, so a parked notification waits for the next explicit
-    // send rather than auto-starting a turn they just cancelled.
-    let _ = drain_queued_best_effort(deps, session, record, None).await;
     let cfg = deps.cfg().await;
+    // Deliver any parked rows to the transcript but do NOT reseed for what
+    // was there at the stop: the user stopped this turn, so it waits for the
+    // next explicit send rather than auto-starting a turn they just cancelled.
+    // So does a notification, whenever it came. A message of a person that
+    // the stop crossed IS that next send, and gets the turn.
+    let stopped_at = deps.cancels.stopped_at(&record.turn_id);
+    record.stopped_at = record.stopped_at.max(stopped_at);
+    note_waiting(deps, record, cfg.session_timeout_ms).await;
+    if record.written_after_stop() {
+        // What the next turn answers comes after it.
+        append_stopped_notice(session, record).await;
+    }
+    let _ = drain_queued_best_effort(deps, session, record, None).await;
     // A stopped session's children are cancelled with it: no report is coming.
     Box::pin(crate::child_report::drop_own_reports(
         deps,
         &record.session_id,
     ))
     .await;
-    let terminal = turn_is_terminal(deps, record).await;
     record.status = TurnStatus::Cancelled;
+    record.continues = answers_next(deps, record).await;
+    let mut terminal = !record.continues && turn_is_terminal(deps, record).await;
     record.exchange_finished = terminal;
     record.updated_at = AgentMessage::now_ms();
     record.slim_finished();
     crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
-    crate::hooks::recall::finish_extraction(deps, record, terminal).await;
-    deps.cancels.clear(&record.turn_id);
     append_stopped_notice(session, record).await;
+    // Second post-terminal sweep (see `finalize_completed`): a row enqueued
+    // between the first drain and the terminal write still reaches the
+    // transcript, and the same rule says whether it gets a turn.
+    let _ = drain_queued_best_effort(deps, session, record, None).await;
+    if !record.continues && answers_next(deps, record).await {
+        record.continues = true;
+        terminal = false;
+        record.exchange_finished = false;
+        // Best effort, as in `finalize_completed`.
+        if let Err(error) = crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await
+        {
+            tracing::warn!(session_id = %record.session_id, %error, "could not mark the stopped turn as continuing");
+        }
+    }
+    crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     crate::session_status::project(session, record).await;
     deps.events
         .emit_completed(
@@ -4915,16 +4953,59 @@ pub(crate) async fn finalize_cancelled(
     if let Some(parent) = record.parent.clone() {
         crate::deferred::resolve_parent(deps, &parent, "cancelled", None, Some(reason)).await;
     }
-    // Second post-terminal sweep (see `finalize_completed`): a row enqueued
-    // between the first drain and the terminal write still reaches the
-    // transcript. Still no reseed — the user cancelled.
-    let _ = drain_queued_best_effort(deps, session, record, None).await;
+    if record.continues {
+        Box::pin(answer_after_stop(deps, record, cfg.session_timeout_ms)).await;
+    }
+    deps.cancels.clear(&record.turn_id);
     Ok(TurnStepResult {
         session_id: record.session_id.clone(),
         status: TurnStatus::Cancelled,
         next_step: None,
         skipped: false,
     })
+}
+
+/// Whether a stopped turn is followed by one of its own accord: a person wrote
+/// after the stop, and the session is not being deleted.
+async fn answers_next(deps: &Deps, record: &TurnRecord) -> bool {
+    record.written_after_stop()
+        && !matches!(
+            crate::functions::delete_session_tree::guard_owner(deps, &record.session_id).await,
+            Ok(Some(_))
+        )
+}
+
+/// Note on `record` what a person wrote after its stop while that still waits
+/// in the queue: the drain takes it off, and a process that dies between the
+/// drain and the terminal write finds it here.
+async fn note_waiting(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) {
+    let noted = async {
+        let rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
+        if note_written(record, &rows) && record.written_after_stop() {
+            crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
+        }
+        Ok::<(), HarnessError>(())
+    }
+    .await;
+    if let Err(error) = noted {
+        tracing::warn!(session_id = %record.session_id, %error, "could not note what waits for a stopped turn");
+    }
+}
+
+/// Seed the turn of what a person wrote after the stop, unless they stopped
+/// again since. Best effort: the turn is final, and its record keeps the
+/// promise or the owed completion for the orphan redrive.
+async fn answer_after_stop(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) {
+    let stopped_at = deps.cancels.stopped_at(&record.turn_id);
+    record.stopped_at = record.stopped_at.max(stopped_at);
+    let done = if record.written_after_stop() {
+        redeliver_finished(deps, record.clone(), timeout_ms).await
+    } else {
+        crate::functions::stop::cancel_continuation(deps, record, timeout_ms).await
+    };
+    if let Err(error) = done {
+        tracing::warn!(session_id = %record.session_id, %error, "could not start the turn of a message sent after a stop");
+    }
 }
 
 /// Durable stop marker: without it the transcript just ends mid-thought after a
@@ -8837,6 +8918,7 @@ mod tests {
             entry_id: "e".into(),
             origin: None,
             channel: None,
+            written_at: None,
             turn_opts: None,
             queued_at: 0,
         }

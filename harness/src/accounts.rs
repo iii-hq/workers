@@ -1000,7 +1000,10 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
         session_id,
         options,
         Some(&failed),
-        failed.message_preview.clone(),
+        crate::functions::send::Opening {
+            preview: failed.message_preview.clone(),
+            ..Default::default()
+        },
         &lineage,
     )
     .await

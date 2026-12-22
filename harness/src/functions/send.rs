@@ -344,7 +344,7 @@ pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, Harne
 /// result and latency never depend on the ask store. Every client answers
 /// such a card with an ordinary send of its `Header: answer` lines, the way
 /// the card's function result tells the agent its answer arrives. Which sends
-/// are a person's: [`person_text`].
+/// are a person's: [`is_person`].
 pub async fn handle_call(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
     Ok(send_and_settle(deps, req).await?.0)
 }
@@ -355,7 +355,8 @@ pub(crate) async fn send_and_settle(
     req: SendRequest,
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
-    let answer = person_text(iii_sdk::current_invocation().as_ref(), &req);
+    let person = is_person(iii_sdk::current_invocation().as_ref(), &req);
+    let answer = person_text(person, &req);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
         deps,
@@ -363,7 +364,7 @@ pub(crate) async fn send_and_settle(
         false,
         DeliveryChannel::Direct,
         false,
-        answer.is_some(),
+        person,
     ))
     .await?;
     // A deduplicated retry appended nothing: its card, if any, was the
@@ -410,16 +411,16 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 10] = [
     "workflow",
 ];
 
-/// The text of a send that is a person's own message to an existing
-/// session, `None` for anything else. A person's client always sends with an
+/// Whether a send is a person's own message to an existing session. A
+/// person's client always sends with an
 /// `idempotency_key` (the apps, the ADE, the terminal client), so a send
 /// without one is no person's: the iii CLI or a script an agent runs, or a
 /// worker it triggers (a nested call carries no session stamp). Nor is an
 /// observer's activation, a call an agent made (its harness stamps the
 /// session it calls for: a send to another session, a child's report, a
 /// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
-/// or a message with no text (attachments only, or a custom row).
-fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
+/// or a custom row.
+fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
     let automated = ctx.is_some_and(|ctx| {
         ctx.activation.is_some()
             || ctx
@@ -433,14 +434,21 @@ fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Optio
                 .and_then(|caller| caller.worker_name.as_deref())
                 .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
     });
-    if automated
-        || req.session_id.is_none()
-        || req.idempotency_key.is_none()
-        || compact_command(&req.message).is_some()
-    {
-        return None;
-    }
-    Some(message_text(&req.message)).filter(|text| !text.is_empty())
+    let written = match &req.message {
+        MessageInput::Text(_) => true,
+        MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
+    };
+    !automated
+        && written
+        && req.session_id.is_some()
+        && req.idempotency_key.is_some()
+        && compact_command(&req.message).is_none()
+}
+
+/// The text of a person's message, `None` when it has none (attachments only).
+fn person_text(person: bool, req: &SendRequest) -> Option<String> {
+    let text = person.then(|| message_text(&req.message))?;
+    (!text.is_empty()).then_some(text)
 }
 
 /// Trusted in-process ask delivery. Reserved keys never cross the public
@@ -1036,6 +1044,7 @@ async fn start_with_delivery_lock(
     .await?;
 
     // Normalise the incoming message and validate its role.
+    let answers_card = person_text(person, &req).is_some();
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
     let settings = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
@@ -1235,6 +1244,7 @@ async fn start_with_delivery_lock(
                     .options
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
+                person,
                 inherits_prompt,
                 budget_ledger: req
                     .options
@@ -1255,7 +1265,7 @@ async fn start_with_delivery_lock(
             turn_id: outcome.turn_id.clone(),
             entry_id: entry,
             ts: AgentMessage::now_ms(),
-            person,
+            person: answers_card,
         };
         let _ = crate::state::put_idem(&deps.iii, key, &rec, cfg.session_timeout_ms).await;
     }
@@ -1360,6 +1370,7 @@ pub async fn inject(
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
+            person: false,
             inherits_prompt: true,
             budget_ledger: None,
         },
@@ -1704,6 +1715,7 @@ async fn try_enqueue(
         ..*d
     };
     record_recall_delivery(deps, session_id, &d).await?;
+    let queued_at = AgentMessage::now_ms();
     let row = crate::state::QueuedMessage {
         id,
         session_id: session_id.to_string(),
@@ -1711,8 +1723,9 @@ async fn try_enqueue(
         entry_id: entry_id.clone(),
         origin: d.origin.cloned(),
         channel: Some(d.channel),
+        written_at: d.person.then_some(queued_at),
         turn_opts: None,
-        queued_at: AgentMessage::now_ms(),
+        queued_at,
     };
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -1877,6 +1890,8 @@ pub(crate) struct Delivery<'a> {
     pub lineage: &'a TurnLineage,
     pub caller_holds_session_lock: bool,
     pub skills_explicit: bool,
+    /// A person's own message ([`is_person`]).
+    pub person: bool,
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
@@ -2811,7 +2826,12 @@ async fn seed_or_merge(
                             d.entry_id.unwrap_or_default(),
                             d.origin,
                         );
-                    if changed {
+                    // For the end of a turn stopped before it reads this
+                    // (`TurnRecord::written_after_stop`).
+                    if d.person {
+                        r.written_at = Some(AgentMessage::now_ms());
+                    }
+                    if changed || d.person {
                         r.updated_at = AgentMessage::now_ms();
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
                     }
@@ -2833,7 +2853,7 @@ async fn seed_or_merge(
                         session_id,
                         options,
                         Some(previous),
-                        message_preview(d.message),
+                        Opening::of(d),
                         d.lineage,
                     )
                     .await
@@ -2848,7 +2868,7 @@ async fn seed_or_merge(
                 session_id,
                 options,
                 previous.as_ref(),
-                message_preview(d.message),
+                Opening::of(d),
                 d.lineage,
             )
             .await
@@ -2926,6 +2946,23 @@ where
     append().await
 }
 
+/// What a new turn opens with.
+#[derive(Default)]
+pub(crate) struct Opening {
+    pub preview: Option<String>,
+    /// See [`TurnRecord::written_at`].
+    pub written_at: Option<i64>,
+}
+
+impl Opening {
+    fn of(d: &Delivery<'_>) -> Self {
+        Self {
+            preview: message_preview(d.message),
+            written_at: d.person.then(AgentMessage::now_ms),
+        }
+    }
+}
+
 /// Seed a fresh turn record and enqueue its first step. Exposed to the turn
 /// loop's finalize-drain reseed path (`turn_loop::reseed_after_finalize_drain`)
 /// so a notification that parked during a turn's final step gets a turn to
@@ -2964,7 +3001,7 @@ pub(crate) async fn seed_new(
     session_id: &str,
     mut options: TurnOptions,
     prior: Option<&TurnRecord>,
-    message_preview: Option<String>,
+    opening: Opening,
     lineage: &TurnLineage,
 ) -> Result<StartOutcome, HarnessError> {
     super::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -2997,7 +3034,7 @@ pub(crate) async fn seed_new(
         step: 0,
         turn_count: 0,
         depth: lineage.depth,
-        message_preview,
+        message_preview: opening.preview,
         abort: false,
         exchange_finished: false,
         continues: false,
@@ -3031,6 +3068,8 @@ pub(crate) async fn seed_new(
         autocompact: None,
         compacting: None,
         compaction_stopped: false,
+        stopped_at: None,
+        written_at: opening.written_at,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
         validation_retries: 0,
@@ -3086,6 +3125,9 @@ mod tests {
     #[test]
     fn only_a_persons_text_to_an_existing_session_answers_a_card() {
         let send = |value: Value| -> SendRequest { serde_json::from_value(value).unwrap() };
+        let person_text = |ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest| {
+            person_text(is_person(ctx, req), req)
+        };
         let ctx = |metadata: Option<Value>, activation: bool, worker: Option<&str>| {
             iii_sdk::InvocationCtx {
                 function_id: crate::functions::SEND_ID.into(),
@@ -3891,6 +3933,7 @@ mod tests {
                 entry_id: entry.into(),
                 origin: None,
                 channel: None,
+                written_at: None,
                 turn_opts: None,
                 queued_at: 0,
             }
@@ -3911,6 +3954,7 @@ mod tests {
                 entry_id: entry.into(),
                 origin: None,
                 channel: None,
+                written_at: None,
                 turn_opts: None,
                 queued_at: at,
             }
@@ -3952,6 +3996,7 @@ mod tests {
             entry_id: "e_idem_msg-1".into(),
             origin: Some(serde_json::json!({ "reaction": true })),
             channel: Some(DeliveryChannel::Direct),
+            written_at: None,
             turn_opts: None,
             queued_at: 4242,
         };
@@ -4095,6 +4140,8 @@ mod tests {
             autocompact: None,
             compacting: None,
             compaction_stopped: false,
+            stopped_at: None,
+            written_at: None,
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,
