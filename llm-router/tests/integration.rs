@@ -2326,6 +2326,80 @@ async fn late_failure_from_an_old_registration_cannot_mark_the_new_generation_do
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_local_only_completion_reaches_a_local_provider_alone_and_tells_it_so() {
+    let engine = engine_or_skip!();
+    let router = register_worker(&engine.url, test_init_options());
+    register_router(router.clone()).await.expect("router boots");
+    let provider = register_worker(&engine.url, test_init_options());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    for (id, api_url) in [
+        ("near", "http://127.0.0.1:9/v1"),
+        ("far", "https://api.example.test/v1"),
+    ] {
+        let seen = seen.clone();
+        provider.register_function(
+            format!("provider::{id}::stream"),
+            RegisterFunction::new_async(move |input: Value| {
+                seen.lock()
+                    .unwrap()
+                    .push((id.to_string(), input["local_only"].clone()));
+                async move { Err::<Value, Error>(Error::Handler("no upstream here".into())) }
+            }),
+        );
+        call(
+            &provider,
+            "router::provider::register",
+            json!({
+                "id": id,
+                "credential_optional": true,
+                "defaults": { "api_url": api_url },
+                "models": [{ "id": format!("{id}-model"), "provider": id,
+                    "context_window": 1_000, "max_output_tokens": 100 }]
+            }),
+        )
+        .await
+        .expect("the provider registers");
+    }
+    let complete = |model: &str, local_only: bool| {
+        json!({ "model": model, "local_only": local_only, "retry_max": 0,
+            "messages": [{ "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "hi" }] }] })
+    };
+
+    let refused = call(
+        &router,
+        "router::complete",
+        complete("far::far-model", true),
+    )
+    .await
+    .expect_err("a remote provider is refused");
+    assert_eq!(remote_code(&refused), "router/not_local", "{refused:?}");
+    assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+
+    let _ = call(
+        &router,
+        "router::complete",
+        complete("near::near-model", true),
+    )
+    .await;
+    let _ = call(
+        &router,
+        "router::complete",
+        complete("far::far-model", false),
+    )
+    .await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("near".to_string(), json!(true)),
+            ("far".to_string(), Value::Null)
+        ]
+    );
+    provider.shutdown();
+    router.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn complete_names_the_malformed_message_field_before_any_provider_call() {
     let engine = engine_or_skip!();
     let router = register_worker(&engine.url, test_init_options());

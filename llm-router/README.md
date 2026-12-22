@@ -204,6 +204,14 @@ A provider caches its `api_url` for up to 30 seconds. After an edit from a
 remote endpoint to a loopback one it is still reported as `remote` for 45
 seconds, so a `local_only` call never reaches the old endpoint.
 
+`router::chat` and `router::complete` take `local_only` too: a provider that is
+not `local` is refused with `router/not_local` before anything is sent. The
+router passes the flag on to `provider::<id>::stream` and
+`provider::<id>::embed`, and the provider checks the endpoint it is about to
+call (`provider_scaffold::http::require_local`), since an edit can replace it
+after the router looked. A call it refuses fails with `provider/not_local`. A
+router or provider built before the flag ignores it.
+
 Limit: a proxy on loopback that forwards to a cloud API reads as `local`.
 
 ### Structured prompts

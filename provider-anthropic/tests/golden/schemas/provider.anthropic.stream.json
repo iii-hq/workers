@@ -970,6 +970,10 @@
           }
         ]
       },
+      "local_only": {
+        "description": "Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`).",
+        "type": "boolean"
+      },
       "max_output_tokens": {
         "format": "uint64",
         "minimum": 0.0,

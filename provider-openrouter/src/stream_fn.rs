@@ -17,6 +17,7 @@ use llm_router::chat::relay::FrameSink;
 use llm_router::chat::speed::{FastRequest, SpeedDecision, decide_speed};
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::derive_affinity_id;
+use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::pump_abortable;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
 use llm_router::types::model::{Model, ThinkingLevel};
@@ -144,6 +145,13 @@ async fn run_stream_call(
             return;
         }
     };
+    if let Err(refused) = require_local(input.local_only, &cfg.api_url) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
 
     // The unified reasoning parameter: requested level resolved against the
     // model's advertised efforts. A model that advertises no reasoning at all

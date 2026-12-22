@@ -21,6 +21,19 @@ pub fn is_loopback(url: &Url) -> bool {
     }
 }
 
+/// Refuses a `local_only` call whose endpoint is not on this machine. Call it
+/// with the url the request is about to go to: the router checked the one in
+/// its configuration, which an edit can have replaced since.
+pub fn require_local(local_only: bool, api_url: &str) -> Result<(), String> {
+    if !local_only || Url::parse(api_url).is_ok_and(|url| is_loopback(&url)) {
+        return Ok(());
+    }
+    Err(
+        "provider/not_local: the call is local_only and this provider's endpoint is not on this machine"
+            .into(),
+    )
+}
+
 /// `reqwest::Client::builder()` that keeps loopback requests on this machine.
 /// Requests to any other host use the environment's proxies and follow
 /// redirects as reqwest does by default.
@@ -100,6 +113,21 @@ mod tests {
             ("http://localhost.example.com", false),
         ] {
             assert_eq!(is_loopback(&Url::parse(url).unwrap()), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_a_local_only_call_needs_a_loopback_endpoint() {
+        assert!(require_local(true, "http://127.0.0.1:8080/v1").is_ok());
+        assert!(require_local(false, "https://api.example.com/v1").is_ok());
+        for url in [
+            "https://api.example.com/v1",
+            "http://10.0.0.1/v1",
+            "",
+            "not a url",
+        ] {
+            let error = require_local(true, url).unwrap_err();
+            assert!(error.starts_with("provider/not_local"), "{url}: {error}");
         }
     }
 
