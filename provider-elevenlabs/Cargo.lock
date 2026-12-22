@@ -996,6 +996,7 @@ name = "llm-router"
 version = "1.7.3"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "clap",
  "futures",
  "iii-helpers",

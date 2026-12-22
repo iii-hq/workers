@@ -365,6 +365,7 @@ mod tests {
             defaults: None,
             config_schema: None,
             supports_model_listing: None,
+            supports_voice_listing: None,
             models: None,
             worker_id: None,
             icon_svg: None,

@@ -54,6 +54,7 @@ fn declaration_with(default_models: Option<Vec<String>>) -> ProviderDeclaration 
         // refresh-on-config-change call, which must fire so the catalog
         // appears the moment an operator points api_url at a running server.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Local, user-supplied models: nothing to recommend at boot. After
         // each discovery the provider re-declares with the served models
         // ranked, loaded first then largest (redeclare_with_defaults).

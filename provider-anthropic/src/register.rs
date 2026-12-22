@@ -40,6 +40,7 @@ pub fn declaration() -> ProviderDeclaration {
         }),
         config_schema: None, // the router's default {api_key, api_url, max_tokens}
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
         // by variant in this order (Sonnet, then Opus, then Fable, then
         // Haiku), then the newest version within the variant.

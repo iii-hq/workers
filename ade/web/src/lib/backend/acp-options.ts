@@ -28,8 +28,8 @@ export interface AgentOptionsView {
   chosen: boolean
   /** acp-client shows each permission request of the chat. */
   asks: boolean
-  /** acp-client allows every request of the chat on its own. */
-  autoAllow: boolean
+  /** What acp-client allows in the chat on its own: every request, reads and file changes in its folder, or nothing. */
+  autoAllow: boolean | 'edits'
 }
 
 /** `<harness><suffix>`: `acp-codex::harness::options::get`, … */
@@ -92,6 +92,7 @@ export function parseAgentOptions(raw: unknown): AgentOptionsView | null {
     options: list(r.options).flatMap(parseOption),
     chosen: r.chosen === true,
     asks: r.asks === true,
-    autoAllow: r.auto_allow === true,
+    // An older acp-client sends no level: its boolean is the whole of it.
+    autoAllow: r.auto_allow_level === 'edits' ? 'edits' : r.auto_allow === true,
   }
 }

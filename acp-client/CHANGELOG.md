@@ -7,6 +7,51 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Codex runs on its accounts** (harness-hub W8). The built-in `codex`
+  describes `account_family: "codex"`; a turn's `account` (as the harness
+  resolved it: the conversation's choice, its project's pin, else the
+  default) is placed in the folder provider-openai-codex names
+  (`provider::openai-codex::accounts::home`), and `codex-acp` starts with
+  that `CODEX_HOME`. Another account is another process; a conversation that
+  moves account starts a new agent session there with the earlier messages
+  as text, as Codex finds no session of another folder. The account in use
+  goes to `metadata.account_in_use`: on Codex's own folder, the built-in
+  account (`default`), never `global`. A chosen account that can't be placed
+  fails the turn in words, never runs on `~/.codex`; one that isn't signed in
+  says so by name and leaves Codex's state alone. The default account runs
+  on Codex's own folder, with a notice, when the harness found no owner
+  (`source: "fallback"`) or provider-openai-codex names no folders; an owner
+  that doesn't answer fails the turn as retryable
+  (`failure {code: "harness.accounts_unavailable", retryable: true}`). A
+  turn that ran on another account than its own says which in its reports
+  (`account {id, why}`). A turn on an added account leaves Codex's own
+  sign-in state alone; `account_in_use` writes land in order, and your own
+  `codex` entry in the built-in's place clears it. Turns with no `account`
+  run as before.
+- **A level between allowing everything and asking for everything.**
+  `"auto_allow": "edits"` allows an agent's reads, and its file changes
+  inside the chat's folder, with no card, and shows a card for each command
+  and for everything else. The worker decides from the request: the tool
+  call's kind, and the paths it names, with those the agent named for the
+  same call before, resolved on disk so that `..` and symbolic links count. A change of the folder itself, with a path
+  outside it, with no path, or inside `.git` or a repository's own folder
+  under another name gets a card, and so does a change of a file with a
+  second name (a hard link, on Linux and macOS), of a link outside the
+  folder that leads into it, and a request that offers no `allow_once`
+  option. The folder is the one the agent's process started in: while it is
+  renamed away or another folder has its path (seen on Linux and macOS;
+  elsewhere only a missing folder is), each file change gets a card. At this
+  level a turn starts the agent again when the chat's folder leads elsewhere
+  than where its process started. A chat where a mode was picked still asks for every request.
+  `true` and `false` keep their meaning, and any other value still reads as
+  `false`. The options view has a new `auto_allow_level`: `true`, `"edits"`
+  or `false`. Its `auto_allow` stays a boolean, true for `"edits"` too, so
+  an older ADE never shows that level as asking for every request.
+- **omp (oh-my-pi) is a built-in agent.** With `omp` on the agent PATH the
+  worker makes the Chat harness `acp-omp`, which runs `omp acp`. After this
+  update a computer that has `omp` there gets the new harness, and omp is
+  started once for its probe. See the README's omp section for sign-in,
+  approvals and what its questions can show.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.
@@ -139,6 +184,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Fixed
 
+- A question whose free text is named `<key>__other`, as omp's are, has its
+  question in the title: the card shows the title in full as the question
+  and the description, when there is one, as the header. The title was the
+  header before, cut at 80 characters, over the question "Fill in the form".
+  A title that is only the field's name is not taken as the question.
+  An answer typed for such a question now counts when the question is
+  required: it was sent as a decline, which stopped omp's run.
 - A sign-in command that stays open after it signed the agent in, as pi's
   terminal does after `/login`, no longer keeps the sign-in waiting until
   the person quits it or 15 minutes pass. While the command runs, the worker

@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "eval"
-version = "0.3.12"
+version = "0.3.13"
 dependencies = [
  "anyhow",
  "clap",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "1.25.0"
+version = "1.27.0"
 dependencies = [
  "anyhow",
  "async-trait",

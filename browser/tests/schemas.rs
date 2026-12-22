@@ -81,6 +81,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::find-in-page",
             "browser::zoom",
             "browser::pdf",
+            "browser::render-pdf-page",
             "browser::history::list",
             "browser::clear-data",
             "browser::clear-browser-data",
