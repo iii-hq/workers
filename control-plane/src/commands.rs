@@ -1104,6 +1104,13 @@ async fn dispatch_one(
     .await
     {
         Ok(answer) => match serde_json::from_value::<CommandResponse>(answer) {
+            Ok(response)
+                if plan.action == "stop"
+                    && response.status == CommandStatus::Refused
+                    && response.reason.as_deref() == Some(NOT_RUNNING) =>
+            {
+                result(item, "completed", Some(NOT_RUNNING), None)
+            }
             Ok(response) => {
                 let status = match response.status {
                     CommandStatus::Completed => "completed",
@@ -1192,6 +1199,10 @@ async fn completed(ctx: &Ctx, command_id: &str, status: &str, origin: &str) {
     .await;
 }
 
+/// What a stop finds that was not running (a chat between turns): there was nothing to stop, so it
+/// is stopped, and it stays as it is.
+const NOT_RUNNING: &str = "not_running";
+
 /// Runs a plan: identity check, leaves to root, results, settle.
 pub async fn run(ctx: &Arc<Ctx>, command_id: &str, plan: &Plan, authority: &Authority) {
     let origin = origin_str(authority.origin);
@@ -1251,7 +1262,9 @@ pub async fn run(ctx: &Arc<Ctx>, command_id: &str, plan: &Plan, authority: &Auth
             })
             .unwrap_or_default();
         let outcome = dispatch_one(ctx, command_id, item, plan, authority, keep).await;
-        if matches!(outcome["status"].as_str(), Some("completed" | "accepted")) {
+        if matches!(outcome["status"].as_str(), Some("completed" | "accepted"))
+            && outcome["reason"] != NOT_RUNNING
+        {
             dispatched.push(item.id.clone());
             if let Some(desired) = desired_for(&plan.action) {
                 let _ = ctx.store.with_conn(|c| {

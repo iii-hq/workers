@@ -472,6 +472,90 @@ async fn a_command_the_provider_does_not_carry_out_is_flagged_after_the_settle_t
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
+/// D-75: a stop of a chat and what it started counts the ones that were not running as stopped.
+#[tokio::test]
+async fn what_was_not_running_counts_as_stopped() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let client = connect(&engine.url, "idle-worker").await;
+    let manifest = ProviderManifest::new("stub", "1.0.0")
+        .kind(KindManifest::new("shell.job", "Shell job").capabilities(["stop"]));
+    let record = |external_id: &str, parent: Option<&str>| {
+        let mut r = ActivityRecord::new("default", "stub", "shell.job", external_id, external_id);
+        r.capabilities = vec!["stop".into()];
+        r.parent_id = parent.map(|p| iii_activity::activity_id("default", "stub", "shell.job", p));
+        r
+    };
+    let records = vec![
+        record("chat", None),
+        record("job", Some("chat")),
+        record("odd", Some("chat")),
+    ];
+    let handlers = Handlers::new(move |_req| {
+        let activities = records.clone();
+        async move {
+            Ok(SnapshotPage {
+                activities,
+                attention: vec![],
+                cursor: None,
+            })
+        }
+    })
+    .command(|request: CommandRequest| async move {
+        Ok::<_, Error>(match request.external_id.as_str() {
+            "chat" => CommandResponse::refused("not_running", "the session has no turn to stop"),
+            "odd" => CommandResponse::refused("busy", "not now"),
+            _ => CommandResponse::completed(),
+        })
+    });
+    let _runtime = ProviderRuntime::register(&client, manifest, handlers);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let id =
+        |external_id: &str| iii_activity::activity_id("default", "stub", "shell.job", external_id);
+    let preview = call(
+        &caller,
+        "control-plane::commands::preview",
+        json!({ "action": "stop", "target": { "root_id": id("chat") } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["counts"]["will_apply"], 3, "{preview}");
+    let done = call(
+        &caller,
+        "control-plane::commands::execute",
+        json!({ "preview_id": preview["preview_id"], "idempotency_key": "s1" }),
+    )
+    .await
+    .unwrap();
+    let said = |external_id: &str| {
+        let results = done["results"].as_array().unwrap();
+        let one = results.iter().find(|r| r["activity_id"] == id(external_id));
+        let one = one.unwrap();
+        (one["status"].clone(), one["reason"].clone())
+    };
+    assert_eq!(
+        said("chat"),
+        (json!("completed"), json!("not_running")),
+        "{done}"
+    );
+    assert_eq!(said("job"), (json!("completed"), Value::Null));
+    // What did not stop for another reason still says so.
+    assert_eq!(said("odd"), (json!("refused"), json!("busy")));
+    // Nothing waits for it to end: it goes on as it was.
+    let chat = call(
+        &caller,
+        "control-plane::activities::get",
+        json!({ "activity_id": id("chat") }),
+    )
+    .await
+    .unwrap();
+    assert_ne!(chat["activity"]["desired_state"], "stopped", "{chat}");
+}
+
 #[tokio::test]
 async fn a_process_stopped_through_system_ends_though_no_provider_reports_it() {
     let Some(engine) = Engine::start() else {

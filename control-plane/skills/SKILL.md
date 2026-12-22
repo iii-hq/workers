@@ -54,7 +54,9 @@ nothing.
   {text}}`) or delegate a ticket (`{action: "delegate", target: {activity_id}}`):
   `control-plane::commands::preview`, then `control-plane::commands::execute`
   with its `preview_id`. Before you stop something, say what else the preview
-  shows it affects. A saved schedule (kind `schedule`, provider `cron`) takes
+  shows it affects; with more than one item in `will_apply`, say which ones, by
+  name, before you execute. One that answers `completed` with the reason
+  `not_running` had nothing running: it is stopped, not a failure. A saved schedule (kind `schedule`, provider `cron`) takes
   `pause`, `resume`, `run` (once, now) and `stop`, which deletes it.
 - Change sharing: `control-plane::federation::set`; the channels:
   `control-plane::channels::set`. Its `cloud_links`
