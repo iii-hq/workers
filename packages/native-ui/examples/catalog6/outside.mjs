@@ -65,15 +65,19 @@ function bound(request, { address, port }) {
   return answer
 }
 
-/** The name in a TLS client's first message, which it says before any request (RFC 6066); null for a bare address. */
+/** The name in a TLS client's first message, which it says before any request (RFC 6066); null for a bare address, and for a message that is cut short. */
 function helloName(hello) {
-  let at = 43
-  at += 1 + hello.readUInt8(at)
-  at += 2 + hello.readUInt16BE(at)
-  at += 1 + hello.readUInt8(at)
-  const end = at + 2 + hello.readUInt16BE(at)
-  for (at += 2; at < end; at += 4 + hello.readUInt16BE(at + 2)) {
-    if (hello.readUInt16BE(at) === 0) return hello.toString('latin1', at + 9, at + 9 + hello.readUInt16BE(at + 7))
+  try {
+    let at = 43
+    at += 1 + hello.readUInt8(at)
+    at += 2 + hello.readUInt16BE(at)
+    at += 1 + hello.readUInt8(at)
+    const end = at + 2 + hello.readUInt16BE(at)
+    for (at += 2; at < end; at += 4 + hello.readUInt16BE(at + 2)) {
+      if (hello.readUInt16BE(at) === 0) return hello.toString('latin1', at + 9, at + 9 + hello.readUInt16BE(at + 7))
+    }
+  } catch {
+    // Read past its end: whoever wrote it is no TLS client.
   }
   return null
 }
