@@ -27,8 +27,6 @@ export interface CloudAnswer {
   steps: LineStep[]
   /** Where what is live opens, only when that is the answer. */
   visit: string | null
-  /** The sentence for the box; null when the person had better write it. */
-  reply: string | null
 }
 
 /** "09:00" today, "yesterday at 09:00", "Dec 20 at 09:00": the viewer's clock. */
@@ -38,12 +36,6 @@ export function sinceText(at: number, now: number): string {
   const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000)
   if (days <= 0) return time
   return `${days === 1 ? 'yesterday' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} at ${time}`
-}
-
-/** The address as a person writes it, and only one a browser may open. */
-function addressOf(url: string | null | undefined): { href: string; host: string } | null {
-  if (!url || !/^https?:\/\//.test(url)) return null
-  return { href: url, host: url.replace(/^https?:\/\//, '').replace(/\/+$/, '') }
 }
 
 /** "#41, since 09:00": what production serves now. */
@@ -68,21 +60,18 @@ function unsure(p: CloudProject, now: number): CloudAnswer {
     fact: `Live now: ${servesText(p, now)}`,
     steps: [],
     visit: null,
-    reply: null,
   }
 }
 
-function answerOf(p: CloudProject, live: MessageLive, lang: string | null | undefined, now: number): CloudAnswer {
+function answerOf(p: CloudProject, live: MessageLive, now: number): CloudAnswer {
   const change = live.commit?.title || null
   const loud = lineOf(p).stations.find((s) => s.loud)
-  const base = { id: p.id, name: p.name, change, serving: p.environment?.live != null, steps: [], visit: null, reply: null }
-  // The person who wrote reads the sentence: it is only there in the language it is written in.
-  const said = (text: string) => (lang === 'en' ? text : null)
+  const base = { id: p.id, name: p.name, change, serving: p.environment?.live != null, steps: [], visit: null }
 
   if (live.answer === 'live') {
-    const address = addressOf(live.url)
-    const visit = address?.href ?? null
-    // Up and in trouble, or stopped: a ready-made "yes" would mislead.
+    // Only an address a browser may open.
+    const visit = live.url && /^https?:\/\//.test(live.url) ? live.url : null
+    // Up and in trouble, or stopped.
     if (loud?.at === 'live') return { ...base, shape: 'live', tone: loud.tone, sign: '!', title: loud.title, fact: `It is in ${servesText(p, now)}`, visit }
     return {
       ...base,
@@ -92,7 +81,6 @@ function answerOf(p: CloudProject, live: MessageLive, lang: string | null | unde
       title: 'Live now',
       fact: `In ${servesText(p, now)}`,
       visit,
-      reply: said(address ? `Yes, it's live: ${address.host}` : "Yes, it's live."),
     }
   }
   if (live.answer === 'moving') {
@@ -105,16 +93,17 @@ function answerOf(p: CloudProject, live: MessageLive, lang: string | null | unde
       title: 'On its way',
       fact: running ? `#${live.deployment} ${p.environment?.latest?.stage ? `at ${loud.detail}` : loud.detail.toLowerCase()}` : `In #${live.deployment}`,
       steps: running && loud.ring.length > 1 ? loud.ring : [],
-      reply: said(`It's on its way: #${live.deployment} is ${live.stage === 'build' ? 'building' : 'deploying'} now.`),
     }
   }
-  return { ...base, shape: 'here', tone: 'ink', sign: 'wait', title: 'Not live yet', fact: base.serving ? `Live now: ${servesText(p, now)}` : 'Nothing is live yet', reply: said("Not yet, it isn't live.") }
+  return { ...base, shape: 'here', tone: 'ink', sign: 'wait', title: 'Not live yet', fact: base.serving ? `Live now: ${servesText(p, now)}` : 'Nothing is live yet' }
 }
 
 export interface CloudKnows {
   answers: CloudAnswer[]
-  /** When it is from, while iii cloud doesn't answer: then there is no sentence to use. */
+  /** When it is from, while iii cloud doesn't answer. */
   asOf: number | null
+  /** It can be told as it is. Not when it is old, when nobody can tell, nor of a change that is up and in trouble. */
+  sure: boolean
 }
 
 /** Something went live after the machine checked the change: its answer waits for the next reading. */
@@ -132,10 +121,16 @@ export function cloudKnows(view: CloudView | null, brief: MessageBrief | null | 
   if (!live || view?.kind !== 'lines') return null
   const projects = view.projects.map((p) => p.project).filter((p) => p.environment)
   const asked = ['live', 'moving', 'not_live'].includes(live.answer) ? projects.find((p) => p.name === live.project) : undefined
-  const answers = asked && !overtaken(asked, live) ? [answerOf(asked, live, brief?.lang, now)] : (asked ? [asked] : projects).map((p) => unsure(p, now))
+  const answers = asked && !overtaken(asked, live) ? [answerOf(asked, live, now)] : (asked ? [asked] : projects).map((p) => unsure(p, now))
   if (answers.length === 0) return null
-  return { answers: view.asOf ? answers.map((a) => ({ ...a, reply: null })) : answers, asOf: view.asOf }
+  return { answers, asOf: view.asOf, sure: view.asOf == null && answers.every((a) => a.sign !== '?' && a.sign !== '!') }
 }
+
+/**
+ * What to say back, one sentence for the whole screen: the machine writes it from the same answer the card shows. None
+ * for a message that asks whether something is live while its card can't tell it as it is, or has nothing to check it by.
+ */
+export const readyReply = (brief: MessageBrief | null | undefined, knows: CloudKnows | null): string | null => (brief?.live && !knows?.sure ? null : brief?.reply || null)
 
 /**
  * Whether a change is live, in words; null when nobody knows, and then nothing is said. "Not live yet" was true when the

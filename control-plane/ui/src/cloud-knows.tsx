@@ -34,9 +34,10 @@ function Mark({ a }: { a: CloudAnswer }) {
   )
 }
 
-/** "What iii cloud knows": the answer to "is it live?", of the change that was asked, with the sentence for the box. It writes there and never sends. */
-export function CloudKnowsCard({ knows, text, onUse }: { knows: CloudKnows; text: string; onUse: ((reply: string) => void) | null }) {
+/** "What iii cloud knows": the answer to "is it live?", of the change that was asked, and the brief's sentence for the box. It writes there and never sends. */
+export function CloudKnowsCard({ knows, reply, text, onUse }: { knows: CloudKnows; reply: string | null; text: string; onUse: ((reply: string) => void) | null }) {
   const several = knows.answers.length > 1
+  const used = reply != null && text === reply
   return (
     <section className={`cp-ck ${knows.asOf ? 'is-old' : ''}`} aria-label="What iii cloud knows">
       <header>
@@ -48,28 +49,26 @@ export function CloudKnowsCard({ knows, text, onUse }: { knows: CloudKnows; text
           </span>
         )}
       </header>
-      {knows.answers.map((a) => {
-        const used = a.reply != null && text === a.reply
-        return (
-          <div key={a.id} className="cp-ck-a">
-            <Mark a={a} />
-            <div className="cp-ck-t">
-              {several && <span className="cp-ck-n">{a.name}</span>}
-              <b>{a.title}</b>
-              {a.change && <span className="cp-ck-c">{a.change}</span>}
-              <span>{a.fact}</span>
-              {a.steps.length > 0 && (
-                <span className="cp-ck-steps" aria-hidden="true">
-                  {a.steps.map((step, i) => (
-                    <i key={`${i}-${step}`} className={`is-${step}`} />
-                  ))}
+      {knows.answers.map((a) => (
+        <div key={a.id} className="cp-ck-a">
+          <Mark a={a} />
+          <div className="cp-ck-t">
+            {several && <span className="cp-ck-n">{a.name}</span>}
+            <b>{a.title}</b>
+            {a.change && <span className="cp-ck-c">{a.change}</span>}
+            <span>{a.fact}</span>
+            {a.steps.length > 0 && (
+              <span className="cp-ck-steps" aria-hidden="true">
+                {a.steps.map((step, i) => (
+                  <i key={`${i}-${step}`} className={`is-${step}`} />
+                ))}
                 </span>
               )}
             </div>
-            {((a.reply && onUse) || a.visit) && (
+            {((reply && onUse) || a.visit) && (
               <div className="cp-ck-b">
-                {a.reply && onUse && (
-                  <Button size="sm" variant="secondary" disabled={used} onClick={() => onUse(a.reply ?? '')}>
+                {reply && onUse && (
+                  <Button size="sm" variant="secondary" disabled={used} onClick={() => onUse(reply)}>
                     {used && <Check size={16} />}
                     {used ? 'In the reply' : 'Use in the reply'}
                   </Button>
@@ -83,8 +82,7 @@ export function CloudKnowsCard({ knows, text, onUse }: { knows: CloudKnows; text
               </div>
             )}
           </div>
-        )
-      })}
+      ))}
     </section>
   )
 }

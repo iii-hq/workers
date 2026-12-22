@@ -738,11 +738,9 @@ export interface MessageBrief {
   wants?: string | null
   /** What matters to answer it. */
   matters?: string | null
-  /** What to say back. */
+  /** What to say back, in the language of the message; on whether something is live, it goes by `live`. */
   reply?: string | null
   facts?: { kind: string; ref: string; label: string }[]
-  /** The language of the message, in two letters. */
-  lang?: string | null
   /** Absent when the message doesn't ask whether something is live, and in the briefs of before. */
   live?: MessageLive | null
   /** What the message seems to try. It warns, and blocks nothing. */

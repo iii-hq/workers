@@ -27,7 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type AnswerText, EMPTY, follow, give, isOwn, keepWritten, openDraft, type, writtenIn } from './answer-box'
 import { fetchThread, respond, sendToThread } from './api'
 import { fetchChannels } from './api-company'
-import { cloudKnows, upWord } from './cloud-answer'
+import { cloudKnows, readyReply, upWord } from './cloud-answer'
 import { CloudKnowsCard } from './cloud-knows'
 import type { CloudView } from './cloud-line'
 import { channelWord } from './company'
@@ -429,7 +429,7 @@ const BRIEF_NOTE: Partial<Record<BriefState, string>> = {
 }
 
 /** Three lines, each with its mark: what the person wants, what matters in the project now, what to answer. */
-function Brief({ t, who, chip, onUse }: { t: ThreadAnswer; who: string; chip: ProjectChip | null; onUse: ((reply: string) => void) | null }) {
+function Brief({ t, who, chip, reply, onUse }: { t: ThreadAnswer; who: string; chip: ProjectChip | null; reply: string | null; onUse: ((reply: string) => void) | null }) {
   const state = briefState(t)
   const b = state === 'ready' ? t.brief : null
   const avatar = <PersonAvatar name={who} channel={t.channel ?? null} size={32} />
@@ -471,14 +471,14 @@ function Brief({ t, who, chip, onUse }: { t: ThreadAnswer; who: string; chip: Pr
           </span>
         </div>
       )}
-      {b.reply && (
+      {reply && (
         <div role="listitem">
           <span className="cp-ms-b3-r" aria-hidden="true">
             <Reply size={16} />
           </span>
-          <span>{b.reply}</span>
+          <span>{reply}</span>
           {onUse && (
-            <Button size="sm" variant="secondary" className="cp-ms-use" onClick={() => onUse(b.reply ?? '')}>
+            <Button size="sm" variant="secondary" className="cp-ms-use" onClick={() => onUse(reply)}>
               Use
             </Button>
           )}
@@ -811,10 +811,12 @@ export function MessageScreen(props: MessageScreenProps) {
   const risk = t && briefState(t) === 'ready' ? riskWords(t.brief?.risk?.kind) : null
   const band = risk && <RiskBand words={risk.long} reason={t?.brief?.risk?.reason} />
   const canUse = state === 'ready' || state === 'writing' || state === 'draft_ready'
-  const brief = t && <Brief t={t} who={who} chip={props.chips.find((c) => c.id === t.project?.id) ?? null} onUse={canUse ? (reply) => void use(reply, true) : null} />
   const cloud = t?.project ? props.cloudOf(t.project.id) : null
   const knows = t && cloudKnows(cloud, t.brief, now)
-  const known = knows && <CloudKnowsCard knows={knows} text={text} onUse={canUse ? (reply) => void use(reply, false) : null} />
+  const reply = t && readyReply(t.brief, knows)
+  const onUse = canUse ? (text: string) => void use(text, true) : null
+  const brief = t && <Brief t={t} who={who} chip={props.chips.find((c) => c.id === t.project?.id) ?? null} reply={reply} onUse={onUse} />
+  const known = knows && <CloudKnowsCard knows={knows} reply={reply} text={text} onUse={onUse} />
   const thread =
     t == null ? null : (
       <section className="cp-ms-thread" aria-label={`Conversation with ${who}`}>
