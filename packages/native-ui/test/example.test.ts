@@ -631,7 +631,9 @@ describe('examples/catalog6', () => {
         socket.onopen = done
         socket.onerror = failed
       })
-      expect(outside.came).toEqual(['connection', 'GET /a.js', 'connection', 'GET /socket'])
+      expect(outside.came[0]).toBe('connection')
+      // The second may come over the connection of the first.
+      expect(outside.came.filter((what) => what !== 'connection')).toEqual(['GET /a.js', 'GET /socket'])
       const peer = createSocket('udp4')
       const request = Buffer.alloc(20)
       request.writeUInt16BE(1, 0)
