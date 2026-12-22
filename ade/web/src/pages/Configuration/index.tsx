@@ -229,22 +229,21 @@ export function Configuration({
     () => new Set(configForms.map((form) => form.configurationId)),
     [configForms],
   )
-  const liveEntries = useMemo(
-    () => (configurationsQuery.data ?? []).filter(isOperatorConfiguration),
-    [configurationsQuery.data],
+  // A form makes an entry editable. The configuration registry owns the list.
+  const hasForm = useCallback(
+    (entry: ConfigurationSchemaView) =>
+      configFormIds.has(entry.id) ||
+      configFormIds.has(configurationFormFamily(entry)),
+    [configFormIds],
   )
   const entries = useMemo(
     () =>
-      liveEntries
-        .filter(
-          (entry) =>
-            configFormIds.has(entry.id) ||
-            configFormIds.has(configurationFormFamily(entry)),
-        )
+      (configurationsQuery.data ?? [])
+        .filter(isOperatorConfiguration)
         .sort((left, right) =>
           configurationName(left).localeCompare(configurationName(right)),
         ),
-    [liveEntries, configFormIds],
+    [configurationsQuery.data],
   )
   const settingsLoading =
     configurationsQuery.isLoading || uiAssetsStatus === 'loading'
@@ -260,12 +259,9 @@ export function Configuration({
     const requested = route.configurationId
     if (!requested) return null
     if (entries.some((entry) => entry.id === requested)) return requested
-    const resolution = resolveConfigurationFamily(requested, liveEntries)
-    return resolution.kind === 'resolved' &&
-      entries.some((entry) => entry.id === resolution.id)
-      ? resolution.id
-      : null
-  }, [route.configurationId, entries, liveEntries])
+    const resolution = resolveConfigurationFamily(requested, entries)
+    return resolution.kind === 'resolved' ? resolution.id : null
+  }, [route.configurationId, entries])
   const selectedEntry = selectedId
     ? (entries.find((entry) => entry.id === selectedId) ?? null)
     : null
@@ -319,8 +315,8 @@ export function Configuration({
     [entries],
   )
 
-  // Settings search covers General's rows and every field in each worker's
-  // schema; Permissions only while the approval-gate worker is connected
+  // Only index fields when a form can open them. General includes
+  // Permissions only while the approval-gate worker is connected
   // (outside the provider, as in Storybook, it counts as connected).
   const conversations = useConversationsCtxOptional()
   const approvalGateAvailable = conversations
@@ -369,11 +365,11 @@ export function Configuration({
           stripIdPrefix(entry.id, prefixes),
         ],
         description: entry.description,
-        fields: schemaSearchFields(entry.schema),
+        fields: hasForm(entry) ? schemaSearchFields(entry.schema) : [],
       })),
     ]
     return buildSettingsSearchIndex(docs)
-  }, [entries, approvalGateAvailable, chatSearch])
+  }, [entries, hasForm, approvalGateAvailable, chatSearch])
 
   const selectSearchResult = useCallback(
     (docId: string, field?: SettingsSearchField) => {
@@ -480,6 +476,22 @@ export function Configuration({
                     'The configuration worker did not return the registered workers.'
                   }
                 />
+              ) : selectedEntry && !hasForm(selectedEntry) ? (
+                <ConfigurationUnavailable
+                  onBack={narrow ? showMobileNavigation : undefined}
+                  headerTitle={configurationName(selectedEntry)}
+                  headerDescription={selectedEntry.description}
+                  title={
+                    uiAssetsStatus === 'unavailable'
+                      ? 'Worker interfaces unavailable'
+                      : 'No settings form'
+                  }
+                  description={
+                    uiAssetsStatus === 'unavailable'
+                      ? 'Check that worker interfaces are enabled in the ADE, then reload the page.'
+                      : 'This configuration is registered, but no form is available to edit it in Settings.'
+                  }
+                />
               ) : selectedEntry ? (
                 <WorkerEditor
                   key={selectedEntry.id}
@@ -496,7 +508,7 @@ export function Configuration({
                     name: route.configurationId,
                   })}
                   title="Worker settings unavailable"
-                  description={`No configurable worker named “${route.configurationId}” is available. Start or enable its worker and ensure it provides a settings UI, then try again.`}
+                  description={`No configurable worker named “${route.configurationId}” is available. Start or enable its worker, then try again.`}
                 />
               ) : (
                 <EditorEmptyState
@@ -531,11 +543,13 @@ function ConfigurationLoading({ onBack }: { onBack?: () => void }) {
 
 function ConfigurationUnavailable({
   headerTitle,
+  headerDescription = 'Configuration is temporarily unavailable.',
   title,
   description,
   onBack,
 }: {
   headerTitle: string
+  headerDescription?: string
   title: string
   description: string
   onBack?: () => void
@@ -544,7 +558,7 @@ function ConfigurationUnavailable({
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
       <SettingsPageHeader
         title={headerTitle}
-        description="Configuration is temporarily unavailable."
+        description={headerDescription}
         onBack={onBack}
       />
       <EditorEmptyState title={title} description={description} />
