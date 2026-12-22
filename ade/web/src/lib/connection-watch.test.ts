@@ -65,14 +65,15 @@ describe('watchConnection (A16)', () => {
 })
 
 describe('dropSocket', () => {
-  it("closes the real SDK's socket, which then connects again", () => {
+  it("makes the real SDK connect again without waiting for a dead socket's close", () => {
     vi.useFakeTimers()
-    const sockets: { onclose?: () => void; close: () => void }[] = []
+    const sockets: { onclose?: (() => void) | null; close: () => void }[] = []
     class FakeSocket {
       static OPEN = 1
       readyState = 1
-      onclose?: () => void
-      close = vi.fn(() => this.onclose?.())
+      onclose?: (() => void) | null
+      // As the browser does when the other side never answers the close.
+      close = vi.fn(() => setTimeout(() => this.onclose?.(), 12_000))
       send = vi.fn()
       constructor() {
         sockets.push(this)
@@ -85,6 +86,8 @@ describe('dropSocket', () => {
     expect(sockets[0].close).toHaveBeenCalled()
     vi.advanceTimersByTime(5_000)
     expect(sockets).toHaveLength(2)
+    vi.advanceTimersByTime(20_000)
+    expect(sockets, 'the late close is not heard').toHaveLength(2)
     void sdk.shutdown()
     vi.unstubAllGlobals()
     vi.useRealTimers()
