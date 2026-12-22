@@ -47,7 +47,9 @@ fi
 # faster than compiling every shared dependency once per worker.
 shared=1
 [[ "${RUSTC_WRAPPER:-}" != sccache ]] || shared=''
-make --no-print-directory --jobs "$(nproc)" --output-sync=target \
+# BUILD_JOBS comes from outside: this file is part of every binary's key, and how
+# many compile at once changes none of them.
+make --no-print-directory --jobs "${BUILD_JOBS:-$(nproc)}" --output-sync=target \
   --file .github/scripts/harness_stack.mk \
   BUILD="${build[*]}" NEEDS="${needs[*]-}" BIN_DIR="$bin_dir" SHARED="$shared" \
   TARGET="$PWD/target/integration-build"

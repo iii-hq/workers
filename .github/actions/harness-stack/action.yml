@@ -23,6 +23,10 @@ inputs:
     description: Extra components of the pinned toolchain
     required: false
     default: ''
+  compile-cache:
+    description: "`false` compiles without sccache, on any backend"
+    required: false
+    default: 'true'
   endpoint:
     description: S3 endpoint of the cache bucket; empty builds everything
     required: false
@@ -93,7 +97,7 @@ runs:
         node-version: 22
 
     - uses: ./.github/actions/sccache
-      if: steps.prebuilt.outputs.missing != ''
+      if: steps.prebuilt.outputs.missing != '' && inputs.compile-cache == 'true'
       with:
         endpoint: ${{ inputs.endpoint }}
         bucket: ${{ inputs.bucket }}
@@ -108,7 +112,10 @@ runs:
         PROFILE: ${{ inputs.profile }}
         RUSTFLAGS: ${{ inputs.rustflags }}
         MISSING: ${{ steps.prebuilt.outputs.missing }}
-      run: .github/scripts/harness_stack_build.sh --profile "$PROFILE" --bin-dir "$BIN_DIR" $MISSING
+      # With sccache most jobs wait for a download, not for a core.
+      run: |
+        [[ "${RUSTC_WRAPPER:-}" != sccache ]] || export BUILD_JOBS=$(($(nproc) * 2))
+        .github/scripts/harness_stack_build.sh --profile "$PROFILE" --bin-dir "$BIN_DIR" $MISSING
 
     # Also after a failed build: what did compile is not compiled again.
     - name: Publish the new binaries
