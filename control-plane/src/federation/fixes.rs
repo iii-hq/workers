@@ -223,6 +223,8 @@ pub struct Told {
     pub check_id: Option<String>,
     pub pull_request: Option<u64>,
     pub commit: Option<String>,
+    /// Whether the agent found what broke: `found` or `not_found`. Null when nobody said.
+    pub cause: Option<String>,
 }
 
 /// What is kept of a fix in `fixes.last`.
@@ -238,6 +240,7 @@ struct Last {
     risk: Option<String>,
     /// The commit that is ready: live, it closes the fix whoever deployed it.
     commit: Option<String>,
+    cause: Option<String>,
     deploy: Option<Deploy>,
 }
 
@@ -374,6 +377,10 @@ pub(super) fn keep(
                 .clone()
                 .filter(|risk| super::names::RISKS.contains(&risk.as_str())),
             commit: fix.commit.clone(),
+            cause: fix
+                .cause
+                .clone()
+                .filter(|cause| ["found", "not_found"].contains(&cause.as_str())),
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
                 deploy.filter(|d| d.state != "refused" || still(&b.last))
@@ -880,6 +887,7 @@ mod tests {
                 let ready = |checked: &str, commit: &str| Told {
                     checked_at: Some(checked.into()),
                     commit: Some(commit.into()),
+                    cause: Some("not_found".into()),
                     ..told("h1", "s1", "ready")
                 };
                 let refuse = |c: &Connection| -> rusqlite::Result<()> {
@@ -897,6 +905,7 @@ mod tests {
                 };
                 let refused = |c: &Connection| all(c)["s1"][0].get("deploy").is_some();
                 keep(c, &[ready("9:41", "a")], &none, now)?;
+                assert_eq!(open_rows(c)?[0].last.cause.as_deref(), Some("not_found"));
                 refuse(c)?;
                 assert!(!keep(c, &[ready("9:41", "a")], &none, now)?);
                 assert!(refused(c), "the same check");

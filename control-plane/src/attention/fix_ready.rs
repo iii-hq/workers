@@ -43,6 +43,8 @@ struct Ready {
     incident: Option<String>,
     files: u32,
     commit: String,
+    /// `found` or `not_found`, as the agent said it. `None`: nobody said.
+    cause: Option<String>,
     /// Why it was refused, when the person tried already.
     refused: Option<String>,
 }
@@ -116,7 +118,7 @@ impl Ready {
         }
     }
 
-    /// What the person gets when they deploy it.
+    /// What the person gets when they deploy it, and no more than the agent is sure of.
     fn description(&self, seen: &[Environment]) -> String {
         let environment = self.environment(seen);
         if let Some(code) = &self.refused {
@@ -132,7 +134,16 @@ impl Ready {
             Some(_) => format!("get your change live in {place}"),
             None => format!("get {place} working again"),
         };
-        format!("Checked on this machine. Deploy it to {gain}.")
+        match self.cause.as_deref() {
+            Some("not_found") => {
+                format!("Checked, but the cause wasn't found. Deploying it may not {gain}.")
+            }
+            // Nobody said that what broke is what this fixes.
+            None if self.deployment.is_none() => {
+                format!("Checked on this machine. Deploy it to put the change live in {place}.")
+            }
+            _ => format!("Checked on this machine. Deploy it to {gain}."),
+        }
     }
 
     fn actions(&self) -> Vec<AttentionAction> {
@@ -336,7 +347,7 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
     conn.prepare_cached(
         "SELECT f.activity_id, a.project_id, f.environment_id, f.about, f.deployment_id, f.incident_id,
                 COALESCE(json_extract(f.last, '$.files'), 0), COALESCE(json_extract(f.last, '$.commit'), ''),
-                json_extract(f.last, '$.deploy.why')
+                json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why')
          FROM fixes f JOIN activities a ON a.id = f.activity_id
          WHERE f.closed_at IS NULL AND json_extract(f.last, '$.state') = 'ready'
            AND COALESCE(json_extract(f.last, '$.deploy.state'), 'refused') = 'refused'",
@@ -351,7 +362,8 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
             incident: r.get(5)?,
             files: r.get(6)?,
             commit: r.get(7)?,
-            refused: r.get(8)?,
+            cause: r.get(8)?,
+            refused: r.get(9)?,
         })
     })?
     .collect()
@@ -883,6 +895,39 @@ mod tests {
         assert_eq!(told(&store, FAILED, a_ready(2, "c"), &broken()), ["set"]);
     }
 
+    /// D-93: it promised production would work again while the agent said it had not found why it
+    /// broke.
+    #[test]
+    fn a_fix_promises_no_more_than_the_agent_is_sure_of() {
+        let store = store();
+        let said = |about: &str, cause: Value| {
+            let mut last = a_ready(1, &format!("{about}{cause}"));
+            last["cause"] = cause;
+            told(&store, about, last, &broken());
+            let all = store.with_conn(raised).unwrap();
+            all.into_iter()
+                .find(|i| i.of.about == about)
+                .unwrap()
+                .description
+        };
+        assert_eq!(
+            said("i1", json!("found")),
+            "Checked on this machine. Deploy it to get production working again."
+        );
+        assert_eq!(
+            said("i1", json!("not_found")),
+            "Checked, but the cause wasn't found. Deploying it may not get production working again."
+        );
+        assert_eq!(
+            said("i1", Value::Null),
+            "Checked on this machine. Deploy it to put the change live in production."
+        );
+        assert_eq!(
+            said(FAILED, json!("not_found")),
+            "Checked, but the cause wasn't found. Deploying it may not get your change live in production."
+        );
+    }
+
     #[test]
     fn another_change_that_is_live_ends_it_and_a_rollback_does_not() {
         let store = store();
@@ -946,11 +991,6 @@ mod tests {
             e
         };
         told(&store, "i1", a_ready(1, "a"), &sick("d41", 41));
-        let said = store.with_conn(raised).unwrap().remove(0);
-        assert_eq!(
-            said.description,
-            "Checked on this machine. Deploy it to get production working again."
-        );
         // Well between two crashes, and a new one that is as sick.
         assert!(again(&store, &serving("d41", 41)).is_empty());
         assert!(again(&store, &sick("d42", 42)).is_empty());
