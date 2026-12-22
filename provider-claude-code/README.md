@@ -264,9 +264,9 @@ What the Chat gets:
   not run as the one most like it (`/ex` closed Claude Code). For a plugin's
   command that means its whole name, `/plugin:name`. A `!` runs in the shell
   only as the message's own first character, not once an unseen one before it
-  is gone, and a `/` with no name after it is text. A message that is only
-  `exit`, `quit`, `:q` or `:wq` gets a full stop, so Claude Code answers it
-  instead of closing.
+  is gone, and a `/` with no name after it is text, as is a `!` alone. A
+  message that is only `exit`, `quit`, `:q` or `:wq` gets a full stop, so
+  Claude Code answers it instead of closing.
 - **Messages while it works.** A message sent while Claude Code works goes
   into the running turn, as in Claude Code's terminal: it is typed into the
   session at once, Claude Code queues it and its model reads it at its next
@@ -278,11 +278,11 @@ What the Chat gets:
   While a card waits for its answer, while Claude Code starts or shows a
   dialog, before the turn's own message has reached it and during a slash
   command, the message waits in the harness's queue for the turn to end
-  instead (a card's answer then arrives as a turn of its own). A slash
-  command always runs as a turn of its own. Messages on their way are saved
-  with the conversation, so a restart of the worker does not show them
-  twice; one that cannot reach Claude Code any more (it started again, the
-  worker stopped before typing it) is said in the Chat.
+  instead (a card's answer then arrives as a turn of its own). A message
+  that starts with `/` or `!` always runs as a turn of its own. Messages on
+  their way are saved with the conversation, so a restart of the worker does
+  not show them twice; one that cannot reach Claude Code any more (it started
+  again, the worker stopped before typing it) is said in the Chat.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
