@@ -19,7 +19,43 @@
   and the docs call iii function calls function calls; the usage-report keys keep their names
   (`tool_calls_total`, `tool_call_errors_total`).
 
+- Claude Code's accounts, with a tmux that knows these fields: a sign-in's code goes to
+  `tmux::accounts::login_code` as `secret_code`, masked in iii's traces, unless tmux's schema
+  says it takes only `code` (read once until tmux's functions change); with no schema to read,
+  `code` goes only after tmux turned `secret_code` down for its shape. A sign-in is told on the account tmux says it landed on
+  (`landed_on`) before what the switches since tell, and one tmux signed in but can't place
+  (`failed` with `unreadable`) is `done` with no `result` and the problem `unreadable`: never
+  failed, its account never removed, also when a cancel finds it so. While tmux's list can't
+  be read after a `failed` code, it stays `checking`. Without tmux's account to read after a
+  sign-in, `result.default` is whether the account it landed on was the default.
+- An account made for a sign-in is removed with `only_if_signed_out`: one tmux says is signed in
+  stays, the person's; one it can't tell yet (`signing_in`, `unreadable`) is tried again later.
+  A tmux whose schema doesn't take it has none removed: the account stays, signed out.
+- `pin` of a window to `null` sends `over_project: false`: the window goes back to its folder's
+  project's account (to an older tmux, which would move it to the default one, it answers
+  `not_supported` and changes nothing), and the answer says
+  `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
+  only their project pins.
+
 ### Added
+
+- **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
+  conversation }` (internal; the person approves) has the Chat harness that runs a conversation
+  on Claude Code's accounts stop what holds its move (its answer, its sub-agents, then its agent
+  with its background commands) and start it again, idle, on its account:
+  `{ state: moved | unchanged, account?, stopped: { answer, sub_agents, commands } }`.
+  `set_default` takes `now: true`: once tmux answers `waiting` for the Chat's conversations alone,
+  the Chat harness that runs each stops what holds the switch in them
+  (`<namespace>::accounts::stop-holders { account, conversations }`), and tmux's list is read
+  again until the switch goes through (never a new switch: a newer choice of the default made
+  meanwhile ends it, `replaced`, and nothing more stops).
+  While anything else holds it (a terminal, a window, a conversation that went to work after the
+  stop), nothing stops, and the answer is `waiting` with it. Each of the Chat's conversations among
+  `waiting_for_sessions` (the answer, and `switch.pending` in `list`, asked only while a switch is
+  pending and for 1.5 s at most) has `conversation`, `answering`, `sub_agents` and `commands`.
+  Older Chat harnesses and clients go on as before.
+- A side chat's fork and a conversation moved to another harness (`harness::switch`) drop
+  `metadata.account_in_use` (P156): neither runs on the account it names.
 
 - One contract for the accounts of every harness, `harness::accounts::*` (harness-hub W1):
   `list`, `usage::read` and `pins` (public; agents may read them), `sign_in::start`, `status`,

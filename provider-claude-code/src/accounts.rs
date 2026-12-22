@@ -221,6 +221,10 @@ pub struct SignInPlace {
     pub home: AccountHome,
     /// tmux says it holds a sign-in there.
     pub signed_in: bool,
+    /// A switch of the global account waits that moves this account's
+    /// sign-in (to or from the slot), or a sign-in of it is under way
+    /// (`pending_global`, `logins`): where it lives may change in a moment.
+    pub settling: bool,
 }
 
 /// The provider's one way to Claude Code tokens (D30). Implemented by
@@ -604,13 +608,42 @@ fn sign_in_place(
                 ))
             })?
     };
+    let settling = settling(raw, &id, is_global);
     Ok(SignInPlace {
         account: id,
         label,
         global: is_global,
         home,
         signed_in,
+        settling,
     })
+}
+
+/// Whether, in a `tmux::accounts::list` answer, the account `id` (`global`:
+/// it is the global one) is about to change place: a switch of the global
+/// account waits that makes it global, or that replaces it as the global
+/// one (`pending_global`), or a sign-in of it is under way (`logins`,
+/// `waiting_code` or `checking`). An older tmux says neither: never.
+fn settling(raw: &Value, id: &str, global: bool) -> bool {
+    let pending = raw
+        .get("pending_global")
+        .and_then(|p| p.get("account"))
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let switching = pending.is_some_and(|to| to == id || global);
+    let signing_in = raw
+        .get("logins")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|login| {
+            login.get("account").and_then(Value::as_str).map(str::trim) == Some(id)
+                && matches!(
+                    login.get("state").and_then(Value::as_str),
+                    Some("waiting_code" | "checking")
+                )
+        });
+    switching || signing_in
 }
 
 /// The account whose own folder `dir` is in a `tmux::accounts::list`
@@ -1573,6 +1606,7 @@ mod tests {
             global,
             home,
             signed_in,
+            settling: false,
         };
         // The global account (asked as itself, or as "the global one"): the
         // slot, under the name people gave it.
@@ -1608,6 +1642,32 @@ mod tests {
         // Asked anew each time, never a token.
         assert_eq!(engine.count(ACCOUNTS_LIST_FN), 6);
         assert_eq!(engine.count(CREDENTIAL_FN), 0);
+        // A switch that waits, or a sign-in under way, says the account is
+        // about to change place (harness-hub D393's `busy`).
+        let mut settling = answer.lock().unwrap().clone();
+        settling["pending_global"] =
+            json!({ "account": "personal", "by": "person", "waiting_for": [], "at_ms": 1 });
+        *answer.lock().unwrap() = settling.clone();
+        assert!(source.sign_in(Some("personal")).await.unwrap().settling);
+        assert!(
+            source.sign_in(None).await.unwrap().settling,
+            "the global one changes too"
+        );
+        assert!(!source.sign_in(Some("default")).await.unwrap().settling);
+        settling["pending_global"] = Value::Null;
+        settling["logins"] = json!([
+            { "login_id": "l1", "account": "default", "state": "checking", "url": "u", "expires_at_ms": 1, "browser": "none" },
+            { "login_id": "l2", "account": "work", "state": "done", "url": "u", "expires_at_ms": 1, "browser": "none" },
+        ]);
+        *answer.lock().unwrap() = settling;
+        assert!(source.sign_in(Some("default")).await.unwrap().settling);
+        assert!(
+            !source.sign_in(Some("work")).await.unwrap().settling,
+            "a sign-in that ended"
+        );
+        *answer.lock().unwrap() = json!({ "global": "work", "accounts": [
+            { "id": "work", "name": "Work", "dir": "/accounts/work", "signed_in": true },
+        ] });
         // No global account: nobody's sign-in is the slot's.
         *answer.lock().unwrap() = json!({ "global": null, "accounts": [] });
         assert_eq!(

@@ -1470,6 +1470,28 @@ async fn side_chat_metrics_exclude_copied_history() {
     assert_eq!(value["forked"]["turns"], 2);
 }
 
+/// Prevents: P156: a side chat's header naming the account its
+/// conversation's Claude Code runs on (the fork copies the metadata): the
+/// side chat runs on none of it, so it drops `account_in_use`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_drops_the_account_its_conversation_runs_on() {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let metadata = data.sessions.get_mut(MAIN).unwrap()["metadata"]
+            .as_object_mut()
+            .unwrap();
+        metadata.insert(crate::accounts::IN_USE_KEY.into(), json!("studio"));
+    }
+    let sid = fake.open().await.session_id;
+    let metadata = fake.session(&sid)["metadata"].clone();
+    assert!(
+        metadata.get(crate::accounts::IN_USE_KEY).is_none(),
+        "{metadata}"
+    );
+    assert_eq!(metadata["project_id"], "prj_1", "the rest stays");
+}
+
 /// Prevents: a conversation's tree (its metrics, its subtree) taking in the
 /// side chats opened on it or on one of its sub-agents: a fork copies the
 /// spawn links and the side chat drops them (`SPAWN_LINK_KEYS`).

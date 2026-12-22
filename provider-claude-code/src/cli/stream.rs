@@ -308,9 +308,11 @@ fn on_event(w: &Arc<Worker>, id: &str, st: &mut Stream, e: &Value) -> bool {
                 chain.push(Box::pin(async move {
                     me.catch_up(&sid).await;
                     // Claude Code answers with no prompt from the Chat or the terminal: a turn of its own.
+                    // During a "Switch now": what the stop caused opens no
+                    // turn (`wake_on_output`).
                     if me.needs_wake(&sid) {
                         let reason = me.wake_reason(&sid);
-                        me.wake(&sid, &reason).await;
+                        me.wake_on_output(&sid, &reason).await;
                     }
                     if !usage.is_null() {
                         me.report_context(&sid, &usage, model.as_deref());

@@ -109,6 +109,11 @@
             },
             "type": "array"
           },
+          "sign_in_refused": {
+            "default": false,
+            "description": "Anthropic refused to renew its sign-in: it works until its token expires, then someone has to sign in again. False again with the new sign-in, and until the refusal is met again after the worker starts.",
+            "type": "boolean"
+          },
           "signed_in": {
             "description": "It holds a Claude sign-in.",
             "type": "boolean"

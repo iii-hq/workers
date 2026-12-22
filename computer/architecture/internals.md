@@ -194,9 +194,12 @@ and stores each frame that differs from the stored one (by a hash of the
 encoded bytes; the same pixels encode to the same bytes) in the session's
 single `latest_frame` slot, replacing (and freeing) the previous one. A
 capture equal to the stored frame is dropped unannounced, so a still screen
-costs viewers nothing; after 2 s without a change the pump polls at most 4
-times a second, and every `computer::act` prompts it (`Session::frame_soon`) to
-capture about 30 ms later, never faster than the fps. Resident frame memory
+costs viewers nothing. The pump keeps capturing at the fps while the screen
+is still, so a change the desktop makes by itself (a page that loads, a
+window that opens late) shows within one frame; an idle slowdown to 4 a
+second (0.2.9) made those changes up to 250 ms late and was dropped. Every
+`computer::act` prompts the pump (`Session::frame_soon`) to capture about 30 ms
+later, never faster than the fps. Resident frame memory
 is at most one frame per live session (`max_sessions` caps sessions), and
 there is no frame history.
 Only AFTER the slot holds the new frame does it call `computer::on-frame-changed`
