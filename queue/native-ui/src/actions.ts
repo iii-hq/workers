@@ -6,9 +6,12 @@ import { configOf, type Form } from './model/rules'
 import { count, grouped, plural } from './model/time'
 import {
   away,
+  begin,
   beginTrial,
   deadOf,
   FN,
+  finish,
+  giveUp,
   hide,
   lettersOf,
   load,
@@ -39,6 +42,15 @@ function online(): boolean {
 
 /** What was asked of messages: done, not done as they were gone before, or null: nothing happened. */
 export type Outcome = 'done' | 'gone' | null
+
+/** `. 1 more gave up meanwhile: it is still here`, of the ones that nobody asked about. */
+const others = (came: number): string =>
+  came ? `. ${grouped(came)} more gave up meanwhile: ${came === 1 ? 'it is' : 'they are'} still here` : ''
+/** Counts the ones that are there now and were not when this was called. */
+function counting(queue: string): () => number {
+  const before = new Set(lettersOf(queue).map((l) => l.id))
+  return () => lettersOf(queue).filter((l) => !before.has(l.id)).length
+}
 
 /** One call for all of them, in the order they gave up in: some queues keep an order. */
 async function move(fn: string, queue: string, ids: readonly string[]): Promise<Moved> {
@@ -88,17 +100,17 @@ async function putBackNow(queue: string, ids: readonly string[]): Promise<number
 
 /**
  * Puts messages back in line, with a way out for as long as the toast stays:
- * the call goes when it leaves, or when the app does.
+ * the call goes when it leaves, or when the app does. `came`: so many more are
+ * there that the person had not seen.
  */
-export async function putBack(queue: string, letters: readonly Letter[]): Promise<number> {
-  if (!letters.length || !online()) return 0
+export async function putBack(queue: string, letters: readonly Letter[], came = 0): Promise<number> {
+  if (!letters.length || !online() || !begin(queue)) return 0
   const ids = letters.map((l) => l.id)
   hide(queue, ids, true)
+  void finish(queue)
+  const said = ids.length === 1 ? 'It goes back in line' : `${count(ids.length, 'message')} go back in line`
   const undo = await Promise.race([
-    iii.ui.toast(ids.length === 1 ? 'It goes back in line' : `${count(ids.length, 'message')} go back in line`, {
-      kind: 'success',
-      action: 'Undo',
-    }),
+    iii.ui.toast(`${said}${others(came)}`, { kind: 'success', action: 'Undo' }),
     away().then(() => false),
   ])
   if (undo) {
@@ -110,13 +122,13 @@ export async function putBack(queue: string, letters: readonly Letter[]): Promis
 
 /** Puts back every message of a queue in one call: for more than this app reads. */
 export async function putBackAll(queue: string, total: number): Promise<void> {
-  if (!online()) return
+  if (!online() || !begin(queue)) return
   const sure = await iii.ui.confirm({
     title: `Put back all ${grouped(total)}?`,
     message: `Everything that gave up in ${queue} goes to the end of its line, also what isn’t shown here.`,
     confirm: `Put back ${grouped(total)}`,
   })
-  if (!sure) return
+  if (!sure) return giveUp(queue)
   try {
     const { redriven } = await iii.call<{ redriven: number }>(FN.redrive, { queue }, { timeoutMs: 120_000 })
     went(queue, redriven, 0)
@@ -125,12 +137,18 @@ export async function putBackAll(queue: string, total: number): Promise<void> {
     iii.ui.toast(`Couldn’t put them back: ${why(e)}`, 'error')
   }
   await reread(queue)
+  await finish(queue)
 }
 
-/** Deletes messages for good, after asking. */
-export async function throwAway(queue: string, letters: readonly Letter[], name?: string): Promise<Outcome> {
-  if (!letters.length || !online()) return null
+/** Deletes messages for good, after asking. `came` as in {@link putBack}. */
+export async function throwAway(
+  queue: string,
+  letters: readonly Letter[],
+  { name, came = 0 }: { name?: string; came?: number } = {},
+): Promise<Outcome> {
+  if (!letters.length || !online() || !begin(queue)) return null
   const n = letters.length
+  const more = counting(queue)
   const sure = await iii.ui.confirm({
     title: n === 1 ? `Throw away ${name ?? 'this message'}?` : `Throw away ${count(n, 'message')}?`,
     message:
@@ -138,19 +156,24 @@ export async function throwAway(queue: string, letters: readonly Letter[], name?
     confirm: n === 1 ? 'Throw away' : `Throw away ${grouped(n)}`,
     destructive: true,
   })
-  if (!sure) return null
+  if (!sure) {
+    giveUp(queue)
+    return null
+  }
   const ids = letters.map((l) => l.id)
   hide(queue, ids, true)
   try {
     const answer = await move(FN.discardMessages, queue, ids)
     settle(queue, ids)
     if (answer.moved.length) went(queue, 0, answer.moved.length)
-    iii.ui.toast(shortBy(n, answer, 'thrown away') ?? (n === 1 ? 'Thrown away' : `${grouped(n)} thrown away`))
-    void load()
+    const said = shortBy(n, answer, 'thrown away') ?? (n === 1 ? 'Thrown away' : `${grouped(n)} thrown away`)
+    iii.ui.toast(`${said}${others(came + more())}`)
     return answer.moved.length ? 'done' : 'gone'
   } catch (e) {
     await afterError(queue, ids, ['It is still here', 'They are still here'], why(e))
     return null
+  } finally {
+    void finish(queue)
   }
 }
 
@@ -162,26 +185,30 @@ async function follow(
   call: () => Promise<boolean>,
   hideFirst: boolean,
 ): Promise<Outcome> {
-  if (!online()) return null
+  if (!online() || !begin(queue)) return null
   // Before it hides: its name comes from the others.
   const trial = beginTrial(queue, { ...letter, data })
   if (hideFirst) hide(queue, [letter.id], true)
   try {
+    // What was handled before it goes must not pass for this one.
+    await load()
+    const delivered = queueOf(queue)?.delivered ?? null
     const there = await call()
     settle(queue, [letter.id])
     if (there) {
       went(queue, 1, 0)
-      sentTrial(queue, trial)
+      sentTrial(queue, { ...trial, delivered })
     } else {
       setTrial(queue, undefined)
       iii.ui.toast(`${trial.name} was not there any more`)
     }
-    void load()
     return there ? 'done' : 'gone'
   } catch (e) {
     setTrial(queue, undefined)
     await afterError(queue, [letter.id], [`${trial.name} didn’t go back`, ''], why(e))
     return null
+  } finally {
+    void finish(queue)
   }
 }
 

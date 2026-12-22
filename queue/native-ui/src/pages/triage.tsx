@@ -21,8 +21,10 @@ import {
   Show,
   Text,
   TextField,
+  untrack,
 } from '@iii-dev/native-ui'
 import { type Outcome, putBack, putBackAll, replace, throwAway, tryOne } from '../actions'
+import { useAim } from '../aim'
 import { Apart, Changes, createDraft, Inside, letterLine, typedTooLong, Why } from '../letter'
 import { troubled } from '../many'
 import type { Letter } from '../model/api'
@@ -31,7 +33,19 @@ import { putBackAt, unheardText } from '../model/pace'
 import { columnsOf, SENT, sorted } from '../model/table'
 import { count, grouped, whenText } from '../model/time'
 import { usePicking } from '../picking'
-import { allRead, clock, deadCount, deadOf, lettersOf, now, overview, queueOf, readingOf, useLetters } from '../store'
+import {
+  allRead,
+  clock,
+  deadCount,
+  deadOf,
+  isActing,
+  lettersOf,
+  now,
+  overview,
+  queueOf,
+  readingOf,
+  useLetters,
+} from '../store'
 import { Inset, NoQueue, Stale, Waiting } from '../ui'
 import { Empty } from './gave-up'
 import { callsOf } from './queue'
@@ -56,6 +70,17 @@ export function TriagePage(props: { params: JsonObject }) {
   /** The odd one first: it is the one that needs a person. */
   const letter = () =>
     rows().find((l) => l.id === cursor()) ?? rows().find((l) => p.reading().odd.has(l.id)) ?? rows()[0]
+  // It stays until the person moves on: another reading may put another one first.
+  createEffect(() => {
+    const id = letter()?.id
+    if (id && id !== untrack(cursor)) setCursor(id)
+  })
+  /** Grows when the person goes to another message. */
+  const [moves, setMoves] = createSignal(0)
+  const go = (id: string | null) => {
+    setMoves((n) => n + 1)
+    setCursor(id)
+  }
   /** The queues with something to go through, and this one. */
   const tabs = createMemo(() => {
     const all = troubled().map((q) => q.name)
@@ -63,7 +88,7 @@ export function TriagePage(props: { params: JsonObject }) {
   })
   const change = (next: string) => {
     setName(next)
-    setCursor(null)
+    go(null)
     p.setPicked(new Set<string>())
     p.setKind(null)
     p.setText('')
@@ -74,7 +99,7 @@ export function TriagePage(props: { params: JsonObject }) {
     const next = all[Math.max(0, Math.min(all.length - 1, i + by))]
     if (!next) return
     if (pickToo) p.setPicked(new Set([...p.picked(), ...(letter() ? [letter()?.id as string] : []), next.id]))
-    setCursor(next.id)
+    go(next.id)
   }
   const keys = (id: string) => {
     if (id === 'down') step(1)
@@ -85,6 +110,8 @@ export function TriagePage(props: { params: JsonObject }) {
   }
   const good = () => p.shown().filter((l) => !isExpired(l, p.reading(), now()))
   const chosen = () => p.chosen()
+  const aim = useAim(p.chosen, p.by)
+  const free = () => iii.env.online && !isActing(name())
   const behind = () => {
     const q = queue()
     if (!q || q.waiting === null) return ''
@@ -154,7 +181,7 @@ export function TriagePage(props: { params: JsonObject }) {
                 checked={[...p.picked()]}
                 selected={letter()?.id}
                 onCheck={(all) => p.setPicked(new Set(all.map(String)))}
-                onSelect={(id) => setCursor(String(id))}
+                onSelect={(id) => go(String(id))}
                 onSort={(id) => setSort({ id, dir: sort().id === id && sort().dir !== 'desc' ? 'desc' : 'asc' })}
                 onFilter={(id, value) => {
                   if (id === p.reading().kind) p.setKind(p.kind() === value ? null : String(value))
@@ -211,6 +238,7 @@ export function TriagePage(props: { params: JsonObject }) {
                           testTag="back-all"
                           kind="outline"
                           small
+                          enabled={free()}
                           onPress={() => void putBackAll(name(), total())}
                         >
                           {`Put back all ${grouped(total())}`}
@@ -232,8 +260,11 @@ export function TriagePage(props: { params: JsonObject }) {
                     testTag="throw"
                     kind="outline"
                     small
-                    enabled={iii.env.online}
-                    onPress={() => void throwAway(name(), chosen(), titleText(chosen()[0], p.reading()))}
+                    enabled={free()}
+                    onPress={() => {
+                      const { letters } = aim()
+                      void throwAway(name(), letters, { name: letters[0] && titleText(letters[0], p.reading()) })
+                    }}
                   >
                     {`Throw away ${chosen().length}`}
                   </Button>
@@ -241,8 +272,8 @@ export function TriagePage(props: { params: JsonObject }) {
                     testTag="put-back"
                     kind="primary"
                     small
-                    enabled={iii.env.online}
-                    onPress={() => void putBack(name(), chosen())}
+                    enabled={free()}
+                    onPress={() => void putBack(name(), aim().letters)}
                   >
                     {`Put back ${chosen().length}`}
                   </Button>
@@ -262,7 +293,7 @@ export function TriagePage(props: { params: JsonObject }) {
                   />
                 }
               >
-                {(l) => <Beside queue={name()} letter={l()} next={() => step(1)} />}
+                {(l) => <Beside queue={name()} letter={l()} moves={moves()} />}
               </Show>
             </Scroll>
           </Row>
@@ -273,12 +304,23 @@ export function TriagePage(props: { params: JsonObject }) {
 }
 
 /** The message under the cursor: the same as its own page, in a column, with its fields open to change. */
-function Beside(props: { queue: string; letter: Letter; next: () => void }) {
+function Beside(props: { queue: string; letter: Letter; moves: number }) {
   const draft = createDraft(props.queue, () => props.letter)
   const [busy, setBusy] = createSignal(false)
   const canFix = () => overview()?.can.replace === true && !(props.letter.calls && !queueOf(props.queue)?.rules)
+  const free = () => iii.env.online && !busy() && !isActing(props.queue)
+  const aim = useAim(
+    () => [props.letter],
+    () => [props.queue, props.moves],
+  )
   const go = async (act: () => Promise<Outcome>, said?: string) => {
     if (busy()) return
+    const [meant] = aim().letters
+    // It left as the finger was on its way, and this is another one.
+    if (meant && meant.id !== props.letter.id) {
+      iii.ui.toast(`${titleText(meant, readingOf(props.queue))} was not there any more`)
+      return
+    }
     setBusy(true)
     if ((await act()) === 'done' && said) iii.ui.toast(said, 'success')
     setBusy(false)
@@ -305,7 +347,7 @@ function Beside(props: { queue: string; letter: Letter; next: () => void }) {
             kind="primary"
             weight={1}
             loading={busy()}
-            enabled={iii.env.online && !typedTooLong(draft).length}
+            enabled={free() && !typedTooLong(draft).length}
             onPress={() => void back()}
           >
             {draft.changes().length ? 'Put back fixed' : 'Put back'}
@@ -323,8 +365,8 @@ function Beside(props: { queue: string; letter: Letter; next: () => void }) {
               icon="trash-2"
               label="Throw away"
               tone="danger"
-              enabled={iii.env.online && !busy()}
-              onPress={() => void go(() => throwAway(props.queue, [props.letter], title()))}
+              enabled={free()}
+              onPress={() => void go(() => throwAway(props.queue, [props.letter], { name: title() }))}
             />
           </Show>
         </Row>

@@ -19,10 +19,11 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { putBack, tryOne } from '../actions'
+import { useAim } from '../aim'
 import { SendByHand } from '../by-hand'
 import { FEW, isFew, isTrying, settled, trialText, worked, worksText } from '../few'
 import { MostSaid } from '../many'
-import type { Letter, Queue } from '../model/api'
+import type { Queue } from '../model/api'
 import { titleText, underText } from '../model/letters'
 import { clearText, lineText, moveText, sentText, unheardText, waits } from '../model/pace'
 import { grouped } from '../model/time'
@@ -30,6 +31,7 @@ import { LastMinutes, Retrying, RulesRow, useLine, WhenSent } from '../parts'
 import {
   clock,
   deadCount,
+  isActing,
   lettersOf,
   now,
   overview,
@@ -180,16 +182,22 @@ export function FewList(props: { queue: Queue }) {
   const name = () => props.queue.name
   const letters = () => lettersOf(name())
   const trial = () => trialOf(name())
+  const aim = useAim(letters, () => [name()])
   const [busy, setBusy] = createSignal<string | null>(null)
-  const one = async (letter: Letter) => {
+  const free = () => iii.env.online && !isActing(name())
+  /** The one that was in this row: they move up as one leaves. */
+  const one = async (row: number) => {
+    const letter = aim().letters[row]
+    if (!letter || busy() !== null) return
     setBusy(letter.id)
     await tryOne(name(), letter)
     setBusy(null)
   }
   const rest = () => {
-    const [queue, left] = [name(), letters()]
+    const [queue, { letters: left, came }] = [name(), aim()]
+    if (isActing(queue)) return
     setTrial(queue, undefined)
-    void putBack(queue, left)
+    void putBack(queue, left, came)
   }
   const hint = () => {
     const t = trial()
@@ -240,8 +248,8 @@ export function FewList(props: { queue: Queue }) {
                     small
                     kind={i() === 0 && letters().length > 1 && !trial() ? 'primary' : 'outline'}
                     loading={busy() === letter.id}
-                    enabled={iii.env.online && !isTrying(trial()) && busy() === null}
-                    onPress={() => void one(letter)}
+                    enabled={free() && !isTrying(trial()) && busy() === null}
+                    onPress={() => void one(i())}
                   >
                     {i() === 0 && letters().length > 1 && !trial() ? 'Try it' : 'Put back'}
                   </Button>

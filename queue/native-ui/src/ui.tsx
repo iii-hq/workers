@@ -5,7 +5,6 @@ import {
   Button,
   Column,
   type Component,
-  createMemo,
   createSignal,
   EmptyState,
   iii,
@@ -19,6 +18,7 @@ import {
   StatusPanel,
   Switch,
   Text,
+  untrack,
 } from '@iii-dev/native-ui'
 import { putBack } from './actions'
 import type { Letter, Queue } from './model/api'
@@ -29,6 +29,7 @@ import {
   clock,
   deadKnown,
   deadOf,
+  lettersOf,
   load,
   loadDead,
   loadError,
@@ -251,6 +252,8 @@ export const NoTotals = (props: { queue: Queue }) => (
 export interface Ask {
   queue: string
   letters: readonly Letter[]
+  /** So many more are there since these were shown. */
+  came: number
 }
 
 /** What happens to the messages that go back, before they go. */
@@ -261,12 +264,16 @@ export function PutBackSheet(props: { ask: Ask | null; onClose: () => void }) {
 function PutBackForm(props: { ask: Ask; onClose: () => void }) {
   const [leave, setLeave] = createSignal(true)
   const queue = () => queueOf(props.ask.queue)
-  const reading = createMemo(() => readingOf(props.ask.queue))
-  const expired = () => props.ask.letters.filter((l) => isExpired(l, reading(), now()))
+  // As they were when it opened: what is read meanwhile changes neither the number nor which ones go.
+  const reading = untrack(() => readingOf(props.ask.queue))
+  const opened = untrack(now)
+  const known = new Set(untrack(() => lettersOf(props.ask.queue)).map((l) => l.id))
+  const old = (l: Letter) => isExpired(l, reading, opened)
+  const expired = () => props.ask.letters.filter(old)
+  const came = () => props.ask.came + lettersOf(props.ask.queue).filter((l) => !known.has(l.id)).length
   /** All of them expired: there is nothing to leave out. */
   const choice = () => expired().length > 0 && expired().length < props.ask.letters.length
-  const going = () =>
-    choice() && leave() ? props.ask.letters.filter((l) => !isExpired(l, reading(), now())) : props.ask.letters
+  const going = () => (choice() && leave() ? props.ask.letters.filter((l) => !old(l)) : props.ask.letters)
   const one = () => going().length === 1
   const lines = () => {
     const q = queue()
@@ -289,6 +296,7 @@ function PutBackForm(props: { ask: Ask; onClose: () => void }) {
     }
     const tries = q.rules?.tries ?? Math.max(0, ...going().map((l) => l.attempts))
     if (tries > 0) said.push(`${one() ? 'It' : 'Each one'} gets its ${count(tries, 'try', 'tries')} again.`)
+    if (came()) said.push(`${grouped(came())} more gave up meanwhile: ${came() === 1 ? 'it stays' : 'they stay'} here.`)
     return said
   }
   const send = () => {
@@ -319,7 +327,7 @@ function PutBackForm(props: { ask: Ask; onClose: () => void }) {
             onChange={setLeave}
           />
           <Text role="small" tone="muted">
-            {`Their ${reading().expires} is past.`}
+            {`Their ${reading.expires} is past.`}
           </Text>
         </Column>
         <Row gap={8}>

@@ -2,11 +2,24 @@
 
 import { Button, createSignal, For, Icon, iii, Row, Show, Spinner, Text } from '@iii-dev/native-ui'
 import { putBack, tryOne } from './actions'
+import { useAim } from './aim'
 import type { Letter, Queue } from './model/api'
 import { titleText } from './model/letters'
 import { unheardText, waits, worksAgain } from './model/pace'
 import { grouped, SECOND, whenText } from './model/time'
-import { allRead, base, clock, deadCount, lettersOf, now, readingOf, setTrial, type Trial, trialOf } from './store'
+import {
+  allRead,
+  base,
+  clock,
+  deadCount,
+  isActing,
+  lettersOf,
+  now,
+  readingOf,
+  setTrial,
+  type Trial,
+  trialOf,
+} from './store'
 
 /** So few are named one by one. */
 export const FEW = 5
@@ -94,21 +107,24 @@ export function FewButtons(props: { queue: Queue; small?: boolean; look?: () => 
   const name = () => props.queue.name
   const letters = () => lettersOf(name())
   const trial = () => trialOf(name())
+  const aim = useAim(letters, () => [name()])
   const [busy, setBusy] = createSignal(false)
+  const free = () => iii.env.online && !isActing(name())
   /** One goes ahead of the others only where it is handled soon. */
   const canTry = () => letters().length > 1 && !props.queue.unheard && !waits(props.queue, now()) && !settled(trial())
   const trying = () => busy() || isTrying(trial())
   const first = async () => {
-    const letter = letters()[0]
+    const [letter] = aim().letters
     if (!letter || busy()) return
     setBusy(true)
     await tryOne(name(), letter)
     setBusy(false)
   }
   const rest = () => {
-    const [queue, left] = [name(), letters()]
+    const [queue, { letters: left, came }] = [name(), aim()]
+    if (isActing(queue)) return
     setTrial(queue, undefined)
-    void putBack(queue, left)
+    void putBack(queue, left, came)
   }
   return (
     <Row gap={8} visible={letters().length > 0}>
@@ -119,7 +135,7 @@ export function FewButtons(props: { queue: Queue; small?: boolean; look?: () => 
           small={props.small}
           weight={1}
           loading={trying()}
-          enabled={iii.env.online}
+          enabled={free()}
           onPress={() => void first()}
         >
           {trying() ? 'Waiting for it' : 'Try one first'}
@@ -130,7 +146,7 @@ export function FewButtons(props: { queue: Queue; small?: boolean; look?: () => 
         kind={canTry() || trying() ? 'outline' : 'primary'}
         small={props.small}
         weight={canTry() || trying() ? 0 : 1}
-        enabled={iii.env.online}
+        enabled={free()}
         onPress={rest}
       >
         {letters().length === 1

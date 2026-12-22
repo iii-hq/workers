@@ -53,7 +53,7 @@ import {
   useLetters,
   useQueues,
 } from './store'
-import { Figure, figureSize, footOf, NoTotals, transportName } from './ui'
+import { type Ask, Figure, figureSize, footOf, NoTotals, transportName } from './ui'
 
 /** What the queue parameter is when none was picked: where the wait is longest. */
 /** How large a widget's figure is: about 140 dp for it in a small one, with its unit in some, 320 in a large one. */
@@ -246,6 +246,14 @@ function NeedsLong(props: { queue: Queue; height: number }) {
 
 /** Without the sheet a page would show: the ones that make sense go back, and the toast has the way out. */
 function BackButtons(props: { queue: Queue }) {
+  const back = ({ queue, letters, came }: Ask) => {
+    const reading = readingOf(queue)
+    void putBack(
+      queue,
+      letters.filter((l) => !isExpired(l, reading, now())),
+      came,
+    )
+  }
   return (
     <Show
       when={allRead(props.queue) && usable(props.queue).length > 0}
@@ -259,7 +267,7 @@ function BackButtons(props: { queue: Queue }) {
         </Button>
       }
     >
-      <ManyButtons queue={props.queue} small ask={() => void putBack(props.queue.name, usable(props.queue))} />
+      <ManyButtons queue={props.queue} small ask={back} />
     </Show>
   )
 }

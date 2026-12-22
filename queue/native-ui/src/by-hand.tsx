@@ -23,7 +23,7 @@ import { unsendable } from './letter'
 import { arranged, hintsFor, titleText, tooLong } from './model/letters'
 import { clockTime, grouped, SECOND } from './model/time'
 import { useExample } from './parts'
-import { clock, clockNow, now, queueOf, readingOf } from './store'
+import { clock, clockNow, load, now, queueOf, readingOf } from './store'
 import { Section } from './ui'
 
 interface Sent {
@@ -83,6 +83,8 @@ export function SendByHand(props: { topic: string }) {
     const p = parsed()
     if (!p || 'error' in p || long().length || busy()) return
     setBusy(true)
+    // The totals from before it goes: what was done until now is not this one.
+    await load()
     const q = queue()
     const before = { delivered: q?.delivered ?? null, failed: q?.failed ?? null }
     const letter = { id: 'it', data: p.value } as Parameters<typeof titleText>[0]

@@ -474,7 +474,9 @@ async function followTrial(queue: string, trial: Trial): Promise<void> {
   const can = untrack(overview)?.can
   const asked = Date.now()
   const set = (next: Partial<Trial>) => {
-    if (untrack(() => trialOf(queue))?.id === trial.id) setTrial(queue, { ...trial, nextAt: null, ...next })
+    const now = untrack(() => trialOf(queue))
+    // It may have gone back once more since this was asked.
+    if (now?.id === trial.id && now.at === trial.at) setTrial(queue, { ...trial, nextAt: null, ...next })
   }
   // It waits for whoever listens, and nobody does.
   if (untrack(() => queueOf(queue))?.unheard) return set({ state: 'gone' })
@@ -547,16 +549,55 @@ export function pin(name: string | null): void {
 }
 let pinRead = false
 
+/** What is under a finger is taken for seen after this. */
+export const MOMENT = SECOND
+const [acting, setActing] = createSignal<ReadonlySet<string>>(new Set())
+/** Whether something is being done to a queue's messages: its buttons wait. */
+export const isActing = (queue: string): boolean => acting().has(queue)
+const mark = (queue: string, on: boolean) =>
+  setActing((all) => {
+    const next = new Set(all)
+    if (on) next.add(queue)
+    else next.delete(queue)
+    return next
+  })
+
+/** Takes a queue's turn; false when another tap has it. */
+export function begin(queue: string): boolean {
+  if (untrack(() => isActing(queue))) return false
+  mark(queue, true)
+  return true
+}
+/** Gives the turn back once the queue was read again, and what is under its buttons now has been seen. */
+export async function finish(queue: string): Promise<void> {
+  await Promise.all([load(), new Promise<void>((resolve) => setTimeout(resolve, MOMENT))])
+  mark(queue, false)
+}
+/** Nothing was done: the turn is over. */
+export function giveUp(queue: string): void {
+  mark(queue, false)
+}
+
 const askOverview = async (): Promise<Overview> =>
   readOverview(await iii.call(FN.overview, { time_zone: iii.env.timeZone }, { timeoutMs: 15_000 }))
 
 let generation = 0
+let latest: Promise<void> = Promise.resolve()
 
-export async function load(): Promise<void> {
-  const mine = ++generation
+/**
+ * Reads the queues. A reading counts by when it began: one that another
+ * overtook may be from before what was done meanwhile, and the later one
+ * stands for both.
+ */
+export function load(): Promise<void> {
+  latest = read(++generation)
+  return latest
+}
+
+async function read(mine: number): Promise<void> {
   try {
     const [answer, stored] = await Promise.all([askOverview(), readVisits()])
-    if (mine !== generation) return
+    if (mine !== generation) return latest
     batch(() => {
       if (answer.clock.now) ahead = answer.clock.now - Date.now()
       const at = clockNow()
@@ -567,7 +608,8 @@ export async function load(): Promise<void> {
       followDead(answer)
     })
   } catch (e) {
-    if (mine === generation) setLoadError(why(e))
+    if (mine !== generation) return latest
+    setLoadError(why(e))
   }
 }
 

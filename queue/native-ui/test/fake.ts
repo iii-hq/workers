@@ -25,6 +25,8 @@ export interface World {
   fate: 'done' | 'line' | 'running' | 'again' | 'dead'
   /** A function that fails, and how; for one message with its id after a space. */
   broken: Record<string, HostError>
+  /** While it is set, what the queues are now is only told once it resolves. */
+  slow: Promise<void> | null
   /** How far the worker's clock is ahead of the device's, ms. */
   ahead: number
   /** What the app sent and defined. */
@@ -41,6 +43,7 @@ export function world(more: Partial<World> = {}): World {
     line: {},
     fate: 'done',
     broken: {},
+    slow: null,
     ahead: 0,
     published: [],
     defined: [],
@@ -135,7 +138,10 @@ export async function app(
   const calls: Record<string, (payload: Json, host: TestHost) => unknown> = {
     'queue::overview': (_p: unknown, h: TestHost) => {
       check('queue::overview')
-      return { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: h.clock + w.ahead }, queues: w.queues }
+      const now = { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: h.clock + w.ahead }, queues: w.queues }
+      if (!w.slow) return now
+      const told = structuredClone(now)
+      return w.slow.then(() => told)
     },
     'queue::dead': (p: Json) => {
       check('queue::dead', p.topic)

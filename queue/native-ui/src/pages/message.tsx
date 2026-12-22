@@ -31,6 +31,7 @@ import {
   clockNow,
   deadCount,
   deadOf,
+  isActing,
   lettersOf,
   now,
   overview,
@@ -86,6 +87,7 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
   const [diff, setDiff] = createSignal(true)
   const [busy, setBusy] = createSignal(false)
   const [end, setEnd] = createSignal<End | null>(null)
+  const free = () => iii.env.online && !busy() && !isActing(props.queue)
   const copy = async () => {
     await iii.clipboard.writeText(JSON.stringify(draft.data(), null, 2))
     iii.ui.toast('Copied what is inside')
@@ -121,8 +123,10 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
                   icon="trash-2"
                   label="Throw away"
                   tone="danger"
-                  enabled={iii.env.online && !busy()}
-                  onPress={() => void act('thrown', () => throwAway(props.queue, [props.letter()], draft.title()))}
+                  enabled={free()}
+                  onPress={() =>
+                    void act('thrown', () => throwAway(props.queue, [props.letter()], { name: draft.title() }))
+                  }
                 />
                 <Button
                   testTag="fix"
@@ -139,7 +143,7 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
                   kind="primary"
                   weight={1}
                   loading={busy()}
-                  enabled={iii.env.online}
+                  enabled={free()}
                   onPress={() => void putBack()}
                 >
                   Put back
@@ -168,7 +172,7 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
                 testTag="put-back"
                 kind="primary"
                 loading={busy()}
-                enabled={iii.env.online && !typedTooLong(draft).length}
+                enabled={free() && !typedTooLong(draft).length}
                 onPress={() => void putBack()}
               >
                 Put back

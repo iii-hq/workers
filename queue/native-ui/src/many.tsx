@@ -2,11 +2,24 @@
 
 import { Button, Column, iii, Meter, Row, Show, Text } from '@iii-dev/native-ui'
 import { putBackAll, throwAway, wentOf } from './actions'
+import { useAim } from './aim'
 import type { Queue } from './model/api'
 import { expiredKind, isExpired } from './model/letters'
 import { lineText, type Move, moveOf, sentText, unheardText } from './model/pace'
 import { count, grouped, listText, plural } from './model/time'
-import { allRead, clock, deadCount, deadKnown, isPart, lettersOf, now, overview, queues, readingOf } from './store'
+import {
+  allRead,
+  clock,
+  deadCount,
+  deadKnown,
+  isActing,
+  isPart,
+  lettersOf,
+  now,
+  overview,
+  queues,
+  readingOf,
+} from './store'
 import { type Ask, SIDE, transportName } from './ui'
 
 /** The queues where some gave up, the quickest to settle first. */
@@ -152,6 +165,15 @@ export const usable = (q: Queue) => {
 export function ManyButtons(props: { queue: Queue; ask: (ask: Ask) => void; small?: boolean; look?: string }) {
   const name = () => props.queue.name
   const good = () => usable(props.queue)
+  const aim = useAim(
+    () => lettersOf(name()),
+    () => [name()],
+  )
+  const free = () => iii.env.online && !isActing(name())
+  const throwAll = () => {
+    const { letters, came } = aim()
+    void throwAway(name(), letters, { came })
+  }
   return (
     <Row gap={8}>
       <Show
@@ -162,8 +184,8 @@ export function ManyButtons(props: { queue: Queue; ask: (ask: Ask) => void; smal
             kind="destructive"
             small={props.small}
             weight={1}
-            enabled={iii.env.online && lettersOf(name()).length > 0}
-            onPress={() => void throwAway(name(), lettersOf(name()))}
+            enabled={free() && lettersOf(name()).length > 0}
+            onPress={throwAll}
           >
             {`Throw away ${lettersOf(name()).length}`}
           </Button>
@@ -174,10 +196,10 @@ export function ManyButtons(props: { queue: Queue; ask: (ask: Ask) => void; smal
           kind="primary"
           small={props.small}
           weight={1}
-          enabled={iii.env.online}
+          enabled={free()}
           onPress={() =>
             allRead(props.queue)
-              ? props.ask({ queue: name(), letters: lettersOf(name()) })
+              ? props.ask({ queue: name(), ...aim() })
               : void putBackAll(name(), deadCount(props.queue))
           }
         >

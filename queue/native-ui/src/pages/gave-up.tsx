@@ -28,12 +28,25 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { putBackAll, throwAway, wentOf } from '../actions'
+import { useAim } from '../aim'
 import { MostSaid } from '../many'
 import { hueOf, isExpired, reasonKey, titleText, underText } from '../model/letters'
 import { waits } from '../model/pace'
 import { count, grouped, plural } from '../model/time'
 import { type Picking, usePicking } from '../picking'
-import { allRead, clock, deadCount, deadOf, lettersOf, now, overview, queueOf, readingOf, useLetters } from '../store'
+import {
+  allRead,
+  clock,
+  deadCount,
+  deadOf,
+  isActing,
+  lettersOf,
+  now,
+  overview,
+  queueOf,
+  readingOf,
+  useLetters,
+} from '../store'
 import { type Ask, Inset, isWide, NoneRead, NoQueue, PutBackSheet, SIDE, Stale, Waiting } from '../ui'
 import { TriagePage } from './triage'
 
@@ -61,6 +74,8 @@ function Letters(props: { params: JsonObject }) {
   const p = usePicking(() => name, typeof props.params.kind === 'string' ? props.params.kind : null)
   const [finding, setFinding] = createSignal(false)
   const [ask, setAsk] = createSignal<Ask | null>(null)
+  const aim = useAim(p.target, p.by)
+  const free = () => iii.env.online && !isActing(name)
   const total = () => {
     const q = queue()
     return q ? deadCount(q) : 0
@@ -87,7 +102,7 @@ function Letters(props: { params: JsonObject }) {
   }
   const goBack = () => {
     if (all() && partly()) void putBackAll(name, total())
-    else setAsk({ queue: name, letters: p.target() })
+    else setAsk({ queue: name, ...aim() })
   }
   const backText = () => `Put back ${grouped(all() && partly() ? total() : p.target().length)}`
   const expiredKind = () => {
@@ -116,15 +131,15 @@ function Letters(props: { params: JsonObject }) {
           <Button
             testTag="throw"
             kind="outline"
-            enabled={iii.env.online}
+            enabled={free()}
             onPress={() => {
-              const [one] = p.target()
-              void throwAway(name, p.target(), one && titleText(one, p.reading()))
+              const { letters, came } = aim()
+              void throwAway(name, letters, { name: letters[0] && titleText(letters[0], p.reading()), came })
             }}
           >
             {`Throw away ${grouped(p.target().length)}`}
           </Button>
-          <Button testTag="put-back" kind="primary" weight={1} enabled={iii.env.online} onPress={goBack}>
+          <Button testTag="put-back" kind="primary" weight={1} enabled={free()} onPress={goBack}>
             {backText()}
           </Button>
         </Row>

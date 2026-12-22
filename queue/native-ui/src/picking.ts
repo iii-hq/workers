@@ -39,6 +39,23 @@ export function usePicking(queue: () => string, first?: string | null) {
     else next.delete(id)
     setPicked(next)
   }
-  return { kind, setKind, reason, setReason, text, setText, picked, setPicked, reading, shown, chosen, target, toggle }
+  /** What the person did to the list themselves. */
+  const by = () => [queue(), kind(), reason(), text(), picked()]
+  return {
+    by,
+    kind,
+    setKind,
+    reason,
+    setReason,
+    text,
+    setText,
+    picked,
+    setPicked,
+    reading,
+    shown,
+    chosen,
+    target,
+    toggle,
+  }
 }
 export type Picking = ReturnType<typeof usePicking>
