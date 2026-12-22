@@ -518,16 +518,20 @@ fn runs_adapter(raw: &RawConfig, row: &Builtin, declared: &[PathBuf]) -> bool {
 /// scope (`@you/<name>@1`), or as a folder in a path
 /// (`…/node_modules/<name>/dist/index.js`).
 pub(crate) fn names_package(arg: &str, name: &str) -> bool {
-    let spec = arg.rsplit_once('=').map_or(arg, |(_, v)| v);
+    // Only an option's `=`: a version range holds one too (`<name>@>=1`).
+    let spec = match arg.split_once('=') {
+        Some((option, v)) if option.starts_with('-') => v,
+        _ => arg,
+    };
     let spec = spec.rsplit_once("npm:").map_or(spec, |(_, v)| v);
-    let named = spec
-        .strip_prefix(name)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '/']));
-    named
-        || arg.ends_with(&format!("/{name}"))
-        || ["/", "@"]
-            .iter()
-            .any(|end| arg.contains(&format!("/{name}{end}")))
+    // A fork: the same name under a scope.
+    let scoped = spec.strip_prefix('@').and_then(|s| s.split_once('/'));
+    let named = [Some(spec), scoped.map(|(_, s)| s)]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.strip_prefix(name))
+        .any(|rest| rest.is_empty() || rest.starts_with(['@', '/']));
+    named || arg.contains(&format!("/{name}/")) || arg.ends_with(&format!("/{name}"))
 }
 
 fn absolute_dirs(agent_path: Option<&str>) -> Vec<PathBuf> {
@@ -1452,6 +1456,9 @@ mod tests {
             "@you/pi-acp@1.0.0",
             "--package=@you/pi-acp@1.0.0",
             "npm:@you/pi-acp@1",
+            // A range holds an `=` of its own.
+            "pi-acp@>=0.0.36",
+            "--package=pi-acp@>=0.0.36",
         ];
         for arg in forks {
             assert!(names_package(arg, "pi-acp"), "{arg}");
@@ -1460,6 +1467,8 @@ mod tests {
             "@you/pi-acp-extra@1.0.0",
             "pi-acp-extra",
             "@you/my-pi-acp@1.0.0",
+            // A folder, not a package under a scope.
+            "/srv/pi-acp@staging/run.js",
         ];
         for arg in others {
             assert!(!names_package(arg, "pi-acp"), "{arg}");
