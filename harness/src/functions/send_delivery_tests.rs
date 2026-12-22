@@ -5113,6 +5113,28 @@ mod after_a_stop {
         assert!(turn(&stack).await.abort);
     }
 
+    /// But a stop that ended the compaction after a turn ended nothing else:
+    /// what waited for it gets its turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_of_the_compaction_leaves_what_waited_for_it() {
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        record.status = TurnStatus::Completed;
+        record.continues = true;
+        record.compaction_stopped = true;
+        record.written_at = Some(stack.deps.cancels.tick(None));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        let asked_at = stack.deps.cancels.tick(None);
+        stack.deps.cancels.note_stop("s", asked_at);
+        step(&stack, FIRST).await;
+        let next = turn(&stack).await;
+        assert_eq!(started(&stack), [next.turn_id.as_str()]);
+        assert!(!next.abort);
+        assert!(!stack.deps.cancels.is_fired(&next.turn_id));
+    }
+
     /// It comes when the turn is being written, and finds the one before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_reaches_a_turn_that_is_just_starting() {
