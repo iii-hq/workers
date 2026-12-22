@@ -1466,7 +1466,8 @@ export function pullRequestMessage(s: Status): string {
 }
 
 export function fixMessage(d: Deploy, s: Status): string {
-  return `The deploy ${sha7(d.commit.sha)} of ${envName(s) || 'this environment'} failed at ${failedStage(d)}. Fix it.`
+  const [sha, env] = [sha7(d.commit.sha), envName(s) || 'this environment']
+  return `${planHeld(d) ? `iii cloud's plan blocks ${sha} on ${env}` : `The deploy ${sha} of ${env} failed at ${failedStage(d)}`}. Fix it.`
 }
 
 /** A function result as the card gets it: the `details` of the harness envelope, null on an error. */

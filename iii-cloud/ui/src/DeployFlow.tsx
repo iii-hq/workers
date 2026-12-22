@@ -1337,9 +1337,7 @@ function Follow({
                     size="sm"
                     variant="primary"
                     disabled={launching || !host.chat?.compose}
-                    onClick={async () => {
-                      if (await handOff(host, status, 'deploy_fix', d)) go({ at: 'deploy', env: envId })
-                    }}
+                    onClick={() => void handOff(host, status, 'deploy_fix', d)}
                   >
                     {sendLabel(status, 'deploy_fix', 'Fix with your agent')}
                   </Button>

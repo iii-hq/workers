@@ -14,6 +14,7 @@ import {
   type ImportChoice,
   importMessage,
   isFailedDeploy,
+  planHeld,
   pullRequestMessage,
   scopedMessage,
   unsent,
@@ -67,7 +68,7 @@ export async function handOff(
     if (!more.auto) openAgentChat(host, status)
     return true
   }
-  if (kind === 'live_fix' || (kind === 'deploy_fix' && deploy && isFailedDeploy(deploy)))
+  if (kind === 'live_fix' || (kind === 'deploy_fix' && deploy && (isFailedDeploy(deploy) || planHeld(deploy))))
     return startFix(host, status, kind, deploy, text, more.live)
   // The pull request this asks for is open for the checked commit: the step is done, nothing is sent.
   if (!text && kind === 'pull_request' && usablePr(status)) return true
@@ -177,7 +178,7 @@ export type LiveFix = { env: string; worker?: string }
 const FIX_TIMEOUT_MS = 120_000
 
 /**
- * The fix of a failed deployment, or of what is live, in one press: the same request iii cloud sends (`target`). The
+ * The fix of a deployment that failed or that its plan blocks, or of what is live, in one press: the same request iii cloud sends (`target`). The
  * worker starts the chat itself, in the project, reads the failure before anything changes, and follows the fix until
  * it is ready to deploy ("Fix ready" in Needs you). No draft: there is nothing for the person to send.
  */

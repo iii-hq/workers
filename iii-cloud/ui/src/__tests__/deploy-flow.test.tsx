@@ -856,6 +856,37 @@ describe('a deployment iii cloud holds says why and what to do next', () => {
     ])
   const primaries = () => [...el.querySelectorAll('button[data-variant=primary]')].map((b) => b.textContent)
 
+  it('what its plan blocks is fixed in one press, as a failed one: the worker starts the chat, with no draft (D-90)', async () => {
+    const h = await mount(status(blocked), at, {
+      ...cloudList(),
+      'iii-cloud::handoff': {
+        id: 'ho-5',
+        marker: '[m]',
+        delivered: true,
+        session_id: 's-5',
+        reused: false,
+        asks: false,
+      },
+    })
+    const chat = { openDraft: vi.fn(), openConversation: vi.fn() }
+    Object.assign(h.host.chat as object, chat)
+    await click(btn('Fix with your agent'))
+    await flush()
+    const p = boards['deploy-review'].status.project
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)).toEqual([
+      {
+        kind: 'deploy_fix',
+        deployment_id: 'dep-6',
+        text: `iii cloud's plan blocks ${sha(blocked)} on registry · dev. Fix it.`,
+        target: { path: p?.path, cloud_project_id: p?.cloud_project?.id, environment_id: DEV.id },
+      },
+    ])
+    expect(chat.openConversation).toHaveBeenCalledWith('s-5')
+    expect(chat.openDraft).not.toHaveBeenCalled()
+    // It stays on the deployment: that is where the agent's bar is.
+    expect(el.querySelector('.cl-pagehead h2')?.textContent).toBe("Deployment #6 can't start as it is")
+  })
+
   it("1. a plan with blocking problems: can't start, fix or check, no Confirm, cancel with the confirm", async () => {
     const h = await mount(status(blocked), at, {
       ...cloudList(),
