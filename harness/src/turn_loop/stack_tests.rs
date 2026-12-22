@@ -1179,6 +1179,19 @@ async fn a_message_after_a_stop_during_generation_gets_its_own_turn() {
     }
 }
 
+/// So can a send with a key: the turn's own writes keep it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_that_joins_during_generation_stays_known() {
+    let send = json!({"session_id": "s", "turn_id": "t1", "entry_id": "e_idem_k", "ts": 1});
+    let (result, _, turn) = generate_observed(
+        text_reply(0.25)["message"].clone(),
+        json!({ "during_generate": { "sends": [send] } }),
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(turn["sends"][0]["entry_id"], "e_idem_k");
+}
+
 /// A live phase written after the terminal projection would leave a finished
 /// session `working`: nothing writes its status again until the next turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4514,7 +4527,6 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
         "created_at": 1, "updated_at": 1
     })));
     let stored_turn = turn.clone();
-    let generated_turn = turn.clone();
     let narrow_during_generate = hooks["narrow_during_generate"].as_bool() == Some(true);
     // `during_generate`: fields another call writes on the record meanwhile.
     let during_generate = hooks["during_generate"].clone();
@@ -4548,16 +4560,6 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 let Ok(mut stream) = tokio_tungstenite::accept_async(tcp).await else {
                     continue;
                 };
-                if narrow_during_generate {
-                    let mut turn = generated_turn.lock().unwrap();
-                    turn["options"]["functions"] = json!({
-                        "allow": ["session::get"], "deny": [], "expose": "agent_call"
-                    });
-                    turn["functions_acknowledged"] = json!([999]);
-                }
-                for (field, value) in during_generate.as_object().into_iter().flatten() {
-                    generated_turn.lock().unwrap()[field] = value.clone();
-                }
                 let frames: Vec<_> = stream_frames
                     .iter()
                     .chain(std::iter::once(&done))
@@ -4623,6 +4625,19 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     format!("metadata of {function}"),
                     message["metadata"].clone(),
                 ));
+            }
+            // Here, not at a dial: one can come before the request is made.
+            if function == "router::chat" {
+                let mut turn = stored_turn.lock().unwrap();
+                if narrow_during_generate {
+                    turn["options"]["functions"] = json!({
+                        "allow": ["session::get"], "deny": [], "expose": "agent_call"
+                    });
+                    turn["functions_acknowledged"] = json!([999]);
+                }
+                for (field, value) in during_generate.as_object().into_iter().flatten() {
+                    turn[field] = value.clone();
+                }
             }
             if refuse(&function, &data) {
                 if lands(&function, &data) {

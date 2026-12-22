@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::filesystem_scope::FilesystemBoundary;
+use crate::types::content::ContentBlock;
+use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::output::OutputContract;
 
@@ -588,6 +590,11 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// The sends with an idempotency key that this turn took in, written with
+    /// the turn itself: the harness can die before it notes them under
+    /// `harness_idem`. Read them through [`Self::taken`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<IdemRecord>,
     /// A stopped turn already has its `terminal: true` completion. It can come from
     /// the turn's finalizer or from any of its observers going, and those who wait on it
     /// act on each one.
@@ -766,6 +773,22 @@ impl TurnRecord {
         self.stopped_at.is_some_and(|at| self.written_since(at))
     }
 
+    /// The sends this turn answers. None when it was stopped and nothing
+    /// follows it: a client that never heard of its send makes it again, and
+    /// that is what gets the message an answer.
+    pub fn taken(&self) -> &[IdemRecord] {
+        let stopped = self.abort || self.status == TurnStatus::Cancelled;
+        if stopped && !self.written_after_stop() {
+            return &[];
+        }
+        &self.sends
+    }
+
+    /// The send with transcript entry `entry_id`, when this turn took it in.
+    pub fn took(&self, entry_id: &str) -> Option<&IdemRecord> {
+        self.taken().iter().find(|send| send.entry_id == entry_id)
+    }
+
     pub fn written_since(&self, at: i64) -> bool {
         self.written_at >= Some(at)
     }
@@ -851,6 +874,28 @@ pub struct IdemRecord {
     /// text, as the answer to the iii model's card it follows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+}
+
+impl IdemRecord {
+    /// The record of `message`, that turn `turn_id` takes in. `person`: a
+    /// person sent it.
+    pub(crate) fn of(
+        session_id: &str,
+        turn_id: &str,
+        entry_id: &str,
+        message: &AgentMessage,
+        person: bool,
+    ) -> Self {
+        let has_text = matches!(message, AgentMessage::User(user)
+            if !ContentBlock::join_text(&user.content).trim().is_empty());
+        Self {
+            session_id: session_id.to_string(),
+            turn_id: turn_id.to_string(),
+            entry_id: entry_id.to_string(),
+            ts: AgentMessage::now_ms(),
+            person: person && has_text,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -953,6 +998,7 @@ pub(crate) mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,

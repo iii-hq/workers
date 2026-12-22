@@ -697,6 +697,131 @@ test('memory and memory-consolidate model fields are automatic pickers', async (
   assert.doesNotMatch(JSON.stringify(manifest.workerConfigurationManifest), /first router model/)
 })
 
+async function loadMemoryProviders() {
+  const result = await esbuild.build({
+    entryPoints: ['src/configuration-forms/memory-providers.ts'],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    write: false,
+    logLevel: 'silent',
+  })
+  return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`)
+}
+
+test('memory opens with privacy, then each feature that calls a model', async () => {
+  const manifest = await loadManifest()
+  const { sections } = manifest.workerConfigurationSpecs.get('memory')
+  assert.deepEqual(
+    sections.map((section) => section.title),
+    ['Privacy', 'Extraction', 'Embeddings', 'Storage and recall', 'Learned rules'],
+  )
+  const fields = sections.flatMap((section) => section.fields)
+  const byPath = (path) => fields.find((field) => field.path.join('.') === path)
+  // An entry stored before the switch existed reads as off, as in Rust.
+  assert.equal(byPath('local_only').defaultValue, undefined)
+  assert.equal(byPath('extraction_model').localOnlyKey, 'local_only')
+  const provider = byPath('embedding_provider')
+  assert.equal(provider.optional, true)
+  assert.equal(provider.optionsFrom.functionId, 'router::embed::providers')
+  assert.deepEqual(
+    provider.optionsFrom.choices({
+      providers: [
+        { id: 'openai', display_name: 'OpenAI', configured: false, locality: 'remote' },
+        { id: 'minilm', display_name: 'minilm', configured: true, locality: 'local' },
+        { id: 'custom', configured: true },
+        { id: ' ' },
+      ],
+    }),
+    [
+      { value: 'openai', label: 'OpenAI (remote, not configured)' },
+      { value: 'minilm', label: 'minilm (local)' },
+      { value: 'custom', label: 'custom (location unknown)' },
+    ],
+  )
+  assert.deepEqual(provider.optionsFrom.choices(undefined), [])
+})
+
+test('memory asks about the draft: cleared choices are automatic, templates stay out', async () => {
+  const { providersRequest } = await loadMemoryProviders()
+  assert.deepEqual(providersRequest({}), {
+    extraction_model: '',
+    embedding_provider: '',
+    embedding_model: '',
+    local_only: false,
+  })
+  assert.deepEqual(
+    providersRequest({
+      local_only: '${MEMORY_LOCAL}',
+      extraction_enabled: false,
+      embeddings_enabled: true,
+      extraction_model: null,
+      embedding_provider: ' minilm ',
+      embedding_model: '${EMBEDDING_MODEL:nomic}',
+    }),
+    {
+      extraction_model: '',
+      embedding_provider: 'minilm',
+      extraction_enabled: false,
+      embeddings_enabled: true,
+    },
+  )
+})
+
+test('memory says when a template keeps an edit out of the preview', async () => {
+  const { templateNote } = await loadMemoryProviders()
+  const draft = { embedding_provider: '${EMBEDDER:minilm}', extraction_model: 'llamacpp::qwen' }
+  assert.match(templateNote('embeddings', draft), /environment variable/)
+  assert.equal(templateNote('extraction', draft), '')
+  assert.match(templateNote('extraction', { local_only: '${LOCAL}' }), /environment variable/)
+  assert.equal(templateNote('embeddings', {}), '')
+})
+
+test('memory says where each feature sends data and when that can cost money', async () => {
+  const { featureView, memoryProvidersFrom } = await loadMemoryProviders()
+  const read = (extraction, embeddings = { state: 'off' }) => memoryProvidersFrom({ extraction, embeddings })
+  assert.equal(memoryProvidersFrom(undefined), null)
+  assert.equal(memoryProvidersFrom({ extraction: { state: 'new-state' }, embeddings: { state: 'off' } }), null)
+
+  const remote = read({
+    state: 'ready',
+    provider: 'anthropic',
+    provider_name: 'Anthropic',
+    model: 'anthropic::claude-fixture',
+    locality: 'remote',
+    reason: 'provider_default',
+    last_error: 'provider error 429',
+  })
+  const view = featureView('extraction', remote.extraction)
+  assert.equal(view.badge.label, 'Remote')
+  assert.equal(view.lines[0], 'Anthropic · anthropic::claude-fixture')
+  assert.match(view.lines.join(' '), /Automatic: .*may charge/)
+  assert.equal(view.problem, 'provider error 429')
+  assert.deepEqual(featureView('embeddings', remote.embeddings).lines, ['Nothing is sent.'])
+
+  const local = read({ state: 'ready', provider: 'llamacpp', locality: 'local', reason: 'pinned' })
+  assert.match(featureView('extraction', local.extraction).lines.join(' '), /no provider charge/)
+
+  // A provider that does not say, or a router that reports nothing, is never called local.
+  const silent = read({ state: 'ready', provider: 'custom' })
+  assert.equal(featureView('extraction', silent.extraction).badge.label, 'Unknown')
+  assert.match(featureView('extraction', silent.extraction).lines.join(' '), /Treat it as remote/)
+
+  // A backfill failure is not a recall failure, and an untried model is not called confirmed.
+  const waiting = read({ state: 'off' }, { ...remote.embeddings, state: 'ready', provider: 'openai', model: 'm', confirmed: false, backfill_error: 'bank main: 429' })
+  const pending = featureView('embeddings', waiting.embeddings)
+  assert.match(pending.lines.join(' '), /Not confirmed yet/)
+  assert.equal(pending.problem, 'Some memories are not embedded yet. bank main: 429')
+
+  // Blocked: what stops, and where it would go once allowed, before it is allowed.
+  const blocked = read({ state: 'blocked', detail: 'local-only mode: none' })
+  const held = featureView('extraction', blocked.extraction, remote.extraction)
+  assert.equal(held.badge.label, 'Blocked')
+  assert.match(held.lines[0], /not remembered/)
+  assert.match(held.lines[1], /With Local only off, it goes to Anthropic .*may charge/)
+  assert.equal(featureView('embeddings', blocked.extraction).lines.length, 1)
+})
+
 test('memory-consolidate groups schedule, scope and model', async () => {
   const manifest = await loadManifest()
   const spec = manifest.workerConfigurationSpecs.get('memory-consolidate')

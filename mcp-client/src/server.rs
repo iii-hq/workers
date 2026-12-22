@@ -46,6 +46,7 @@ use crate::config::{
 use crate::credential_store::VaultCredentialStore;
 use crate::functions::SecretChange;
 use crate::host::{EventKind, Handler, Host, ServerEvent};
+use crate::managed::scopes::Ceiling;
 use crate::prompts::{self, PromptInfo, prompt_wanted};
 use crate::reconcile::{
     Registry, Skipped, Target, ToolInfo, Wanted, WantedSet, function_id, tool_wanted,
@@ -189,6 +190,8 @@ pub struct ServersList {
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ServerView {
+    /// True for an entry from the console configuration.
+    pub manual: bool,
     pub name: String,
     /// `http` or `stdio`.
     pub transport: String,
@@ -286,6 +289,7 @@ impl std::fmt::Debug for LoginStart {
 /// to, the resolved URL that store is bound to, and the issuer rule of the
 /// provider's metadata.
 struct Login {
+    managed: bool,
     session: AuthorizationSession,
     store: VaultCredentialStore,
     url: String,
@@ -350,8 +354,13 @@ async fn oauth_manager(
 async fn discover(
     manager: &mut AuthorizationManager,
     challenge: Option<&str>,
+    ceiling: Option<&Ceiling>,
 ) -> Result<auth::IssuerRule, AuthError> {
-    let resolution = manager.resolve_metadata_from_challenge(challenge).await?;
+    let mut resolution = manager.resolve_metadata_from_challenge(challenge).await?;
+    if let Some(limit) = ceiling {
+        limit.constrain(&mut resolution.metadata)?;
+        manager.set_refresh_scopes(limit.scopes.clone());
+    }
     let rule = auth::IssuerRule::of(&resolution.metadata);
     manager.set_metadata(resolution.metadata);
     Ok(rule)
@@ -453,18 +462,22 @@ fn client_config() -> ClientConfig {
     .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
 }
 
+mod bound;
+
 type Session = RunningService<RoleClient, Notifier>;
 
 /// A session's peer. A call holds it while in flight, and the last holder
 /// ends the session: a reconnect never cuts off a call on the old one.
 struct Conn {
+    generation: Option<String>,
     peer: Peer<RoleClient>,
     end: Option<RunningServiceCancellationToken>,
 }
 
 impl Conn {
-    fn new(session: &Session) -> Arc<Conn> {
+    fn new(session: &Session, server: &Server) -> Arc<Conn> {
         Arc::new(Conn {
+            generation: server.generation.lock().unwrap().clone(),
             peer: session.peer().clone(),
             end: Some(session.cancellation_token()),
         })
@@ -836,8 +849,17 @@ struct Spec {
     checked: Checked,
 }
 
+struct Handoff {
+    url: String,
+    manager: AuthorizationManager,
+    generation: Option<String>,
+}
+
 struct Server {
     name: String,
+    // A leading dash cannot occur in a valid server name. Keep approvals
+    // and OAuth sessions separate even if both sources use the same URL.
+    storage_key: String,
     /// Replaced when the entry changes; the server and its registry stay.
     spec: RwLock<Arc<Spec>>,
     host: Arc<dyn Host>,
@@ -859,7 +881,9 @@ struct Server {
     /// one refresh mutex, so every rmcp manager of this server takes a clone.
     store: Mutex<Option<(String, VaultCredentialStore)>>,
     /// A finished sign-in's manager and the URL it is for, for the next connect.
-    handoff: Mutex<Option<(String, AuthorizationManager)>>,
+    handoff: Mutex<Option<Handoff>>,
+    // Written only by the server task as it selects an OAuth manager.
+    generation: Mutex<Option<String>>,
     peer: RwLock<Option<Arc<Conn>>>,
     /// Each session's `Notifier` holds a clone; the server task reads them.
     notes: mpsc::UnboundedSender<ListChanged>,
@@ -913,6 +937,7 @@ impl Server {
         opts: &ManagerOptions,
         name: &str,
         raw: &Value,
+        storage_key: String,
     ) -> Arc<Server> {
         let checked = check_entry(name, raw, opts.stdio_enabled);
         let (state, stage, error) = first_status(&checked);
@@ -924,6 +949,7 @@ impl Server {
             since: now_ms(),
         };
         let server = Arc::new(Server {
+            storage_key,
             name: name.into(),
             spec: RwLock::new(Arc::new(Spec {
                 raw: raw.clone(),
@@ -941,6 +967,7 @@ impl Server {
             challenge: Mutex::default(),
             store: Mutex::default(),
             handoff: Mutex::default(),
+            generation: Mutex::default(),
             peer: RwLock::default(),
             notes,
             notes_rx: tokio::sync::Mutex::new(notes_rx),
@@ -1264,7 +1291,7 @@ impl Server {
                             _ = &mut *stop => break (true, true, None),
                         };
                         reopened.map(|session| {
-                            let conn = Conn::new(&session);
+                            let conn = Conn::new(&session, self);
                             *self.peer.write().unwrap() = Some(conn.clone());
                             cancel = session.cancellation_token();
                             // The old session ends with the last call on it, which
@@ -1603,7 +1630,7 @@ impl Server {
         }
         let approved = || {
             self.approvals
-                .is_approved(&self.name, &spec.checked.fingerprint)
+                .is_approved(&self.storage_key, &spec.checked.fingerprint)
         };
         if !approved() {
             let code = ErrorCode::Unapproved;
@@ -1772,7 +1799,7 @@ impl Server {
         if let Some(template) = template {
             wanted.extend(resource_wanted(&self.name, template.unwrap_or(false)));
         }
-        *self.peer.write().unwrap() = Some(Conn::new(&session));
+        *self.peer.write().unwrap() = Some(Conn::new(&session, self));
         let (prefix, templates) = (self.prefix("prompts"), templates_id(&self.name));
         let untouched = |id: &str| {
             (prompts_failed && id.starts_with(&prefix)) || (template_failed && id == templates)
@@ -1813,9 +1840,9 @@ impl Server {
     /// The manager a finished sign-in left for `url`.
     fn handed_over(&self, url: &str) -> Option<AuthorizationManager> {
         let handed = self.handoff.lock().unwrap().take();
-        handed
-            .filter(|(made_for, _)| made_for == url)
-            .map(|(_, m)| m)
+        let handoff = handed.filter(|h| h.url == url)?;
+        *self.generation.lock().unwrap() = handoff.generation;
+        Some(handoff.manager)
     }
 
     /// The session store bound to `resource`, the resolved URL: never the
@@ -1834,8 +1861,17 @@ impl Server {
                 s.request_failed(CallFailure::LoginRequired);
             }
         });
-        let store = VaultCredentialStore::new(self.host.clone(), &self.name, resource, rejected)
-            .with_secrets(self.secrets.clone());
+        let mut store =
+            VaultCredentialStore::new(self.host.clone(), &self.storage_key, resource, rejected)
+                .with_secrets(self.secrets.clone());
+        if self.name != self.storage_key {
+            store.ceiling = self
+                .spec()
+                .checked
+                .entry
+                .as_ref()
+                .and_then(Ceiling::for_entry);
+        }
         *held = Some((resource.into(), store.clone()));
         store
     }
@@ -1850,7 +1886,7 @@ impl Server {
         let fresh = || {
             VaultCredentialStore::new(
                 self.host.clone(),
-                &self.name,
+                &self.storage_key,
                 &entry.target(),
                 Arc::new(|| {}),
             )
@@ -1870,7 +1906,13 @@ impl Server {
     ) -> Result<Option<AuthorizationManager>, ()> {
         let store = self.store(url);
         let restored: Result<_, AuthError> = async {
-            if challenge.is_some()
+            let store = if self.name != self.storage_key {
+                store.for_restore().await?
+            } else {
+                store
+            };
+            let generation = store.generation();
+            if (challenge.is_some() || store.ceiling.is_some())
                 && store
                     .load()
                     .await?
@@ -1878,9 +1920,10 @@ impl Server {
             {
                 return Ok(None);
             }
+            let limit = store.ceiling.clone();
             let mut manager = oauth_manager(url, store).await?;
-            if challenge.is_some() {
-                discover(&mut manager, challenge).await?;
+            if challenge.is_some() || limit.is_some() {
+                discover(&mut manager, challenge, limit.as_ref()).await?;
             }
             if !manager.initialize_from_store().await? {
                 return Ok(None);
@@ -1890,11 +1933,24 @@ impl Server {
                 let config = OAuthClientConfig::new(client_id, url).with_client_secret(secret);
                 manager.configure_client(config)?;
             }
+            *self.generation.lock().unwrap() = generation;
             Ok(Some(manager))
         }
         .await;
         restored.map_err(|e| {
             let (stage, message) = match e {
+                AuthError::CredentialStoreError(reason)
+                    if matches!(
+                        reason.as_str(),
+                        crate::credential_store::SCOPE_REFUSED
+                            | crate::credential_store::SESSION_CHANGED
+                    ) =>
+                {
+                    (
+                        Stage::Authorize,
+                        "the saved sign-in no longer matches this account",
+                    )
+                }
                 AuthError::CredentialStoreError(_) => (
                     Stage::Secret,
                     "the sign-in session could not be read: the secrets worker did not answer",
@@ -2512,6 +2568,7 @@ impl Server {
             })
             .collect();
         ServerView {
+            manual: self.storage_key == self.name,
             name: self.name.clone(),
             transport: transport.into(),
             target,
@@ -2522,7 +2579,7 @@ impl Server {
             error: status.error,
             approved: self
                 .approvals
-                .is_approved(&self.name, &spec.checked.fingerprint),
+                .is_approved(&self.storage_key, &spec.checked.fingerprint),
             fingerprint: spec.checked.fingerprint.clone(),
             protocol_version: info.protocol_version.clone(),
             server_info: info.server_info.clone(),
@@ -2573,6 +2630,7 @@ impl Server {
 }
 
 pub struct Manager {
+    pub(crate) control: crate::managed::Control,
     host: Arc<dyn Host>,
     approvals: Arc<Approvals>,
     opts: ManagerOptions,
@@ -2589,6 +2647,14 @@ impl Manager {
     /// Starts reading the approvals at once, whatever the config holds, so a
     /// write by anyone else after the start is seen as one.
     pub fn new(host: Arc<dyn Host>, opts: ManagerOptions) -> Arc<Manager> {
+        Self::new_with_policy(Default::default(), host, opts)
+    }
+
+    pub fn new_with_policy(
+        policy: crate::managed::Policy,
+        host: Arc<dyn Host>,
+        opts: ManagerOptions,
+    ) -> Arc<Manager> {
         let approvals = Arc::new(Approvals::new());
         let (h, a, t) = (host.clone(), approvals.clone(), opts.timings);
         let load = tokio::spawn(async move {
@@ -2598,6 +2664,7 @@ impl Manager {
             }
         });
         Arc::new(Manager {
+            control: crate::managed::Control::new(policy),
             host,
             approvals,
             opts,
@@ -2630,26 +2697,124 @@ impl Manager {
     /// Restarts only the entries whose raw value changed: an equal entry
     /// sees no reconnect, no registry operation and no event.
     pub async fn apply_config(self: &Arc<Self>, raw: RawConfig) {
+        self.apply_entries(raw, &BTreeSet::new()).await;
+    }
+
+    pub(crate) async fn apply_unrelated(self: &Arc<Self>, mut raw: RawConfig) {
+        let mut managed = BTreeSet::new();
+        for (name, s) in self.servers.lock().await.iter() {
+            if self.control.policy.covers(name) {
+                raw.0.insert(name.clone(), s.spec().raw.clone());
+                if s.storage_key != *name {
+                    managed.insert(name.clone());
+                }
+            }
+        }
+        self.apply_entries(raw, &managed).await;
+    }
+
+    pub(crate) async fn approved_manual(&self, name: &str, fp: &str, raw: &Value) -> bool {
+        let servers = self.servers.lock().await;
+        let Some(server) = servers.get(name) else {
+            return false;
+        };
+        let spec = server.spec();
+        server.storage_key == name
+            && spec.raw == *raw
+            && spec.checked.fingerprint == fp
+            && spec.checked.entry.as_ref().is_some_and(|entry| {
+                !entry.disabled && matches!(entry.transport, Transport::Http(_))
+            })
+            && self.approvals.is_approved(name, fp)
+    }
+
+    pub(crate) async fn has_managed(&self, name: &str) -> bool {
+        self.servers
+            .lock()
+            .await
+            .get(name)
+            .is_some_and(|s| s.storage_key != name)
+    }
+
+    pub(crate) async fn loaded_managed(&self, name: &str, fp: &str) -> bool {
+        self.servers
+            .lock()
+            .await
+            .get(name)
+            .is_some_and(|s| s.storage_key != name && s.spec().checked.fingerprint == fp)
+    }
+
+    pub(crate) async fn retire_managed(&self, name: &str, url: &str) -> Result<(), String> {
+        if self.has_managed(name).await {
+            self.sign_out(name).await?;
+        } else {
+            // Stale entries never start a transport. Clear only their private slot.
+            VaultCredentialStore::new(self.host.clone(), &format!("-{name}"), url, Arc::new(|| {}))
+                .sign_out()
+                .await?;
+        }
+        self.approvals
+            .forget(&*self.host, &format!("-{name}"))
+            .await
+    }
+
+    pub(crate) async fn apply_entries(
+        self: &Arc<Self>,
+        raw: RawConfig,
+        managed: &BTreeSet<String>,
+    ) {
+        let key = |name: &str| {
+            if managed.contains(name) {
+                format!("-{name}")
+            } else {
+                name.to_owned()
+            }
+        };
+        // Only one configuration writer runs at a time. Wait for sessions
+        // on changed names before taking the map lock, so a queued edit of
+        // one server cannot stall a callback on an unrelated server.
+        let changed = {
+            let servers = self.servers.lock().await;
+            let mut names = BTreeSet::new();
+            for (name, server) in servers.iter() {
+                if server.storage_key != key(name) || raw.0.get(name) != Some(&server.spec().raw) {
+                    names.insert(name.clone());
+                }
+            }
+            names.extend(
+                raw.0
+                    .keys()
+                    .filter(|name| !servers.contains_key(*name))
+                    .cloned(),
+            );
+            names
+        };
+        let _sessions = join_all(changed.iter().map(|name| self.control.session(name))).await;
         let mut servers = self.servers.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return;
         }
         let (kept, removed): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut *servers)
             .into_iter()
-            .partition(|(name, _)| raw.0.contains_key(name));
+            .partition(|(name, s)| raw.0.contains_key(name) && s.storage_key == key(name));
         *servers = kept;
         join_all(removed.iter().map(|(name, s)| async move {
             s.stop().await;
             s.emit(EventKind::State);
             self.logins.cancel(name);
+            // A blocked managed entry is dormant. Only explicit replacement
+            // or removal retires its session and approval.
+            if s.storage_key != *name {
+                return;
+            }
             // After the stop: a refresh of the stopped task saved or went.
             if let Some(store) = s.session_store()
                 && let Err(e) = store.sign_out().await
             {
                 tracing::warn!("clearing the sign-in session of removed `{name}` failed: {e}");
             }
-            self.approvals.clear_pending(name);
-            if let Err(e) = self.approvals.forget(&*self.host, name).await {
+            self.approvals.clear_pending(&s.storage_key);
+            if let Err(e) = self.approvals.forget(&*self.host, &s.storage_key).await {
                 tracing::warn!("forgetting the approval of removed `{name}` failed: {e}");
             }
         }))
@@ -2659,7 +2824,7 @@ impl Manager {
             if servers.get(&name).is_some_and(|s| s.spec().raw == value) {
                 continue;
             }
-            self.promote(&name, &fingerprint(&value)).await;
+            self.promote(&key(&name), &fingerprint(&value)).await;
             match servers.get(&name) {
                 Some(s) => {
                     // Started for the entry as it was; disabling keeps the session.
@@ -2673,8 +2838,14 @@ impl Manager {
                     restarts.push(async move { s.restart(Some(spec)).await });
                 }
                 None => {
-                    let server =
-                        Server::start(&self.host, &self.approvals, &self.opts, &name, &value);
+                    let server = Server::start(
+                        &self.host,
+                        &self.approvals,
+                        &self.opts,
+                        &name,
+                        &value,
+                        key(&name),
+                    );
                     servers.insert(name, server);
                 }
             }
@@ -2699,7 +2870,11 @@ impl Manager {
     /// its write) waits in memory for that write and revokes nothing.
     pub async fn approve(&self, name: &str, fingerprint: Option<&str>) -> Result<(), String> {
         let servers = self.servers.lock().await;
+        if !crate::config::valid_name(name) {
+            return Err("invalid server name".into());
+        }
         let loaded = servers.get(name);
+        let name = loaded.map_or(name, |s| &s.storage_key);
         let current = loaded.map(|s| s.spec().checked.fingerprint.clone());
         let fingerprint = match (fingerprint, &current) {
             (Some(fp), _) if !is_fingerprint(fp) => {
@@ -2836,7 +3011,7 @@ impl Manager {
         // Discovery sends requests: only for an entry an operator approved.
         if !self
             .approvals
-            .is_approved(server, &spec.checked.fingerprint)
+            .is_approved(&s.storage_key, &spec.checked.fingerprint)
         {
             return Err(format!("approve `{server}` before signing in"));
         }
@@ -2879,9 +3054,15 @@ impl Manager {
             }
         }
         let store = s.store(&url);
+        let store = if s.storage_key != s.name {
+            store.for_login().map_err(|e| auth::login_error_text(&e))?
+        } else {
+            store
+        };
         let started: Result<_, AuthError> = async {
             let mut manager = oauth_manager(&url, store.clone()).await?;
-            let issuer = discover(&mut manager, challenge.as_deref()).await?;
+            let issuer =
+                discover(&mut manager, challenge.as_deref(), store.ceiling.as_ref()).await?;
             AuthorizationSession::new(manager, request)
                 .await
                 .map(|session| (session, issuer))
@@ -2890,9 +3071,23 @@ impl Manager {
         .await;
         let (session, issuer) = started.map_err(|e| auth::login_error_text(&e))?;
         let authorize_url = session.get_authorization_url().to_string();
+        let consent = url::Url::parse(&authorize_url).map_err(|_| "invalid authorization URL")?;
+        if !consent
+            .query_pairs()
+            .filter(|(k, _)| k == "redirect_uri")
+            .map(|(_, v)| v)
+            .eq([redirect_uri.as_str()])
+            || store
+                .ceiling
+                .as_ref()
+                .is_some_and(|limit| !limit.permits_link(&consent))
+        {
+            return Err("authorization URL differs from the sign-in request".into());
+        }
         let state = auth::state_of(&authorize_url).ok_or("sign-in failed")?;
         let now = std::time::Instant::now();
         let login = Login {
+            managed: s.storage_key != s.name,
             session,
             store,
             url,
@@ -2929,11 +3124,25 @@ impl Manager {
                 "this address holds no sign-in state; paste the whole address the browser ended on",
             )
         })?;
+        let name = self
+            .logins
+            .server_for(&state)
+            .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
+        let _guard = self.control.selected(&name).await;
         let now = std::time::Instant::now();
+        // A managed sign-in is completed by the HTTP route only. A pasted
+        // address or a direct call must leave its pending state untouched.
+        let native = iii_sdk::current_invocation().is_some_and(|ctx| {
+            ctx.function_id == crate::functions::OAUTH_CALLBACK
+                && ctx
+                    .activation
+                    .is_some_and(|a| self.control.callback.get() == Some(&a.observer_id))
+        });
+        let allowed = |login: &Login| !login.managed || native;
         if refuse_code {
             // Spent only when its issuer passes, as rmcp spends a code's state.
             let issuer = auth::issuer_of(callback_url);
-            let pass = |login: &Login| login.issuer.accepts(issuer.as_deref());
+            let pass = |login: &Login| allowed(login) && login.issuer.accepts(issuer.as_deref());
             let (name, _) = self
                 .logins
                 .take_if(&state, now, pass)
@@ -2944,7 +3153,7 @@ impl Manager {
         }
         let (name, login) = self
             .logins
-            .take(&state, now)
+            .take_if(&state, now, allowed)
             .ok_or_else(|| LoginFailure::new(NONE_WAITING))?;
         self.emit_login(&name);
         let answered_without_code = auth::answered_without_code(callback_url, &login.issuer);
@@ -2967,10 +3176,15 @@ impl Manager {
                 }
                 return Err(LoginFailure::new(format!("no server named `{name}`")));
             };
-            *s.handoff.lock().unwrap() = Some((login.url, login.session.auth_manager));
+            *s.handoff.lock().unwrap() = Some(Handoff {
+                url: login.url,
+                manager: login.session.auth_manager,
+                generation: login.store.generation(),
+            });
             s.restart(None).await;
             s
         };
+        drop(_guard);
         let mut status = s.status.subscribe();
         let mut limit = self.opts.timings.http_handshake + self.opts.timings.list;
         if let Some(deadline) = wait_until {
@@ -3032,6 +3246,7 @@ impl Manager {
 
     pub async fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.control.stop();
         self.load.abort();
         let mut servers = self.servers.lock().await;
         join_all(std::mem::take(&mut *servers).values().map(|s| s.stop())).await;

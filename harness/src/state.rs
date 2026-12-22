@@ -1263,6 +1263,23 @@ pub async fn put_idem(
     state_set(iii, IDEM_SCOPE, key, value, timeout_ms).await
 }
 
+/// Note the keys of `sends` before what holds them goes: a turn record that
+/// another replaces, a queue row. The send itself does it when it returns, so
+/// only one the harness died in is missing. Best effort, as there.
+pub(crate) async fn note_sends(iii: &IIIClient, sends: &[IdemRecord], timeout_ms: u64) {
+    for send in sends {
+        let Some(key) = crate::ids::idem_key_of(&send.entry_id) else {
+            continue;
+        };
+        if matches!(get_idem(iii, &key, timeout_ms).await, Ok(Some(_))) {
+            continue;
+        }
+        if let Err(error) = put_idem(iii, &key, send, timeout_ms).await {
+            tracing::warn!(session_id = %send.session_id, %error, "could not note a send's idempotency key");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

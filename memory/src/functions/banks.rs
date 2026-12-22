@@ -47,7 +47,7 @@ pub async fn create(
 async fn info(deps: &Deps, bank: &Bank) -> BankInfo {
     let cfg = deps.config().await;
     let (memories, pinned) = bank.counts().await;
-    let space = crate::embed_client::current_model(&cfg.embedding_model).unwrap_or_default();
+    let space = crate::embed_client::current_model(&cfg.embed_target()).unwrap_or_default();
     // Most used first, ties by name.
     let mut sizes = bank.entities(|_| true).await;
     sizes.retain(|(e, _)| e != crate::scope::LAYER_ENTITY);
