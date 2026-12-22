@@ -10,6 +10,7 @@ import {
   HtmlView,
   Image,
   iii,
+  ListRow,
   Markdown,
   Page,
   Scroll,
@@ -34,6 +35,7 @@ defineApp({
           </Scroll>
           <Markdown text="![](a.png)" images={{ 'a.png': {} }} />
           <DataGrid source={rows} columns={[{ id: 'id', title: 'id' }]} checked={[]} />
+          <ListRow title="Count a coupon once" subtitle="1 check failed" subtitleTone="danger" />
           <Diff before="npm" after="pnpm" kind="words" />
           <Chart kind="bar" series={[1]} ahead={[2]} />
           <Waveform source="mic" />

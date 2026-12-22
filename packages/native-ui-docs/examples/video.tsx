@@ -1,8 +1,10 @@
 /**
  * Video plays a recording the worker has, in the page. Nothing is fetched
- * before the person taps it, so give it a `poster` or at least `seconds`.
- * `marks` are the moments worth going to; `at` goes to one when it changes
- * (never feed it what `onTime` says: the bar would pull against the person).
+ * before the person taps it or `at` asks for a moment, so give it a `poster`
+ * or at least `seconds`. `marks` are the moments worth going to; `at` goes to
+ * one each time it is set, also the same one again, as its signal speaks each
+ * time (never feed it what `onTime` says: the bar would pull against the
+ * person).
  */
 import { Column, createSignal, defineApp, For, ListRow, Page, Scroll, Video } from '@iii-dev/native-ui'
 
@@ -15,7 +17,7 @@ const MARKS = [
 ]
 
 function Root() {
-  const [at, setAt] = createSignal<number | null>(null)
+  const [at, setAt] = createSignal<number | null>(null, { equals: false })
   const [time, setTime] = createSignal(0)
   /** The last moment that passed. */
   const current = () => MARKS.filter((m) => m.at <= time()).pop()

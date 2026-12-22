@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { generate, staleFiles } from '../scripts/gen-catalog.mjs'
-import { TYPES, type TypeSpec } from '../src/generated/catalog'
+import { LIMITS, TYPES, type TypeSpec } from '../src/generated/catalog'
 import { createNode, setNamedProp } from '../src/runtime/tree'
-import { pkg } from './helpers'
+import { fixture, pkg } from './helpers'
 
 const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
 
@@ -20,7 +20,6 @@ describe('the generated catalog', () => {
     for (const name of Object.keys(catalog.enums)) expect(ts).toContain(`  ${name}: [`)
     for (const op of catalog.protocol.vmToHost) expect(ts).toContain(`  ${op.name}: ${op.code},`)
     for (const r of catalog.protocol.requests) expect(ts).toContain(`  ${r.name}: ${r.method},`)
-    expect(ts).toContain(`maxMessageBytes: ${catalog.limits.maxMessageBytes},`)
     const props = files['src/generated/props.ts']
     // List and DataGrid have props of their own over the generated ones (list.ts).
     const base = (name: string) => (['List', 'DataGrid'].includes(name) ? `${name}Base` : name)
@@ -28,6 +27,11 @@ describe('the generated catalog', () => {
     expect(props).toContain('onLongPress?: (x: number, y: number) => void')
     expect(props).toContain('onChange?: (checked: boolean) => void')
     expect(props).toContain('onEdit?: (path: ValuePath, value: JsonValue) => void')
+  })
+
+  it('gives an app every limit, and a bundle only the ones it reads', async () => {
+    expect({ ...LIMITS }).toEqual(catalog.limits)
+    expect(await fixture('tree')).not.toContain('maxGridSummaryParts')
   })
 
   it('says the same of every type in the short table each bundle carries', () => {

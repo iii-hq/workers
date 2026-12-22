@@ -1,4 +1,4 @@
-/** Catalogue 6, data: a Diff word by word, a DataGrid with marked rows, a Chart with what is ahead. */
+/** Catalogue 6, data: a Diff word by word, a DataGrid with marked rows, a Chart with what is ahead, a row's reason. */
 import {
   Chart,
   Column,
@@ -8,6 +8,7 @@ import {
   Diff,
   defineApp,
   type GridColumn,
+  ListRow,
   Page,
   Text,
 } from '@iii-dev/native-ui'
@@ -73,6 +74,13 @@ function Root() {
           onSelect={setBar}
         />
         <Text testTag="said">{`${checked().join(' ')} / ${bar() ?? 'none'}`}</Text>
+        <ListRow
+          testTag="reason"
+          title="Count a coupon once"
+          subtitle="Mira approved, 1 check failed"
+          subtitleTone={bar() === undefined ? 'danger' : 'default'}
+        />
+        <ListRow testTag="path" title="coupon.ts" subtitle="packages/checkout/src/coupon.ts" subtitleMono />
       </Column>
     </Page>
   )
