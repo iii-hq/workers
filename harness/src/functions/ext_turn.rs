@@ -183,6 +183,24 @@ pub struct ExtTurnRecord {
 }
 
 impl ExtTurnRecord {
+    /// The send this turn runs, as [`TurnRecord::taken`]: none when its agent
+    /// never got the message or was stopped, for then the same send is new.
+    ///
+    /// [`TurnRecord::taken`]: crate::types::turn::TurnRecord::taken
+    fn taken(&self) -> Option<IdemRecord> {
+        let undelivered = self.status == TurnStatus::Failed && self.undelivered_entry_id.is_some();
+        if undelivered || self.stopping || self.status == TurnStatus::Cancelled {
+            return None;
+        }
+        Some(IdemRecord {
+            session_id: self.session_id.clone(),
+            turn_id: self.turn_id.clone(),
+            entry_id: self.user_entry_id.clone()?,
+            ts: self.started_at,
+            person: false,
+        })
+    }
+
     fn opts(&self) -> TurnOpts {
         TurnOpts {
             model: self.model.clone(),
@@ -447,7 +465,7 @@ pub async fn send(
         None => None,
     };
     if let Some(key) = &req.idempotency_key
-        && let Some(first) = crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?
+        && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
         super::send::validate_idempotency_session(&first, req.session_id.as_deref())?;
         let mut response = accepted(first.session_id, first.turn_id);
@@ -881,6 +899,24 @@ async fn queue_notification(
     Ok(())
 }
 
+/// The earlier send with this key: as it was noted, else as the session's
+/// turn runs it, when the harness died before noting it.
+async fn known_send(
+    deps: &Deps,
+    key: &str,
+    session_id: Option<&str>,
+) -> Result<Option<IdemRecord>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let noted = crate::state::get_idem(&deps.iii, key, timeout).await?;
+    let (None, Some(session_id)) = (&noted, session_id) else {
+        return Ok(noted);
+    };
+    let entry_id = ids::idem_user_entry_id(key);
+    let turn = get_record(deps, session_id).await?;
+    let taken = turn.and_then(|turn| turn.taken());
+    Ok(taken.filter(|send| send.entry_id == entry_id))
+}
+
 /// The `harness_idem` key of a launched notification, apart from send keys.
 fn launched_key(session_id: &str, entry_id: &str) -> String {
     format!("launched:{session_id}:{entry_id}")
@@ -1085,6 +1121,10 @@ async fn launch(
         user_entry_id,
         ended_at: None,
     };
+    if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        crate::state::note_sends(&deps.iii, &[send], timeout).await;
+    }
     if !swap_record(deps, previous.as_ref(), Some(&record)).await? {
         return Err(HarnessError::State(format!(
             "the turn record of session {session_id} changed while a turn started"

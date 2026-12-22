@@ -617,6 +617,78 @@ async fn a_repeated_idempotency_key_answers_the_first_response() {
     assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
 }
 
+// Prevents: a message its agent runs twice, when the harness died after it
+// started the turn and before it noted the send's key, and the client, which
+// heard nothing, sent it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_repeated_after_a_crash_is_known_from_its_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let send = |key: &'static str| {
+        handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": key, "idempotency_key": key })),
+        )
+    };
+    let forget_key = || {
+        let key = (crate::state::IDEM_SCOPE.to_string(), "k1".to_string());
+        stack.data.lock().unwrap().state.remove(&key).unwrap();
+    };
+    let turns = || stack.calls("acp-fake::harness::turn").len();
+
+    // While that turn runs, once it ended, and after another one took over.
+    let first = send("k1").await.unwrap();
+    forget_key();
+    let while_it_runs = send("k1").await.unwrap();
+    complete_turn(&stack, &first.turn_id).await;
+    let once_it_ended = send("k1").await.unwrap();
+    let next = send("k2").await.unwrap();
+    complete_turn(&stack, &next.turn_id).await;
+    let after_another = send("k1").await.unwrap();
+    for again in [while_it_runs, once_it_ended, after_another] {
+        assert_eq!(again.deduplicated, Some(true));
+        assert_eq!(again.turn_id, first.turn_id);
+        assert_eq!((again.queued, again.merged), (None, None));
+    }
+    assert_eq!(turns(), 2);
+    assert!(queued_entries(&stack).await.is_empty());
+}
+
+// Prevents: a message that never gets an answer, when a send repeated after a
+// crash passes for one its agent has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_send_its_agent_never_answered_is_new() {
+    for stopped in [true, false] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        stack.data.lock().unwrap().fail_turn = !stopped;
+        let send = || {
+            handle(
+                &stack.deps,
+                request(json!({ "session_id": "s1", "message": "hello", "idempotency_key": "k1" })),
+            )
+        };
+        let first = send().await.unwrap();
+        if stopped {
+            stop_with_deadline(&stack.deps, &stop_req(None), 50)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(stack.record("s1").await.status, TurnStatus::Cancelled);
+        } else {
+            assert!(stack.record("s1").await.undelivered_entry_id.is_some());
+            stack.data.lock().unwrap().fail_turn = false;
+        }
+        let key = (crate::state::IDEM_SCOPE.to_string(), "k1".to_string());
+        stack.data.lock().unwrap().state.remove(&key).unwrap();
+
+        let again = send().await.unwrap();
+        assert_eq!(again.deduplicated, None);
+        assert_ne!(again.turn_id, first.turn_id);
+        assert_eq!(stack.calls("acp-fake::harness::turn").len(), 2);
+    }
+}
+
 // Prevents: a second writer in the transcript while the agent writes its
 // turn, and a queued message that runs on the previous send's model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -336,6 +336,20 @@ pub struct StartOutcome {
     pub reasoning: Option<ResolvedReasoning>,
 }
 
+impl StartOutcome {
+    /// The answer to a send that was already taken in.
+    fn deduplicated(first: &IdemRecord) -> Self {
+        Self {
+            session_id: first.session_id.clone(),
+            turn_id: first.turn_id.clone(),
+            merged: false,
+            queued: false,
+            deduplicated: true,
+            reasoning: None,
+        }
+    }
+}
+
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
     handle_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, false, None).await
 }
@@ -383,17 +397,23 @@ pub(crate) async fn send_and_settle(
         Some(origin) => iii_activity::with_context(&current.started_from(origin, None), send).await,
         None => send.await,
     }?;
-    // A deduplicated retry appended nothing: its card, if any, was the
-    // original send's to settle, and a card asked since is not its own.
-    let settle = match answer {
-        Some(text) if response.deduplicated.is_none() => {
-            let (deps, session_id) = (deps.clone(), response.session_id.clone());
-            Some(tokio::spawn(async move {
+    let settle = answer.map(|text| {
+        let (deps, session_id) = (deps.clone(), response.session_id.clone());
+        let known = response.deduplicated.is_some();
+        tokio::spawn(async move {
+            if !known {
                 crate::ask_store::note_message(&deps, &session_id, sent_at, &text).await;
-            }))
-        }
-        _ => None,
-    };
+                return;
+            }
+            // A deduplicated retry answers nothing itself, and a card asked
+            // since is not its own. But the harness may have died before the
+            // first send settled its card: look for that one, as at boot.
+            let only = std::collections::BTreeSet::from([session_id]);
+            if let Err(error) = crate::ask_store::heal_answered(&deps, Some(&only)).await {
+                tracing::warn!(%error, "could not check the cards a repeated message answered");
+            }
+        })
+    });
     Ok((response, settle))
 }
 
@@ -861,17 +881,17 @@ async fn start_with_delivery_lock(
         }
         _ => None,
     };
-    let idempotent = match &req.idempotency_key {
-        Some(key) => crate::state::get_idem(&deps.iii, key, cfg.session_timeout_ms).await?,
-        None => None,
-    };
-
     // Steering an EXISTING session may omit `model`: inherit the last turn's
     // model (and provider, unless overridden) instead of failing on a raw
     // missing-field error — a user nudging a live run should not have to
     // re-name the model every time. A NEW session has nothing to inherit.
     let prev = match req.session_id.as_deref() {
         Some(sid) => crate::state::get_turn(&deps.iii, sid, cfg.session_timeout_ms).await?,
+        None => None,
+    };
+    // After the turn: one that replaced another in between noted its keys first.
+    let idempotent = match &req.idempotency_key {
+        Some(key) => known_send(deps, key, prev.as_ref(), cfg.session_timeout_ms).await?,
         None => None,
     };
     if let Some(outcome) = resolve_send_gate(
@@ -1094,7 +1114,6 @@ async fn start_with_delivery_lock(
 
     // Normalise the incoming message and validate its role.
     let asked = message_text(&req.message);
-    let answers_card = person_text(written_at.is_some(), &req).is_some();
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
     let settings = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
@@ -1305,6 +1324,7 @@ async fn start_with_delivery_lock(
                     .as_ref()
                     .is_some_and(|options| options.skills.is_some()),
                 written_at,
+                keyed: req.idempotency_key.is_some(),
                 inherits_prompt,
                 budget_ledger: req
                     .options
@@ -1320,13 +1340,8 @@ async fn start_with_delivery_lock(
     // a person's message: the transcript row itself cannot say (any origin
     // marks a row as no person's for memory, search and handoff).
     if let Some(key) = &req.idempotency_key {
-        let rec = IdemRecord {
-            session_id: session_id.clone(),
-            turn_id: outcome.turn_id.clone(),
-            entry_id: entry,
-            ts: AgentMessage::now_ms(),
-            person: answers_card,
-        };
+        let person = written_at.is_some();
+        let rec = IdemRecord::of(&session_id, &outcome.turn_id, &entry, &message, person);
         let _ = crate::state::put_idem(&deps.iii, key, &rec, cfg.session_timeout_ms).await;
     }
     if let Some(prepared) = side_chat {
@@ -1431,6 +1446,7 @@ pub async fn inject(
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            keyed: false,
             inherits_prompt: true,
             budget_ledger: None,
         },
@@ -1760,6 +1776,10 @@ async fn try_enqueue(
     if existing.status != TurnStatus::Running {
         return Ok(None);
     }
+    if let Some(send) = d.entry_id.and_then(|id| existing.took(id)) {
+        let outcome = StartOutcome::deduplicated(send);
+        return Ok(Some((outcome, send.entry_id.clone())));
+    }
     refuse_other_ledger(&existing, d.budget_ledger)?;
     validate_active_skill_request(true, d.skills_explicit)?;
 
@@ -1999,12 +2019,28 @@ pub(crate) struct Delivery<'a> {
     /// When a person's own message came ([`is_person`]), as a
     /// [`crate::locks::TurnCancels::tick`]. `None`: it is no person's.
     pub written_at: Option<i64>,
+    /// The send had an idempotency key: the turn that takes it in keeps it.
+    pub keyed: bool,
     /// The options carry the prior turn's prompt identity (the send named no
     /// prompt field): a seed re-takes it from the record it seeds over.
     pub inherits_prompt: bool,
     /// The run ledger id the send named (`options.budget_ledger`): checked
     /// against the session's turn before the message lands.
     pub budget_ledger: Option<&'a str>,
+}
+
+impl Delivery<'_> {
+    /// What the turn that takes this send in keeps of it, `None` without a key.
+    fn idem_record(&self, session_id: &str, turn_id: &str) -> Option<IdemRecord> {
+        let entry_id = self.entry_id.filter(|_| self.keyed)?;
+        Some(IdemRecord::of(
+            session_id,
+            turn_id,
+            entry_id,
+            self.message,
+            self.written_at.is_some(),
+        ))
+    }
 }
 
 async fn delivery_guard(
@@ -2596,17 +2632,29 @@ fn resolve_send_gate(
 ) -> Result<Option<StartOutcome>, HarnessError> {
     if let Some(existing) = idempotent {
         validate_idempotency_session(&existing, requested_session_id)?;
-        return Ok(Some(StartOutcome {
-            session_id: existing.session_id,
-            turn_id: existing.turn_id,
-            merged: false,
-            queued: false,
-            deduplicated: true,
-            reasoning: None,
-        }));
+        return Ok(Some(StartOutcome::deduplicated(&existing)));
     }
     validate_active_skill_request(active, skills_explicit)?;
     Ok(None)
+}
+
+/// The earlier send with this key: as it was noted, else as the session's
+/// turn took it in, when the harness died before noting it.
+async fn known_send(
+    deps: &Deps,
+    key: &str,
+    turn: Option<&TurnRecord>,
+    timeout_ms: u64,
+) -> Result<Option<IdemRecord>, HarnessError> {
+    if let Some(noted) = crate::state::get_idem(&deps.iii, key, timeout_ms).await? {
+        return Ok(Some(noted));
+    }
+    let entry_id = ids::idem_user_entry_id(key);
+    let taken = turn.and_then(|turn| turn.took(&entry_id));
+    if let Some(send) = taken {
+        crate::state::note_sends(&deps.iii, std::slice::from_ref(send), timeout_ms).await;
+    }
+    Ok(taken.cloned())
 }
 
 pub(crate) fn validate_idempotency_session(
@@ -2981,6 +3029,12 @@ async fn seed_or_merge(
     let skills_explicit = d.skills_explicit;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     let existing = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    // The same send twice at once: the other one came first.
+    if let (Some(turn), Some(id)) = (&existing, d.entry_id)
+        && let Some(send) = turn.took(id)
+    {
+        return Ok(StartOutcome::deduplicated(send));
+    }
     let copy = match &existing {
         None => hold_of_a_copy(deps, cfg, session_id).await?,
         Some(_) => None,
@@ -3020,7 +3074,9 @@ async fn seed_or_merge(
                     let after_stop = |at| deps.cancels.later_than(at, r.stopped_at);
                     let written_at = d.written_at.filter(|_| !queued).map(after_stop);
                     r.written_at = r.written_at.max(written_at);
-                    if changed || written_at.is_some() {
+                    let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
+                    if changed || written_at.is_some() || send.is_some() {
+                        r.sends.extend(send);
                         r.updated_at = AgentMessage::now_ms();
                         crate::state::put_turn(&deps.iii, &r, cfg.session_timeout_ms).await?;
                     }
@@ -3042,7 +3098,7 @@ async fn seed_or_merge(
                         session_id,
                         options,
                         Some(previous),
-                        Opening::of(d),
+                        Opening::of(session_id, d, queued),
                         d.lineage,
                     )
                     .await
@@ -3057,7 +3113,7 @@ async fn seed_or_merge(
                 session_id,
                 options,
                 previous.as_ref(),
-                Opening::of(d),
+                Opening::of(session_id, d, queued),
                 d.lineage,
             )
             .await
@@ -3141,13 +3197,18 @@ pub(crate) struct Opening {
     pub preview: Option<String>,
     /// See [`TurnRecord::written_at`].
     pub written_at: Option<i64>,
+    /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
+    /// only once it is seeded.
+    pub send: Option<IdemRecord>,
 }
 
 impl Opening {
-    fn of(d: &Delivery<'_>) -> Self {
+    fn of(session_id: &str, d: &Delivery<'_>, queued: bool) -> Self {
         Self {
             preview: message_preview(d.message),
             written_at: d.written_at,
+            // Whoever takes a queued message off the queue notes its key.
+            send: d.idem_record(session_id, "").filter(|_| !queued),
         }
     }
 }
@@ -3219,6 +3280,11 @@ pub(crate) async fn seed_new(
     let function_contract_ledger = carried_contract_ledger(prior);
     let skill_ack = prior.and_then(|record| record.skill_ack.clone());
     let skills_started = prior.is_some_and(|record| record.skills_started);
+    let sends = opening.send.into_iter().map(|send| IdemRecord {
+        turn_id: turn_id.clone(),
+        ..send
+    });
+    let sends = sends.collect();
     // A stop that came after the message is about its turn too, also when it
     // came too early to find one: the turn starts stopped.
     let stopped_since = || deps.cancels.stopped_since(session_id, opening.written_at);
@@ -3269,6 +3335,7 @@ pub(crate) async fn seed_new(
         stopped_at,
         written_at: opening.written_at,
         opened_at: opening.written_at,
+        sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
         validation_retries: 0,
@@ -3282,6 +3349,11 @@ pub(crate) async fn seed_new(
         created_at: now,
         updated_at: now,
     };
+    if let Some(prior) = prior {
+        // Boxed: every way to start a turn wraps this future.
+        let timeout = cfg.session_timeout_ms;
+        Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
+    }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
@@ -4410,6 +4482,7 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,

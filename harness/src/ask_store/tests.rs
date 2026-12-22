@@ -3840,7 +3840,7 @@ fn a_long_message_is_kept_cut_on_a_character_boundary() {
 // after that send (the retry appends nothing, so it answers nothing).
 #[tokio::test]
 async fn a_deduplicated_retry_settles_nothing() {
-    use crate::functions::send::{SendRequest, send_and_settle};
+    use crate::functions::send::SendRequest;
     let (deps, db, server) = fixture().await;
     let keyed = || -> SendRequest {
         serde_json::from_value(json!({"session_id": "s", "message": "Go on",
@@ -3854,10 +3854,50 @@ async fn a_deduplicated_retry_settles_nothing() {
         .unwrap();
     asked_ago(&db, "s", "q", 1_000);
 
-    let (retry, settle) = Box::pin(send_and_settle(&deps, keyed())).await.unwrap();
+    let sent = user_row("e_idem_client-key-1", "Go on", 1, None);
+    let transcript = vec![sent, card_result("t", "q")];
+    db.lock()
+        .unwrap()
+        .transcripts
+        .insert("s".into(), transcript);
+
+    let retry = send_settled(&deps, keyed()).await;
     assert_eq!(retry.deduplicated, Some(true));
-    assert!(settle.is_none());
     assert_eq!(state_of(&db, "s", "q"), "open");
+    server.abort();
+}
+
+// Prevents: a card open for good in every app's Needs-you, when the harness
+// died after it started the turn of the message that answers the card and
+// before it noted the send or settled the card. The client sends it again.
+#[tokio::test]
+async fn a_message_sent_again_after_a_crash_settles_its_card() {
+    let (deps, db, server) = fixture().await;
+    end_turn(&deps, "s").await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let asked_at = asked_ago(&db, "s", "q", 1_000);
+    let open = db.lock().unwrap().rows["s/q"].clone();
+    let answer = person_send("s", "Builds: Isolate");
+    let key = answer.idempotency_key.clone().unwrap();
+    let first = send_settled(&deps, answer.clone()).await;
+    {
+        let mut db = db.lock().unwrap();
+        let noted = (crate::state::IDEM_SCOPE.to_owned(), key.clone());
+        db.state.remove(&noted).unwrap();
+        db.rows.insert("s/q".into(), open);
+        let entry_id = crate::ids::idem_user_entry_id(&key);
+        let sent = user_row(&entry_id, "Builds: Isolate", asked_at + 1, None);
+        let transcript = vec![card_result("t", "q"), sent];
+        db.transcripts.insert("s".into(), transcript);
+    }
+    assert_eq!(state_of(&db, "s", "q"), "open");
+
+    let again = send_settled(&deps, answer).await;
+    assert_eq!(again.deduplicated, Some(true));
+    assert_eq!(again.turn_id, first.turn_id);
+    assert_eq!(state_of(&db, "s", "q"), "answered");
     server.abort();
 }
 

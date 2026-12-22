@@ -2057,6 +2057,7 @@ async fn generate_step(
     {
         record.stopped_at = record.stopped_at.max(durable.stopped_at);
         record.written_at = record.written_at.max(durable.written_at);
+        record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
     }
@@ -3676,7 +3677,9 @@ async fn drain_rows(
         // The retry of a dropped message whose send nobody confirmed is what
         // gets it an answer: its key stays unknown.
         if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
-            keep_key(deps, &row, turn_id, cfg.session_timeout_ms).await;
+            let person = row.written_at.is_some();
+            let send = IdemRecord::of(session_id, turn_id, &row.entry_id, &row.message, person);
+            crate::state::note_sends(&deps.iii, &[send], cfg.session_timeout_ms).await;
         }
         // Retry a transient cleanup failure before letting console edits
         // see an already delivered row. Deleting the same key is idempotent.
@@ -3693,29 +3696,6 @@ async fn drain_rows(
         deleted?;
     }
     Ok(())
-}
-
-/// Note the idempotency key of a queued message before its row goes. Its send
-/// notes the same once it returns; when the harness died before that, the
-/// client sends it again, and only this record says it was delivered.
-async fn keep_key(deps: &Deps, row: &crate::state::QueuedMessage, turn_id: &str, timeout_ms: u64) {
-    let Some(key) = crate::ids::idem_key_of(&row.entry_id) else {
-        return;
-    };
-    let text = match &row.message {
-        AgentMessage::User(user) => ContentBlock::join_text(&user.content),
-        _ => String::new(),
-    };
-    let record = IdemRecord {
-        session_id: row.session_id.clone(),
-        turn_id: turn_id.to_string(),
-        entry_id: row.entry_id.clone(),
-        ts: AgentMessage::now_ms(),
-        person: row.written_at.is_some() && !text.trim().is_empty(),
-    };
-    if let Err(error) = crate::state::put_idem(&deps.iii, &key, &record, timeout_ms).await {
-        tracing::warn!(session_id = %row.session_id, %error, "could not note the key of a queued message");
-    }
 }
 
 /// Note on `record` what a drain delivered: the observers that fired
@@ -5234,6 +5214,8 @@ pub(crate) async fn fail_unenqueued_turn(
     record: &mut TurnRecord,
     error: &HarnessError,
 ) {
+    // The send fails with it: made again, it is new.
+    record.sends.clear();
     let session = deps.session().await;
     let message = format!("could not schedule the turn: {error}");
     if let Err(e) = finalize_failed(deps, &session, record, &message, ENQUEUE_FAILURE).await {
