@@ -1,5 +1,5 @@
 workers:
-  # Deprecated: the code stays, but publish: false keeps it out of CI and releases.
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   a2ui:
     source:
       path: a2ui
@@ -1275,7 +1275,7 @@ workers:
         outputs:
         - dist
     publish: true
-  # Deprecated: the code stays, but publish: false keeps it out of CI and releases.
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   stories:
     source:
       path: stories
@@ -2046,7 +2046,7 @@ workers:
       binary: secrets
       targets: *id001
     publish: true
-  # Deprecated: the code stays, but publish: false keeps it out of CI and releases.
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   security-scan:
     source:
       path: security-scan
@@ -2369,7 +2369,7 @@ workers:
         outputs:
         - dist
     publish: true
-  # Deprecated: the code stays, but publish: false keeps it out of CI and releases.
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   telegram-bot:
     source:
       path: telegram-bot
@@ -2539,7 +2539,7 @@ workers:
         outputs:
         - dist
     publish: true
-  # Deprecated: the code stays, but publish: false keeps it out of CI and releases.
+  # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   vscode:
     source:
       path: vscode

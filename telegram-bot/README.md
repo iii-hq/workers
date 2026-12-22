@@ -1,6 +1,6 @@
 # telegram-bot
 
-> **Deprecated:** this worker is no longer maintained. Its code stays here, but it is out of CI and gets no new releases. Published versions remain installable.
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it has no CI checks of its own and gets no new releases. Published versions remain installable.
 
 A Telegram bridge to the harness agent stack. The worker owns Telegram UX — commands, inline keyboards, live message edits, and approval prompts — and delegates turns, streaming, and durability to `harness`, `session-manager`, and `approval-gate`.
 
