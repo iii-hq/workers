@@ -190,7 +190,7 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "oneOf": [
+    "anyOf": [
       {
         "properties": {
           "decision": {
@@ -202,6 +202,25 @@
         },
         "required": [
           "decision"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "The call goes on with these arguments in place of its own.",
+        "properties": {
+          "decision": {
+            "enum": [
+              "continue"
+            ],
+            "type": "string"
+          },
+          "mutations": {
+            "$ref": "#/definitions/ArgumentsMutation"
+          }
+        },
+        "required": [
+          "decision",
+          "mutations"
         ],
         "type": "object"
       },
@@ -238,6 +257,17 @@
         "type": "object"
       }
     ],
+    "definitions": {
+      "ArgumentsMutation": {
+        "properties": {
+          "arguments": true
+        },
+        "required": [
+          "arguments"
+        ],
+        "type": "object"
+      }
+    },
     "title": "HookOutput"
   }
 }

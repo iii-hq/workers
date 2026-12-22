@@ -6,17 +6,15 @@
 //! gate opens no file: the `ide` worker resolves links, refuses what leaves
 //! the folder and keeps its own list of protected files.
 //!
-//! What still asks: a name that looks like a secret; a hidden file or folder,
-//! but for a few that never hold one; anything in a `config` or `data`
-//! folder, where iii keeps its workers' settings and what they store, keys in
-//! plain text among them; a search, which may print a line of any of those.
+//! What still asks: a closed name (`iii_open_files`): one that looks like a
+//! secret, a hidden file, anything in a `config` or `data` folder. A search
+//! may print a line of any file under its folder, so it passes only with
+//! [`OPEN_FILES_ONLY`], which leaves the closed ones out.
 
-use std::path::{Component, Path};
-
+use iii_open_files::path_is_open;
 use serde_json::Value;
 
 use crate::ladder::CallView;
-use crate::redact::is_credential_key;
 
 const READ: [&str; 2] = ["coder::read-file", "shell::fs::read"];
 /// These answer with names, never with what a file holds.
@@ -27,40 +25,22 @@ const LIST: [&str; 4] = [
     "shell::fs::stat",
 ];
 
-const HIDDEN_BUT_OPEN: [&str; 5] = [
-    ".github",
-    ".gitignore",
-    ".gitattributes",
-    ".editorconfig",
-    ".dockerignore",
-];
-const SETTINGS: [&str; 2] = ["config", "data"];
-/// Words of a file name, its extension included, that say it holds a key.
-const KEYS: [&str; 17] = [
-    "env",
-    "key",
-    "keys",
-    "pem",
-    "p12",
-    "pfx",
-    "ppk",
-    "jks",
-    "keystore",
-    "kdbx",
-    "rsa",
-    "dsa",
-    "ecdsa",
-    "ed25519",
-    "kubeconfig",
-    "tfstate",
-    "tfvars",
-];
+pub const SEARCH: &str = "coder::search";
+/// The argument that keeps a search out of the closed files.
+pub const OPEN_FILES_ONLY: &str = "open_files_only";
+/// The arguments this module judges a call by.
+const JUDGED: [&str; 5] = ["path", "paths", "target", "fs_scope", OPEN_FILES_ONLY];
+
+/// Whether `argument` may hold anything and the call still be open.
+pub fn is_free(argument: &str) -> bool {
+    !JUDGED.contains(&argument)
+}
 
 /// Whether the call only reads, and only what is open in its own folder.
 /// Anything this does not recognise is not: the call then asks, as any other.
 pub fn is_open(call: &CallView<'_>) -> bool {
-    let lists = LIST.contains(&call.function_id);
-    if !lists && !READ.contains(&call.function_id) {
+    let whole_folder = call.function_id == SEARCH || LIST.contains(&call.function_id);
+    if !whole_folder && !READ.contains(&call.function_id) {
         return false;
     }
     // The folder is this machine's: in another namespace the same path is
@@ -82,8 +62,8 @@ pub fn is_open(call: &CallView<'_>) -> bool {
     let Some(paths) = paths(args) else {
         return false;
     };
-    // A listing with no path is of the folder itself.
-    (lists || !paths.is_empty()) && paths.iter().all(|path| path_is_open(root, path))
+    // A listing or a search with no path is of the folder itself.
+    (whole_folder || !paths.is_empty()) && paths.iter().all(|path| path_is_open(root, path))
 }
 
 /// Every path the call names; `None` when one is not where it is expected.
@@ -98,36 +78,6 @@ fn paths(args: &Value) -> Option<Vec<&str>> {
         }
     }
     Some(found)
-}
-
-fn path_is_open(root: &str, path: &str) -> bool {
-    let path = Path::new(path);
-    let inside = if path.is_absolute() {
-        match path.strip_prefix(root) {
-            Ok(inside) => inside,
-            Err(_) => return false,
-        }
-    } else {
-        path
-    };
-    inside.components().all(|part| match part {
-        Component::CurDir => true,
-        Component::Normal(name) => name.to_str().is_some_and(name_is_open),
-        _ => false,
-    })
-}
-
-fn name_is_open(name: &str) -> bool {
-    let name = name.to_lowercase();
-    if HIDDEN_BUT_OPEN.contains(&name.as_str()) {
-        return true;
-    }
-    if name.starts_with(['.', '~']) || SETTINGS.contains(&name.as_str()) {
-        return false;
-    }
-    let words = || name.split(|c: char| !c.is_alphanumeric());
-    !words().any(|word| KEYS.contains(&word) || is_credential_key(word))
-        && !words().collect::<String>().contains("serviceaccount")
 }
 
 #[cfg(test)]
@@ -181,6 +131,22 @@ mod tests {
         for list in LIST {
             assert!(open(list, json!({ "path": "src" })), "{list}");
             assert!(open(list, json!({})), "{list}");
+        }
+    }
+
+    #[test]
+    fn a_search_is_open_where_a_listing_is() {
+        for args in [
+            json!({ "query": "x" }),
+            json!({ "query": "x", "path": "src" }),
+        ] {
+            assert!(open(SEARCH, args.clone()), "{args}");
+        }
+        for path in ["config", ".env", "data/x", "/etc", "../other"] {
+            assert!(
+                !open(SEARCH, json!({ "query": "x", "path": path })),
+                "{path}"
+            );
         }
     }
 
@@ -247,7 +213,6 @@ mod tests {
     fn only_a_read_in_the_stamped_folder_is_open() {
         let path = json!({ "path": "README.md" });
         for function_id in [
-            "coder::search",
             "shell::fs::grep",
             "coder::update-file",
             "coder::delete-file",

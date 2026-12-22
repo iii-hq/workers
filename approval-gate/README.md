@@ -113,14 +113,22 @@ implementation):
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
-   unless the call only reads the conversation's own project (below)
+   unless the call only reads (below)
 
-**Reading the project does not ask.** The person sent the agent to work in
-that folder, so with no rule and no `policy` that decides it, in every mode,
-`coder::read-file` and `shell::fs::read` pass, and so do the listings
-(`coder::list-folder`, `coder::tree`, `shell::fs::ls`, `shell::fs::stat`),
-when the conversation belongs to a project and every path is inside the
-folder the harness stamped on the call. These still ask:
+**What only reads does not ask**, with no rule and no `policy` that decides
+it, in every mode, for a call in the conversation's own namespace.
+
+In any conversation, what the machine has to offer and where iii cloud
+stands: `engine::functions::info`, `directory::skills::list` and `get`,
+`directory::search_functions`, `iii-cloud::status` (`refresh: true` reads
+GitHub and iii cloud again and changes nothing in either) and
+`iii-cloud::machine::status`.
+
+In a conversation of a project, the files of its folder, since the person
+sent the agent to work there: `coder::read-file`, `shell::fs::read`, the
+listings (`coder::list-folder`, `coder::tree`, `shell::fs::ls`,
+`shell::fs::stat`) and `coder::search`, when every path is inside the folder
+the harness stamped on the call. These still ask:
 
 - a file whose name says it holds a key (`.env`, `prod.env`, `*.pem`,
   `*.key`, `id_rsa`, `credentials.json`, `secrets/…`, `*.tfstate`, …);
@@ -128,14 +136,23 @@ folder the harness stamped on the call. These still ask:
   `.gitattributes`, `.editorconfig` and `.dockerignore`;
 - anything in a `config` or `data` folder: iii keeps its workers' settings
   and what they store there, keys in plain text among them;
-- a search (`coder::search`, `shell::fs::grep`), which may print a line of
-  any of those;
-- a conversation with no project, whose folder is the one iii runs in, and
-  a call to another namespace.
+- `shell::fs::grep`, which may print a line of any of those;
+- a file in a conversation with no project, whose folder is the one iii
+  runs in.
+
+A `coder::search` that passes runs with `open_files_only: true`, which the
+gate adds: it looks into none of the files above, and its `notice` tells the
+agent to name one in `path` to search it, which asks. With an `ide` worker
+older than that argument, a search asks.
+
+An `fp::batch` or `fp::pipe` passes when each of its steps would pass alone,
+by the ladder or by the above. One that would not makes the whole ask; so
+does a pipe's step that gets the answer of the step before as a path, or
+that a rule judges by its arguments.
 
 The gate goes by the names; the `ide` worker resolves links, refuses what
 leaves the folder and keeps its own list of protected files. To be asked
-about every read, list the functions in `always_ask`.
+about one of these reads, list its function in `always_ask`.
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).

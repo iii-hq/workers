@@ -16,6 +16,7 @@ iii-worker-paths = { path = "../crates/worker-paths" }
 iii-helpers = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 iii-activity = { path = "../crates/activity" }
+iii-open-files = { path = "../crates/open-files" }
 # Filesystem watch behind shell::on-changed (FSEvents/inotify).
 notify = "8"
 schemars = { version = "0.8", features = ["uuid1"] }

@@ -368,10 +368,22 @@ pub struct HookInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ArgumentsMutation {
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "decision", rename_all = "lowercase")]
 pub enum HookOutput {
     Continue,
-    Deny { reason: String },
+    /// The call goes on with these arguments in place of its own.
+    #[serde(rename = "continue")]
+    ContinueWith {
+        mutations: ArgumentsMutation,
+    },
+    Deny {
+        reason: String,
+    },
     Hold,
 }
 

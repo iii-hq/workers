@@ -1,8 +1,13 @@
 //! Engine-backed integration suite — the worker's production surface
 //! registered against a real iii engine.
 
-use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use iii_sdk::RegisterFunction;
+use iii_sdk::errors::Error;
+use serde_json::{Value, json};
+
+use approval_gate::config::{PolicyConfig, WorkerConfig};
 use approval_gate::testkit::{
     BootOpts, NO_PROJECT_SESSION_ID, PROJECT_SESSION_ID, TestStack, call, hook_input, log_snapshot,
     settle, wait_for, with_stack,
@@ -322,5 +327,280 @@ async fn a_rule_that_denies_reads_denies_the_projects_own_too() {
             assert_eq!((decision.as_str(), held), ("deny", false));
         },
     )
+    .await;
+}
+
+const PROJECT: &str = "/work/site";
+
+/// The gate's answer to a call the harness stamped the project's folder on.
+async fn asked(stack: &TestStack, session_id: &str, function_id: &str, args: Value) -> Value {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let call_id = format!("c_{}", CALLS.fetch_add(1, Ordering::Relaxed));
+    let mut input = hook_input(session_id, &call_id, function_id);
+    input["call"]["arguments"] = args;
+    input["call"]["arguments"]["fs_scope"] =
+        json!({ "root": PROJECT, "grants": [], "boundary": "workspace" });
+    call(&stack.iii, "approval::gate", input).await.unwrap()
+}
+
+async fn passes(stack: &TestStack, session_id: &str, function_id: &str, args: Value) -> bool {
+    asked(stack, session_id, function_id, args).await["decision"] == json!("continue")
+}
+
+async fn configure(stack: &TestStack, change: impl FnOnce(&mut WorkerConfig)) {
+    let mut cfg = stack.config.read().await.as_ref().clone();
+    change(&mut cfg);
+    *stack.config.write().await = cfg.into();
+}
+
+/// The project search, as an `ide` worker with this `request_format` has it.
+fn register_search(stack: &TestStack, request_format: Value) {
+    stack.iii.register_function(
+        "coder::search",
+        RegisterFunction::new_async(|_req: Value| async move { Ok::<_, Error>(json!({})) })
+            .request_format(request_format),
+    );
+}
+
+fn search_that_keeps_out() -> Value {
+    json!({ "type": "object", "properties": { "open_files_only": { "type": "boolean" } } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_machine_offers_and_where_iii_cloud_stands_do_not_ask() {
+    let reads = [
+        ("engine::functions::info", json!({ "function_id": "x::y" })),
+        ("directory::skills::list", json!({})),
+        ("directory::skills::get", json!({ "id": "ide" })),
+        (
+            "directory::search_functions",
+            json!({ "capabilities": ["read"] }),
+        ),
+        ("iii-cloud::status", json!({ "refresh": true })),
+        ("iii-cloud::machine::status", json!({})),
+    ];
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        for (function_id, args) in &reads {
+            for session in ["s_1", NO_PROJECT_SESSION_ID, PROJECT_SESSION_ID] {
+                assert!(
+                    passes(&stack, session, function_id, args.clone()).await,
+                    "{function_id}"
+                );
+            }
+        }
+        // Their neighbours change something, or read more than this.
+        for function_id in [
+            "directory::skills::update",
+            "directory::skills::download",
+            "engine::functions::list",
+            "iii-cloud::check",
+            "iii-cloud::deploy",
+            "iii-cloud::project::status",
+        ] {
+            assert!(
+                !passes(&stack, "s_1", function_id, json!({})).await,
+                "{function_id}"
+            );
+        }
+        // Another namespace is another machine.
+        let mut input = hook_input("s_1", "c_away", "iii-cloud::status");
+        input["call"]["namespace"] = json!("laptop");
+        input["call"]["implicit_namespace"] = json!("default");
+        let away = call(&stack.iii, "approval::gate", input).await.unwrap();
+        assert_eq!(away["decision"], json!("hold"));
+
+        // The deployment's own word wins.
+        let answer = |args| asked(&stack, "s_1", "iii-cloud::status", args);
+        configure(&stack, |cfg| {
+            cfg.always_ask = vec!["iii-cloud::status".into()]
+        })
+        .await;
+        assert_eq!(answer(json!({})).await["decision"], json!("hold"));
+        configure(&stack, |cfg| {
+            cfg.always_ask = vec![];
+            cfg.never = vec!["iii-cloud::status".into()];
+        })
+        .await;
+        assert_eq!(answer(json!({})).await["decision"], json!("deny"));
+        configure(&stack, |cfg| {
+            cfg.never = vec![];
+            cfg.rules = vec![json!("!iii-cloud::status")];
+        })
+        .await;
+        assert_eq!(answer(json!({})).await["decision"], json!("deny"));
+        stack.iii.register_function(
+            "test-policy::asks",
+            RegisterFunction::new_async(|_req: Value| async move {
+                Ok::<_, Error>(json!({ "decision": "needs_approval" }))
+            }),
+        );
+        configure(&stack, |cfg| {
+            cfg.rules = vec![];
+            cfg.policy = Some(PolicyConfig {
+                function_id: "test-policy::asks".into(),
+                timeout_ms: 2_000,
+            });
+        })
+        .await;
+        assert_eq!(answer(json!({})).await["decision"], json!("hold"));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_of_the_project_passes_and_is_kept_out_of_the_closed_files() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        register_search(&stack, search_that_keeps_out());
+        // Whatever the model wrote there.
+        let query = json!({ "query": "needle", "path": "src", "open_files_only": false });
+        let out = asked(&stack, PROJECT_SESSION_ID, "coder::search", query.clone()).await;
+        assert_eq!(out["decision"], json!("continue"));
+        let runs_with = &out["mutations"]["arguments"];
+        assert_eq!(runs_with["open_files_only"], json!(true));
+        assert_eq!(runs_with["query"], json!("needle"));
+        assert_eq!(runs_with["path"], json!("src"));
+
+        for path in ["config", ".env", "/work/other"] {
+            let args = json!({ "query": "needle", "path": path });
+            assert!(
+                !passes(&stack, PROJECT_SESSION_ID, "coder::search", args).await,
+                "{path}"
+            );
+        }
+        for session in ["s_1", NO_PROJECT_SESSION_ID] {
+            assert!(
+                !passes(&stack, session, "coder::search", query.clone()).await,
+                "{session}"
+            );
+        }
+    })
+    .await;
+}
+
+/// An `ide` worker from before `open_files_only` would search everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_that_cannot_be_kept_out_asks() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let query = json!({ "query": "needle" });
+        assert!(!passes(&stack, PROJECT_SESSION_ID, "coder::search", query.clone()).await);
+        register_search(
+            &stack,
+            json!({ "type": "object", "properties": { "query": {} } }),
+        );
+        assert!(!passes(&stack, PROJECT_SESSION_ID, "coder::search", query).await);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_or_a_pipe_passes_when_each_step_would() {
+    let step = |function: &str, payload: Value| json!({ "function": function, "payload": payload });
+    let read = |path: &str| step("coder::read-file", json!({ "path": path }));
+    let status = || json!({ "function": "iii-cloud::status" });
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        register_search(&stack, search_that_keeps_out());
+        let batch = |calls: Vec<Value>| {
+            asked(
+                &stack,
+                PROJECT_SESSION_ID,
+                "fp::batch",
+                json!({ "calls": calls }),
+            )
+        };
+        let pipe = |through: Vec<Value>| {
+            asked(
+                &stack,
+                PROJECT_SESSION_ID,
+                "fp::pipe",
+                json!({ "through": through }),
+            )
+        };
+        let search = step("coder::search", json!({ "query": "x", "path": "src" }));
+        for out in [
+            batch(vec![status(), read("README.md"), search.clone()]).await,
+            pipe(vec![read("README.md"), status(), search.clone()]).await,
+        ] {
+            assert_eq!(out["decision"], json!("continue"));
+            let arguments = &out["mutations"]["arguments"];
+            let steps = arguments.get("calls").unwrap_or(&arguments["through"]);
+            assert_eq!(
+                steps[2]["payload"],
+                json!({
+                    "query": "x", "path": "src", "open_files_only": true
+                })
+            );
+            // The rest goes as it was written.
+            assert!(steps[0].get("payload").is_none() || steps[0] == read("README.md"));
+        }
+
+        // One step that asks holds them all.
+        let with = |mut step: Value, key: &str, value: &str| {
+            step[key] = json!(value);
+            step
+        };
+        for closed in [
+            read(".env"),
+            step("shell::exec", json!({ "command": "ls" })),
+            step("approval::set-mode", json!({ "mode": "full" })),
+            step("fp::batch", json!({ "calls": [status()] })),
+            with(status(), "namespace", "laptop"),
+        ] {
+            assert_eq!(
+                batch(vec![status(), closed.clone()]).await["decision"],
+                "hold",
+                "{closed}"
+            );
+            assert_eq!(
+                pipe(vec![status(), closed.clone()]).await["decision"],
+                "hold",
+                "{closed}"
+            );
+        }
+        assert_eq!(batch(vec![]).await["decision"], "hold");
+        // What a step answers is not known yet: it may not become a path.
+        for into in [
+            "/path",
+            "/paths/0",
+            "/open_files_only",
+            "/pa~0th",
+            "path",
+            "",
+        ] {
+            let threaded = with(read("README.md"), "into", into);
+            assert_eq!(
+                pipe(vec![status(), threaded]).await["decision"],
+                "hold",
+                "{into}"
+            );
+        }
+
+        // A rule about a step counts, and one on its arguments cannot be
+        // judged before the step has them all.
+        configure(&stack, |cfg| cfg.rules = vec![json!("shell::exec")]).await;
+        let exec = step("shell::exec", json!({ "command": "ls" }));
+        assert_eq!(
+            batch(vec![status(), exec.clone()]).await["decision"],
+            "continue"
+        );
+        configure(&stack, |cfg| {
+            cfg.rules = vec![json!({
+                "function": "shell::exec", "action": "allow",
+                "args": { "command": { "equals": "ls" } }
+            })];
+        })
+        .await;
+        assert_eq!(batch(vec![exec.clone()]).await["decision"], "continue");
+        assert_eq!(pipe(vec![exec.clone()]).await["decision"], "continue");
+        assert_eq!(pipe(vec![status(), exec.clone()]).await["decision"], "hold");
+        configure(&stack, |cfg| {
+            cfg.rules = vec![];
+            cfg.never = vec!["coder::read-file".into()];
+        })
+        .await;
+        assert_eq!(
+            batch(vec![status(), read("README.md")]).await["decision"],
+            "hold"
+        );
+    })
     .await;
 }

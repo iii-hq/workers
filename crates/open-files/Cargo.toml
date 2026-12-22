@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "iii-open-files"
+version = "0.1.0"
+edition = "2024"
+description = "Which files of a project an agent may read without an approval, by name"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false

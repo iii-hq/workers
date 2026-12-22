@@ -3,10 +3,11 @@
 //! binary (`CARGO_BIN_EXE_harness`) is unavailable.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use approval_gate::configuration::observe_filesystem_access_watch_hook;
 use approval_gate::testkit::{BootOpts, call, hook_input, state_get, state_set, with_stack};
 use harness::types::TurnRecord;
 use iii_sdk::RegisterFunction;
@@ -305,6 +306,73 @@ async fn an_approval_does_not_wait_for_the_approved_function() {
             until_done(iii, "s_slow", "c_slow").await;
             assert_eq!(started.load(Ordering::SeqCst), 1);
             assert_eq!(ended.load(Ordering::SeqCst), 1);
+        },
+    )
+    .await;
+}
+
+/// A search of the project's folder runs without a person, and what runs is the
+/// search as the gate lets it: kept out of the closed files, in the folder the
+/// harness stamps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_that_does_not_ask_runs_kept_out_of_the_closed_files() {
+    with_harness_stack(
+        BootOpts::needs_approval_with_harness(),
+        |stack| async move {
+            let iii = &stack.iii;
+            let session = json!({"session_id": "s_find", "metadata": {"project_id": "prj_1"}});
+            call(iii, "session::ensure", session)
+                .await
+                .expect("ensure session");
+            let ran = Arc::new(Mutex::new(Vec::new()));
+            let runs = ran.clone();
+            let takes = json!({"type": "object",
+                "properties": {"open_files_only": {"type": "boolean"}}});
+            iii.register_function(
+                "coder::search",
+                RegisterFunction::new_async(move |req: Value| {
+                    runs.lock().unwrap().push(req);
+                    async move { Ok::<_, iii_sdk::errors::Error>(json!({"content_matches": []})) }
+                })
+                .request_format(takes),
+            );
+            let mut turn = turn_record("s_find", "running", json!({}));
+            turn["options"]["metadata"] = json!({"fs_scope": {"root": "/work/site"}});
+            state_set(iii, "harness_turn", "s_find", turn).await;
+
+            let search = |id: &str, arguments: Value| {
+                let call_of = json!({"id": id, "function_id": "coder::search",
+                    "arguments": arguments});
+                let request = json!({"session_id": "s_find", "call": call_of});
+                async move {
+                    call(iii, "harness::function::call", request)
+                        .await
+                        .expect("call")
+                }
+            };
+            let asked = json!({"query": "needle", "open_files_only": false,
+                "fs_scope": {"root": "/", "grants": ["/"]}});
+            // The gate's own second hook, which makes the folder the boundary. The
+            // harness binds it a moment later.
+            observe_filesystem_access_watch_hook(iii);
+            let mut answer = search("c_1", asked.clone()).await;
+            for _ in 0..50 {
+                if answer["pending"] != json!(true) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                answer = search("c_1", asked.clone()).await;
+            }
+            assert_eq!(answer["is_error"], json!(false), "{answer}");
+            let closed = search("c_2", json!({"query": "needle", "path": "config"})).await;
+            assert_eq!(closed["pending"], json!(true), "{closed}");
+
+            let ran = ran.lock().unwrap();
+            assert_eq!(ran.len(), 1, "{ran:?}");
+            assert_eq!(ran[0]["query"], json!("needle"));
+            assert_eq!(ran[0]["open_files_only"], json!(true));
+            assert_eq!(ran[0]["fs_scope"]["root"], json!("/work/site"));
+            assert_eq!(ran[0]["fs_scope"]["grants"], json!([]));
         },
     )
     .await;

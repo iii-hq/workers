@@ -97,6 +97,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "harness",
+ "iii-open-files",
  "iii-sdk",
  "opentelemetry",
  "regex",
@@ -890,6 +891,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-open-files"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

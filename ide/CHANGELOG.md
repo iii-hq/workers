@@ -4,6 +4,12 @@
 
 ### Added
 
+- **`coder::search` takes `open_files_only`.** It looks only into the files an
+  agent may read without an approval: no hidden file, no `config` or `data`
+  folder, no name that says it holds a key, in the matched lines, their
+  context and the path matches. The approval gate sets it on a search it lets
+  through without a person; a `notice` says when something was skipped.
+
 - **Activity provider for the local control plane (0.14.0).** Background jobs are `shell.job`
   activities (`shell::activities::{snapshot,on-changed,command}`), with the caller's Execution
   Context and the process identity. `shell::exec_bg` asks admission control for jobs an agent starts

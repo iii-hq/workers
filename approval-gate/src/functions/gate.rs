@@ -24,7 +24,7 @@
 //! policy configured, such a call walks the ladder without asking the policy
 //! again: the person's allow stands over it.
 
-use super::Deps;
+use super::{Deps, reads};
 use crate::decision;
 use crate::denial::{
     floor_guard_envelope, gate_unavailable_envelope, human_only_denial, never_deny_envelope,
@@ -33,13 +33,12 @@ use crate::denial::{
 use crate::error::ApprovalError;
 use crate::ladder::{self, Asker, CallView, Denial, HoldCause, Outcome};
 use crate::pending;
-use crate::project_read;
 use crate::redact::redact;
 use crate::session;
 use crate::settings;
 use crate::types::{
-    HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
-    PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
+    ArgumentsMutation, HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord,
+    PendingKind, PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
 };
 use crate::words;
 
@@ -159,15 +158,15 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
             }
             Ok(deny(&reason))
         }
-        // 7. Nothing decided about it, and it only reads the conversation's
-        //    own project. A `rules` list that is not valid as a whole might
-        //    have, so then it holds.
-        Outcome::Hold(HoldCause::NoRule)
-            if project_read::is_open(&view)
-                && cfg.rules_if_valid().is_some()
-                && in_a_project(deps, &input.session_id).await =>
-        {
-            Ok(HookOutput::Continue)
+        // 7. Nothing decided about it: it passes when it only reads.
+        Outcome::Hold(HoldCause::NoRule) => {
+            match reads::pass(deps, &cfg, &effective, &view).await {
+                Some(reads::Runs::AsSent) => Ok(HookOutput::Continue),
+                Some(reads::Runs::With(arguments)) => Ok(HookOutput::ContinueWith {
+                    mutations: ArgumentsMutation { arguments },
+                }),
+                None => Ok(hold(deps, &input, &call, started).await),
+            }
         }
         Outcome::Hold(_) => Ok(hold(deps, &input, &call, started).await),
     }
@@ -177,7 +176,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
 /// a folder, the one iii itself was started in, which nobody chose for it.
 /// `"none"` is a person's choice of no project. A failed read is a no: the
 /// call holds.
-async fn in_a_project(deps: &Deps, session_id: &str) -> bool {
+pub(super) async fn in_a_project(deps: &Deps, session_id: &str) -> bool {
     let (_, _, metadata) = fetch_session_context(deps, session_id, SESSION_CONTEXT_BUDGET).await;
     metadata
         .as_ref()

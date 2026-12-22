@@ -958,6 +958,7 @@ dependencies = [
  "iii-activity",
  "iii-console-ui",
  "iii-helpers",
+ "iii-open-files",
  "iii-sdk",
  "iii-worker-paths",
  "libc",
@@ -1076,6 +1077,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-open-files"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"
