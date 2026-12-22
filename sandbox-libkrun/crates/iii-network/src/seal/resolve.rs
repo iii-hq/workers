@@ -8,15 +8,25 @@
 //! exists. It tells a name that does not exist from a lookup that failed.
 //!
 //! ```text
-//! getaddrinfo ─┬─ addresses ───────────────> Ok([..])
-//!              ├─ EAI_NONAME, EAI_NODATA ──> Ok([])   (macOS: a name server must say so too)
-//!              ├─ EAI_AGAIN ───────────────> Err(Temporary)
-//!              └─ any other ───────────────> Err(Resolver)
+//! getaddrinfo ─┬─ an IPv4 address ──────────> Ok([..])
+//!              ├─ only IPv6 ────────────┬───> a name server: "no IPv4 address"?
+//!              ├─ EAI_NONAME, EAI_NODATA ┘      ├─ yes ──────> Ok([IPv6..]) or Ok([])
+//!              │                                └─ other ────> Err(Temporary)
+//!              ├─ EAI_AGAIN ────────────────> Err(Temporary)
+//!              └─ any other ────────────────> Err(Resolver)
 //! ```
+//!
+//! The second question is there because getaddrinfo hides failures. glibc says
+//! "no such name" also when the server failed for one record type only, or
+//! when another source follows `dns` in nsswitch.conf; macOS also with no
+//! network.
 
 use std::ffi::CString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use hickory_resolver::TokioResolver;
+use hickory_resolver::net::{DnsError, NetError};
+use hickory_resolver::proto::op::ResponseCode;
 use libc::c_int;
 
 use super::policy::DestinationFault;
@@ -24,22 +34,56 @@ use super::policy::DestinationFault;
 /// Every address of `name`, in the resolver's order; none when the name does
 /// not exist or has no address. It blocks as long as the host's resolver does.
 pub fn lookup(name: &str) -> Result<Vec<IpAddr>, DestinationFault> {
-    let found = answer(getaddrinfo(name))?;
-    // macOS gives EAI_NONAME also with no network and after a DNS failure.
-    #[cfg(target_os = "macos")]
-    if found.is_empty() {
-        confirm::no_address(name)?;
+    answer(getaddrinfo(name), || ask_name_servers(name))
+}
+
+fn answer(
+    found: Result<Vec<IpAddr>, c_int>,
+    no_ipv4: impl FnOnce() -> Result<(), DestinationFault>,
+) -> Result<Vec<IpAddr>, DestinationFault> {
+    let found = match found {
+        Ok(addresses) if addresses.is_empty() => return Err(DestinationFault::Resolver),
+        Ok(addresses) => addresses,
+        Err(libc::EAI_NONAME | libc::EAI_NODATA) => Vec::new(),
+        Err(libc::EAI_AGAIN) => return Err(DestinationFault::Temporary),
+        Err(_) => return Err(DestinationFault::Resolver),
+    };
+    if !found.iter().any(IpAddr::is_ipv4) {
+        no_ipv4()?;
     }
     Ok(found)
 }
 
-fn answer(found: Result<Vec<IpAddr>, c_int>) -> Result<Vec<IpAddr>, DestinationFault> {
-    match found {
-        Ok(addresses) if addresses.is_empty() => Err(DestinationFault::Resolver),
-        Ok(addresses) => Ok(addresses),
-        Err(libc::EAI_NONAME | libc::EAI_NODATA) => Ok(Vec::new()),
-        Err(libc::EAI_AGAIN) => Err(DestinationFault::Temporary),
-        Err(_) => Err(DestinationFault::Resolver),
+/// Asks the host's name servers. No name server: no network.
+fn ask_name_servers(name: &str) -> Result<(), DestinationFault> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| DestinationFault::Resolver)?
+        .block_on(async {
+            let mut builder = hickory_resolver::Resolver::builder_tokio()
+                .map_err(|_| DestinationFault::Temporary)?;
+            builder.options_mut().timeout = std::time::Duration::from_secs(2);
+            let resolver = builder.build().map_err(|_| DestinationFault::Temporary)?;
+            says_no_ipv4(&resolver, name).await
+        })
+}
+
+/// `Ok` only when a name server says that `name` does not exist or has no IPv4
+/// address.
+async fn says_no_ipv4(resolver: &TokioResolver, name: &str) -> Result<(), DestinationFault> {
+    // With the root dot: no search list.
+    match resolver.ipv4_lookup(format!("{name}.")).await {
+        Err(NetError::Dns(DnsError::NoRecordsFound(no)))
+            if matches!(
+                no.response_code,
+                ResponseCode::NXDomain | ResponseCode::NoError
+            ) =>
+        {
+            Ok(())
+        }
+        // An address too: the two resolvers do not agree.
+        _ => Err(DestinationFault::Temporary),
     }
 }
 
@@ -77,55 +121,6 @@ fn getaddrinfo(name: &str) -> Result<Vec<IpAddr>, c_int> {
         libc::freeaddrinfo(list);
     }
     Ok(addresses)
-}
-
-#[cfg(any(target_os = "macos", test))]
-mod confirm {
-    use hickory_resolver::TokioResolver;
-    use hickory_resolver::net::{DnsError, NetError};
-    use hickory_resolver::proto::op::ResponseCode;
-
-    use super::DestinationFault;
-
-    /// Asks the host's name servers: `Ok` only when one says that `name` does
-    /// not exist or has no IPv4 address. No name server: no network.
-    #[cfg(target_os = "macos")]
-    pub(super) fn no_address(name: &str) -> Result<(), DestinationFault> {
-        runtime()?.block_on(async {
-            let mut builder = hickory_resolver::Resolver::builder_tokio()
-                .map_err(|_| DestinationFault::Temporary)?;
-            builder.options_mut().timeout = std::time::Duration::from_secs(2);
-            let resolver = builder.build().map_err(|_| DestinationFault::Temporary)?;
-            says_no_address(&resolver, name).await
-        })
-    }
-
-    #[cfg(target_os = "macos")]
-    fn runtime() -> Result<tokio::runtime::Runtime, DestinationFault> {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| DestinationFault::Resolver)
-    }
-
-    pub(super) async fn says_no_address(
-        resolver: &TokioResolver,
-        name: &str,
-    ) -> Result<(), DestinationFault> {
-        // With the root dot: no search list.
-        match resolver.ipv4_lookup(format!("{name}.")).await {
-            Err(NetError::Dns(DnsError::NoRecordsFound(no)))
-                if matches!(
-                    no.response_code,
-                    ResponseCode::NXDomain | ResponseCode::NoError
-                ) =>
-            {
-                Ok(())
-            }
-            // An address too: the two resolvers do not agree.
-            _ => Err(DestinationFault::Temporary),
-        }
-    }
 }
 
 #[cfg(test)]

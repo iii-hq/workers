@@ -156,7 +156,7 @@ mod tests {
         let (asked, mut asking) = tokio::sync::mpsc::unbounded_channel();
         let (end, wait) = std::sync::mpsc::channel::<()>();
         let result = pin_with(
-            network(&["b.test", "a.test", "c.test"]),
+            network(&["a.test", "c.test", "b.test"]),
             Duration::from_millis(200),
             move |name| {
                 asked.send(name.to_owned()).unwrap();
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(
             backend_failure(result.unwrap_err()),
             StartupFailure::Destination {
-                index: 0,
+                index: 2,
                 fault: DestinationFault::Timeout
             }
         );

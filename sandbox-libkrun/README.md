@@ -312,14 +312,17 @@ resolver pins one address per declared name:
 | The host's resolver says | The start | The name in the run |
 |---|---|---|
 | a unicast IPv4 address | goes on | pinned to the first IPv4 address |
-| no such name, or no address | goes on; one warning in the worker's console log names the host | closed: NXDOMAIN at once, for the life of the run |
+| no such name, or no address, and a name server of the host says so too | goes on; one warning in the worker's console log names the host | closed: NXDOMAIN at once, for the life of the run |
 | a temporary or other failure, or no answer in 10 s for all the names | refused (S300); the error names the host and the reason | - |
 | a loopback address, an address that is not unicast, or only IPv6 | refused (S300); the error names the host and the reason | - |
 
-The next start looks up every name again. Guest DNS is answered locally. An
-unknown name gets NXDOMAIN; a DNS lookup alone is not a refused TCP or UDP
-connection. The bounded refusal journal belongs to one network instance and is
-not persistent engine breach state.
+The next start looks up every name again. On macOS only the global DNS servers
+are asked the second time: when the server of a scoped resolver (a VPN) is down
+and a global one does not know the name, the name is closed.
+
+Guest DNS is answered locally. An unknown name gets NXDOMAIN; a DNS lookup alone
+is not a refused TCP or UDP connection. The bounded refusal journal belongs to
+one network instance and is not persistent engine breach state.
 
 ## Configuration
 
