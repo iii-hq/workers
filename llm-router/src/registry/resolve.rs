@@ -155,23 +155,33 @@ pub fn effective_api_url(
     config: &ConfigSnapshot,
     declaration: &ProviderDeclaration,
 ) -> Option<String> {
-    config
-        .provider_slice(&declaration.id)
-        .and_then(|slice| slice.get("api_url"))
-        .and_then(Value::as_str)
-        .map(String::from)
-        .or_else(|| declaration.defaults.as_ref()?.api_url.clone())
+    or_default(config.api_url(&declaration.id), declaration).map(String::from)
 }
 
-/// Where `declaration`'s provider runs requests under `config`.
+fn or_default<'a>(
+    stored: Option<&'a str>,
+    declaration: &'a ProviderDeclaration,
+) -> Option<&'a str> {
+    stored.or_else(|| declaration.defaults.as_ref()?.api_url.as_deref())
+}
+
+/// Where `declaration`'s provider runs requests under `config`. After an edit
+/// it is local only once the provider has stopped using an earlier endpoint
+/// that was not: it caches what it resolves.
 pub fn provider_locality(
     config: &ConfigSnapshot,
     declaration: &ProviderDeclaration,
 ) -> ProviderLocality {
-    locality_of(
-        effective_api_url(config, declaration).as_deref(),
-        declaration.locality,
-    )
+    let of = |stored| locality_of(or_default(stored, declaration), declaration.locality);
+    let now = of(config.api_url(&declaration.id));
+    if now != ProviderLocality::Local {
+        return now;
+    }
+    config
+        .replaced_api_urls(&declaration.id)
+        .map(of)
+        .find(|earlier| *earlier != ProviderLocality::Local)
+        .unwrap_or(now)
 }
 
 /// Only a loopback host is local: a request to any other one, a machine on
@@ -448,6 +458,39 @@ mod tests {
                 "{api_url:?} declared {declared:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_provider_moved_to_this_machine_is_local_once_its_old_endpoint_is_forgotten() {
+        use crate::config::state::{apply_config, new_config_cell, snapshot};
+        let entry = |url: Option<&str>| match url {
+            Some(url) => json!({ "providers": { "anthropic": { "api_url": url } } }),
+            None => json!({ "providers": {} }),
+        };
+        let mut provider = declaration(None);
+        provider.locality = Some(ProviderLocality::Local);
+        let after = |old, new| {
+            let cell = new_config_cell(entry(old));
+            apply_config(&cell, entry(new));
+            provider_locality(&snapshot(&cell), &provider)
+        };
+        let (here, there) = (Some("http://127.0.0.1:8080"), Some("http://gpu-box:8080"));
+        assert_eq!(after(there, here), ProviderLocality::Remote);
+        assert_eq!(after(there, None), ProviderLocality::Remote);
+        // Between two local endpoints, or away from here, nothing waits.
+        assert_eq!(after(None, here), ProviderLocality::Local);
+        assert_eq!(after(here, there), ProviderLocality::Remote);
+
+        // An unrelated edit does not shorten the wait.
+        let cell = new_config_cell(entry(there));
+        apply_config(&cell, entry(here));
+        let mut edited = entry(here);
+        edited["default_provider"] = json!("anthropic");
+        apply_config(&cell, edited);
+        assert_eq!(
+            provider_locality(&snapshot(&cell), &provider),
+            ProviderLocality::Remote
+        );
     }
 
     #[test]

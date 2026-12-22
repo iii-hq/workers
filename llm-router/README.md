@@ -198,9 +198,11 @@ Provider workers build their HTTP client with
 skips the environment's proxies and fails if the endpoint redirects it to
 another host.
 
-Limits: a proxy on loopback that forwards to a cloud API reads as `local`, and
-a provider can keep using the previous `api_url` for up to 30 seconds after an
-edit.
+A provider caches its `api_url` for up to 30 seconds. After an edit from a
+remote endpoint to a loopback one it is still reported as `remote` for 35
+seconds, so a `local_only` call never reaches the old endpoint.
+
+Limit: a proxy on loopback that forwards to a cloud API reads as `local`.
 
 ### Structured prompts
 

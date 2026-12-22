@@ -76,6 +76,23 @@ export function providersRequest(value: JsonValue): Record<string, JsonValue> {
   return request
 }
 
+const FEATURE_FIELDS: Record<Feature, string[]> = {
+  extraction: ['local_only', 'extraction_enabled', 'extraction_model'],
+  embeddings: ['local_only', 'embeddings_enabled', 'embedding_provider', 'embedding_model'],
+}
+
+/**
+ * What to say when a field of `feature` holds an environment template: only
+ * the configuration worker can expand it, so the answer is about the saved
+ * value and an edit to the template does not show.
+ */
+export function templateNote(feature: Feature, value: JsonValue): string {
+  const draft = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  return FEATURE_FIELDS[feature].some((key) => text(draft[key]).includes('${'))
+    ? 'Uses an environment variable: this is where data goes now. Save to see the effect of an edit.'
+    : ''
+}
+
 const REASONS: Record<string, string> = {
   pinned: 'Chosen in these settings.',
   provider_default: "Automatic: your first available provider's default model.",

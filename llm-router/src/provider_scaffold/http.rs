@@ -6,7 +6,7 @@
 use reqwest::redirect::Policy;
 use reqwest::{ClientBuilder, NoProxy, Proxy, Url};
 
-const LOOPBACK: &str = "localhost,127.0.0.0/8,::1,0.0.0.0,::";
+const LOOPBACK: &str = "localhost,127.0.0.0/8,::ffff:127.0.0.0/104,::1,0.0.0.0,::";
 
 /// `url` reaches this machine: a loopback address or name, or the unspecified
 /// address, which connects to it.
@@ -134,6 +134,22 @@ mod tests {
         .build()
         .unwrap();
 
+        // Whether or not anything listens there, the proxy is not asked.
+        for host in [
+            "localhost",
+            "api.localhost",
+            "[::1]",
+            "[::ffff:127.0.0.1]",
+            "0.0.0.0",
+            "[::]",
+        ] {
+            let _ = http
+                .get(format!("http://{host}:9/v1"))
+                .timeout(std::time::Duration::from_millis(300))
+                .send()
+                .await;
+            assert!(!proxied.is_finished(), "{host} went to the proxy");
+        }
         let sent = http.post(format!("http://{endpoint}/v1")).body("private");
         sent.send().await.unwrap();
         assert!(direct.await.unwrap().ends_with("private"));

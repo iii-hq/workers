@@ -768,6 +768,15 @@ test('memory asks about the draft: cleared choices are automatic, templates stay
   )
 })
 
+test('memory says when a template keeps an edit out of the preview', async () => {
+  const { templateNote } = await loadMemoryProviders()
+  const draft = { embedding_provider: '${EMBEDDER:minilm}', extraction_model: 'llamacpp::qwen' }
+  assert.match(templateNote('embeddings', draft), /environment variable/)
+  assert.equal(templateNote('extraction', draft), '')
+  assert.match(templateNote('extraction', { local_only: '${LOCAL}' }), /environment variable/)
+  assert.equal(templateNote('embeddings', {}), '')
+})
+
 test('memory says where each feature sends data and when that can cost money', async () => {
   const { featureView, memoryProvidersFrom } = await loadMemoryProviders()
   const read = (extraction, embeddings = { state: 'off' }) => memoryProvidersFrom({ extraction, embeddings })

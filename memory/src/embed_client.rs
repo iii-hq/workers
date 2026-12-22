@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
@@ -152,19 +152,27 @@ impl QueryVector {
 /// Set while query embeds fail: semantic recall is unavailable.
 static SEMANTIC_DOWN: AtomicBool = AtomicBool::new(false);
 
-/// Why the latest query embed failed and for which target; `None` once one
-/// answers.
-static QUERY_ERROR: Mutex<Option<(EmbedTarget, String)>> = Mutex::new(None);
+/// Per target, why its latest query embed failed, until one answers. A query
+/// can outlive the configuration it started with, so its answer says nothing
+/// about another target.
+static QUERY_ERRORS: LazyLock<Mutex<HashMap<EmbedTarget, String>>> = LazyLock::new(Mutex::default);
+
+fn record_query(target: &EmbedTarget, error: Option<&String>) {
+    let mut errors = QUERY_ERRORS.lock().unwrap_or_else(|e| e.into_inner());
+    match error {
+        Some(why) => errors.insert(target.clone(), why.clone()),
+        None => errors.remove(target),
+    };
+}
 
 /// Why recall runs lexical-only under `target`, if its latest query embed
 /// failed.
 pub(crate) fn query_error(target: &EmbedTarget) -> Option<String> {
-    QUERY_ERROR
+    QUERY_ERRORS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .filter(|(failed, _)| failed == target)
-        .map(|(_, why)| why.clone())
+        .get(target)
+        .cloned()
 }
 
 /// Records whether a query embed `answered`; true only when that flips
@@ -190,10 +198,7 @@ pub async fn query_vector(deps: &Deps, query: &str) -> Result<QueryVector, Strin
         QUERY_EMBED_TIMEOUT_MS,
     )
     .await;
-    *QUERY_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = embedded
-        .as_ref()
-        .err()
-        .map(|why| (target.clone(), why.clone()));
+    record_query(&target, embedded.as_ref().err());
     let flips = availability_flips(&SEMANTIC_DOWN, embedded.is_ok());
     match &embedded {
         Err(e) if flips => {
@@ -955,6 +960,20 @@ mod tests {
             "another provider's default is another space"
         );
         assert_eq!(current_model(&target("", "never-seen")), None);
+    }
+
+    #[test]
+    fn a_late_answer_for_one_target_keeps_anothers_error() {
+        let target = |provider: &str| EmbedTarget {
+            provider: provider.into(),
+            model: "late-answer-test".into(),
+            local_only: false,
+        };
+        record_query(&target("b"), Some(&"429".to_string()));
+        record_query(&target("a"), None);
+        assert_eq!(query_error(&target("b")).as_deref(), Some("429"));
+        record_query(&target("b"), None);
+        assert_eq!(query_error(&target("b")), None);
     }
 
     #[test]

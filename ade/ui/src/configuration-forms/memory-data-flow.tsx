@@ -21,6 +21,7 @@ import {
   type MemoryProviders,
   memoryProvidersFrom,
   providersRequest,
+  templateNote,
 } from './memory-providers'
 import { ConfigurationHostContext } from './model-catalog'
 
@@ -108,6 +109,7 @@ function DataFlow({ host, value }: { host: Host; value: JsonValue }) {
         <SettingsList data-dividers="all">
           {FEATURES.map(({ id, label, sends }) => {
             const view = current?.now ? featureView(id, current.now[id], current.withRemote?.[id]) : null
+            const note = templateNote(id, value)
             return (
               <SettingsRow
                 key={id}
@@ -117,6 +119,7 @@ function DataFlow({ host, value }: { host: Host; value: JsonValue }) {
                 meta={
                   <span aria-live="polite" className="console-worker-config-flow">
                     {view ? view.lines.map((line) => <span key={line}>{line}</span>) : <span>Checking providers</span>}
+                    {note ? <span>{note}</span> : null}
                     {view?.problem ? <span className="console-worker-config-flow-problem">{view.problem}</span> : null}
                   </span>
                 }
