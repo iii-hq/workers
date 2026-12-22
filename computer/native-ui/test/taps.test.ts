@@ -15,7 +15,8 @@ const WIDE = { env: { width: 1366, height: 900, windowClass: 'wide' as const } }
 async function open(name: string, params = {}, world: World = acme(), options = {}): Promise<World> {
   host = await app(world, options)
   await host.mount(name, params)
-  await host.tick(10)
+  // As long as a person needs to go for a button that has just appeared.
+  await host.tick(500)
   return world
 }
 const holds = () => called(host, 'computer::sessions::hold')
@@ -157,6 +158,57 @@ describe('once', () => {
     slow.open()
     await host.tick(200)
     expect(called(host, 'computer::sessions::stop')).toHaveLength(1)
+  })
+
+  it('a second tap is not for the button that came under it', async () => {
+    // Start: "End it here" comes to its place, and is for whoever sees it.
+    await open('task', { session: 'c1' }, acme({ sessions: [MAC], tasks: {} }))
+    await host.type('app', 'Tally')
+    await host.submit('app')
+    await host.type('goal', 'delivery 4418 is on the stock sheet')
+    await host.press('start')
+    await host.tick(120)
+    await host.press('end')
+    await host.tick(500)
+    expect(called(host, 'computer::run::stop')).toEqual([])
+    await host.press('end')
+    await host.tick(100)
+    expect(called(host, 'computer::run::stop')).toHaveLength(1)
+    host.dispose()
+
+    // Take the wheel, on a wide window: "Give it back" does.
+    await open('live', { session: 'c2' }, acme(), WIDE)
+    await host.press('wheel')
+    await host.tick(120)
+    await host.press('give-back')
+    await host.tick(500)
+    expect(host.prop('main-state', 'text')).toMatch(/^You have the wheel/)
+    expect(holds().every((h) => h.seconds === 30)).toBe(true)
+    // Nor is it a click on the screen: that takes them a moment later.
+    await host.press('give-back')
+    await host.tick(120)
+    await host.press('wheel')
+    await host.tick(500)
+    expect(host.prop('main-state', 'text')).not.toMatch(/wheel/)
+    host.dispose()
+
+    // On a phone each is a page of its own.
+    await open('live', { session: 'c2' })
+    await host.press('wheel')
+    await host.tick(200)
+    expect(host.prop('wheel-screen', 'mode')).toBe('view')
+    await host.press('give-back')
+    await host.tick(500)
+    expect(deck().at(-1)).toEqual(['wheel', { session: 'c2' }])
+    expect(host.prop('wheel-screen', 'mode')).toBe('interact')
+    await host.press('give-back')
+    await host.tick(100)
+    expect(deck().at(-1)).toEqual(['live', { session: 'c2' }])
+    await host.press('wheel')
+    await host.press('stop')
+    await host.tick(100)
+    expect(deck().at(-1)).toEqual(['live', { session: 'c2' }])
+    expect(called(host, 'computer::sessions::stop')).toEqual([])
   })
 
   it('a page, however quick the second tap was', async () => {

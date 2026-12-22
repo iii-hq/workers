@@ -29,7 +29,7 @@ import { giveBack, takeWheel } from './actions'
 import { FN, type Session, WIRE, why } from './model/api'
 import { isSandbox, running } from './model/words'
 import { call, holds, iHold, lastPlaced, nameOf, now, OnScreen, session } from './store'
-import { pointOf, type View } from './ui'
+import { pointOf, REACTION_MS, type View } from './ui'
 
 /** The hold is asked for this often; it lasts three times as long. */
 const RENEW_MS = 10_000
@@ -142,6 +142,16 @@ export const press = (s: Session, keys: string[]) => act(s, { action: 'press', k
 /** The screen, in the hands of the person: a tap clicks, a drag moves the picture. */
 export function Driven(props: { of: Session; mine: boolean; view: View; weight?: number; height?: number }) {
   let said = 0
+  // The second tap on "Take the wheel" is not a click on the screen that came under it.
+  const [open, setOpen] = createSignal(false)
+  createEffect(() => {
+    if (!props.mine) {
+      setOpen(false)
+      return
+    }
+    const timer = setTimeout(() => setOpen(true), REACTION_MS)
+    onCleanup(() => clearTimeout(timer))
+  })
   return (
     <Card
       tone={props.mine ? 'accent' : 'default'}
@@ -155,7 +165,7 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
         a11yLabel={`The screen of ${nameOf(props.of)}. A tap clicks there`}
         session={props.of.session}
         wire={WIRE}
-        mode={props.mine ? 'interact' : 'view'}
+        mode={open() ? 'interact' : 'view'}
         mobile={false}
         width={-1}
         weight={1}

@@ -68,7 +68,7 @@ impl Code {
             Code::EffectUnknown => {
                 "do not repeat the action; observe first to see whether it happened"
             }
-            Code::ScreenChanged => "look again, then tap",
+            Code::ScreenChanged => "tap again",
         }
     }
 }

@@ -17,7 +17,7 @@ import { push } from '../actions'
 import { ChordRow, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
-import { isWide, More, useBusy, useView, Waiting } from '../ui'
+import { isWide, More, useBusy, useMeant, useView, Waiting } from '../ui'
 import { DeskPage } from './desk'
 import { Gone } from './gone'
 
@@ -55,6 +55,8 @@ function AtTheWheel(props: { of: Session; over: number }) {
   )
   const view = useView(() => props.of, true, { shape: () => iii.env.width / Math.max(200, iii.env.height - UNDER) })
   const [busy, once] = useBusy()
+  // It is where "Take the wheel" was on the page before.
+  const meant = useMeant()
   return (
     <Page
       title={wheel.mine() ? 'You have the wheel' : nameOf(props.of)}
@@ -84,6 +86,7 @@ function AtTheWheel(props: { of: Session; over: number }) {
             width={-1}
             loading={busy()}
             onPress={() =>
+              meant() &&
               void once(async () => {
                 await wheel.back()
                 iii.nav.pop(page)

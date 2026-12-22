@@ -266,8 +266,8 @@ finger, about a twentieth of the screen's height, just before it clicks:
   whatever moved elsewhere. A clock, a film beside the button or a blinking
   caret stop nothing.
 - **It looks different** (a dialog, a page that moved): nothing is clicked, and
-  the call fails with `screen_changed`. The app says that the screen changed
-  under the finger and shows the new picture. Tapping again is the yes.
+  the call fails with `screen_changed`. The app says "The screen changed,
+  nothing was clicked; tap again" and shows the new picture.
 - **It appeared less than 0.3 s before the tap**: nobody goes for what they
   have just been shown, so the picture before it counts.
 - **The picture is gone** (older than 10 s and replaced since, or from before

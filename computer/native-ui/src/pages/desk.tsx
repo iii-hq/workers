@@ -61,6 +61,7 @@ import {
   Thumb,
   Touched,
   useBusy,
+  useMeant,
   useView,
   Waiting,
 } from '../ui'
@@ -207,6 +208,8 @@ function Middle(props: {
   const view = useView(() => props.of, false)
   const [busy, once] = useBusy()
   const [stopping, stopIt] = useBusy()
+  // Taking the wheel and giving it back are at one place, for whichever computer is in the middle.
+  const meant = useMeant(createMemo(() => `${props.driving} ${props.of.session}`))
   /** The width the screen has; its height follows its shape, and leaves room for what is under it. */
   const width = () => Math.max(320, iii.env.width - SCREENS - (isRoomy() ? TOLD : 0) - 2 * 24)
   const height = () => {
@@ -246,6 +249,7 @@ function Middle(props: {
               kind="primary"
               loading={busy()}
               onPress={() =>
+                meant() &&
                 void once(async () => {
                   await wheel.back()
                   props.onDrive(false)
@@ -265,6 +269,7 @@ function Middle(props: {
             icon="hand"
             visible={props.of.sees}
             onPress={() =>
+              meant() &&
               void mayTake(props.of).then((may) => {
                 if (!may) return
                 wheel.take()

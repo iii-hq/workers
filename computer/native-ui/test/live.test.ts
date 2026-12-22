@@ -14,7 +14,8 @@ afterEach(() => {
 async function live(session: string, world: World = acme(), options: Parameters<typeof app>[1] = {}) {
   host = await app(world, options)
   await host.mount('live', { session })
-  await host.tick(10)
+  // As long as a person needs to go for a button that has just appeared.
+  await host.tick(500)
   return world
 }
 const deck = () => host.deck.map((c) => [c.name, c.params])
@@ -56,6 +57,7 @@ describe('one computer, live', () => {
     await host.press('wheel')
     expect(deck().at(-1)).toEqual(['wheel', { session: 'c3' }])
     await host.back()
+    await host.tick(500)
     await host.press('stop')
     expect(called(host, 'computer::sessions::stop')).toEqual([{ session_id: 'c3' }])
     await host.tick(100)

@@ -32,7 +32,7 @@ import {
 import { FN, type Session, type Task, why } from '../model/api'
 import { actTitle, SECOND, span } from '../model/words'
 import { acts, change, loadSessions, nameOf, session, sessions, usePicture, useTask } from '../store'
-import { Middle, More, Section, Thumb, tall, useBusy, Waiting } from '../ui'
+import { Middle, More, Section, Thumb, tall, useBusy, useMeant, Waiting } from '../ui'
 import { Gone } from './gone'
 import { go } from './wall'
 
@@ -138,6 +138,8 @@ function ending(t: Task): { title: string; detail?: string; state: StepItem['sta
 function Told(props: { of: Session; task: Task; onAnother: () => void }) {
   const picture = usePicture(() => props.of, 5 * SECOND)
   const [busy, once] = useRunOnce(() => props.task)
+  // "Start", "End it here" and "Another task" are at one place.
+  const meant = useMeant(() => props.task.stage)
   const steps = createMemo((): StepItem[] => {
     const t = props.task
     const mine = acts()
@@ -199,13 +201,13 @@ function Told(props: { of: Session; task: Task; onAnother: () => void }) {
                 kind="primary"
                 weight={1}
                 visible={props.of.reads}
-                onPress={() => props.onAnother()}
+                onPress={() => meant() && props.onAnother()}
               >
                 Another task
               </Button>
             }
           >
-            <Button testTag="end" weight={1} loading={busy()} onPress={() => void end()}>
+            <Button testTag="end" weight={1} loading={busy()} onPress={() => meant() && void end()}>
               End it here
             </Button>
           </Show>
@@ -480,7 +482,7 @@ function Form(props: { of: Session; from: Task | null }) {
                 label="What is true when it is done"
                 value={goal()}
                 lines={2}
-                placeholder="Delivery 4418 is on the stock sheet"
+                placeholder="For instance: delivery 4418 is on the stock sheet"
                 onChange={setGoal}
               />
             }

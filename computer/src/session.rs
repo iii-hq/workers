@@ -455,10 +455,9 @@ impl Session {
             aim.aimed(seen, at)
         };
         let Some(aimed) = aimed else {
-            return Err(SemanticError::with_recovery(
+            return Err(SemanticError::new(
                 Code::ScreenChanged,
-                "That picture is from too long ago, so nothing was clicked",
-                "wait for the new one, then tap",
+                "That picture was old, nothing was clicked",
             ));
         };
         let fresh = self
@@ -493,7 +492,7 @@ impl Session {
         self.frame_soon();
         Err(SemanticError::new(
             Code::ScreenChanged,
-            "The screen changed under your finger, so nothing was clicked",
+            "The screen changed, nothing was clicked",
         ))
     }
 

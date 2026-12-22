@@ -14,7 +14,8 @@ afterEach(() => {
 async function desk(world: World = acme(), width = 1366, page = 'root', params = {}): Promise<World> {
   host = await app(world, { env: { width, height: 850, windowClass: 'wide' } })
   await host.mount(page, params as never)
-  await host.tick(200)
+  // As long as a person needs to go for a button that has just appeared.
+  await host.tick(500)
   return world
 }
 const holds = () => called(host, 'computer::sessions::hold')
@@ -55,7 +56,7 @@ describe('a wide window', () => {
     await desk()
     expect(holds()).toEqual([])
     await host.press('wheel')
-    await host.tick(100)
+    await host.tick(500)
     expect(host.prop('main-state', 'text')).toBe('You have the wheel, 0:00. No agent can click')
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     expect(visible(host, 'crops')).toBe(false)

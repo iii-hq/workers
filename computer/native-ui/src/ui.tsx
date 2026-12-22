@@ -480,7 +480,7 @@ export function Each<T>(props: {
 }
 
 /** Nobody goes for what appeared less than this before their tap. */
-const REACTION_MS = 400
+export const REACTION_MS = 400
 
 /** What a press is for: what was there when the finger went for it, not what took its place as it came down. */
 export function useAimed<T>(shown: Accessor<T>, by: (one: T) => string): Accessor<T> {
@@ -497,6 +497,25 @@ export function useAimed<T>(shown: Accessor<T>, by: (one: T) => string): Accesso
   })
   // Where there was nothing, nobody went for anything else.
   return () => (before && Date.now() - since < REACTION_MS ? before : last)
+}
+
+/**
+ * Whether a press is meant for the button that is there: not as it takes the
+ * place of another one, for that is the second tap of a double one on the
+ * other. `there` changes when what the button does changes.
+ */
+export function useMeant(there: Accessor<unknown> = () => 0): () => boolean {
+  let since = Date.now()
+  createEffect(
+    on(
+      there,
+      () => {
+        since = Date.now()
+      },
+      { defer: true },
+    ),
+  )
+  return () => Date.now() - since >= REACTION_MS
 }
 
 /** Runs what a button asked for, once at a time. */

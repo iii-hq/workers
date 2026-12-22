@@ -14,7 +14,8 @@ afterEach(() => {
 async function open(page: string, params: Record<string, unknown>, world = acme(), options = {}): Promise<World> {
   host = await app(world, options)
   await host.mount(page, params as never)
-  await host.tick(200)
+  // As long as a person needs to go for a button that has just appeared.
+  await host.tick(500)
   return world
 }
 const THEIRS = { since_ms: NOW - 120_000, until_ms: NOW + 30_000, holder: 'another phone' }

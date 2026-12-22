@@ -13,12 +13,13 @@ import {
   Show,
   Text,
   Timestamp,
+  useContext,
 } from '@iii-dev/native-ui'
 import { push, stop } from '../actions'
 import { groups } from '../model/acts'
 import type { Session } from '../model/api'
 import { verb } from '../model/words'
-import { actsOf, machineOf, nameOf, none, session, sessions, stuck } from '../store'
+import { actsOf, machineOf, nameOf, none, OnScreen, session, sessions, stuck } from '../store'
 import {
   ActRow,
   Each,
@@ -33,6 +34,7 @@ import {
   Touched,
   tall,
   useBusy,
+  useMeant,
   useView,
   Waiting,
 } from '../ui'
@@ -65,6 +67,8 @@ export function LivePage(props: { params: JsonObject }) {
 function Live(props: { of: Session }) {
   const view = useView(() => props.of, true, { follow: true })
   const [busy, once] = useBusy()
+  // They are where "Give it back" was on the page that was just closed.
+  const meant = useMeant(useContext(OnScreen))
   const mine = () => actsOf(props.of.computer)
   /** The whole screen takes the room it needs; a part of it, all there is for it. */
   const height = () => {
@@ -94,7 +98,7 @@ function Live(props: { of: Session }) {
             kind="outline"
             icon="circle-stop"
             loading={busy()}
-            onPress={() => void once(() => stop(props.of).then((gone) => gone && iii.nav.popToRoot()))}
+            onPress={() => meant() && void once(() => stop(props.of).then((gone) => gone && iii.nav.popToRoot()))}
           >
             Stop
           </Button>
@@ -104,7 +108,7 @@ function Live(props: { of: Session }) {
             kind="primary"
             icon="hand"
             visible={props.of.sees}
-            onPress={() => go.wheel(props.of)}
+            onPress={() => meant() && go.wheel(props.of)}
           >
             Take the wheel
           </Button>
