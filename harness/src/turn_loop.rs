@@ -8849,6 +8849,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_queued_message_said_aloud_marks_the_turn_that_takes_it() {
+        use crate::side_chat::voice::{SpokenMessage, VOICE_KEY};
+        let mut record = crate::types::turn::tests::record();
+        let typed = queued(AgentMessage::user_text("And the last one?"));
+        assert!(!super::note_delivered(&mut record, &[typed.clone()]));
+        let spoken = crate::state::QueuedMessage {
+            entry_id: "e_said".into(),
+            voice: Some(SpokenMessage {
+                heard: Some("The wait doubles".into()),
+                ..SpokenMessage::default()
+            }),
+            ..typed
+        };
+        assert!(super::note_delivered(&mut record, &[spoken]));
+        assert_eq!(
+            record.options.metadata.unwrap()[VOICE_KEY],
+            serde_json::json!({ "entry_id": "e_said", "heard": "The wait doubles" })
+        );
+    }
+
     fn custom_notice(text: &str) -> AgentMessage {
         AgentMessage::Custom(CustomMessage {
             role: CustomRoleTag::Custom,
