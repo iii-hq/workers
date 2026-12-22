@@ -305,9 +305,9 @@ finger, about a twentieth of the screen's height, right before it clicks:
   `screen_changed`. The app says "The screen changed, nothing was clicked" and
   shows the new picture.
 - **It keeps looking different**: "This keeps moving. Tap again to click it
-  anyway". The next tap there passes, once. The app shows one refusal in 5
-  seconds, so this one is only said when it is read: until then a tap there is
-  refused like any other.
+  anyway". The next tap there passes, once. The app shows the same words once in
+  5 seconds, so this is said again only when it is read again: until then a tap
+  there is refused like any other.
 - **The screen has another size** than the picture, because it was turned or its
   resolution changed: nothing is clicked or scrolled.
 - **It appeared less than 0.3 s before the tap**: nobody goes for what they

@@ -353,16 +353,7 @@ fn wheel(session: &Session, req: &mut ActInput) -> Result<Option<()>, Error> {
     Ok(((x, y) != (0, 0)).then_some(()))
 }
 
-pub(crate) async fn handle(session: &Arc<Session>, req: ActInput) -> Result<ActOutput, Error> {
-    let on_picture = req.seen_frame.is_some();
-    let done = input(session, req).await;
-    if on_picture && done.is_err() {
-        session.said_no();
-    }
-    done
-}
-
-async fn input(session: &Arc<Session>, mut req: ActInput) -> Result<ActOutput, Error> {
+pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<ActOutput, Error> {
     // Read here, in the handler's own context.
     let (who, came) = (Conversation::calling(), now_ms());
     if let Some(verb) = Verb::parse(&req.action) {
@@ -717,26 +708,22 @@ mod tests {
         assert_eq!(phone.clicks(), 1);
     }
 
-    /// The app shows one refusal in 5 s. The yes to the next tap waits until it
-    /// is one that is read.
+    /// The app shows the same words once in 5 s, and other words at once. A yes
+    /// to the next tap that nobody would read is not given.
     #[tokio::test]
     async fn no_tap_is_promised_to_land_where_nobody_reads_it() {
         let phone = at_a_film().await;
-        let told = std::time::Instant::now();
         assert!(phone.tap(400, 9_999).await.is_err());
-        loop {
-            let seen = phone.sure_next().await;
-            let tapped = told.elapsed();
-            let said = phone.tap(400, seen).await.unwrap_err();
-            if said == MOVES {
-                assert!(tapped + Duration::from_millis(400) >= Duration::from_secs(5));
-                break;
-            }
-            assert_eq!(said, CHANGED);
-            assert!(tapped < Duration::from_secs(30));
-        }
+        let seen = phone.sure_next().await;
+        let promised = std::time::Instant::now();
+        assert_eq!(phone.tap(400, seen).await, Err(MOVES.into()));
         let seen = phone.sure_next().await;
         assert_eq!(phone.tap(400, seen).await, Ok(()));
+        let seen = phone.sure_next().await;
+        let said = phone.tap(400, seen).await.unwrap_err();
+        if promised.elapsed() < Duration::from_secs(5) {
+            assert_eq!(said, CHANGED);
+        }
         assert_eq!(phone.clicks(), 1);
     }
 

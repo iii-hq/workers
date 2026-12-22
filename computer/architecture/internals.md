@@ -286,10 +286,10 @@ arrives less than 60 ms after the last waits until that one had 0.3 s to show.
 
 A place that changed three times in the pictures of the last 5 s, one a second,
 or refuses twice within 10 s, "keeps moving": the person is told, and their next
-tap there, on a newer picture, passes once. The app's `RemoteScreen` shows one
-refused input in 5 s and drops the others, so the worker keeps the same count and
-says this only when it is shown; before that the tap is refused as changed. A
-refused tap is not an act: the journal and `computer::on-acted` don't have it.
+tap there, on a newer picture, passes once. The app's `RemoteScreen` shows the
+same words of a refusal once in 5 s, and other words at once. So the worker says
+this again only 5 s later, when it is shown again; before that the tap is refused
+as changed. A refused tap is not an act: the journal and `computer::on-acted` don't have it.
 
 ## macOS permission gates
 

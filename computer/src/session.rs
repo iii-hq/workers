@@ -641,11 +641,6 @@ impl Session {
         lock(&self.aim).clicked(tap, now_ms());
     }
 
-    /// An input made on a picture was refused: the app says why.
-    pub fn said_no(&self) {
-        lock(&self.aim).said_no(now_ms());
-    }
-
     /// Why a place on the picture numbered `seen` is no place on the screen as
     /// it is now, when it isn't.
     pub fn misplaced(&self, seen: u64) -> Option<&'static str> {

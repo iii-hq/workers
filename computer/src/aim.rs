@@ -26,8 +26,8 @@ const GESTURE_MS: i64 = 600;
 /// No finger taps twice in less (ms): these were made earlier, and the network
 /// held them up.
 const TOGETHER_MS: i64 = 60;
-/// The app shows why an input was refused once in this long (ms): what is said
-/// sooner nobody reads.
+/// The app shows the same words of a refusal once in this long (ms), and other
+/// words at once: a yes to the next tap that is said again sooner nobody reads.
 const HUSHED_MS: i64 = 5_000;
 /// How long a refused tap is remembered (ms).
 const REFUSED_MS: i64 = 10_000;
@@ -87,8 +87,8 @@ pub struct Aim {
     shown: VecDeque<Shown>,
     clicked: Option<Clicked>,
     refused: Option<Refused>,
-    /// When the app last showed why an input was refused.
-    said: Option<i64>,
+    /// When a person was last told that their next tap lands.
+    promised: Option<i64>,
 }
 
 /// Half the side of the place under a finger, in pixels of the screen.
@@ -182,6 +182,9 @@ impl Aim {
     }
 
     pub fn refused(&mut self, point: Point, at: i64, moving: bool) {
+        if moving && !self.hushed(at) {
+            self.promised = Some(at);
+        }
         self.refused = Some(Refused {
             at,
             point,
@@ -190,16 +193,9 @@ impl Aim {
         });
     }
 
-    /// An input was refused at `at`, for whatever reason.
-    pub fn said_no(&mut self, at: i64) {
-        if !self.hushed(at) {
-            self.said = Some(at);
-        }
-    }
-
-    /// What is said at `at` stays unread.
+    /// A yes to the next tap that is said at `at` stays unread.
     fn hushed(&self, at: i64) -> bool {
-        self.said.is_some_and(|said| at - said < HUSHED_MS)
+        self.promised.is_some_and(|said| at - said < HUSHED_MS)
     }
 
     /// Whether the person can be told at `at` that their next tap at `point`
@@ -485,7 +481,6 @@ mod tests {
         }
         assert_eq!(tried(&aim, 5, 5_500, &film(6, 5_500)), Verdict::Moving);
         aim.refused(AT, 5_500, true);
-        aim.said_no(5_500);
         // It is on their screen: a tap before they read it takes nothing back.
         assert!(aim.may_promise(AT, 5_700, SCREEN));
         assert!(!aim.may_promise((600, 300), 5_700, SCREEN));
@@ -508,16 +503,28 @@ mod tests {
         aim.refused(AT, 20_000, false);
         aim.show(film(3, 20_000), true);
         assert_eq!(tried(&aim, 3, 21_000, &film(4, 21_000)), Verdict::Moving);
-        // The app shows one refusal in 5 s. What would not be read is no yes to
-        // the next tap.
-        aim.said_no(20_000);
-        aim.said_no(21_000);
-        assert!(!aim.may_promise(AT, 24_999, SCREEN));
-        assert!(aim.may_promise(AT, 25_000, SCREEN));
+        // Other words than the last ones: the app shows them at once.
+        assert!(aim.may_promise(AT, 21_000, SCREEN));
         // It rested: what they see is what is there.
         assert_eq!(tried(&aim, 3, 21_000, &film(3, 21_000)), Verdict::Lands);
         // Not for ever: that was another moment.
         assert_eq!(tried(&aim, 3, 31_000, &film(4, 31_000)), Verdict::Changed);
+    }
+
+    /// The app shows the same words once in 5 s. What would not be read is no
+    /// yes to the next tap.
+    #[test]
+    fn the_same_yes_is_said_again_once_it_is_read_again() {
+        let mut aim = Aim::default();
+        aim.refused(AT, 20_000, true);
+        // There it has been read, and it is not said anew.
+        assert!(aim.may_promise(AT, 23_000, SCREEN));
+        aim.refused(AT, 23_000, true);
+        aim.clicked(tap(3, 24_000), 24_000);
+        assert!(!aim.may_promise(AT, 24_999, SCREEN));
+        // Other words don't hold it back.
+        aim.refused(AT, 24_999, false);
+        assert!(aim.may_promise(AT, 25_000, SCREEN));
     }
 
     #[test]
