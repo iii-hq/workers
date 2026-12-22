@@ -422,6 +422,13 @@ fn normalize(text: &str) -> String {
     OWN_TAG.replace_all(&words.join(" "), "<$1").into_owned()
 }
 
+/// `steer` as the state file has it: an earlier version of the worker saved
+/// its text in another form than the one compared now.
+pub(crate) fn restored(mut steer: Steer) -> Steer {
+    steer.text = steer.text.map(|text| normalize(&text));
+    steer
+}
+
 /// `text`, a prompt in the transcript, without the tags Claude Code puts
 /// around what it takes for pasted (2.1.355: four lines or more, or some 800
 /// characters): each in a line of its own, with four hexadecimal digits.

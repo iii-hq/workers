@@ -437,6 +437,7 @@ impl Worker {
         // next prompt: the Chat has them already. Matched before the notes
         // below, which a message may look like; what is left was typed in the
         // terminal.
+        let usage = text == USAGE;
         let Some(text) = self.on_steered_prompt(id, &text).await else {
             return;
         };
@@ -448,7 +449,7 @@ impl Worker {
         if COMMAND.is_match(&text) {
             return self.on_command(id, &text).await;
         }
-        if OUTPUT.is_match(&text) || (text == USAGE && !self.awaits_words(id)) {
+        if OUTPUT.is_match(&text) || (usage && !self.awaits_words(id)) {
             return self.on_command_output(id, &text).await;
         }
         // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
@@ -909,6 +910,17 @@ mod tests {
         w.on_user("s1", &prompt(USAGE)).await;
         assert_eq!(w.with("s1", |s| s.prompt_owed), Some(None));
         assert!(tests_support::calls(&w).is_empty());
+
+        // Typed in the terminal beside a message sent into the turn.
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), running_with_steer("end with KIWI"));
+        w.on_user("s1", &prompt(&format!("end with KIWI\n{USAGE}")))
+            .await;
+        assert_eq!(sent(&w), [json!(USAGE)]);
+        assert!(tests_support::notices(&w).is_empty());
 
         // Typed in the terminal.
         for text in &longer {

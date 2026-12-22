@@ -184,7 +184,11 @@ impl Worker {
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
             s.delegated = saved.delegated;
-            s.steers = saved.steers;
+            s.steers = saved
+                .steers
+                .into_iter()
+                .map(crate::cli::steer::restored)
+                .collect();
             s.background = saved.background;
             s.background.restore(now_ms());
             s.in_use = saved.in_use;
@@ -1336,7 +1340,8 @@ mod tests {
         s.offset = before.len() as u64;
         for (entry, text) in [
             ("e1", Some("end with BANANA")),
-            ("e2", Some("taken while away")),
+            // With a joiner, as a version before this one saved it.
+            ("e2", Some("taken while away 👩\u{200d}🚀")),
             ("e3", None),
         ] {
             s.steers.push(crate::cli::sess::Steer {
@@ -1350,7 +1355,7 @@ mod tests {
         w.save_pending.store(true, Ordering::SeqCst);
         w.write_state();
         // While the worker is away, Claude Code takes one of them.
-        let away = "{\"type\":\"attachment\",\"uuid\":\"a1\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"taken while away\",\"commandMode\":\"prompt\"}}\n";
+        let away = "{\"type\":\"attachment\",\"uuid\":\"a1\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"taken while away 👩\u{200d}🚀\",\"commandMode\":\"prompt\"}}\n";
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&transcript)
