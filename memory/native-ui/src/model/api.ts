@@ -5,8 +5,8 @@ import type { Clock } from './time'
 
 type Fields = Record<string, unknown>
 
-const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {})
-const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+export const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {})
+export const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
 const number = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 /** Every entry of a list that `read` can read. */
@@ -111,7 +111,7 @@ export interface Banks {
   pins: number
   /** Whether a memory also comes up by its meaning. */
   semantic: boolean
-  /** Whether conversations teach it by themselves. */
+  /** Whether it is set to learn from conversations; whether it can now, `memory::providers` says. */
   learns: boolean
   /** Who compares by meaning, once one answered: a question goes there. */
   embedding: Embedding | null

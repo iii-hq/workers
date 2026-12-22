@@ -31,6 +31,10 @@ export interface World {
   trashed: Set<string>
   /** The model that embeds, once one answered. */
   embedding: Json | null
+  /** Local-only mode, as it is set now. */
+  only: boolean
+  /** What `memory::providers` says of a feature: with any provider allowed, and with only what runs there. */
+  goes: { learning: [any: Json, only: Json]; meaning: [any: Json, only: Json] }
   /** Holds an answer back: it says what was there when it was asked. */
   wait: (fn: string, payload: Json) => Promise<unknown> | undefined
   /** It tells its own writes, as the worker does. */
@@ -43,6 +47,23 @@ const HEADER =
 
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 const refuse = (message: string) => new HostError('invocation_failed', message)
+
+/** A provider that gets the calls, and none that may. */
+export const ready = (provider: string, provider_name: string, locality: string, model?: string): Json => ({
+  state: 'ready',
+  provider,
+  provider_name,
+  locality,
+  ...(model ? { model } : {}),
+  reason: 'provider_default',
+})
+export const HELD: Json = {
+  state: 'blocked',
+  locality: 'unknown',
+  detail: 'local-only mode: no provider that runs on this machine is registered',
+}
+export const WORDS: Json = { ...HELD, detail: 'local-only mode: no embedding provider runs on this machine' }
+export const OFF: Json = { state: 'off', locality: 'unknown' }
 
 export function world(more: Partial<World> = {}): World {
   const all = more.records ?? records()
@@ -65,6 +86,11 @@ export function world(more: Partial<World> = {}): World {
     closed: new Set(),
     trashed: new Set(),
     embedding: { model: 'text-embedding-3-small', provider: 'openai', here: false },
+    only: false,
+    goes: {
+      learning: [ready('anthropic', 'Anthropic', 'remote', 'anthropic::claude-haiku'), HELD],
+      meaning: [ready('openai', 'OpenAI', 'remote', 'text-embedding-3-small'), WORDS],
+    },
     wait: () => undefined,
     tells: true,
     ...more,
@@ -147,10 +173,26 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
         .map((b) => ({ created_at: 0, rules: 0, ...b, memories: live(String(b.name)).length })),
       default_bank: YOU,
       pinned_limit: w.pins,
-      semantic: w.semantic,
       learns: w.learns,
-      embedding: w.semantic ? w.embedding : null,
+      // Under the mode as it is: a provider that may not be asked answered nothing.
+      semantic: w.semantic && w.goes.meaning[w.only ? 1 : 0].state === 'ready',
+      embedding: w.semantic && w.goes.meaning[w.only ? 1 : 0].state === 'ready' ? w.embedding : null,
     }),
+    'memory::providers': (p) => {
+      const only = (p.local_only as boolean | undefined) ?? w.only
+      const at = only ? 1 : 0
+      return {
+        local_only: only,
+        extraction: w.learns ? w.goes.learning[at] : OFF,
+        embeddings: w.goes.meaning[at],
+        embedding_choices: [],
+      }
+    },
+    'memory::local-only': (p) => {
+      w.only = p.on === true
+      tell('memory::on-config-change', { ok: true })
+      return { local_only: w.only }
+    },
     'memory::rule::list': ({ bank }) => ({ rules: w.rules[String(bank)] ?? [] }),
     'memory::list': (p) => {
       const bank = there(String(p.bank))

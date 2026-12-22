@@ -18,6 +18,7 @@ import {
 } from '@iii-dev/native-ui'
 import {
   type Banks,
+  type Embedding,
   type Journal,
   joined,
   keyOf,
@@ -31,6 +32,7 @@ import {
   renewed,
   type Source,
 } from './model/api'
+import { type Goes, readSends, type Sends } from './model/goes'
 import { descending } from './model/order'
 import { type Kept, type Place, placesOf, readKept, unknownPlace } from './model/places'
 import { type Clock, DAY, HOUR, MINUTE, midnight, SECOND, UTC } from './model/time'
@@ -52,8 +54,11 @@ export const FN = {
   move: 'memory::move',
   restore: 'memory::restore',
   one: 'memory::get',
+  providers: 'memory::providers',
+  localOnly: 'memory::local-only',
   onItem: 'memory::on-item-changed',
   onBank: 'memory::on-bank-changed',
+  onConfig: 'memory::on-config-change',
 } as const
 
 /** How many days the bars go back on a phone, and in a wide window. */
@@ -132,6 +137,44 @@ const NONE: Banks = {
   embedding: null,
   words: true,
 }
+
+/** Where its text goes; null: not known yet, or a worker that does not say. Then nothing is said of it. */
+export const [sends, setSends] = createSignal<Sends | null>(null)
+let asks = 0
+/** Reads it by itself: it asks the router, which may be slow, and nothing waits for it. */
+async function readWhere(): Promise<void> {
+  const mine = ++asks
+  const found = await iii.call(FN.providers, {}, { timeoutMs: 10_000 }).then(readSends, () => null)
+  if (mine === asks) setSends(found)
+}
+/** Where it would go with any provider allowed: a draft, which changes nothing. */
+export const wouldSend = (): Promise<Sends | null> =>
+  iii.call(FN.providers, { local_only: false }, { timeoutMs: 10_000 }).then(readSends, () => null)
+
+/** Whether its text may go only to models on the engine's computer: in force once the worker answers. Why not, or ''. */
+export async function onlyThere(on: boolean): Promise<string> {
+  try {
+    await iii.call(FN.localOnly, { on }, { timeoutMs: 20_000 })
+  } catch (e) {
+    return why(e)
+  } finally {
+    await readWhere()
+  }
+  return ''
+}
+
+/** Who compares by meaning, once one answered. Where it runs is the router's word, when the worker tells it. */
+export function embedder(): Embedding | null {
+  const { embedding } = settings()
+  const goes: Goes | undefined = sends()?.meaning
+  if (!embedding || !goes) return embedding
+  if (goes.state !== 'ready') return null
+  const here = goes.where === 'local'
+  const model = goes.model ?? (goes.id === embedding.provider ? embedding.model : null)
+  // The next one it goes to never answered: its name is all there is.
+  return model ? { model, provider: goes.name, here } : { model: goes.name ?? embedding.model, provider: null, here }
+}
+
 /** The changes read reach back to this instant; 0: they are all here. */
 export const changesFrom = (): number => journal()?.from ?? 0
 
@@ -487,6 +530,7 @@ async function catchUp(): Promise<void> {
 
 /** Reads all of it again. */
 export function load(): Promise<void> {
+  void readWhere()
   stale.whole = true
   return catchUp()
 }
@@ -689,10 +733,13 @@ function watch(): () => void {
       else stale.whole = true
       later()
     })
+    // Turned here, in the ADE or on another device, once it is in force.
+    const set = iii.on(FN.onConfig, {}, () => void load())
     onCleanup(() => {
       clearTimeout(soon)
       items()
       lists()
+      set()
     })
     // Observe first, then read: nothing falls between. A worker that does not tell its changes still answers.
     void Promise.allSettled([items.ready, lists.ready]).then(() => load())

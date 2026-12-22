@@ -8,6 +8,7 @@ import { BookPage, Nothing, newMemory, totals } from './book'
 import { LearntWide } from './learnt'
 import { query, reveal, SHORTCUTS, Sweep, setQuery, shortcut, useSweep } from './sweep'
 import { ToldWide } from './told'
+import { Amiss, WhereItGoes } from './where'
 
 const VIEWS = ['What it knows', 'What it learnt', 'What it is told']
 const [view, setView] = createSignal(0)
@@ -35,7 +36,12 @@ function Wide() {
       subtitle={totals()}
       shortcuts={some() && knows() ? SHORTCUTS : []}
       onShortcut={(id: string) => void shortcut(id, sweep)}
-      top={<Notice />}
+      top={
+        <>
+          <Notice />
+          <Amiss />
+        </>
+      }
       actions={
         <Row gap={8} align="center">
           <TextField
@@ -55,6 +61,7 @@ function Wide() {
         </Row>
       }
     >
+      <WhereItGoes />
       <Show when={ready()} fallback={<Waiting />}>
         <Show when={some()} fallback={<Nothing />}>
           <Show when={view() === 0}>

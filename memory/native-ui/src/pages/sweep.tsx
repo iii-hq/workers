@@ -58,6 +58,7 @@ import {
 import { useQuestions } from '../tidying'
 import { Busy, Heading, Open, once, openPage, Unread, useOpened } from '../ui'
 import { AlsoAbout, How, UsedToSay } from './memory'
+import { Goings } from './where'
 
 const [show, setShow] = createSignal('all')
 const [query, setQuery] = createSignal('')
@@ -332,6 +333,9 @@ function Side() {
       <Column gap={6} padding={[18, 16, 0, 16]} visible={rules().length > 0}>
         <Heading text="Rules, in every chat" />
         <For each={rules()}>{(rule) => <Markdown dense text={rule} />}</For>
+      </Column>
+      <Column padding={[18, 16, 0, 16]}>
+        <Goings />
       </Column>
     </Scroll>
   )

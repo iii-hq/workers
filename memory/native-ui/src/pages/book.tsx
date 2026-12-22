@@ -30,6 +30,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { useKept } from '../hand'
+import { type Sends, stopped, wrong } from '../model/goes'
 import { descending } from '../model/order'
 import { count } from '../model/time'
 import { ends, heard } from '../model/words'
@@ -47,12 +48,27 @@ import {
   ready,
   ruleCount,
   rulesOf,
+  sends,
   settings,
   unread,
   useJournal,
 } from '../store'
 import { useQuestions } from '../tidying'
-import { drawn, Heading, Notice, Open, openPage, ROWS, Unread, useHeld, useOpened, useRising, Waiting } from '../ui'
+import {
+  drawn,
+  Heading,
+  Measure,
+  Notice,
+  Open,
+  openPage,
+  ROWS,
+  Unread,
+  useHeld,
+  useOpened,
+  useRising,
+  Waiting,
+} from '../ui'
+import { Amiss, Goings, WhereItGoes } from './where'
 
 /** Said more, set bigger. */
 export const sizeOf = (said: number): TextRole =>
@@ -97,9 +113,15 @@ export function BookPage() {
       title="Memory"
       subtitle={totals()}
       actions={actions()}
-      top={<Notice />}
+      top={
+        <>
+          <Notice />
+          <Amiss />
+        </>
+      }
       bottom={<AskField />}
     >
+      <WhereItGoes />
       <Show when={ready()} fallback={<Waiting />}>
         <Show when={memories().length || ruleCount()} fallback={<Nothing />}>
           <Book />
@@ -110,22 +132,36 @@ export function BookPage() {
 }
 
 export function Nothing() {
+  /** Above says why, and is the way to change it. */
+  const amiss = () => sends() !== null && wrong(sends() as Sends) !== null
+  const learns = () => !sends() || !stopped((sends() as Sends).learning)
   return (
-    <EmptyState
-      testTag="empty"
-      icon="brain"
-      title="It knows nothing yet"
-      description={
-        settings().learns
-          ? 'As you chat, it keeps what you say about yourself and your work. You can also tell it something here.'
-          : 'It is set not to learn from chats, so it knows only what you tell it here.'
-      }
-      actions={
-        <Button testTag="empty-new" small icon="plus" onPress={() => newMemory()}>
-          Tell it something
-        </Button>
-      }
-    />
+    <>
+      <EmptyState
+        testTag="empty"
+        icon="brain"
+        title="It knows nothing yet"
+        description={
+          !settings().learns
+            ? 'It is set not to learn from chats, so it knows only what you tell it here.'
+            : learns()
+              ? 'As you chat, it keeps what you say about yourself and your work. You can also tell it something here.'
+              : 'It is not learning from chats now. You can tell it something here.'
+        }
+        actions={
+          <Button testTag="empty-new" small icon="plus" onPress={() => newMemory()}>
+            Tell it something
+          </Button>
+        }
+      />
+      <Show when={!amiss()}>
+        <Measure>
+          <Column padding={16}>
+            <Goings />
+          </Column>
+        </Measure>
+      </Show>
+    </>
   )
 }
 
@@ -247,6 +283,9 @@ function Book() {
         >
           <For each={rulesOf(bank())}>{(rule) => <Markdown dense selectable text={rule} />}</For>
         </Show>
+      </Column>
+      <Column padding={[2, 16, 20, 16]}>
+        <Goings />
       </Column>
     </Scroll>
   )

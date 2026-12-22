@@ -27,10 +27,11 @@ import {
 import { pin } from '../actions'
 import { type Asking, asked, questions, readBy, starts, useAsking } from '../asking'
 import { type LeftOut, type Matched, type Memory, type Preview, type Told, WEEK_TAG } from '../model/api'
+import { modelName, THERE } from '../model/goes'
 import { count, grouped } from '../model/time'
 import { shown, sizeOf, through, whyNot } from '../model/told'
 import { heard } from '../model/words'
-import { copy, mark, memory, moment, place, ready, rulesOf, settings, whatIs } from '../store'
+import { copy, embedder, mark, memory, moment, place, ready, rulesOf, sends, settings, whatIs } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useHeld, useOpened, Waiting } from '../ui'
 
 export function AskPage(props: { params: JsonObject }) {
@@ -127,13 +128,13 @@ export function Question(props: { asking: Asking }) {
 function How(props: { asking: Asking; ask: () => void }) {
   const silent = () => props.asking.meant() && !props.asking.waiting() && props.asking.told()?.meaning === false
   const line = () => {
-    const { embedding: model, words } = settings()
-    if (!words) {
+    const model = embedder()
+    if (!settings().words) {
       return props.asking.meant()
         ? 'It went to the model that compares meanings too.'
         : 'Enter asks it. This worker also sends it to the model that compares meanings.'
     }
-    if (!model) return ''
+    if (!model) return alone()
     const name = modelName(model.model)
     const at = `${name}${model.provider ? ` at ${model.provider}` : ''}`
     if (silent()) return `${name} did not answer, so this is by words alone.`
@@ -141,6 +142,14 @@ function How(props: { asking: Asking; ask: () => void }) {
       return `By words and by meaning, ${model.here ? `with ${name} on this engine` : `through ${at}`}.`
     }
     return `By words, as you type. By meaning, ${model.here ? `${name} compares it on this engine` : `it goes to ${at}`}.`
+  }
+  /** Nobody compares by meaning: why, when the worker says it. */
+  const alone = () => {
+    const state = sends()?.meaning.state
+    if (state === 'off') return 'It is set to go by words alone.'
+    if (state === 'unavailable') return 'By words alone: no model that compares meanings can be used now.'
+    if (state !== 'blocked') return ''
+    return `By words alone: it may use only models on ${THERE}, and none there compares meanings.`
   }
   const press = () => {
     if (silent()) props.asking.again()
@@ -155,7 +164,11 @@ function How(props: { asking: Asking; ask: () => void }) {
         testTag="by-meaning"
         kind="ghost"
         small
-        visible={props.asking.text().trim() !== '' && (!props.asking.meant() || silent())}
+        visible={
+          props.asking.text().trim() !== '' &&
+          (embedder() !== null || !settings().words) &&
+          (!props.asking.meant() || silent())
+        }
         onPress={press}
       >
         {!settings().words ? 'Ask it' : silent() ? 'Try again' : 'By meaning'}
@@ -163,9 +176,6 @@ function How(props: { asking: Asking; ask: () => void }) {
     </Row>
   )
 }
-
-/** `sentence-transformers/all-MiniLM-L6-v2@e4ce9877` is `all-MiniLM-L6-v2` to a person. */
-const modelName = (id: string): string => id.split('/').pop()?.split('@')[0] || id
 
 /** The last questions tried here. */
 export function Tried(props: { asking: Asking }) {
@@ -300,7 +310,7 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
     }
     const only = 'so the agent is told only what goes in every chat.'
     if (meaning) return `No memory shares two words with this, or means the same, ${only}`
-    return settings().embedding && !props.asking.meant()
+    return embedder() && !props.asking.meant()
       ? 'No memory shares two words with this. By meaning, one that says it in others may still come up.'
       : `No memory shares two words with this, ${only} They are compared by their words alone: one that says it in others does not come up.`
   }

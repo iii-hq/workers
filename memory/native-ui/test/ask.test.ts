@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { spans } from '../src/model/match'
 import { marked } from '../src/model/told'
 import { type Json, record, SHOP, SITE, YOU } from './data'
-import { answersOf, app, called, read, shown, type World, world } from './fake'
+import { answersOf, app, called, read, ready, shown, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -114,6 +114,12 @@ describe('where a question goes', () => {
   const asks = () => called(host, 'memory::preview').map((p) => [p.query, p.by_words])
   const HERE = { model: 'sentence-transformers/all-MiniLM-L6-v2@e4ce9877', provider: 'minilm', here: true }
 
+  const at = (embedding: Json) => {
+    const w = world({ embedding })
+    w.goes.meaning[0] = ready('minilm', 'minilm', 'local')
+    return w
+  }
+
   it('as it is typed, nowhere: by its words alone; Enter asks by meaning, and says who reads it', async () => {
     await ask()
     await question('Why did the')
@@ -124,13 +130,13 @@ describe('where a question goes', () => {
       ['Why did the stock sync fail?', true],
     ])
     expect(read(host, 'how')).toEqual([
-      'By words, as you type. By meaning, it goes to text-embedding-3-small at openai.',
+      'By words, as you type. By meaning, it goes to text-embedding-3-small at OpenAI.',
       'By meaning',
     ])
     await host.submit('question')
     await host.tick(10)
     expect(asks().slice(3)).toEqual([['Why did the stock sync fail?', false]])
-    expect(read(host, 'how')).toEqual(['By words and by meaning, through text-embedding-3-small at openai.'])
+    expect(read(host, 'how')).toEqual(['By words and by meaning, through text-embedding-3-small at OpenAI.'])
     // Another question is another one: nobody asked for it by meaning.
     await question('Why did the stock sync fail twice?')
     expect(asks().at(-1)).toEqual(['Why did the stock sync fail twice?', true])
@@ -140,7 +146,7 @@ describe('where a question goes', () => {
   })
 
   it('a model of this engine: it says that instead', async () => {
-    await ask({ question: 'Who owns billing invoices?' }, world({ embedding: HERE }))
+    await ask({ question: 'Who owns billing invoices?' }, at(HERE))
     expect(read(host, 'how')[0]).toBe('By words, as you type. By meaning, all-MiniLM-L6-v2 compares it on this engine.')
     await host.press('by-meaning')
     await host.tick(10)

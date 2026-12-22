@@ -16,7 +16,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { type Preview, readPreview } from './model/api'
-import { FN, memories, memoriesOf, place, places, ready, settings, why } from './store'
+import { embedder, FN, memories, memoriesOf, place, places, ready, settings, why } from './store'
 
 const LAST = 'questions'
 const MOST = 6
@@ -102,7 +102,7 @@ export function useAsking(from: string, first: () => string = () => ''): Asking 
   }
   const [tries, setTries] = createSignal(0)
   const mean = () => {
-    if (text().trim() && (settings().embedding || !words())) setMeant(true)
+    if (text().trim() && (embedder() || !words())) setMeant(true)
   }
   const [picked, setPicked] = createSignal('')
   const start = createMemo(() => usual(from))
