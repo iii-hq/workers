@@ -1,0 +1,214 @@
+/** A problem (N13), one with no cause (N15), and an agent looking into one (N14). */
+import { HostError } from '@iii-dev/native-ui/testing'
+import { describe, expect, it } from 'vitest'
+import { look, NOW } from './data'
+import { called, changed, read, world } from './fake'
+import { isOpen, on, shown, steps } from './kit'
+
+const wh = { id: 'grp_wh' }
+const smtp = { id: 'grp_smtp' }
+
+describe('a problem with its cause', () => {
+  it('says what happened, when, why and what to do, in that order', async () => {
+    const host = await on('problem', wh)
+    expect(read(host).slice(0, 4)).toEqual([
+      'warehouse-api sent no reply',
+      'inventory · came back today',
+      'Came back today, 41 times',
+      'You closed it Monday, on 2.3.0. Quiet since 11:30.',
+    ])
+    const titles = read(host).filter((t) => /^[A-Z ]{3,}$/.test(t))
+    expect(titles).toEqual(['WHEN', 'WHY', 'WHAT TO DO', 'SAME CAUSE', 'LAST ERRORS', 'HISTORY'])
+  })
+
+  it('shows the days by hour, and explains the one picked', async () => {
+    const host = await on('problem', wh)
+    expect(host.prop('heat', 'rows')).toEqual(['27 Nov', '4 Dec', '11 Dec', 'Today'])
+    expect(host.prop('heat', 'columns')).toEqual(['09', '10', '11', '12', '13', '14'])
+    expect(read(host, 'cell')).toEqual([
+      'Today, 11:00',
+      '40 errors',
+      '10:45 to 11:30, the same hours as last Friday. It stopped by itself again.',
+    ])
+    await host.select('heat', 0, 0)
+    expect(read(host, 'cell')).toEqual([
+      '27 Nov, 09:00',
+      'No errors',
+      'It only comes between 10:45 and 11:30, on Fridays.',
+    ])
+  })
+
+  it('marks what each piece proves, and what is missing', async () => {
+    const host = await on('problem', wh)
+    expect(read(host, 'why')).toContain('fairly sure')
+    expect(steps(host, 'proof')).toEqual([
+      'It asks for every item at once',
+      '27 of the 40 got no answer in 30 s',
+      'warehouse-api cut it, not us',
+      'What warehouse-api did meanwhile',
+    ])
+    expect(host.prop('proof', 'items')).toMatchObject([
+      { state: 'done' },
+      {},
+      {},
+      { state: 'pending', detail: 'missing' },
+    ])
+    await host.select('proof', 2)
+    expect(host.prop('excerpt', 'text')).toBe('ERROR upstream 504, warehouse-api')
+  })
+
+  it('sends its fix to a new chat, and says so from then on', async () => {
+    const host = await on('problem', wh)
+    await host.press('fix')
+    expect(isOpen(host, 'fix-sheet')).toBe(true)
+    const message = String(host.prop('fix-text', 'value'))
+    expect(message).toContain('Fix "warehouse-api sent no reply" in inventory.')
+    expect(message).toContain('Ask for 4 items at a time, and ask again after a wait')
+    expect(message).toContain('sentinel::groups::link (group_id: "grp_wh")')
+    await host.type('fix-text', 'Only the limit, please')
+    await host.press('fix-send')
+    expect(host.chats.at(-1)).toMatchObject({ text: 'Only the limit, please' })
+    expect(isOpen(host, 'fix-sheet')).toBe(false)
+    expect(shown(host, 'sent')).toBe(true)
+    // Its fix is on the way: closing it waits for the next version.
+    expect(shown(host, 'until')).toBe(true)
+  })
+
+  it('shows the pull request once an agent wrote it down', async () => {
+    const w = world()
+    w.groups.wh.row.link = { url: 'https://github.com/acme/shop/pull/118', title: 'Ask for 4 at a time', at_ms: NOW }
+    const host = await on('problem', wh, w)
+    expect(read(host, 'link')).toEqual(['Ask for 4 at a time', 'https://github.com/acme/shop/pull/118'])
+  })
+
+  it('closes it with those of the same cause, unless they are left out', async () => {
+    const host = await on('problem', wh)
+    await host.press('solved')
+    expect(read(host, 'solved-sheet')).toContain('Close the 2 with the same cause too')
+    await host.toggle('solved-all')
+    await host.press('solved-later')
+    await host.press('solved-act')
+    expect(called(host, 'sentinel::groups::resolve')).toEqual([{ group_id: 'grp_wh', until_version_change: true }])
+  })
+})
+
+describe('one with no cause', () => {
+  it('says that, what it checked and what is missing, and does not promise a fix', async () => {
+    const host = await on('problem', { id: 'grp_reset' })
+    expect(read(host, 'problem-hero')).toEqual(['No cause found yet', 'An agent looked for 4 min this morning.'])
+    expect(host.prop('proof', 'items')).toEqual([
+      { title: 'The storage closes the connection', detail: 'in its trace', state: 'done' },
+      { title: 'backup doesn’t try again', detail: 'backup/src/upload.rs, line 57', state: 'done' },
+      { title: 'How big the file was', detail: 'Missing: backup doesn’t write it in its log', state: 'pending' },
+      { title: 'The storage’s side at 03:00', detail: 'Missing: nobody here can read its log', state: 'pending' },
+    ])
+    expect(read(host, 'actions')).toEqual(['Look again', 'Silence it'])
+    expect(host.prop('silence', 'kind')).toBe('primary')
+  })
+
+  it('is silenced with its pace in view', async () => {
+    const host = await on('problem', { id: 'grp_reset' })
+    await host.press('silence')
+    expect(shown(host, 'silence-page')).toBe(true)
+  })
+
+  it('is looked into again from the error and with the hint of the person', async () => {
+    const host = await on('problem', { id: 'grp_reset' })
+    await host.press('look-again')
+    expect(isOpen(host, 'again-sheet')).toBe(true)
+    await host.press('again-first')
+    await host.type('again-hint', 'The storage was moved on Saturday')
+    await host.press('again-act')
+    expect(called(host, 'sentinel::investigate')).toEqual([
+      {
+        group_id: 'grp_reset',
+        occurrence_id: 'occ_reset_5',
+        hypothesis: 'The storage was moved on Saturday',
+      },
+    ])
+  })
+})
+
+describe('one explained by another', () => {
+  it('leads to it', async () => {
+    const host = await on('problem', { id: 'grp_stock' })
+    expect(read(host, 'head')).toContain('warehouse-api sent no reply')
+    await host.press('see-cause')
+    expect(read(host)).toContain('Came back today, 41 times')
+  })
+})
+
+describe('an agent looking', () => {
+  function working() {
+    const w = world()
+    w.groups.smtp.row.status = 'investigating'
+    w.looks.unshift(
+      look('smtp', { status: 'running', created_ms: NOW - 38_000, finished_ms: undefined, duration_ms: undefined }),
+    )
+    w.notes = [
+      { at_ms: NOW - 24_000, text: 'Not the mail server: it answers other senders.' },
+      { at_ms: NOW - 9_000, text: '**Three** mailers run at once since 13:08.' },
+    ]
+    return w
+  }
+
+  it('says for how long, what it has and what it ruled out', async () => {
+    const host = await on('problem', smtp, working())
+    expect(host.prop('look-clock', 'at')).toBe(NOW - 38_000)
+    expect(steps(host, 'steps')).toEqual([
+      'Kept all about the last error',
+      'Found the code, at 7f3c2e1',
+      'An agent is reading both',
+      'The cause, with its evidence',
+    ])
+    // The agent's words are words: no Markdown, nothing to touch.
+    expect(read(host, 'notes')).toEqual([
+      'ON THE WAY',
+      'in the agent’s words',
+      '**Three** mailers run at once since 13:08.',
+      'Not the mail server: it answers other senders.',
+    ])
+    expect(read(host, 'actions')).toEqual(['Stop'])
+  })
+
+  it('stops when asked', async () => {
+    const host = await on('problem', smtp, working())
+    await host.press('stop')
+    expect(called(host, 'sentinel::investigations::cancel')).toEqual([{ investigation_id: 'inv_smtp' }])
+  })
+
+  it('opens the conversation', async () => {
+    const host = await on('problem', smtp, working())
+    await host.press('conversation')
+    expect(host.chats.at(-1)).toMatchObject({ session: 'sentinel-inv-inv_smtp' })
+  })
+
+  it('has the cause in its place once it is found', async () => {
+    const w = working()
+    const host = await on('problem', smtp, w)
+    const { CAUSES } = await import('./data')
+    w.groups.smtp.row = { ...w.groups.smtp.row, status: 'diagnosed', has_diagnosis: true }
+    w.causes.smtp = CAUSES.smtp
+    w.looks[0] = { ...w.looks[0], status: 'open', finished_ms: NOW, duration_ms: 38_000 }
+    await changed(host, 'smtp')
+    expect(shown(host, 'look-clock')).toBe(false)
+    expect(read(host, 'why')).toContain('sure')
+    expect(read(host, 'summary')[0]).toContain('Three mailers run since 13:08.')
+  })
+
+  it('without the notes of a newer worker shows none', async () => {
+    const w = working()
+    w.broken['sentinel::investigations::get'] = new HostError('function_not_found', 'function_not_found')
+    const host = await on('problem', smtp, w)
+    expect(shown(host, 'notes')).toBe(false)
+    expect(shown(host, 'steps')).toBe(true)
+  })
+})
+
+describe('one that is not there', () => {
+  it('says so', async () => {
+    const host = await on('problem', { id: 'grp_none' })
+    expect(shown(host, 'gone')).toBe(true)
+    expect(shown(host, 'actions')).toBe(false)
+  })
+})

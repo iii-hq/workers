@@ -193,7 +193,7 @@ export async function load(): Promise<void> {
         with_diagnosis: true,
         limit: MOST,
       }),
-      call(FN.list, { status: ['resolved'], since_ms: at - 30 * DAY, limit: 50 }),
+      call(FN.list, { status: ['resolved'], since_ms: at - 30 * DAY, with_diagnosis: true, limit: 50 }),
       call(FN.looks, { limit: 100 }),
       restore(),
     ])

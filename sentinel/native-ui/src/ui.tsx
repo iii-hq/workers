@@ -27,7 +27,7 @@ import type { Problem, Rule } from './model/api'
 import { waitOf } from './model/hours'
 import { type Card, near, silence as silenceOf } from './model/problems'
 import { type Clock, zoneText } from './model/time'
-import { aboutText, type Label, labelOf, silentLine } from './model/words'
+import { aboutText, type Label, labelOf, silentLine, upper } from './model/words'
 import {
   card,
   cardFor,
@@ -139,7 +139,7 @@ export function Notice() {
         detail: 'Too many errors came at once. It goes on by itself.',
       }
     }
-    if (hoursError()) return { headline: 'The hours are missing', detail: hoursError() }
+    if (hoursError()) return { headline: 'The hours are missing', detail: upper(hoursError()) }
     return null
   }
   return (

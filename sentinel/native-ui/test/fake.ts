@@ -107,7 +107,7 @@ const errors = (g: Group, id: string): Json[] =>
       source: 'trace',
       trace_id: 'a'.repeat(32),
       span_id: 'b'.repeat(16),
-      worker_version: g.row.last_version,
+      worker_version: i === 0 && id === 'wh' ? '2.1.0' : g.row.last_version,
       message: g.message(i),
       // The worker keeps all about the last five and the first one.
       has_evidence: i === 0 || i >= g.times.length - 5,
@@ -350,11 +350,15 @@ function evidence(w: World, id: string): Json {
   if (i > 0 && i < g.times.length - 5) return { pruned: true }
   const t = g.times[i] * 1_000_000
   const version = String(g.row.last_version ?? '')
+  const said = g.message(i)
+  // The last call takes as long as the error says; those around it began a little before.
+  const seconds = Number(/in ([\d.]+) s/.exec(said)?.[1] ?? 1)
+  const took = (n: number) => seconds + (2 - n) * 0.8
   const span = (n: number, name: string, more: Json = {}) => ({
     span_id: String(n).repeat(16),
     name,
     service_name: g.row.service_name,
-    start_time_unix_nano: t - (3 - n) * 1e9,
+    start_time_unix_nano: t - took(n) * 1e9,
     end_time_unix_nano: t,
     status: 'ok',
     attributes: {},
@@ -371,14 +375,19 @@ function evidence(w: World, id: string): Json {
       trace_id: 'a'.repeat(32),
       origin_span_id: '2'.repeat(16),
       propagated_through: [],
-      trace_tags: { job: i === 0 ? 'sync-first' : 'sync' },
+      trace_tags: {},
       spans: [
         span(0, 'execute cron::run'),
         span(1, `execute ${g.row.function_id}`, { function_id: g.row.function_id, status: 'error' }),
         span(2, 'GET /stock', {
           status: 'error',
-          status_description: g.message(i),
-          attributes: { 'http.status': i === 0 ? '502' : '504', 'item.sku': `KB-${i}`, 'items.count': '40' },
+          status_description: said,
+          attributes: {
+            item: /KB-\d+/.exec(said)?.[0] ?? '',
+            items: i === 0 ? '12' : '40',
+            warehouse: 'main',
+            'http.status': '504',
+          },
         }),
       ],
       logs: [

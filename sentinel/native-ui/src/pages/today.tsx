@@ -28,7 +28,7 @@ import type { Problem } from '../model/api'
 import { between, dailyOf, hoursOf, lastHours, slotText } from '../model/hours'
 import { isOpen, type Card as ProblemCard } from '../model/problems'
 import { count } from '../model/time'
-import { heroOf, lineOf, rowLine } from '../model/words'
+import { errorsText, heroOf, lineOf, rowLine } from '../model/words'
 import { cards, clock, type Done, day, done, hueOf, month, now, reading, view } from '../store'
 import { LastOne, Section, SilenceSheet, Standing } from '../ui'
 
@@ -52,8 +52,6 @@ export function Today() {
     </Column>
   )
 }
-
-const errorsText = (c: ProblemCard) => count(c.lately || c.problem.count, 'error')
 
 /** One that needs a person: what it is, how it goes, and the two things to do about it. */
 export function Need(props: { card: ProblemCard; onSilence: () => void }) {

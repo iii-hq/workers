@@ -59,7 +59,7 @@ export function shapeOf(error: Occurrence, bundle: Bundle | null): JsonObject {
   const failed = bundle && chainOf(bundle).pop()
   return Object.fromEntries([
     ...fields,
-    ...(error.version ? [['version', error.version]] : []),
+    ...(error.version ? [['worker', error.version]] : []),
     ...(failed ? [['took', tookText(Math.max(0, failed.to - failed.from))]] : []),
     ['said', error.message],
   ]) as JsonObject
@@ -67,7 +67,11 @@ export function shapeOf(error: Occurrence, bundle: Bundle | null): JsonObject {
 
 /** Two errors side by side, over what both of them kept. */
 export function apart(a: JsonObject, b: JsonObject, whole: boolean): { before: JsonObject; after: JsonObject } {
-  if (whole) return { before: a, after: b }
+  if (whole) {
+    // What it said is what the fields say, in words: it counts when nothing else tells them apart.
+    const rest = ({ said: _, ...others }: JsonObject) => others
+    return isSame(rest(a), rest(b)) ? { before: a, after: b } : { before: rest(a), after: rest(b) }
+  }
   // Of one of them only the words are left: comparing the rest would call every field new.
   const keys = Object.keys(a).filter((k) => k in b)
   const only = (o: JsonObject) => Object.fromEntries(keys.map((k) => [k, o[k]])) as JsonObject

@@ -43,9 +43,9 @@ export interface Today {
 export const isOpen = (p: Problem): boolean =>
   p.status === 'new' || p.status === 'investigating' || p.status === 'diagnosed' || p.status === 'regressed'
 
-/** Whether an agent's answer says why, more than that it could not tell. */
+/** Whether an agent's answer says why. With no cause to name, what it proposes is how to look again. */
 export const isFound = (cause: Pick<Brief, 'category' | 'confidence'> & { hasFix: boolean }): boolean =>
-  cause.hasFix || (cause.category !== 'unknown' && cause.confidence !== 'low')
+  cause.category !== 'unknown' && (cause.hasFix || cause.confidence !== 'low')
 
 /** The latest look at each problem. */
 export function latestLooks(looks: readonly Look[]): Map<string, Look> {

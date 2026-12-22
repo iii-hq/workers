@@ -217,6 +217,14 @@ export const CAUSES: Record<string, Json> = {
         },
       ],
     },
+    proposed_fix: {
+      description: 'Write the file’s size in the log, then look again',
+      files: [],
+      risk: 'low',
+      steps: [
+        'With it, the agent can tell a big file from a bad connection. Until then, one a night says nothing new.',
+      ],
+    },
     missing_evidence: [
       'How big the file was: backup doesn’t write it in its log',
       'The storage’s side at 03:00: nobody here can read its log',

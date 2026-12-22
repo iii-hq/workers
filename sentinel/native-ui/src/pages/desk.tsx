@@ -16,7 +16,6 @@ import {
   Row,
   Scroll,
   Show,
-  StatusDot,
   Text,
 } from '@iii-dev/native-ui'
 import type { Problem } from '../model/api'
@@ -196,16 +195,12 @@ function DeskRow(props: { card: ProblemCard }) {
       hue={hueOf(p().worker)}
       title={p().title}
       subtitle={line()}
+      subtitleTone={props.card.going ? 'danger' : props.card.back ? 'warning' : 'muted'}
       selected={shownId() === p().id}
       trailing={
-        <Row gap={8} align="center">
-          <Show when={props.card.going || props.card.back}>
-            <StatusDot tone={props.card.going ? 'alert' : 'warn'} pulse={props.card.going} />
-          </Show>
-          <Text role="code" tone={silent() && silentCount(p()).close ? 'warning' : 'muted'}>
-            {silent() ? silentCount(p()).text.replace(' of ', '/') : String(props.card.lately || p().count)}
-          </Text>
-        </Row>
+        <Text role="code" tone={silent() && silentCount(p()).close ? 'warning' : 'muted'}>
+          {silent() ? silentCount(p()).text.replace(' of ', '/') : String(props.card.lately || p().count)}
+        </Text>
       }
       onPress={() => setPicked(p().id)}
     />

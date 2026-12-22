@@ -44,6 +44,8 @@ export interface Stretch {
   count: number
   /** The usual wait between two, ms; null for a single one. */
   every: number | null
+  /** The moment of each was read: whether it goes on can be told. */
+  known: boolean
 }
 
 /** Past this without an error, one stretch ended and the next is another. */
@@ -51,11 +53,11 @@ const APART = HOUR
 
 export function stretchOf(h: Hours, p: Problem): Stretch {
   const times = h.times
-  if (!times?.length) return { since: p.last, last: p.last, count: 1, every: null }
+  if (!times?.length) return { since: p.last, last: p.last, count: 1, every: null, known: false }
   let i = times.length - 1
   while (i > 0 && times[i] - times[i - 1] <= APART) i--
   const [since, last, count] = [times[i], times[times.length - 1], times.length - i]
-  return { since, last, count, every: count > 1 && last > since ? (last - since) / (count - 1) : null }
+  return { since, last, count, every: count > 1 && last > since ? (last - since) / (count - 1) : null, known: true }
 }
 
 /**
@@ -68,6 +70,9 @@ export function goingUntil(s: Stretch): number | null {
 }
 
 export const isGoing = (s: Stretch, now: number): boolean => (goingUntil(s) ?? 0) > now
+
+/** Whether it surely stopped: with the moments unread, only an old last error says so. */
+export const hasStopped = (s: Stretch, now: number): boolean => !isGoing(s, now) && (s.known || now - s.last >= HOUR)
 
 /** `one every 9 min`, `41 in 45 min`; null for one that says nothing. */
 export function paceText(s: Stretch): string | null {

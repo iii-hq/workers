@@ -31,7 +31,7 @@ import { copy } from '../actions'
 import { type Bundle, type Occurrence, obj, type Problem, readBundle, readOccurrences } from '../model/api'
 import { apart, fieldsOf, isSame, logText, shapeOf, stepsOf, wholeText } from '../model/error'
 import { clockTime, dateText, grouped } from '../model/time'
-import { dayName } from '../model/words'
+import { dayName, upper } from '../model/words'
 import { clock, FN, now, useOf } from '../store'
 import { Notice, Section, Waiting } from '../ui'
 import { useSubject } from './problem'
@@ -86,7 +86,7 @@ export const useKept = (id: Accessor<string>, of: () => Occurrence | undefined) 
 
 const momentOf = (o: Occurrence) => {
   const day = dayName(clock(), o.at, now())
-  return `${day[0].toUpperCase()}${day.slice(1)} at ${clockTime(clock(), o.at)}`
+  return `${upper(day)} at ${clockTime(clock(), o.at)}`
 }
 
 export function ErrorPage(props: { params: JsonObject }) {
@@ -131,10 +131,10 @@ export function ErrorPage(props: { params: JsonObject }) {
       top={<Notice />}
       bottom={
         <Row gap={8} padding={[10, 16]}>
-          <Button testTag="copy-all" kind="outline" enabled={!!kept.value()} onPress={copyAll}>
+          <Button testTag="copy-all" kind="outline" weight={1} enabled={!!kept.value()} onPress={copyAll}>
             Copy it all
           </Button>
-          <Button testTag="see-cause" kind="primary" weight={1} onPress={() => page.pop()}>
+          <Button testTag="see-cause" kind="primary" weight={1.4} onPress={() => page.pop()}>
             {subject.details()?.cause ? 'See the cause' : 'See the problem'}
           </Button>
         </Row>

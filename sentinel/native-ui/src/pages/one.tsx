@@ -15,6 +15,7 @@ import {
 } from '@iii-dev/native-ui'
 import { copy, openChat } from '../actions'
 import type { Cause, Problem } from '../model/api'
+import { dailyOf } from '../model/hours'
 import { isOpen, type Card as ProblemCard } from '../model/problems'
 import { stateLine } from '../model/words'
 import { clock, now } from '../store'
@@ -46,6 +47,13 @@ export function ProblemPage(props: { params: JsonObject }) {
     await items[choice]?.[2]()
   }
   const it = subject.card
+  /** One nobody can solve yet is silenced for as long as it takes: with its pace in view, not in a hurry. */
+  const silence = () => {
+    const p = it()?.problem
+    if (!p) return
+    if (subject.details()?.cause && !it()?.found) void iii.nav.push('silence', { id: p.id })
+    else setSilencing(p)
+  }
   const [tab, setTab] = createSignal(0)
   const [piece, setPiece] = createSignal(0)
   const pickPiece = (i: number) => {
@@ -56,7 +64,7 @@ export function ProblemPage(props: { params: JsonObject }) {
     <Page
       testTag="problem"
       title={it()?.problem.title ?? 'A problem'}
-      subtitle={it() ? stateLine(it() as ProblemCard, clock(), now()) : null}
+      subtitle={it() ? stateLine(it() as ProblemCard, clock(), now(), dailyOf(subject.hours(), clock(), now())) : null}
       actions={
         <IconButton
           testTag="problem-menu"
@@ -75,7 +83,7 @@ export function ProblemPage(props: { params: JsonObject }) {
       top={<Notice />}
       bottom={
         <Show when={it()}>
-          <Actions subject={subject} onSilence={() => setSilencing(it()?.problem ?? null)} />
+          <Actions subject={subject} onSilence={silence} />
         </Show>
       }
     >

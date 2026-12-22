@@ -406,10 +406,13 @@ export function readHealth(v: unknown): Health | null {
   if (!o) return null
   const [engine, sources, ingest] = [obj(o.engine), obj(o.sources), obj(o.ingest)]
   const n = (key: string) => num(ingest?.[key]) ?? 0
+  const traces = sources?.trace === true && engine?.trace_store !== 'disabled'
+  const logs = sources?.log === true && engine?.logs !== false
   return {
-    on: o.enabled === true,
-    traces: sources?.trace === true && engine?.trace_store !== 'disabled',
-    logs: sources?.log === true && engine?.logs !== false,
+    // With nothing to read it sees nothing, whatever its switch says.
+    on: o.enabled === true && (traces || logs),
+    traces,
+    logs,
     read: n('processed_total'),
     hidden: n('redactions'),
     lost: n('lost_before_capture') + n('tick_backlog_dropped') + n('dropped_failed'),

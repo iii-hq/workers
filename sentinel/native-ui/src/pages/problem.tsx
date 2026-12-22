@@ -46,7 +46,7 @@ import {
 import { dailyOf, daysBack, habitOf, heatOf, hoursOf } from '../model/hours'
 import { gaveNothing, isLooking, isOpen, type Card as ProblemCard, silence as silenceOf } from '../model/problems'
 import { clockTime, count, DAY, daysAway, midnight, tookText } from '../model/time'
-import { dayName, firstSentence, moveText, problemHero, ruleSaid, SURE, sinceText } from '../model/words'
+import { dayName, firstSentence, moveText, problemHero, ruleSaid, SURE, sinceText, upper } from '../model/words'
 import { card, cardFor, clock, day, done, FN, hueOf, looks, now, reading, useOf, view } from '../store'
 import { Section, Waiting } from '../ui'
 import { Look, SinceItBegan } from './look'
@@ -66,6 +66,9 @@ export interface Subject {
   news: Accessor<ProblemCard['look'] | null>
   error: Accessor<string>
   reload: () => void
+  /** The message that asks for its fix is open: asked for by the buttons, or by the one already sent. */
+  fixing: Accessor<boolean>
+  setFixing: (open: boolean) => void
   /** Goes to another problem, where the page is not the way: on a desk it is picked. */
   open?: (id: string) => void
 }
@@ -89,6 +92,7 @@ export function useSubject(id: Accessor<string>, open?: (id: string) => void): S
   // One that the list left out, closed long ago or past the 200: from its own reading.
   const it = createMemo(() => card(id()) ?? (details.value() ? cardFor((details.value() as Details).problem) : null))
   const [seen, setSeen] = createSignal<string | null>(null)
+  const [fixing, setFixing] = createSignal(false)
   createEffect(() => {
     const look = it()?.look
     if (look?.status === 'running') setSeen(look.id)
@@ -106,6 +110,8 @@ export function useSubject(id: Accessor<string>, open?: (id: string) => void): S
     moves: () => history.value() ?? [],
     error: details.error,
     reload: details.reload,
+    fixing,
+    setFixing,
     open,
   }
 }
@@ -291,7 +297,7 @@ function ByHour(props: { subject: Subject; broad?: boolean }) {
     <Section
       testTag="when"
       title="WHEN"
-      aside={`${count(c().problem.count, 'error')} since ${dayName(clock(), c().problem.first, now())}`}
+      aside={`${count(c().problem.count, 'error')}${daysAway(clock(), c().problem.first, now()) === 0 ? ', all today' : ` since ${dayName(clock(), c().problem.first, now())}`}`}
     >
       <HeatGrid
         testTag="heat"
@@ -398,7 +404,12 @@ function headed(text: string): { title: string; rest: string } {
 
 export const piecesOf = (cause: Cause): Piece[] => [
   ...cause.evidence.map((e) => ({ ...headed(e.why || e.excerpt), from: fromText(e), evidence: e, text: e.why })),
-  ...cause.missing.map((m) => ({ ...headed(m), from: 'missing', evidence: null, text: m })),
+  ...cause.missing.map((m) => {
+    // `How big the file was: backup doesn't write it in its log`: what is missing, and why.
+    const [, what, reason] = /^([^.]{3,60}?): (.+)$/s.exec(m) ?? []
+    if (what) return { title: what, rest: '', from: `Missing: ${reason}`, evidence: null, text: m }
+    return { ...headed(m), from: 'missing', evidence: null, text: m }
+  }),
 ]
 
 /** What a piece says, in full: the code or the log, and what it proves. */
@@ -440,7 +451,8 @@ export function Why(props: { cause: Cause; found: boolean; onPick?: (i: number) 
   createEffect(() => {
     props.cause.investigationId
     props.cause.at
-    setPicked(0)
+    // With no cause there is nothing one of them proves: they are read as a list.
+    setPicked(props.found ? 0 : -1)
   })
   const pieces = createMemo(() => piecesOf(props.cause))
   const items = () =>
@@ -451,7 +463,7 @@ export function Why(props: { cause: Cause; found: boolean; onPick?: (i: number) 
       title={props.found ? 'WHY' : 'WHAT IT CHECKED'}
       end={<Badge testTag="sure" text={SURE[props.cause.confidence]} />}
     >
-      <Text role="large" selectable testTag="summary">
+      <Text role={props.found ? 'large' : 'body'} selectable testTag="summary">
         {props.cause.summary}
       </Text>
       <Text tone="secondary" selectable visible={!!props.cause.text && props.cause.text !== props.cause.summary}>
@@ -477,7 +489,6 @@ const RISK = { low: 'small risk', medium: 'some risk', high: 'high risk' } as co
 
 function WhatToDo(props: { cause: Cause; subject: Subject }) {
   const c = () => props.subject.card() as ProblemCard
-  const [fixing, setFixing] = createSignal(false)
   const fix = () => props.cause.fix
   const aside = () => {
     const f = fix()
@@ -495,7 +506,7 @@ function WhatToDo(props: { cause: Cause; subject: Subject }) {
             <For each={fix()?.steps ?? []}>
               {(step, i) => (
                 <Row gap={8} align="start">
-                  <Text role="code" tone="muted" width={20}>
+                  <Text role="code" tone="muted" width={20} visible={(fix()?.steps.length ?? 0) > 1}>
                     {String(i() + 1)}
                   </Text>
                   <Text weight={1} tone="secondary" selectable>
@@ -525,19 +536,12 @@ function WhatToDo(props: { cause: Cause; subject: Subject }) {
             <Row gap={8} align="center" testTag="sent">
               <Icon name="circle-check" size={18} />
               <Text weight={1}>It is in a new chat</Text>
-              <Button testTag="send-again" kind="outline" small onPress={() => setFixing(true)}>
+              <Button testTag="send-again" kind="outline" small onPress={() => props.subject.setFixing(true)}>
                 Send again
               </Button>
             </Row>
           </Show>
         </Card>
-        <FixSheet
-          open={fixing()}
-          problem={c().problem}
-          cause={props.cause}
-          repository={repositoryOf(c().problem.id)}
-          onClose={() => setFixing(false)}
-        />
       </Section>
     </Show>
   )
@@ -587,7 +591,7 @@ const PAST = 10
 export function usePast(subject: Subject): Accessor<StepItem[]> {
   const when = (at: number) => {
     const day = dayName(clock(), at, now())
-    return `${day[0].toUpperCase()}${day.slice(1)}, ${clockTime(clock(), at).slice(0, 5)}`
+    return `${upper(day)}, ${clockTime(clock(), at).slice(0, 5)}`
   }
   return createMemo((): StepItem[] => {
     const c = subject.card()
@@ -634,8 +638,9 @@ function actsOf(c: ProblemCard, cause: Cause | null, head: ProblemCard | null): 
   if (head && !cause) return ['cause', 'solved', 'silence']
   if (!cause) return [gaveNothing(c) ? 'again' : 'find', 'silence', 'solved']
   if (c.taken) return c.problem.version ? ['until', 'solved', 'silence'] : ['solved', 'silence']
-  if (cause.fix) return ['fix', 'solved', 'silence']
-  return c.found ? ['solved', 'silence', 'again'] : ['again', 'silence', 'solved']
+  // What it proposes with no cause found is how to find one, not a fix to send first.
+  if (!c.found) return cause.fix ? ['silence', 'again', 'fix', 'solved'] : ['silence', 'again', 'solved']
+  return cause.fix ? ['fix', 'solved', 'silence'] : ['solved', 'silence', 'again']
 }
 
 /**
@@ -654,7 +659,6 @@ export function Actions(props: {
   const cause = () => props.subject.details()?.cause ?? null
   const same = useSame(props.subject)
   const [solving, setSolving] = createSignal(false)
-  const [fixing, setFixing] = createSignal(false)
   const [asking, setAsking] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const go = async (act: () => Promise<unknown>) => {
@@ -684,14 +688,19 @@ export function Actions(props: {
     }),
     find: () => ({ tag: 'find-out', text: 'Find out why', run: () => void go(() => findOut(p())) }),
     again: () => ({ tag: 'look-again', text: 'Look again', run: () => setAsking(true) }),
-    fix: () => ({ tag: 'fix', text: 'Fix it', icon: 'wrench', run: () => setFixing(true) }),
+    fix: () => ({ tag: 'fix', text: 'Fix it', icon: 'wrench', run: () => props.subject.setFixing(true) }),
     solved: () => ({ tag: 'solved', text: 'Solved', run: () => setSolving(true) }),
     until: () => ({
       tag: 'until',
       text: 'Close it until the fix runs',
       run: () => void go(() => close(p(), true, others())),
     }),
-    silence: () => ({ tag: 'silence', text: props.inline ? 'Silence' : 'Silence it', run: props.onSilence }),
+    silence: () => ({
+      tag: 'silence',
+      text: props.inline ? 'Silence' : 'Silence it',
+      icon: 'bell',
+      run: props.onSilence,
+    }),
     cause: () => ({
       tag: 'see-cause',
       text: 'See the cause',
@@ -725,8 +734,8 @@ export function Actions(props: {
               <Button
                 testTag={one[act]().tag}
                 kind={act === first() && act !== 'stop' && !props.see?.first ? 'primary' : 'outline'}
-                icon={one[act]().icon}
-                weight={props.inline ? undefined : 1}
+                icon={act === first() ? one[act]().icon : undefined}
+                weight={props.inline ? undefined : act === first() ? 1.4 : 1}
                 small={props.inline}
                 loading={busy() && (act === 'stop' || act === 'find' || act === 'until')}
                 enabled={online() && one[act]().enabled !== false}
@@ -751,11 +760,11 @@ export function Actions(props: {
         onClose={() => setSolving(false)}
       />
       <FixSheet
-        open={fixing()}
+        open={props.subject.fixing()}
         problem={p()}
         cause={cause()}
         repository={repositoryOf(p().id)}
-        onClose={() => setFixing(false)}
+        onClose={() => props.subject.setFixing(false)}
       />
       <LookAgainSheet
         open={asking()}

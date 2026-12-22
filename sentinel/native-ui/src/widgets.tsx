@@ -47,7 +47,7 @@ import {
   silence as silenceOf,
 } from './model/problems'
 import { count, grouped } from './model/time'
-import { firstSentence, heroOf, labelOf, problemHero, SURE, sinceText } from './model/words'
+import { errorsText, firstSentence, heroOf, labelOf, problemHero, SURE, sinceText, upper } from './model/words'
 import { sinceBars } from './pages/look'
 import { useLastDay } from './pages/today'
 import {
@@ -160,7 +160,7 @@ function NeedView() {
     ].slice(0, 2)
   }
   return (
-    <Widget testTag="need" badge={w.size() === 'L' && reading() ? String(n()) : null}>
+    <Widget testTag="need" badge={w.size() === 'L' && n() ? String(n()) : null}>
       <Ready>
         <Show
           when={n() || (w.size() === 'L' && done().length)}
@@ -268,9 +268,7 @@ function NeedRow(props: { card: Card; said: string | null; ids: readonly string[
         zone={clock().timezone}
         hue={hueOf(p().worker)}
         title={p().title}
-        subtitle={
-          props.said ?? `${p().worker} · ${standing(props.card)}, ${count(props.card.lately || p().count, 'error')}`
-        }
+        subtitle={props.said ?? `${p().worker} · ${standing(props.card)}, ${errorsText(props.card)}`}
         onPress={() => openProblem(p().id)}
       />
       <Row gap={8}>
@@ -715,7 +713,7 @@ function FoundView() {
         : c.problem.brief?.hasFix
           ? `a fix${files ? ` in ${count(files, 'file')}` : ''}`
           : 'no fix proposed'
-    return `${proof}${fix}`.replace(/^./, (x) => x.toUpperCase())
+    return upper(`${proof}${fix}`)
   }
   return (
     <Widget
@@ -782,7 +780,9 @@ function TodayView() {
     const heard = all.filter((t) => !quiet.has(t.id))
     const marks = all.filter((t) => quiet.has(t.id)).flatMap((t) => t.marks)
     const hue = view().silenced[0] && hueOf(view().silenced[0].problem.worker)
-    const last = marks.length ? [{ id: 'silenced', label: 'Silenced', hue, marks: marks.sort((a, b) => a.at - b.at) }] : []
+    const last = marks.length
+      ? [{ id: 'silenced', label: 'Silenced', hue, marks: marks.sort((a, b) => a.at - b.at) }]
+      : []
     return [...heard.slice(0, room() - last.length), ...last]
   })
   const room = () => Math.max(1, Math.floor((w.box().h - (w.size() === 'M' ? 0 : WORDS)) / LANE))

@@ -2,7 +2,7 @@
 
 import type { Tone } from '@iii-dev/native-ui'
 import type { Hours, Look, Problem, Rule } from './api'
-import { likeLastWeek, paceText } from './hours'
+import { hasStopped, likeLastWeek, paceText } from './hours'
 import { type Card, gaveNothing, isLooking, isOpen, silence } from './problems'
 import {
   type Clock,
@@ -67,8 +67,15 @@ export function labelOf(c: Card, clock: Clock, now: number): Label {
   if (c.going) return { word: 'Still going', tone: 'danger', detail: c.back ? closed : begun }
   if (c.back) return { word: 'Came back', tone: 'warning', icon: 'undo-2', detail: closed }
   if (c.found) return { word: 'Cause found', tone: 'default', icon: 'circle-check', detail: begun }
-  return { word: 'New', tone: 'default', detail: begun.replace(/^new today, /, '') }
+  const fresh = daysAway(clock, p.first, now) === 0
+  return { word: fresh ? 'New' : 'Open', tone: 'default', detail: begun.replace(/^new today, /, '') }
 }
+
+/** `quiet since 11:30`; `the last one at 11:30` when nobody can tell whether it stopped. */
+const stoppedText = (c: Card, clock: Clock, now: number): string =>
+  hasStopped(c.stretch, now)
+    ? `quiet since ${sinceText(clock, c.problem.last, now)}`
+    : `the last one at ${clockTime(clock, c.problem.last).slice(0, 5)}`
 
 /** Under a problem's title, without the time that moves. */
 export function lineOf(c: Card, h: Hours, clock: Clock, now: number): string {
@@ -76,7 +83,7 @@ export function lineOf(c: Card, h: Hours, clock: Clock, now: number): string {
   const pace = c.going ? paceText(c.stretch) : null
   if (c.going) return [p.worker, pace].filter(Boolean).join(' · ')
   const like = likeLastWeek(h, clock, now)
-  const quiet = `quiet since ${sinceText(clock, p.last, now)}${like ? `, ${like}` : ''}`
+  const quiet = `${stoppedText(c, clock, now)}${like ? `, ${like}` : ''}`
   const why = c.found && p.brief ? `. The cause is found: ${firstSentence(p.brief.summary)}` : ''
   return `${p.worker} · ${p.count === 1 && !c.back ? 'once' : quiet}${why}`
 }
@@ -105,7 +112,7 @@ export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: st
         ? `last ${sinceText(clock, p.last, now)}`
         : c.stretch.count > 1 && a === b
           ? `all at ${a}`
-          : `stopped at ${b}`,
+          : `${hasStopped(c.stretch, now) ? 'stopped' : 'last'} at ${b}`,
     )
   }
   return said.join(' · ')
@@ -127,7 +134,9 @@ export function heroOf(needs: readonly Card[], looking: readonly Card[]): { titl
     const line = going
       ? 'It is still going.'
       : back
-        ? 'It came back, and is quiet now.'
+        ? needs.every((c) => c.stretch.known)
+          ? 'It came back, and is quiet now.'
+          : 'It came back.'
         : fixes
           ? 'Its cause is found, with a fix.'
           : 'Nobody has looked into it yet.'
@@ -141,8 +150,14 @@ export function heroOf(needs: readonly Card[], looking: readonly Card[]): { titl
     ...some(fixes, 'has a fix', 'have a fix'),
     ...some(rest, 'is new', 'are new'),
   ].join(', ')
-  return { title: `${n} problems need you`, line: `${said[0].toUpperCase()}${said.slice(1)}.` }
+  return { title: `${n} problems need you`, line: `${upper(said)}.` }
 }
+
+/** How many came in the last 24 hours, else how many ever did. */
+export const errorsText = (c: Card): string =>
+  c.lately ? count(c.lately, 'error') : `${count(c.problem.count, 'error')}${c.problem.count > 1 ? ' in all' : ''}`
+
+export const upper = (s: string): string => `${s[0].toUpperCase()}${s.slice(1)}`
 
 const SMALL = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
 export const words = (n: number): string => SMALL[n] ?? String(n)
@@ -179,7 +194,8 @@ export const sameRule = (a: Rule | null, b: Rule | null): boolean =>
 // ── A problem's own page ────────────────────────────────────────────────────
 
 /** `inventory · came back today`. */
-export function stateLine(c: Card, clock: Clock, now: number): string {
+/** `inventory · came back today`. `often` is how it comes, for one that has nothing newer to say. */
+export function stateLine(c: Card, clock: Clock, now: number, often?: string | null): string {
   const p = c.problem
   const state =
     p.status === 'ignored'
@@ -188,22 +204,20 @@ export function stateLine(c: Card, clock: Clock, now: number): string {
         ? p.untilVersion
           ? 'closed until a new version'
           : 'closed'
-        : isLooking(c)
-          ? 'an agent is looking'
-          : c.back
-            ? `came back ${dayName(clock, p.backAt as number, now)}`
-            : daysAway(clock, p.first, now) === 0
-              ? 'new today'
-              : c.found
-                ? 'cause found'
-                : 'open'
-  return `${p.worker} · ${state}`
+        : c.back
+          ? `came back ${dayName(clock, p.backAt as number, now)}`
+          : daysAway(clock, p.first, now) === 0
+            ? 'new today'
+            : c.found
+              ? 'cause found'
+              : (often ?? 'open')
+  return `${p.worker} · ${state}${c.going ? ', still going' : ''}`
 }
 
 /** The big words of a problem's page. */
 export function problemHero(c: Card, clock: Clock, now: number): { title: string; line: string } {
   const p = c.problem
-  const quiet = c.going ? 'It is still going.' : `Quiet since ${sinceText(clock, p.last, now)}.`
+  const quiet = c.going ? 'It is still going.' : `${upper(stoppedText(c, clock, now))}.`
   if (p.status === 'ignored') {
     const s = silence(p)
     return {

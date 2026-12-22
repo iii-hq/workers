@@ -19,7 +19,7 @@ import {
 import { close, copy, findOut, fixMessage } from '../actions'
 import type { Cause, Look, Occurrence, Problem } from '../model/api'
 import { clockTime } from '../model/time'
-import { dayName, why } from '../model/words'
+import { dayName, upper, why } from '../model/words'
 import { clock, markSent, now, toast } from '../store'
 
 /** One of a few answers, picked with a tap. */
@@ -197,7 +197,7 @@ export function LookAgainSheet(props: {
   })
   const moment = (o: Occurrence) => {
     const day = dayName(clock(), o.at, now())
-    return `${day[0].toUpperCase()}${day.slice(1)} at ${clockTime(clock(), o.at).slice(0, 5)}`
+    return `${upper(day)} at ${clockTime(clock(), o.at).slice(0, 5)}`
   }
   const on = (o: Occurrence) => (o.version ? `, on ${o.version}` : '')
   const other = () => (props.first && props.first.id !== props.last?.id && props.first.whole ? props.first : null)

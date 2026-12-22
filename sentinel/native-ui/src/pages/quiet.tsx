@@ -290,12 +290,9 @@ function SilentRow(props: { problem: Problem; open: boolean; onPress: () => void
         onPress={props.onPress}
       />
       <Show when={props.problem.rule?.kind === 'occurrences' && props.problem.from}>
-        <Progress
-          testTag={`silent-bar:${id}`}
-          value={near(props.problem)}
-          tone={n().close ? 'warning' : 'muted'}
-          padding={[0, 16, 10, 16]}
-        />
+        <Column padding={[0, 16, 10, 16]}>
+          <Progress testTag={`silent-bar:${id}`} value={near(props.problem)} tone={n().close ? 'warning' : 'muted'} />
+        </Column>
       </Show>
       <Show when={props.open}>
         <Row gap={8} padding={[4, 16, 12, 16]}>

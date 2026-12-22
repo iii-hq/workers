@@ -12,9 +12,9 @@ import {
   Column,
   createMemo,
   createSignal,
+  Divider,
   For,
   Icon,
-  IconButton,
   iii,
   type JsonObject,
   ListRow,
@@ -141,7 +141,7 @@ function Editor(props: { card: ProblemCard; hours: ReturnType<ReturnType<typeof 
           <Column gap={12} padding={[0, 16]}>
             <Sentence
               testTag="sentence"
-              role="title"
+              role="display"
               parts={parts()}
               active={slot()}
               onSelect={(id: string) => setSlot(slot() === id ? null : id)}
@@ -162,25 +162,27 @@ function Editor(props: { card: ProblemCard; hours: ReturnType<ReturnType<typeof 
             <Show when={slot() === 'count' && kind() === 'occurrences'}>
               <Card testTag="counts" gap={12}>
                 <Row align="center" justify="spaceBetween">
-                  <IconButton
+                  <Button
                     testTag="less"
+                    kind="outline"
                     icon="minus"
-                    label="One less"
+                    a11yLabel="One less"
                     enabled={n() > 1}
                     onPress={() => change(() => setN(n() - 1))}
                   />
                   <Text role="title" testTag="count">
                     {String(n())}
                   </Text>
-                  <IconButton
+                  <Button
                     testTag="more"
+                    kind="outline"
                     icon="plus"
-                    label="One more"
+                    a11yLabel="One more"
                     enabled={n() < MOST}
                     onPress={() => change(() => setN(n() + 1))}
                   />
                 </Row>
-                <Row gap={8} wrap>
+                <Row gap={8}>
                   <For each={QUICK}>
                     {(q) => (
                       <Chip testTag={`count-${q}`} selected={n() === q} onPress={() => change(() => setN(q))}>
@@ -215,6 +217,7 @@ function Editor(props: { card: ProblemCard; hours: ReturnType<ReturnType<typeof 
           </Section>
         </Column>
       </Scroll>
+      <Divider />
       <Show
         when={saved()}
         fallback={

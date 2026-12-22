@@ -39,14 +39,13 @@ import {
   windowOf,
 } from '../model/lanes'
 import { isLooking, isOpen, type Card as ProblemCard } from '../model/problems'
-import { count } from '../model/time'
-import { firstSentence, headerDay, problemHero, SURE } from '../model/words'
+import { errorsText, firstSentence, headerDay, problemHero, SURE } from '../model/words'
 import { card, clock, day, hoursError, hueOf, load, month, now, reading, view } from '../store'
 import { isWide, Notice, Section, SilenceSheet, Standing, Waiting, zoneLine } from '../ui'
 import { Actions, useSubject } from './problem'
 import { Need, ProblemRow } from './today'
 
-const LABELS = 260
+const LABELS = 276
 
 /** Kept while the app runs: coming back from a page shows the same thing. */
 const [range, setRange] = createSignal<Range>(1)
@@ -69,6 +68,7 @@ function useLanes(narrow: boolean) {
       clock: clock(),
       now: now(),
       hueOf,
+      brief: narrow,
     })
   })
   const shown = () => lanes().cards.find((c) => c.problem.id === picked()) ?? lanes().cards[0]
@@ -122,7 +122,7 @@ function Narrow() {
     <Page
       testTag="day"
       title="The day"
-      subtitle={subtitle()}
+      subtitle={reading() ? headerDay(clock(), now()) : null}
       actions={
         <Segmented
           testTag="range"
@@ -141,17 +141,19 @@ function Narrow() {
               <Text role="title" padding={[0, 16]} testTag="lanes-hero">
                 {hero()}
               </Text>
-              <Timeline
-                testTag="lanes"
-                now
-                from={lanes().window.from}
-                to={lanes().window.to}
-                zone={clock().timezone}
-                tracks={lanes().tracks}
-                highlights={lanes().highlights}
-                selected={shown()?.problem.id}
-                onSelect={(id: string) => setPicked(id)}
-              />
+              <Column padding={[0, 16]}>
+                <Timeline
+                  testTag="lanes"
+                  now
+                  from={lanes().window.from}
+                  to={lanes().window.to}
+                  zone={clock().timezone}
+                  tracks={lanes().tracks}
+                  highlights={lanes().highlights}
+                  selected={shown()?.problem.id}
+                  onSelect={(id: string) => setPicked(id)}
+                />
+              </Column>
               <Show when={shown()}>
                 {(c: Accessor<ProblemCard>) => (
                   <Column padding={[0, 16]}>
@@ -185,10 +187,7 @@ function Quieter(props: { card: ProblemCard }) {
   const p = () => props.card.problem
   return (
     <Card testTag={`picked:${p().id}`} gap={4} onPress={() => openProblem(p().id)}>
-      <Standing
-        card={props.card}
-        end={<Text role="codeSmall">{count(props.card.lately || p().count, 'error')}</Text>}
-      />
+      <Standing card={props.card} end={<Text role="codeSmall">{errorsText(props.card)}</Text>} />
       <Text role="strong" maxLines={2}>
         {p().title}
       </Text>

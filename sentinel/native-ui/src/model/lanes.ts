@@ -5,7 +5,7 @@ import type { Activity, Hours } from './api'
 import { between, dailyOf, hoursOf, stretchOf } from './hours'
 import type { Card, Today } from './problems'
 import { type Clock, clockTime, count, DAY, daysAway, HOUR, MINUTE, midnight, parts, WEEKDAYS } from './time'
-import { heroOf, ruleSaid, sinceText, words } from './words'
+import { heroOf, ruleSaid, sinceText, upper, words } from './words'
 
 export const RANGES = ['6 h', 'Today', '7 days'] as const
 export type Range = 0 | 1 | 2
@@ -109,6 +109,7 @@ export function lanesOf(o: {
   clock: Clock
   now: number
   hueOf: (worker: string) => Hue
+  brief?: boolean
 }): Lanes {
   const { window: w, clock, now } = o
   const lately = (id: string) => hoursOf(o.day, id)
@@ -127,7 +128,10 @@ export function lanesOf(o: {
     return {
       id: p.id,
       label: p.title,
-      detail: `${state} · ${n ? count(n, 'error') : 'none here'}`,
+      // On a phone the name takes the line: the number, and that it goes on.
+      detail: o.brief
+        ? `${c.today || n}${c.going ? ', still going' : ''}`
+        : `${state} · ${n ? count(n, 'error') : 'none here'}`,
       // Red is for one that goes on.
       hue: c.going ? 'rose' : o.hueOf(p.worker),
       marks: c.going ? marks.map((m) => ({ ...m, state: 'failed' as const })) : marks,
@@ -164,8 +168,6 @@ export function lanesOf(o: {
     bars,
   }
 }
-
-const upper = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`
 
 /** `10:45 to 11:31, three problems began`. */
 export const togetherText = (t: NonNullable<Lanes['together']>, clock: Clock): string => {
