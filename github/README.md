@@ -248,11 +248,14 @@ one, and the call goes to the host gh itself uses: github.com, or `GH_HOST` of
 the worker's environment.
 
 To name another host in a call (`ghe.example.com/owner/name`), list it in
-`allowed_hosts`. Only that host is taken: no pattern, no subdomain, no other
-port (`github::pr::attention` and `github::pr::reply` need a host without a
-port: `gh api` takes none). gh sends `GH_ENTERPRISE_TOKEN` to every host
-listed. The next call follows a change. Everything else is refused before gh
-starts, with an error that names the setting and does not repeat the value.
+`allowed_hosts` of the worker's entry (`github`) in the configuration worker:
+`configuration::set` writes it, and replaces the whole entry, so read it with
+`configuration::get` first. The ADE's form keeps the list and does not show
+it. Only that host is taken: no pattern, no subdomain, no other port
+(`github::pr::attention` and `github::pr::reply` need a host without a port:
+`gh api` takes none). gh sends `GH_ENTERPRISE_TOKEN` to every host listed. The
+next call follows a change. Everything else is refused before gh starts, with
+an error that names the setting and does not repeat the value.
 
 `github::info` answers `repo_boundary: true` when the worker holds to this; an
 older worker has no such function and passes any host on.
