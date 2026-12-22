@@ -2459,6 +2459,32 @@ async fn a_project_says_its_iii_cloud_projects_by_id_and_the_rest_only_sealed() 
     }
 }
 
+/// 5.8.4: the view marks each idle agent by the rule that counts them, and an agent at work is not one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_view_marks_the_agents_that_are_open_and_do_nothing() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    w.put(session("busy", Some("p1"))).await;
+    let mut record = session("idle", Some("p1"));
+    record.observed_state = ObservedState::Completed;
+    record.reason = Some("idle".into());
+    w.put(record).await;
+    let view = w
+        .view_where("both agents", |v| {
+            v["activities"].as_array().is_some_and(|a| a.len() == 2)
+        })
+        .await;
+    for row in view["activities"].as_array().unwrap() {
+        let idle = (row["id"] == session_id("idle")).then_some(&Value::Bool(true));
+        assert_eq!(row.get("idle"), idle, "{row}");
+    }
+    let summary = &view["projects"][0]["summary"];
+    assert_eq!(
+        (&summary["idle"], &summary["running"]),
+        (&json!(1), &json!(1))
+    );
+}
+
 // --- the grant of the chat ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
