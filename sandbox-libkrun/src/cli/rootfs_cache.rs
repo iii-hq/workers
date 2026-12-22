@@ -173,7 +173,13 @@ pub fn resolve_cached(oci_ref: &str) -> io::Result<Option<PathBuf>> {
     }
     private_cache_root(&root)?;
     let canonical = canonical_path(oci_ref);
-    Ok((is_populated(&canonical) && kept(&canonical)).then_some(canonical))
+    // A pull can fill the shared dir with another digest after a pin chose it as empty: in that
+    // dir, the digest of what is there now decides. A miss makes `ensure_rootfs` take the lock.
+    let own = canonical == cache_root().join(rootfs_slug_for_image(oci_ref));
+    let right = |pin| own || pulled_from(&canonical, pin);
+    let hit =
+        is_populated(&canonical) && kept(&canonical) && pinned_digest(oci_ref).is_none_or(right);
+    Ok(hit.then_some(canonical))
 }
 
 /// Round 4: `e`, a cache error whose text names no path, with `what` the
@@ -391,6 +397,35 @@ mod tests {
             lock_path_for_image(&format!("{tag}@{other}"))
         );
         drop(home);
+    }
+
+    /// A pull of another digest that ends while a pin looks in the cache: the pin chose the shared
+    /// dir as empty, and must not take what is there now.
+    #[test]
+    fn a_pin_never_takes_the_dir_that_another_digest_fills_meanwhile() {
+        let home = crate::cli::test_support::TempHome::new();
+        let tag = "docker.io/iiidev/node:latest";
+        let pinned = format!("{tag}@sha256:{}", "a".repeat(64));
+        let shared = canonical_path(tag);
+        let staged = shared.with_file_name("staged");
+        warm(&staged);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let wrong = std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..20_000 {
+                    std::fs::rename(&staged, &shared).unwrap();
+                    std::fs::rename(&shared, &staged).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            let mut wrong = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                wrong += usize::from(resolve_cached(&pinned).unwrap().is_some());
+            }
+            wrong
+        });
+        drop(home);
+        assert_eq!(wrong, 0, "the pin was served another digest's rootfs");
     }
 
     /// A digest-only pin pulled first used to fill `repo:latest`'s empty dir,

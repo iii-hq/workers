@@ -3,6 +3,7 @@ use crate::sandbox_daemon::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -18,6 +19,10 @@ pub struct StopResponse {
     pub sandbox_id: String,
     pub stopped: bool,
 }
+
+/// How long a stop with `wait` waits for the one that came first: 30 s.
+const POLL: Duration = Duration::from_millis(20);
+const OTHER_STOP_POLLS: u32 = 1500;
 
 #[async_trait::async_trait]
 pub trait VmStopper: Send + Sync + 'static {
@@ -37,6 +42,13 @@ pub async fn handle_stop<S: VmStopper>(
     })?;
     let state = registry.get(id).await?;
     if state.stopped {
+        // Another stop ends this sandbox, and its directory can still be there.
+        for _ in 0..OTHER_STOP_POLLS {
+            if !req.wait || registry.get(id).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
         return Ok(StopResponse {
             sandbox_id: id.to_string(),
             stopped: true,
@@ -92,6 +104,37 @@ mod tests {
         let mut s = crate::sandbox_daemon::registry::sandbox_state_for_test(id);
         s.vm_pid = Some(1234);
         s
+    }
+
+    /// A second stop with `wait` ends only after the first one removed the sandbox.
+    #[tokio::test(start_paused = true)]
+    async fn a_second_stop_with_wait_waits_for_the_first() {
+        let reg = SandboxRegistry::new();
+        let id = Uuid::new_v4();
+        reg.insert(state(id)).await;
+        reg.mark_stopped(id).await;
+        let stopper = FakeStopper {
+            called: Arc::new(AtomicBool::new(false)),
+        };
+        let again = |wait| {
+            let sandbox_id = id.to_string();
+            handle_stop(StopRequest { sandbox_id, wait }, &reg, &stopper)
+        };
+        assert!(again(false).await.unwrap().stopped);
+        let removed = AtomicBool::new(false);
+        let (answer, ()) = tokio::join!(
+            async {
+                let answer = again(true).await;
+                (answer, removed.load(Ordering::SeqCst))
+            },
+            async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                removed.store(true, Ordering::SeqCst);
+                reg.remove(id).await;
+            }
+        );
+        assert!(answer.0.unwrap().stopped);
+        assert!(answer.1, "it ended before the sandbox was removed");
     }
 
     /// A graceful exit stops every sandbox and leaves no dir behind.
