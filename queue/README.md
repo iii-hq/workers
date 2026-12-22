@@ -489,6 +489,12 @@ it reads the first 300 that gave up, or about 3 MB of them, and says when
 there are more; putting all of them back takes these others too. What they
 hold is read only where it shows, and only the new ones after that.
 
+The lists change while someone reads them. A button acts, by id, on the
+messages that were on the screen a second before the tap, and a question or a
+sheet on the ones it opened with. One that gives up after that is left where it
+is, and the app says so. Putting back more than it reads is the exception: it
+asks first, then takes everything there is.
+
 For hot reload, run `pnpm --dir queue/native-ui watch` and start the worker
 with `III_QUEUE_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir queue/native-ui
 test`) run the bundle against a fake worker. How a worker ships such an app
