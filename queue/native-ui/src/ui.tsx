@@ -24,7 +24,7 @@ import { putBack, putBackAll } from './actions'
 import { createOpening, Opening } from './aim'
 import type { Letter, Queue } from './model/api'
 import { isExpired } from './model/letters'
-import { paceOf, putBackAt, unheardText } from './model/pace'
+import { missedText, namesText, paceOf, putBackAt, unheardText } from './model/pace'
 import { count, grouped, listText, plural, whenText } from './model/time'
 import {
   clock,
@@ -337,6 +337,9 @@ function PutBackForm(props: { ask: Ask; onClose: () => void }) {
           ? `${one() ? 'It goes' : 'They go'} to the end of the line, behind the ${grouped(wait)} that ${wait === 1 ? 'waits' : 'wait'} now.`
           : `Nothing waits in ${q.name}: ${one() ? 'it is' : 'they are'} next.`,
       )
+    }
+    if (!q.unheard && missedText(q)) {
+      said.push(`Nobody runs ${namesText(q.nobodyRuns)} now: ${one() ? 'it waits' : 'they wait'} until a worker does.`)
     }
     const [at, pace] = [putBackAt(q, going().length, now()), paceOf(q)]
     if (at !== null && pace && wait && pace.leave >= 1) {

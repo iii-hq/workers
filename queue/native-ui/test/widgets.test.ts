@@ -183,6 +183,23 @@ describe('the larger ones', () => {
     expect(read(host, 'all')).not.toContain('memory-extraction')
   })
 
+  it('say which function nobody runs while its queue stands still', async () => {
+    const w = () => {
+      const all = inside(only(['thumbnails', 'search.index']))
+      const away = { depth: 4, running: 0, nobody_runs: ['harness::turn'], recent: STILL() }
+      Object.assign(all.queues.find((q) => q.name === 'harness-turn') as object, away)
+      return all
+    }
+    for (const [id, size, said] of [
+      ['needs', 'M', 'harness-turn stands still: nobody runs harness::turn now.'],
+      ['wait', 'S', 'nobody runs them'],
+    ] as const) {
+      await home(id, size, {}, w())
+      expect(read(host, id)).toContain(said)
+      host.dispose()
+    }
+  })
+
   it('say nothing of a turn that takes long', async () => {
     const w = () => {
       const all = inside(only(['thumbnails', 'search.index']))

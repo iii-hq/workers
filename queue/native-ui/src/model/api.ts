@@ -47,6 +47,8 @@ export interface Recent {
   arrived: number[]
   done: number[]
   gaveUp: number[]
+  /** How many were there when the first one began, waiting or running; null: nothing tells. */
+  thereBefore: number | null
 }
 
 /** What a topic holds for listeners that are gone. */
@@ -59,8 +61,10 @@ export interface Queue {
   name: string
   /** What waits for someone who listens: `left` is not in it, as nothing takes that. */
   waiting: number | null
+  /** The functions some of these wait for: no worker runs them now. */
+  nobodyRuns: readonly string[]
   running: number | null
-  /** When the oldest of these was handed out; null: none runs, or nothing tells. */
+  /** When the oldest of these began; null: none runs, or nothing tells. */
   runningSince: number | null
   /** All that gave up, also what is left. */
   dead: number | null
@@ -122,7 +126,8 @@ function readRecent(raw: unknown): Recent | null {
   const counts = (v: unknown) => list(v).map((n) => num(n) ?? 0)
   const [until, every, done] = [num(raw.until), num(raw.every_ms), counts(raw.done)]
   if (until === null || !every || !done.length) return null
-  return { until, every, done, arrived: counts(raw.arrived), gaveUp: counts(raw.gave_up) }
+  const thereBefore = num(raw.there_before)
+  return { until, every, done, arrived: counts(raw.arrived), gaveUp: counts(raw.gave_up), thereBefore }
 }
 
 export function readOverview(raw: unknown): Overview {
@@ -149,6 +154,7 @@ export function readOverview(raw: unknown): Overview {
         {
           name,
           waiting: depth === null ? null : Math.max(0, depth - left.waiting),
+          nobodyRuns: list(q.nobody_runs).flatMap((id) => str(id) ?? []),
           running: num(q.running),
           runningSince: num(q.running_since),
           dead: num(q.dlq_depth),

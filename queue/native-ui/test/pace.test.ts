@@ -16,18 +16,20 @@ import {
   sentText,
   sinceBase,
   waitOf,
+  waits,
   worksAgain,
 } from '../src/model/pace'
 import { changesOf, configOf, formOf, lastsFor, sentenceOf, triesAt, triesToOutlast } from '../src/model/rules'
 import { aboutText, clockTime, MINUTE, onText, spanText, whenText } from '../src/model/time'
-import { at, CLOCK, LETTERS, NAMED, NOW, queues, RULES, STOCK, TOPIC, TOTALS_THEN, VISIT } from './data'
+import { at, CLOCK, LETTERS, NAMED, NOW, type QueueRow, queues, RULES, STOCK, TOPIC, TOTALS_THEN, VISIT } from './data'
+import { counted } from './fake'
 
 const overview = (rows: unknown[] = queues()) =>
   readOverview({
     adapter: 'builtin',
     can: { dead: true, totals: true, waiting: true, replace: true },
     clock: CLOCK,
-    queues: rows,
+    queues: (rows as QueueRow[]).map(counted),
   })
 const [emails, stock] = overview().queues
 const over = (more: object): Queue => overview([{ ...queues()[0], ...more }]).queues[0]
@@ -116,6 +118,50 @@ describe('a line', () => {
     }
     // A person's own is another matter: five of theirs that finish none are worth a word.
     expect(moveOf(over({ ...flow(0, 0), depth: 0, running: 1, running_since: NOW - 25 * MINUTE }), NOW)).toBe('held')
+  })
+
+  it('whose function nobody runs says so, and stands still only after a while', () => {
+    const lately = (arrived: number[]) => ({
+      recent: { until: NOW, every_ms: 10_000, arrived, done: Array(30).fill(0), gave_up: Array(30).fill(0) },
+    })
+    const ago = (at: number) => lately(Array.from({ length: 30 }, (_, i) => (i === at ? 4 : 0)))
+    const [away, turns] = [
+      { nobody_runs: ['mailer::send'] },
+      { nobody_runs: ['harness::turn'], internal_to: 'harness' },
+    ]
+    const four = { depth: 4, running: 0 }
+    for (const [more, move, said] of [
+      // Four came half a minute ago: the worker may be starting again.
+      [{ ...four, ...ago(27), ...away }, 'untimed', '4 wait, and nobody runs mailer::send now'],
+      [{ ...four, ...ago(20), ...away }, 'stopped', '4 wait, and nobody runs mailer::send now'],
+      // Its worker is there: they are on their way.
+      [{ ...four, ...ago(27) }, 'moving', '4 wait'],
+      [{ ...four, ...ago(20) }, 'stopped', '4 wait, none done in the last 5 min'],
+      // Counted for less than a minute: this worker was just started, and theirs may be starting.
+      [{ ...four, ...flow(0, 0, 5), ...away }, 'untimed', '4 wait, and nobody runs mailer::send now'],
+      // One that another worker keeps has all of the five minutes.
+      [{ ...four, ...ago(0), ...turns }, 'untimed', '4 wait, and nobody runs harness::turn now'],
+      [{ ...four, ...lately(Array(30).fill(0)), ...turns }, 'stopped', '4 wait, and nobody runs harness::turn now'],
+      // Others of it go through, or nothing tells how fast.
+      [{ ...flow(2, 2), depth: 2, ...away }, 'untimed', '2 wait, and nobody runs mailer::send now'],
+      [
+        { depth: 4, running: null, delivered: null, recent: null, ...away },
+        'untimed',
+        '4 wait, and nobody runs mailer::send now',
+      ],
+    ] as const) {
+      const q = over(more)
+      expect([moveOf(q, NOW), lineText(q, NOW), waits(q, NOW)]).toEqual([
+        move,
+        said,
+        !!q.nobodyRuns.length || move === 'stopped',
+      ])
+    }
+    // How long is not known, whatever went through before.
+    const q = over({ ...flow(1, 3), ...away })
+    expect([waitOf(q), clearAt(q, NOW), putBackAt(q, 3, NOW), worksAgain(q, NOW - 10 * MINUTE, null)]).toEqual(
+      Array(4).fill(null),
+    )
   })
 
   it('nobody listens to does not move, whatever it holds', () => {

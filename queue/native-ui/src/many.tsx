@@ -6,7 +6,7 @@ import type { Aim } from './aim'
 import { fewShape, isFew } from './few'
 import type { Letter, Queue } from './model/api'
 import { expiredKind, isExpired } from './model/letters'
-import { lineText, type Move, moveOf, sentText, unheardText } from './model/pace'
+import { lineText, type Move, missedText, moveOf, namesText, sentText, unheardText } from './model/pace'
 import { count, grouped, listText, plural } from './model/time'
 import {
   allRead,
@@ -36,11 +36,14 @@ const doing = (...moves: Move[]): Queue[] => queues().filter((q) => moves.includ
 
 /** The queues whose line doesn't move, in a sentence each kind; null when all do, or nothing tells. */
 export function stuckText(): string | null {
-  const still = doing('stopped')
+  const [missed, still] = [doing('stopped').filter(missedText), doing('stopped').filter((q) => !missedText(q))]
+  const stand = (all: Queue[]) => `${listText(all.map((q) => q.name))} ${plural(all.length, 'stands', 'stand')} still`
+  const functions = [...new Set(missed.flatMap((q) => q.nobodyRuns))]
   const held = doing('held')
   const unheard = doing('unheard').filter((q) => q.waiting)
   const said = [
-    still.length ? `${listText(still.map((q) => q.name))} ${plural(still.length, 'stands', 'stand')} still.` : '',
+    still.length ? `${stand(still)}.` : '',
+    missed.length ? `${stand(missed)}: nobody runs ${namesText(functions)} now.` : '',
     ...held.map((q) => `In ${q.name}, ${lineText(q, now())}.`),
     unheard.length ? `Nobody listens to ${listText(unheard.map((q) => q.name))} now.` : '',
   ].filter(Boolean)
@@ -88,7 +91,7 @@ export function headline(): string {
       ? stands
       : others.includes('unknown')
         ? `${transportName()} doesn’t say how the rest does.`
-        : others.some((move) => move !== 'quiet' && move !== 'untimed' && move !== 'counting')
+        : !others.includes('untimed') && others.some((move) => move !== 'quiet' && move !== 'counting')
           ? 'The rest is moving.'
           : ''
     return `*${count(total, 'message')} gave up* in ${count(dead.length, 'queue')}. ${rest}`.trim()

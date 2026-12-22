@@ -359,6 +359,14 @@ describe('all of them', () => {
     expect(has(host, 'desk-memory-extraction')).toBe(true)
   })
 
+  it('says beside a queue which function nobody runs', async () => {
+    const w = world()
+    Object.assign(w.queues.find((q) => q.name === 'thumbnails') as object, { depth: 2, nobody_runs: ['media::shrink'] })
+    host = await app(w, { env: { windowClass: 'wide', width: 1360, height: 840 } })
+    expect(read(host, 'desk-thumbnails')).toContain('thumbnails\nnobody runs media::shrink now')
+    expect(read(host, 'desk-search.index')).toContain('nothing gave up')
+  })
+
   it('a burst is cut short and said, and a young worker counts from its first moment', async () => {
     const w = world()
     for (const q of w.queues) {

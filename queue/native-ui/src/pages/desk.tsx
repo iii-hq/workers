@@ -26,7 +26,7 @@ import { InsidersLine } from '../insiders'
 import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
 import { dated, kindText, timeOf, titleText, underText } from '../model/letters'
-import { cutText, paceOf, type Scale, scaleOf, sentText, waitOf, waits } from '../model/pace'
+import { cutText, missedText, paceOf, type Scale, scaleOf, sentText, waitOf, waits } from '../model/pace'
 import { aboutText, clockTime, count, grouped, listText, MINUTE, whenText } from '../model/time'
 import { PaceChart, RulesRow, WhenSent } from '../parts'
 import {
@@ -298,9 +298,7 @@ function DeskRow(props: {
             ? props.tight
               ? gaveUp()
               : undefined
-            : deadKnown(q())
-              ? 'nothing gave up'
-              : `${transportName()} doesn’t say more`
+            : (missedText(q()) ?? (deadKnown(q()) ? 'nothing gave up' : `${transportName()} doesn’t say more`))
         }
         subtitleTone={deadCount(q()) ? 'danger' : 'default'}
         onPress={props.onPress}

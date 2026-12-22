@@ -1,7 +1,7 @@
 /** How fast a queue moves, from the worker's last minutes, and what follows from it. */
 
 import type { Hue } from '@iii-dev/native-ui'
-import type { Letter, Queue } from './api'
+import type { Letter, Queue, Recent } from './api'
 import {
   type Clock,
   clockTime,
@@ -99,12 +99,20 @@ export function rateText(n: number, span: number): string {
   return rate < 1 ? `${n} in the last ${spanText(span)}` : `${grouped(rate)} a minute`
 }
 
+/** Of one that settled none in the last minutes: whether some were there already so long ago, or before all that is counted. */
+function stood(r: Recent, ago = r.arrived.length * r.every): boolean {
+  const since = r.arrived.length - Math.ceil(ago / r.every)
+  return since >= 0 && (r.thereBefore ?? 1) + sum(r.arrived.slice(0, since)) > 0
+}
+
 /** So long one step of a worker's own work may take, and hold the ones behind it: the queue worker goes by the same. */
 const LONG = 30 * MINUTE
 
 /** What one that another worker keeps does while some wait and none was settled in the last minutes. */
 function stepOf(q: Queue, now: number): Move {
   if (q.running === null) return 'untimed'
+  // All came in meanwhile: its worker may be starting again.
+  if (q.recent && !stood(q.recent)) return 'moving'
   return q.running && !(q.runningSince !== null && now - q.runningSince > LONG) ? 'moving' : 'stopped'
 }
 
@@ -113,12 +121,22 @@ export function isHeld(q: Queue): boolean {
   const [r, pace] = [q.recent, paceOf(q)]
   if (q.keeper || !r || !pace || pace.leave > 0 || !q.running) return false
   // One that came in the last minute is only on its way.
-  return q.running > sum(r.arrived.slice(-Math.ceil(MINUTE / r.every)))
+  return stood(r, MINUTE)
+}
+
+/** What keeps some of them in line: `nobody runs mailer::send now`; null when nothing is known to. */
+export const missedText = (q: Queue): string | null =>
+  q.waiting && q.nobodyRuns.length ? `nobody runs ${namesText(q.nobodyRuns)} now` : null
+
+/** What one does while some wait and none was settled in the last minutes. */
+function stillOf(q: Queue, now: number): Move {
+  if (q.keeper) return stepOf(q, now)
+  return q.recent && !stood(q.recent, MINUTE) ? 'moving' : 'stopped'
 }
 
 /** How long until one sent now is handled: null when the pace doesn't tell. */
 export function waitOf(q: Queue): number | null {
-  if (q.waiting === null || q.unheard) return null
+  if (q.waiting === null || q.unheard || missedText(q)) return null
   if (q.waiting === 0) return isHeld(q) ? null : 0
   const pace = paceOf(q)
   return pace && pace.leave > 0 ? (q.waiting / pace.leave) * MINUTE : null
@@ -127,7 +145,7 @@ export function waitOf(q: Queue): number | null {
 /** When the line is gone at this pace; null when it does not get shorter. */
 export function clearAt(q: Queue, now: number): number | null {
   const pace = paceOf(q)
-  if (!q.waiting || !pace) return null
+  if (!q.waiting || !pace || missedText(q)) return null
   const net = pace.leave - pace.arrive
   return net > 0 && net >= pace.leave * 0.02 ? now + (q.waiting / net) * MINUTE : null
 }
@@ -160,7 +178,9 @@ export function moveOf(q: Queue, now: number): Move {
     if (isHeld(q)) return 'held'
     return pace.done + pace.arrived + (q.running ?? 0) === 0 ? 'quiet' : 'moving'
   }
-  if (pace.leave === 0) return q.keeper ? stepOf(q, now) : 'stopped'
+  // The ones that went through say nothing of the ones that wait for a function nobody runs.
+  if (missedText(q)) return pace.leave === 0 && stillOf(q, now) === 'stopped' ? 'stopped' : 'untimed'
+  if (pace.leave === 0) return stillOf(q, now)
   if ((waitOf(q) ?? 0) < 30 * SECOND) return 'moving'
   if (clearAt(q, now) !== null) return 'shorter'
   return pace.arrive > pace.leave * 1.02 ? 'longer' : 'level'
@@ -168,6 +188,7 @@ export function moveOf(q: Queue, now: number): Move {
 
 /** Whether its line is one to know about: it takes a while, grows or stands. */
 export const waits = (q: Queue, now: number): boolean => {
+  if (missedText(q)) return true
   const move = moveOf(q, now)
   if (move === 'counting' || move === 'untimed' || move === 'unheard') return (q.waiting ?? 0) > 0
   return move !== 'unknown' && move !== 'quiet' && move !== 'moving'
@@ -180,6 +201,8 @@ export function lineText(q: Queue, now: number): string {
   const pace = paceOf(q)
   const run = q.running ? `${grouped(q.running)} ${plural(q.running, 'runs', 'run')}` : null
   const none = `none done in the last ${spanText(pace?.span ?? 0)}`
+  const missed = missedText(q)
+  if (missed && !q.unheard) return `${wait}, and ${missed}`
   // From the two rates as they are written, so the sum on the screen is right.
   const net = pace ? Math.round(pace.leave) - Math.round(pace.arrive) : 0
   switch (moveOf(q, now)) {
@@ -229,7 +252,9 @@ export function moveText(q: Queue, now: number): string {
 /** Where `more` messages put back now would stand, and when the last of them leaves. */
 export function putBackAt(q: Queue, more: number, now: number): number | null {
   const pace = paceOf(q)
-  return pace && pace.leave > 0 && q.waiting !== null ? now + ((q.waiting + more) / pace.leave) * MINUTE : null
+  return pace && pace.leave > 0 && q.waiting !== null && !missedText(q)
+    ? now + ((q.waiting + more) / pace.leave) * MINUTE
+    : null
 }
 
 // ── Since the last visit ────────────────────────────────────────────────────
@@ -274,7 +299,7 @@ export function worksAgain(
   lastFailure: number | null,
   base: Totals | null,
 ): { since: number; done: number } | null {
-  if (lastFailure === null) return null
+  if (lastFailure === null || missedText(q)) return null
   const visit = base && lastFailure <= base.at ? sinceBase(q, base) : null
   if (base && visit && visit.done > 0 && visit.gaveUp === 0) return { since: base.at, done: visit.done }
   const pace = paceOf(q)

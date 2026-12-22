@@ -32,7 +32,7 @@ import { FewButtons, isFew, Names, trialText, worksText } from './few'
 import { BackButton, calmText, Kinds, manyText, shapeOf, stuckText, troubled, usable } from './many'
 import type { Queue } from './model/api'
 import { isExpired, kindText } from './model/letters'
-import { clearText, isHeld, lineText, paceOf, scaleOf, sentText, sinceBase, waitOf } from './model/pace'
+import { clearText, isHeld, lineText, missedText, paceOf, scaleOf, sentText, sinceBase, waitOf } from './model/pace'
 import { clockTime, count, grouped, spanText, whenText } from './model/time'
 import { bigWait, longest, Spark } from './pages/all'
 import { PaceChart, WhenSent } from './parts'
@@ -353,6 +353,7 @@ function WaitView() {
     if (queue.waiting === null) return 'not told'
     if (queue.unheard) return 'nobody listens'
     if (isHeld(queue)) return 'none is done'
+    if (missedText(queue)) return 'nobody runs them'
     return (
       clearText(queue, clock(), now()) ?? (waitOf(queue) === 0 ? 'next in line' : lineText(queue, now()).split(',')[0])
     )

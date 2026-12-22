@@ -24,7 +24,7 @@ import { lookedText, mayBeHeld, type Outcome, replace, throwAway, tryOne } from 
 import { tookText } from '../few'
 import { Apart, Changes, createDraft, type Draft, hasFields, Inside, letterLine, typedTooLong, Why } from '../letter'
 import type { Letter, NotYet } from '../model/api'
-import { unheardText, waitOf } from '../model/pace'
+import { missedText, unheardText, waitOf } from '../model/pace'
 import { aboutText, clockTime, count, grouped, MINUTE, whenText } from '../model/time'
 import {
   clock,
@@ -292,9 +292,14 @@ export function whereabouts(queue: string, trial: Trial | undefined): StepItem {
     }
     default: {
       const wait = q ? waitOf(q) : null
+      const missed = q && missedText(q)
       return {
         title: ahead !== null && ahead > 1 ? `Waits with ${grouped(ahead - 1)} others` : 'In line',
-        detail: wait !== null && wait > 0 ? `Handled in ${aboutText(wait)}. ${again}` : again,
+        detail: missed
+          ? `${missed[0].toUpperCase()}${missed.slice(1)}. ${again}`
+          : wait !== null && wait > 0
+            ? `Handled in ${aboutText(wait)}. ${again}`
+            : again,
         end: wait !== null && wait > MINUTE ? whenText(clock(), now() + wait, now()) : undefined,
         state: 'active',
       }

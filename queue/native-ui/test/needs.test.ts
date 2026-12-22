@@ -456,6 +456,51 @@ describe('the queues inside other workers', () => {
     expect(read(host, 'insiders')).toContain('2 queues inside harness')
   })
 
+  it('stand still once their worker is away for a while, as a person’s own do', async () => {
+    const world = (name: string, nobody_runs: string[], came: number) => {
+      const w = inside(only(['emails', 'thumbnails']))
+      w.queues[w.queues.findIndex((q) => q.name === 'emails')].dlq_depth = 0
+      const recent = { ...(STILL() as object), arrived: Array.from({ length: 30 }, (_, i) => (i === came ? 4 : 0)) }
+      Object.assign(w.queues.find((q) => q.name === name) as object, { depth: 4, running: 0, nobody_runs, recent })
+      return w
+    }
+    for (const [name, runs] of [
+      ['harness-turn', 'harness::turn'],
+      ['emails', 'mailer::send'],
+    ] as const) {
+      // Sent hours ago, four wait for it.
+      host = await app(world(name, [runs], -1))
+      expect(read(host, 'headline')).toBe(`${name} stands still: nobody runs ${runs} now. Nothing gave up.`)
+      expect(read(host, `line-${name}`)).toBe(`${name} stands still\n4 wait, and nobody runs ${runs} now`)
+      await host.press(`line-${name}`)
+      expect(read(host)).toContain(`4 wait, and nobody runs ${runs} now.`)
+      host.dispose()
+    }
+    // Next to what gave up, it is no line with nothing to do.
+    const both = world('harness-turn', ['harness::turn'], -1)
+    Object.assign(both.queues.find((q) => q.name === 'emails') as object, { dlq_depth: 41 })
+    host = await app(both)
+    expect(read(host, 'headline')).toContain('harness-turn stands still: nobody runs harness::turn now.')
+    expect(read(host, 'rest')).toContain('THE QUEUES')
+    expect(read(host, 'rest')).not.toContain('NOTHING TO DO HERE')
+    host.dispose()
+    // Just sent, while the worker may only be starting again.
+    host = await app(world('harness-turn', ['harness::turn'], 28))
+    expect(read(host, 'headline')).toContain('Nothing needs you.')
+    expect(read(host, 'insiders')).toContain('3 queues inside other workers')
+    await host.press('insiders')
+    expect(read(host, 'inside-harness-turn')).toBe('harness-turn\n4 wait, and nobody runs harness::turn now')
+    host.dispose()
+    const gone = world('emails', ['mailer::send'], 28)
+    gone.queues = [...gone.queues, ...queues().filter((q) => q.name === 'inventory.sync')]
+    host = await app(gone)
+    expect(read(host, 'headline')).toBe('3 messages gave up in 1 queue.')
+    host.dispose()
+    host = await app(world('emails', ['mailer::send'], 28))
+    expect(read(host, 'headline')).toBe('Nothing needs you. 4 messages wait in emails.')
+    expect(read(host, 'line-emails')).toBe('emails has a line\n4 wait, and nobody runs mailer::send now')
+  })
+
   it('are among the others too while one stands still, or nobody can tell', async () => {
     for (const [change, title, said] of [
       [{ depth: 4, recent: STILL() }, 'harness-turn stands still', 'harness-turn stands still. Nothing gave up.'],

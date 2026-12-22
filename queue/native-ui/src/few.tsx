@@ -5,7 +5,7 @@ import { putBack, tryOne } from './actions'
 import type { Aim } from './aim'
 import type { Letter, Queue } from './model/api'
 import { titleText } from './model/letters'
-import { unheardText, waits, worksAgain } from './model/pace'
+import { missedText, unheardText, waits, worksAgain } from './model/pace'
 import { grouped, SECOND, whenText } from './model/time'
 import {
   base,
@@ -62,7 +62,7 @@ export function trialText(q: Queue, t: Trial): string {
   const here = left === 0 ? '' : left === 1 ? ' The other one is still here.' : ` The other ${left} are still here.`
   switch (t.state) {
     case 'line':
-      return `${t.name} is in line again.`
+      return `${[`${t.name} is in line again`, missedText(q)].filter(Boolean).join(': ')}.`
     case 'running':
       return `${t.name} is on its way.`
     case 'again':

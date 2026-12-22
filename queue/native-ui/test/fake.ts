@@ -118,13 +118,23 @@ export const only = (names: string[], more: Partial<World> = {}): World => {
   return w
 }
 
+/** With how many were there before the last minutes, as the worker counts it from what is there now. */
+export function counted(q: QueueRow): QueueRow {
+  const recent = q.recent as Record<'arrived' | 'done' | 'gave_up', number[]> | null | undefined
+  if (!recent) return q
+  const of = (counts: number[]) => counts.reduce((a, b) => a + b, 0)
+  const here = Number(q.depth ?? 0) + Number(q.running ?? 0)
+  const before = Math.max(0, here + of(recent.done) + of(recent.gave_up) - of(recent.arrived))
+  return { ...q, recent: { there_before: before, ...recent } }
+}
+
 /** The worker's word on them, by its own rule: `is_apart` and `moves` in `src/overview.rs`. */
 function apart(q: QueueRow, now: number): boolean {
   const left = q.left_behind as { depth: number } | undefined
   if (!(q.internal || q.internal_to) || q.no_listener || left?.depth || q.dlq_depth !== 0) return false
-  const recent = q.recent as { done: number[]; gave_up: number[] } | null | undefined
-  const settled = !!recent && [...recent.done, ...recent.gave_up].some((n) => n > 0)
-  if (q.depth === 0 || settled) return true
+  const recent = q.recent as { done: number[]; gave_up: number[]; there_before: number } | null | undefined
+  const goesOn = !!recent && (!recent.there_before || [...recent.done, ...recent.gave_up].some((n) => n > 0))
+  if (q.depth === 0 || goesOn) return true
   return !!q.running && !(q.running_since && now - Number(q.running_since) > 30 * 60_000)
 }
 
@@ -232,7 +242,7 @@ export async function app(
     'queue::overview': (_p: unknown, h: TestHost) => {
       check('queue::overview')
       const at = h.clock + w.ahead
-      const rows = w.queues.map((q) => (apart(q, at) ? { ...q, apart: true } : q))
+      const rows = w.queues.map(counted).map((q) => (apart(q, at) ? { ...q, apart: true } : q))
       const now = { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: at }, queues: rows }
       if (!w.slow) return now
       const told = structuredClone(now)

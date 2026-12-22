@@ -23,9 +23,20 @@ import {
 import { useAim } from '../aim'
 import { FewButtons, isFew, Names, trialText, worksText } from '../few'
 import { Insiders } from '../insiders'
-import { headline, Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
+import { headline, Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, stuckText, troubled } from '../many'
 import type { Queue } from '../model/api'
-import { clearText, lineText, moveOf, moveText, namesText, sentText, unheardText, waitOf, waits } from '../model/pace'
+import {
+  clearText,
+  lineText,
+  missedText,
+  moveOf,
+  moveText,
+  namesText,
+  sentText,
+  unheardText,
+  waitOf,
+  waits,
+} from '../model/pace'
 import { count, grouped, plural, whenText } from '../model/time'
 import {
   clock,
@@ -167,13 +178,16 @@ function Rest() {
     untimed: 'has a line',
     unheard: 'has nobody listening',
   }
-  const lineTitle = (q: Queue) => `${q.name} ${LINES[moveOf(q, now()) as keyof typeof LINES] ?? 'keeps up'}`
+  // One that is here and moves has some that wait for a function nobody runs.
+  const lineTitle = (q: Queue) =>
+    `${q.name} ${LINES[moveOf(q, now()) as keyof typeof LINES] ?? (missedText(q) ? 'has a line' : 'keeps up')}`
   const done = () => {
     const since = sinceLastVisit()
     return since?.done ? `${grouped(since.done)} done since ${whenText(clock(), since.since, now())}` : null
   }
+  const heading = () => (troubled().length && !stuckText() ? 'NOTHING TO DO HERE' : 'THE QUEUES')
   return (
-    <Section title={troubled().length ? 'NOTHING TO DO HERE' : 'THE QUEUES'} aside={done()} testTag="rest" rows>
+    <Section title={heading()} aside={done()} testTag="rest" rows>
       <Column>
         <For each={lines()}>
           {(q) => (
