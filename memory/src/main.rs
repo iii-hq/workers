@@ -395,7 +395,7 @@ async fn run() -> Result<()> {
     configuration::observe_config_changes(&iii, cell, store_cell);
 
     tracing::info!(
-        "memory ready: 18 memory::* functions + 2 change functions + REST via http::on-request"
+        "memory ready: 19 memory::* functions + 2 change functions + REST via http::on-request"
     );
 
     tokio::signal::ctrl_c().await?;

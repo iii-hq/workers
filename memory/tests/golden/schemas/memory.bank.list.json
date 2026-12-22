@@ -82,7 +82,7 @@
         "description": "The model that compares texts by meaning, and where it runs: every question asked by meaning, and every memory, goes there to be embedded.",
         "properties": {
           "here": {
-            "description": "True for the engine's own model, which `iii-directory` runs: no text leaves the engine. Of any other one this worker can't tell.",
+            "description": "True for the engine's own model, which `iii-directory` runs, and for any one that answers in local-only mode: no text leaves this machine. Of another one only `memory::providers` can tell.",
             "type": "boolean"
           },
           "model": {
@@ -127,7 +127,7 @@
         "description": "Which model, and where; null while `semantic` is false."
       },
       "learns": {
-        "description": "Whether conversations teach it by themselves (`extraction_enabled`). False: it keeps only what is saved into it.",
+        "description": "Whether it is set to learn from conversations (`extraction_enabled`). False: it keeps only what is saved into it. Whether a model can do it now, and which: `memory::providers`.",
         "type": "boolean"
       },
       "pinned_limit": {

@@ -53,6 +53,11 @@ Open the browser UI on the engine's HTTP port:
 http://localhost:3111/openwiki
 ```
 
+Nothing in a page's text loads from another site by itself. A picture from
+elsewhere is a link that names its host and opens in a new tab; a diagram draws
+without it, or shows its source. The UI's own font comes from Google Fonts and
+Mermaid from jsDelivr.
+
 Or drive it from the CLI:
 
 ```bash

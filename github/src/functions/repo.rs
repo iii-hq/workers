@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{argv, push_opt};
+use crate::repo::{Owner, Repo};
 
 pub const VIEW_ID: &str = "github::repo::view";
 pub const VIEW_DESC: &str = "View a repository's metadata: description, default branch, visibility, stars, language, topics, and latest release.";
@@ -18,7 +19,7 @@ pub const LIST_JSON: &str = "name,nameWithOwner,description,url,visibility,isPri
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ViewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
 }
 
 pub fn view_args(r: &ViewRequest) -> Vec<String> {
@@ -28,7 +29,7 @@ pub fn view_args(r: &ViewRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListRequest {
     /// User or organization login (default: the authenticated user).
-    pub owner: Option<String>,
+    pub owner: Option<Owner>,
     /// Maximum number of results (gh default: 30).
     pub limit: Option<u32>,
 }
@@ -36,7 +37,7 @@ pub struct ListRequest {
 pub fn list_args(r: &ListRequest) -> Vec<String> {
     let mut a = argv(["repo", "list"]);
     if let Some(owner) = &r.owner {
-        a.push(owner.clone());
+        a.push(owner.as_str().to_string());
     }
     a.push("--json".to_string());
     a.push(LIST_JSON.to_string());

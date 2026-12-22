@@ -93,7 +93,7 @@ pub struct PreviewResponse {
 }
 
 pub async fn preview(deps: &Deps, req: PreviewRequest) -> Result<PreviewResponse, MemoryError> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     let explicit = req.bank.is_some();
     let mut scope = crate::scope::request_scope(deps, req.bank).await?;
     // A directory's bank named by the console previews as its turns read it.

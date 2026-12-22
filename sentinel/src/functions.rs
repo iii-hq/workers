@@ -547,6 +547,10 @@ async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
     if let Ok(pending) = deps.store.pending_log_count().await {
         deps.counters.set_logs_pending_join(pending);
     }
+    if let Ok(groups) = deps.store.same_as_count().await {
+        deps.counters
+            .set_pass(|pass| pass.groups_same_as_another = groups);
+    }
     deps.counters
         .snapshot(&config, ids::now_ms(), groups, investigations, config_error)
 }
@@ -659,6 +663,9 @@ async fn ingest<E: EngineRegistry>(
             "the store and queue are not claimed yet".into(),
         ));
     }
+    // Waited for here and not refused: the queue tries a refused job three more
+    // times within seconds, and gives one that waits half an hour.
+    deps.counters.jobs_may_go().await;
     let config = deps.config.read().await.clone();
     let report = deps.ingest.handle(job, &config).await?;
     deps.counters.sub_queued(1);
@@ -849,16 +856,24 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ]
 }
 
-/// Function ids an investigation session may call. There is no approval gate
-/// in this design, so this list is the whole permission model: it holds the
-/// reads an investigation needs, this worker's own record of the diagnosis,
-/// and GitHub and the web. Those two are reached on purpose — an issue, a PR
-/// or a page can explain a failure — and they are the one place the
-/// read-only rule does not hold: `github::*` can merge and create, and
-/// `web::fetch` can POST.
 pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 
-pub const INVESTIGATION_ALLOW: [&str; 13] = [
+/// Function ids an investigation session may call. There is no approval gate
+/// in this design, so this list is the whole permission model.
+///
+/// The agent reads error text that a stranger may have written, so what it
+/// may do is what that text could talk it into. It reads the code of one
+/// checkout ([`investigation_allow`]). Of GitHub it has the searches alone:
+/// their words go to GitHub, under the login of `gh` on this machine, and
+/// nowhere else.
+///
+/// Nothing here may take an address, or a name that can hold one. There is no
+/// `web::*`, where a plain GET carries a file, and no GitHub read that takes a
+/// `repo` or an `owner`: `gh` reads `HOST/OWNER/REPO`, and asks that host. They
+/// come back when the github worker says that it checks the name. Never
+/// `github::*`, which also holds `github::exec`, `github::api`, the comments
+/// and the merge.
+pub const INVESTIGATION_ALLOW: [&str; 15] = [
     "coder::info",
     "coder::read-file",
     "coder::search",
@@ -870,13 +885,26 @@ pub const INVESTIGATION_ALLOW: [&str; 13] = [
     TRACE_GET_ID,
     LOGS_LIST_ID,
     DIAGNOSIS_RECORD_ID,
-    "github::*",
-    "web::*",
+    "github::search::code",
+    "github::search::issues",
+    "github::search::prs",
+    "github::search::repos",
 ];
+
+/// What one investigation is allowed. `coder::*` only when it `reads_code`:
+/// a checkout is mapped to the worker that failed, and the harness holds the
+/// session to it. Without both, those functions reach whatever folders the
+/// machine has open to them.
+pub fn investigation_allow(reads_code: bool) -> Vec<&'static str> {
+    INVESTIGATION_ALLOW
+        .into_iter()
+        .filter(|id| reads_code || !id.starts_with("coder::"))
+        .collect()
+}
 
 /// Denied outright. Deny wins over allow in the harness policy, so a function
 /// added to this worker later is refused until somebody decides otherwise.
-pub const INVESTIGATION_DENY: [&str; 22] = [
+pub const INVESTIGATION_DENY: [&str; 23] = [
     SOURCE_READ_ID,
     "shell::*",
     "state::*",
@@ -888,6 +916,7 @@ pub const INVESTIGATION_DENY: [&str; 22] = [
     "database::*",
     "engine::traces::*",
     "engine::logs::*",
+    "web::*",
     "session::*",
     "router::*",
     "sentinel::groups::*",

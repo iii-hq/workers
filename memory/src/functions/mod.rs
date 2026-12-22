@@ -12,6 +12,7 @@ pub mod items;
 pub mod journal;
 pub mod ops;
 pub mod preview;
+pub mod providers;
 pub mod recall;
 pub mod rest;
 pub mod rules;
@@ -151,6 +152,12 @@ pub const DOCTOR_DESC: &str = "Self-test memory end to end: data-dir writability
      how many extraction jobs wait in the dead-letter queue, and what extraction spent (model \
      calls, tokens, the router's cost) and wrote since boot. Reports degraded states explicitly, not \
      a bare process-up health.";
+
+pub const PROVIDERS_ID: &str = "memory::providers";
+pub const PROVIDERS_DESC: &str = "Where extraction and embeddings send data: for each, the provider and model used, why that \
+     one, whether it runs on this machine (local, remote or unknown), what blocks it and its \
+     latest failure, plus the providers `embedding_provider` can name. Reads the live \
+     configuration, or a draft of it given as fields. Calls no provider.";
 
 pub const RELOAD_ID: &str = "memory::reload";
 pub const RELOAD_DESC: &str = "Drop all in-RAM state and reload every bank from disk — the recovery hatch after editing \
@@ -302,6 +309,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        PROVIDERS_ID,
+        PROVIDERS_DESC,
+        false,
+        |d, r| async move { providers::providers(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
         RELOAD_ID,
         RELOAD_DESC,
         false,
@@ -375,6 +390,7 @@ pub async fn call_json(
         RULE_LIST_ID => json_call(input, |r| rules::list(deps, r)).await,
         RULE_SET_ID => json_call(input, |r| rules::set(deps, r)).await,
         DOCTOR_ID => json_call(input, |r| ops::doctor(deps, r)).await,
+        PROVIDERS_ID => json_call(input, |r| providers::providers(deps, r)).await,
         RELOAD_ID => json_call(input, |r| ops::reload(deps, r)).await,
         _ => return None,
     };
@@ -455,6 +471,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<rules::RuleListRequest, rules::RuleListResponse>(RULE_LIST_ID, RULE_LIST_DESC),
         spec::<rules::RuleSetRequest, rules::RuleSetResponse>(RULE_SET_ID, RULE_SET_DESC),
         spec::<ops::DoctorRequest, ops::DoctorResponse>(DOCTOR_ID, DOCTOR_DESC),
+        spec::<providers::ProvidersRequest, providers::ProvidersResponse>(
+            PROVIDERS_ID,
+            PROVIDERS_DESC,
+        ),
         spec::<ops::ReloadRequest, ops::ReloadResponse>(RELOAD_ID, RELOAD_DESC),
     ]
 }

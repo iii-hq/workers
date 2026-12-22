@@ -48,7 +48,7 @@ pub async fn create(
 async fn info(deps: &Deps, bank: &Bank) -> BankInfo {
     let cfg = deps.config().await;
     let (memories, pinned) = bank.counts().await;
-    let space = crate::embed_client::current_model(&cfg.embedding_model).unwrap_or_default();
+    let space = crate::embed_client::current_model(&cfg.embed_target()).unwrap_or_default();
     // Most used first, ties by name.
     let mut sizes = bank.entities(|_| true).await;
     sizes.retain(|(e, _)| e != crate::scope::LAYER_ENTITY);
@@ -83,8 +83,9 @@ pub struct BankListResponse {
     pub semantic: bool,
     /// Which model, and where; null while `semantic` is false.
     pub embedding: Option<Embedding>,
-    /// Whether conversations teach it by themselves (`extraction_enabled`).
-    /// False: it keeps only what is saved into it.
+    /// Whether it is set to learn from conversations (`extraction_enabled`).
+    /// False: it keeps only what is saved into it. Whether a model can do it
+    /// now, and which: `memory::providers`.
     pub learns: bool,
 }
 
@@ -98,7 +99,7 @@ pub async fn list(deps: &Deps, _req: BankListRequest) -> Result<BankListResponse
         banks.push(info(deps, &bank).await);
     }
     let cfg = deps.config().await;
-    let embedding = crate::embed_client::current_embedding(&cfg.embedding_model)
+    let embedding = crate::embed_client::current_embedding(&cfg.embed_target())
         .filter(|_| cfg.embeddings_enabled);
     Ok(BankListResponse {
         banks,

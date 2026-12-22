@@ -75,6 +75,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::search::code",
             "github::exec",
             "github::api",
+            "github::info",
             "github::pr::watch",
             "github::pr::unwatch",
             "github::pr::watch-status",

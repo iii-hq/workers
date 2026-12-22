@@ -25,6 +25,7 @@ pub mod learned;
 pub mod manifest;
 pub mod native_ui;
 pub mod observed;
+pub mod providers;
 mod query_projection;
 pub mod redact;
 pub mod request;

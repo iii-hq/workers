@@ -310,7 +310,7 @@ pub async fn pre_generate(
     input: PreGenerateInput,
     observed: bool,
 ) -> Result<HookResponse, Error> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     if input.session_id.is_empty() {
         return Ok(HookResponse::pass());
     }
@@ -1824,7 +1824,7 @@ pub async fn turn_completed(
     deps: &Arc<Deps>,
     input: TurnCompletedInput,
 ) -> Result<AckResponse, Error> {
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     // The bank the turn was injected with; forgotten either way.
     let bank = input
         .turn_id
@@ -1883,8 +1883,9 @@ fn is_sub_agent(parent: Option<&Value>, parent_session_id: Option<&str>) -> bool
 /// which the next turn's pass would otherwise sweep into ITS bank — is
 /// extracted into the bank it was injected with (`bank`: what the hook
 /// recorded, `None` when this process never saw the turn). A turn that ran
-/// without memory, or with extraction off (`enabled` false: turned back
-/// on, it never reads what was said meanwhile), only steps the cursor past
+/// without memory, or with extraction off or held by local-only mode
+/// (`enabled` false: turned back on, it never reads what was said meanwhile),
+/// only steps the cursor past
 /// itself, which needs its end, or the skip could swallow the next turn too.
 pub(crate) fn plan_extraction(
     input: &TurnCompletedInput,

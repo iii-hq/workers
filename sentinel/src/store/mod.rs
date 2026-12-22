@@ -106,6 +106,10 @@ pub trait Db: Send + Sync {
     /// Atomic and ordered; rolls back on the first failure.
     async fn transaction(&self, statements: &[Statement])
     -> Result<Vec<StepResult>, SentinelError>;
+    /// Whether it is SQLite, for what only that one takes.
+    async fn is_sqlite(&self) -> Result<bool, SentinelError> {
+        Ok(false)
+    }
 }
 
 /// Who moved a group.
@@ -284,6 +288,16 @@ impl<D: Db> Store<D> {
             self.db.transaction(&batch).await?;
             applied = version;
         }
+        // The first start writes it, before ingest opens; the later ones leave it.
+        self.db
+            .execute(
+                "INSERT INTO sentinel_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                vec![
+                    json!(schema::WHOLE_VALUES_SINCE_KEY),
+                    json!(crate::ids::now_ms().to_string()),
+                ],
+            )
+            .await?;
         Ok(applied)
     }
 
@@ -695,6 +709,20 @@ impl<D: Db> Store<D> {
                 .await?;
         }
         Ok(due)
+    }
+
+    /// How many groups read the same as another one now, which counts their
+    /// failures (`rescan`).
+    pub async fn same_as_count(&self) -> Result<u64, SentinelError> {
+        let rows = self
+            .db
+            .query(
+                "SELECT COUNT(*) AS total FROM sentinel_meta WHERE key LIKE ?",
+                vec![json!(format!("{}%", crate::rescan::SAME_AS_KEY))],
+            )
+            .await?;
+        let total = rows.first().and_then(|row| integer(row.get("total")?));
+        Ok(total.unwrap_or(0) as u64)
     }
 
     /// How many logs are holding right now — a gauge for `sentinel::status`.
