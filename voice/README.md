@@ -435,6 +435,98 @@ also calls `voice::on-transcript` with each event, so any observer receives
 them; filter on `input.session_id` to follow one session.
 Sessions idle for `session_idle_secs` are closed by the worker.
 
+`language` names what is spoken, as a BCP-47 tag (`en`, `pt-BR`). The live
+model writes English only, so in any other language `live_words` answers
+`false`: the volume closes each sentence after `stt.silence_after_speech_secs`
+of silence, and it arrives whole, written by the second-pass model. When no
+installed model writes the language, `start` is refused with the one to
+download, as a JSON object in the error's message:
+
+```json
+{ "code": "model_missing", "message": "…", "language": "pt-BR",
+  "model": { "id": "parakeet-tdt-0.6b-v3", "name": "…", "size_bytes": 670576784 } }
+```
+
+`stop` takes two fields for that dictation alone: `hints`, up to 40 names and
+terms of up to 80 characters the person may have said, which the clean-up uses
+to spell them, and `cleanup`, which runs or skips the clean-up whatever the
+settings say. `cleanup_error` says why a clean-up that was wanted did not run,
+and `error` why part of the speech has no text.
+
+`voice::speak` takes a `language` too. On Piper the configured voice reads when
+it speaks the language, else an installed one that does; without one the
+request is refused with the voice to download. `voice` names an installed voice
+by its catalog id. The answer has `duration_secs`, the length of the audio.
+
+## Calls: the live side chat
+
+A call is a [side chat](../harness/README.md#side-chats) spoken aloud. The app
+has the microphone, the speaker and the screen; this worker runs the loop:
+
+```text
+push audio ──▶ words ──▶ harness::send ──▶ the reply, as it is written
+     ▲                                          │ sentence by sentence
+     └── playing: how far it was heard ◀── sound ┘
+```
+
+```bash
+iii call voice::call::start session_id=s_… output_function_id=my::call language=en
+iii call voice::call::push call_id=c_… seq=1 pcm16_base64=…
+iii call voice::call::stop call_id=c_…
+```
+
+- `start` checks everything that would fail later: the side chat, the harness,
+  a model that writes the language and a voice that speaks it. Its refusals are
+  JSON objects with a `code`: `not_a_side_chat`, `harness_missing`,
+  `voice_unavailable`, and the ones of dictation. A side chat has one call; a
+  second `start` ends the first.
+- `push` carries a chunk of audio, `playing: { sentence, ms }` while the
+  speaker plays, and `done: true` to close the person's sentence at once. A
+  muted microphone pushes an empty chunk every 5 seconds or less.
+- Every step goes to `output_function_id`: `state` (`listening`, `hearing`,
+  `thinking`, `tool`, `speaking`, `needs-approval`, `ended`) and what came with
+  it. A `sentence` has its sound, its exact text, and in `refs` the places in
+  the code the agent named in brackets, which the voice skips. Order the events
+  by `seq`: deliveries may overtake each other.
+- **Talking over the agent.** The first word (or volume, without live words)
+  sends `interrupts`: pause the speaker. A noise sends `resume`. Words send
+  `discard`: the rest is thrown away, the turn is stopped, and the next message
+  tells the agent how far it was heard. A function that is running is left
+  alone, and the words join its turn. `voice::call::cut` does the same from a
+  button.
+- **An approval is never given by voice.** What waits for the person comes in
+  `approval`, an item of `harness::needs-you::list`, and is answered by touch.
+  Until then nothing said reaches the agent: the words come back without an
+  `entry_id`. No `voice::*` function answers an approval or a question.
+- **A forgotten call ends by itself** (`reason`): after 120 seconds in which
+  nobody spoke and the agent had nothing to do (`silence`; a waiting approval
+  counts), 15 seconds without a push (`app-gone`), or an hour (`time-limit`).
+  Every end stops the turn that runs, so it spends no more tokens, except one
+  that waits for the person: it spends nothing and stays answerable in the side
+  chat.
+- `stop` returns the call's `turns`, who said or did what, when and for how
+  long, each with its message in the side chat, and answers the same for ten
+  minutes after the end. `harness::side-chat::summarize { session_id,
+  items: true }` then says what came of it.
+
+Only the app's own function gets the sound. Observers of `voice::on-call` get
+the same events without it.
+
+## What leaves the machine
+
+With the local backends, nothing: recognition and Piper run here. Audio pushed
+to a dictation or a call stays in memory and is never written to disk or to a
+log; local synthesis and an external Whisper command use a private temporary
+file that is deleted at once.
+
+- **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
+  `cleanup: true`), the transcript and the `hints` go to the chat model in
+  `stt.cleanup.model`, through llm-router. A call has no clean-up.
+- **A call's words go to the agent**, as messages of the side chat, on the model
+  its conversation runs on.
+- **The `openai` and `router` backends send what they are for**: the audio of a
+  dictation, or the text to read aloud, to the service you configured.
+
 ## Configuration
 
 Stored in the `configuration` worker under `voice` and editable in the
@@ -483,7 +575,8 @@ the `openai` backend with an empty `api_key`.
 | --- | --- |
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
-| `voice::speak` | Generate audio for the requesting client to play. |
+| `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |
+| `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
@@ -492,7 +585,7 @@ the `openai` backend with an empty `api_key`.
 
 ## Events
 
-The worker provides five event functions. Each is private (only the voice
+The worker provides six event functions. Each is private (only the voice
 worker calls it; anyone may observe it), takes no args, and returns the event
 it is called with, so observers observe the event. The worker calls them only
 while something observes them. Select events with filters on the event's
@@ -503,6 +596,7 @@ fields.
 | `voice::on-transcript` | none | `input.session_id`, `input.kind` | `TranscriptEvent { session_id, seq, kind: partial \| final \| closed \| error, text, segment, timestamp_ms, reason? }` |
 | `voice::on-session-started` | none | `input.session_id` | `SessionStartedEvent { session_id, model, timestamp_ms }` |
 | `voice::on-session-stopped` | none | `input.session_id` | `SessionStoppedEvent { session_id, reason: stopped \| discarded \| idle \| shutdown, timestamp_ms }` |
+| `voice::on-call` | none | `input.session_id` (the side chat), `input.call_id`, `input.state` | `CallEvent { call_id, session_id, seq, state, timestamp_ms, words?, interrupts?, resume?, discard?, sentence?, tool?, approval?, more_approvals?, error?, reason?, duration_secs?, turns? }`, without the sound |
 | `voice::on-model-progress` | none | `input.id`, `input.done` | `Progress { id, file, received_bytes, total_bytes, done, error? }` |
 | `voice::on-hotkey` | none | `input.action` | `HotkeyEvent { key: fn, action: down \| up \| chord, timestamp_ms }`; macOS only, with Input Monitoring for the app running iii (`voice::doctor` reports `fn_key`) |
 
@@ -518,6 +612,11 @@ iii.observe(
 The session's own `output_function_id` receives every event with a plain
 call, whether or not anything observes `voice::on-transcript`.
 
+While a call runs, the worker observes its side chat: `session::on-message-added`,
+`session::on-message-updated`, `harness::on-turn-started`,
+`harness::on-turn-completed` (filters on `input.session_id`) and
+`harness::on-needs-you` (`input.root_session_id`).
+
 The worker observes `configuration::on-updated` (filters on `input.id` and
 `input.event_type`) to hot-reload its settings, and `ade::ui::asset`
 (through the shared console UI crate) to serve its console page. The console
@@ -527,6 +626,9 @@ page observes `voice::on-model-progress` and `voice::on-hotkey`, and
 
 ## Limits
 
+- A call works in side chats of the harness only, needs harness and
+  session-manager up to date, and relies on the app for echo cancellation:
+  without it the agent hears itself.
 - Zipformer live words and Parakeet v2 are English-only. Parakeet v3 and Orukeet
   produce final transcripts in 25 European languages, including Portuguese.
   Whisper and remote backends offer additional transcription languages. Piper

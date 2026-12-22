@@ -12,11 +12,14 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - A user attached or named a WAV recording and wants its text: `voice::transcribe`.
 - A surface streams microphone audio and wants live text: `voice::dictation::*`.
 - A reply should be spoken: `voice::speak`.
+- An app wants a person and an agent to talk in a side chat: `voice::call::*`. It is for apps with a microphone and a speaker, not for agents.
 
 ## Boundaries
 
 - Audio in is 16 kHz mono 16-bit PCM for dictation; WAV files of any rate for `voice::transcribe`. No other container is decoded.
-- The bundled models are English. Portuguese and other languages need `stt.backend: whisper_cpp` with a multilingual GGML model, or a remote backend.
+- The default models are English. Name another language in `voice::dictation::start` (`language: "pt-BR"`): sentences then arrive whole, without live words, from `parakeet-tdt-0.6b-v3` or a multilingual Whisper model. Without one installed the call is refused with a JSON object whose `model.id` is the one to download.
+- With the clean-up on, the text and the hints of a dictation go to its chat model; the sound never does.
+- An approval or a question of the agent is never answered by voice, and no `voice::*` function answers one.
 - For natural local read-aloud, install `piper-tts`, enter your language in Voice's Piper language filter, choose a matching voice from the bundled multilingual catalog, explicitly download it, and select `tts.backend: piper`. `piper-pt-br-faber-medium` remains available for Brazilian Portuguese. Filtering does not download or change the active voice. `tts.piper.command` is an executable path, not a shell command. No fallback to robotic eSpeak occurs if Piper is unavailable.
 - `tts.piper.device` defaults to `auto` (request NVIDIA CUDA, allow ONNX Runtime CPU fallback; retry once on CPU if the GPU-preferred process fails). `cpu` forces CPU. Auto allocates 30 seconds per attempt; CPU-only gets 60 seconds. GPU requires compatible onnxruntime-gpu/CUDA/cuDNN in Piper's own environment. No drivers are auto-installed; doctor reports policy, not verified GPU usage.
 - In Console, Read selection speaks only highlighted text in that chat. Voice chat is opt-in per browser/conversation and reads live assistant text in sentence/phrase chunks before the turn ends (including visible progress, never thinking/tool arguments). It deduplicates snapshots and flushes only the unread tail at completion; it does not send messages or keep the microphone open. Stop disables automatic reading.
@@ -27,11 +30,12 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 ## Functions
 
 - `voice::transcribe` — a WAV file (path or base64) to text with timestamped segments.
-- `voice::dictation::start` — open a session; transcript events go to `output_function_id`.
+- `voice::dictation::start` — open a session; transcript events go to `output_function_id`. `language` is a BCP-47 tag; `live_words` says whether `partial` events come.
 - `voice::dictation::push` — feed one base64 PCM chunk (rising `seq`).
-- `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it).
+- `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it). `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone.
 - `voice::dictation::list` — open sessions.
-- `voice::speak` — read text aloud; returns a `speech_id`.
+- `voice::call::start` / `push` / `cut` / `stop` — a side chat of the harness, spoken: what the person says is sent, the reply is read aloud while it is written. Ends by itself after two minutes of silence, 15 seconds without audio, or an hour.
+- `voice::speak` — read text aloud; returns the audio and `duration_secs`. `voice` and `language` choose the voice.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).
@@ -45,4 +49,5 @@ Each takes no args; select events with filters on the event's fields.
 
 - `voice::on-transcript` — partial, final, closed and error events of dictation sessions (filter `input.session_id`).
 - `voice::on-session-started`, `voice::on-session-stopped` — session lifecycle (filter `input.session_id`).
+- `voice::on-call` — every step of a call, without its sound (filter `input.session_id`, the side chat, or `input.call_id`).
 - `voice::on-model-progress` — download progress, one event per megabyte and a final `done` (filter `input.id`).
