@@ -160,7 +160,9 @@ pub struct ActivityRecord {
     pub instance_id: String,
     #[serde(default)]
     pub namespace: String,
-    /// Safe label of the kind, the only name that may leave the machine.
+    /// Safe label of the kind: the only name iii cloud reads. `name` leaves
+    /// the machine too, sealed for the person's browsers, when the project is
+    /// shared.
     #[serde(default)]
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,7 +369,7 @@ pub struct AttentionRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KindManifest {
     pub kind: String,
-    /// Safe label of the kind: the only name that may leave the machine.
+    /// Safe label of the kind: the only name iii cloud reads.
     pub label: String,
     /// The snapshot lists every live activity of this kind of this instance.
     #[serde(default)]

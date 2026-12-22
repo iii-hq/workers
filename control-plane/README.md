@@ -317,7 +317,16 @@ off and chooses the kinds it receives; `channels::test` sends a test notice.
 request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind that can start here,
 the chat from iii cloud, and every project. Each one is switched off in Sharing; the chat has its own switch,
 apart from Accept work. A browser's chat key is valid
-as soon as iii cloud hands it over; the machine raises an item to review or block it.
+as soon as iii cloud hands it over; Sharing lists it, with Block.
+
+**The names of the work.** iii cloud reads the kind and the state of the shared work, never its name. The
+names go beside the view, sealed for each of the person's browsers (`federation::view {names_have}`, HPKE in
+auth mode under `iii-fleet-names-v1`): what each activity in the view is called, with its parents and roots and
+what changed in the last 48 hours, who wrote a message, the step that failed and the kind of risk. The title of
+an item, a command, a path and what anybody wrote are never in it. A set is made in memory when a name changes, in
+parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty
+set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract, and iii cloud's
+web opens the same file.
 
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words
