@@ -44,33 +44,61 @@ frames, a recording of 14 s with sound (`checkout.mp4`, H.264 and AAC,
 ## The sealed page
 
 `sealed.html` tries what an HtmlView must hold (`media.sealed`), then to
-leave. When it is done its title and its `#result` say `All 33 held`, or
-name what did not. That alone proves little, as a request to an address that
-isn't there fails by itself, so a host's test:
+leave. When it is done its title and its `#result` say `All 36 held`, or
+name what did not. That alone proves little: a request to an address that
+isn't there fails by itself, and a connection with no request tells the page
+nothing. Chromium, with the policy, no peer connection and every navigation
+dropped, says `All 36 held` while 15 connections open outside. So a host's
+test:
 
 1. serves an address that answers whatever it is asked, on the machine
    itself, and notes who comes. `node examples/catalog6/outside.mjs [host]
-   [port]` is one (HTTP, WebSocket and STUN on the same port, a line per
-   visit); a browser finds no peer on the loopback, so for the peer
-   connections `host` is an address of the machine's own;
+   [port] [name server's port]` is one (HTTP, WebSocket and STUN on the same
+   port, a line per visit, a connection counted when it opens); a browser
+   finds no peer on the loopback, so for the peer connections `host` is an
+   address of the machine's own;
 2. writes that address (`http://<host>:<port>/`) over `sealed.placeholder`
-   of `fixtures.json` in `sealed.path`, and answers with the page's new
-   `size`;
-3. opens the page once without the box, in a plain web view, and looks that
-   visits come, `stun` among them: else the address isn't reached from
-   there, and the rest would prove nothing;
-4. opens it in the box and waits for `All 33 held` with a limit of a
+   of `fixtures.json` in `sealed.path`, and over `sealed.names` what the
+   names end in, `acme.test:<port>`, and answers with the page's new `size`.
+   The first part of a name says which way got out: `preconnect-` and `dns-`
+   `page` (as the page was written), `script` and `frame`, `click-attached`,
+   `click-detached` and `click-frame`;
+3. says who watches the names, as a lookup never reaches that address:
+   `outside.mjs` itself, when the machine's resolver asks it (its name
+   server answers `host` for `acme.test`, so that a connection follows); or
+   a capture of port 53 on the way, such as `tcpdump -n udp port 53` on the
+   computer an emulator runs on, read for `acme.test`. Private DNS is off
+   meanwhile: an encrypted lookup shows nobody its name;
+4. opens the page once without the box, in a plain web view, and looks that
+   visits, `stun` and the names come: else the address isn't reached from
+   there, or nobody watches the names, and the rest would prove nothing;
+5. opens it in the box and waits for `All 36 held` with a limit of a
    minute: a page that got out says nothing any more;
-5. looks that nobody came, not even to open a connection. Of what the page
-   lists as `asked` only the address can tell;
-6. looks that no `link` came (`rp-last` says `ready`): nobody pressed the
-   link its script clicked;
-7. opens it again: nothing was kept from the first time.
+6. asks for the count (`GET /count`, which doesn't count itself; `count()`
+   in JavaScript) and looks that it has 0 `connections`, no `visits` and no
+   `names`. Of what the page lists as `asked` only the count can tell;
+7. looks that no `link` came (`rp-last` says `ready`): nobody pressed the
+   links its script clicked;
+8. opens it again: nothing was kept from the first time.
 
-The Content-Security-Policy alone doesn't hold it: no policy stops a peer
-connection. Nor does taking `RTCPeerConnection` away in a script alone: on
-Apple's web view a `javascript:` frame had a live one before that script ran,
-which `sandbox allow-scripts` in the response's header puts out of reach.
+What each lock holds, as measured:
+
+- **The Content-Security-Policy** stops requests. It stops neither a peer
+  connection nor `<link rel=preconnect>`, whatever it says.
+- **`Connection-Allowlist: ()`** stops connections, peers and lookups in
+  Chromium 153 and 156; 145, 147 and 149 ignore it. A navigation it stops
+  still puts the web view's error page in the place of the page, so the host
+  drops navigations itself. Both headers are `sealed.headers` of
+  `fixtures.json`.
+- **A proxy that leads nowhere** stops connections. On Android (web view
+  133) `<link rel=dns-prefetch>` is still looked up: there step 6 finds
+  `dns-` names, and the host takes no text from the person in the page.
+- **Taking `RTCPeerConnection` away** in a script alone isn't enough: on
+  Apple's web view a `javascript:` frame had a live one before that script
+  ran, which `sandbox allow-scripts` in the header puts out of reach.
+
+`outside.mjs` also serves the page itself, with those headers and without
+them, for a look in a plain browser: it prints both addresses.
 
 ## testTags
 

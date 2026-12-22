@@ -371,7 +371,7 @@ export const SUMMARY: Record<string, string> = {
   Video:
     'A recording the worker has, played in the page: a still to tap, a bar with marks at the moments worth going to.',
   HtmlView:
-    'A page of HTML somebody published, with its own script, in a sealed box: no network, no storage, nothing of the app.',
+    'A page of HTML somebody published, with its own script, in a sealed box: it opens no connection, keeps nothing and sees nothing of the app.',
 }
 
 /** The JSX children that become a type's text. */

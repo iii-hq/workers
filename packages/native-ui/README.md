@@ -640,8 +640,13 @@ the start. Give `at` the mark that was picked, never what
 `onTime(seconds, playing)` says, or the bar pulls against the person.
 **`HtmlView`** shows a page somebody published (a report with a slider),
 from `html` or from a file, at most 2,000,000 characters either way
-(`limits.maxHtmlChars`), in a sealed box: its own script runs, but it
-reaches no network, keeps nothing and sees nothing of the app. `onLink(href)`
+(`limits.maxHtmlChars`), in a sealed box: its own script runs, but it opens
+no connection, keeps nothing and sees nothing of the app. The box is the
+host's work, not only a policy in the page's header (`media.sealed` in
+`catalog.json`). On Android a page can still have a name looked up, which
+says a few words to whoever answers for it; so there it takes no text from
+the person. Never count on typing in it, on any device: a filter by taps is
+fine, and what the person writes goes in a `TextField`. `onLink(href)`
 is a link the person pressed; it goes nowhere by itself, and any other way
 the page tries to leave says nothing. `onError` may also say `stopped` (the
 page doesn't answer) or `crashed`. With neither `height` nor `weight` it is
