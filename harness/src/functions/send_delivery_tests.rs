@@ -5199,6 +5199,18 @@ mod after_a_stop {
             arrives_late(&stack, "What is left?", after).await;
             assert!(!turn(&stack).await.abort, "{down}");
         }
+
+        // One that reached its turn counts, whatever failed after that.
+        let stack = running().await;
+        let at = stack.deps.cancels.tick(None);
+        stack.data.lock().unwrap().down = Some("state::set");
+        let req = StopRequest {
+            session_id: "s".into(),
+            ..Default::default()
+        };
+        assert!(Box::pin(stop::handle(&stack.deps, req)).await.is_err());
+        assert!(stack.deps.cancels.is_fired(FIRST));
+        assert!(stack.deps.cancels.stopped_since("s", Some(at)).is_some());
     }
 
     /// It comes when the turn is being written, and finds the one before.
