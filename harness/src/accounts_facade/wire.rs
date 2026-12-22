@@ -181,3 +181,66 @@ pub struct TmuxOverview {
 pub struct Ack {
     pub ok: bool,
 }
+
+/// `set_default`'s request (contract §2.9): the families' own, with `now`
+/// (harness-hub D394), which only the facade reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SetDefaultRequest {
+    pub harness: String,
+    pub account: String,
+    /// claude-code: when the switch waits for the Chat's conversations
+    /// alone, also stop what holds it (an answer under way, sub-agents) in
+    /// those conversations. When anything else holds it (a terminal, a
+    /// window, a `claude --bg` started by hand, a conversation that went to
+    /// work after that), nothing stops: the answer is `waiting`, with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<bool>,
+}
+
+impl SetDefaultRequest {
+    /// As a family's owner takes it: an owner's switch never waits.
+    pub fn owned(&self) -> iii_harness_accounts::wire::SetDefaultRequest {
+        iii_harness_accounts::wire::SetDefaultRequest {
+            harness: self.harness.clone(),
+            account: self.account.clone(),
+        }
+    }
+}
+
+/// `switch_now`'s request (harness-hub D393).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchNowRequest {
+    /// The account family, `claude-code`.
+    pub harness: String,
+    /// The Chat conversation (its session id) to move to its account now.
+    pub conversation: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchNowState {
+    /// Its agent stopped and started again on the account.
+    Moved,
+    /// Nothing to move: it already runs there, or nothing runs.
+    Unchanged,
+}
+
+/// What a "Switch now" stopped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchStopped {
+    /// Its answer under way.
+    pub answer: bool,
+    pub sub_agents: u32,
+    /// Its background shells and monitors, which end with the move.
+    pub commands: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchNowResponse {
+    pub state: SwitchNowState,
+    /// The account its agent runs on now: an id, or `global` (the default
+    /// account's own place). Absent when that can't be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    pub stopped: SwitchStopped,
+}

@@ -245,12 +245,29 @@ impl Worker {
             // in", a refused token) has the turn run again, or gets words
             // that say where to sign the account in, where the turn ends on
             // it (`Worker::run_again_after_sign_in`), not while it is read.
-            self.with(id, |s| {
-                if s.turn.is_some() && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
-                {
-                    s.failure = Some(failure);
-                }
-            });
+            let sign_in = crate::cli::accounts::sign_in_error(&message).is_some();
+            let wake = self
+                .with(id, |s| {
+                    if s.turn.is_none() {
+                        // A wake's turn still on its way (D396): its
+                        // failure waits for it.
+                        if s.waking && sign_in {
+                            s.early_failure = Some(failure);
+                        }
+                        return None;
+                    }
+                    if s.failure.as_ref().is_none_or(|old| old.yields_to(&failure)) {
+                        s.failure = Some(failure);
+                    }
+                    s.turn.as_ref().filter(|t| t.wake).map(|t| t.id.clone())
+                })
+                .flatten();
+            // A turn Claude Code started by itself ends with no word of its
+            // own after a sign-in error (no `turn_duration`, 2.1.348 and
+            // 2.1.353): it ends now, and runs again where the sign-in is.
+            if let Some(turn_id) = wake.filter(|_| sign_in) {
+                self.end_failed_wake_soon(id, &turn_id);
+            }
             return;
         }
         // Claude Code's own filler (`model: "<synthetic>"`, such as "No response requested." on --resume): not a reply.
@@ -267,8 +284,10 @@ impl Worker {
             .or(entry["uuid"].as_str())
             .unwrap_or_default()
             .to_string();
+        // During a "Switch now", output the stop caused (the answer it
+        // ended, the sub-agents it told of) opens no turn (`wake_on_output`).
         if self.needs_wake(id) {
-            self.wake(id, "Claude Code went on by itself in the terminal.")
+            self.wake_on_output(id, "Claude Code went on by itself in the terminal.")
                 .await;
         }
         let stop = stop_reason(m["stop_reason"].as_str());
@@ -430,6 +449,19 @@ impl Worker {
         }
         // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
         if text.starts_with("<task-notification") {
+            // What the last process left unfinished, said as Claude Code
+            // resumes: no turn of its own (D402).
+            if crate::cli::background::left_by_a_restart(&text) {
+                tracing::info!(session = %id, "Claude Code says what its last process left unfinished; no turn starts for it");
+                return;
+            }
+            // The end of what a stop for a switch stopped: no turn either.
+            // Any other task's end during the switch wakes the conversation
+            // once the switch ends (`wake`).
+            if self.stop_caused(id, &text) {
+                tracing::info!(session = %id, "Claude Code says a task the switch stopped ended; no turn starts for it");
+                return;
+            }
             let summary = self
                 .bg_chat_summary(id, &text)
                 .unwrap_or_else(|| task_summary(&text));

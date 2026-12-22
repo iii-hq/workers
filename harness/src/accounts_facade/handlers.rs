@@ -203,6 +203,9 @@ async fn claude_code(deps: &Deps) -> Family {
                 now_ms(),
             );
             family.sign_ins = deps.accounts_facade.book().summaries(&snapshot);
+            if let Some(switch) = family.switch.as_mut() {
+                super::switch_now::name_pending(deps, &mut switch.pending).await;
+            }
             family
         }
     }
@@ -374,8 +377,9 @@ pub(super) async fn set_default(
 ) -> Result<SetDefaultResponse, HarnessError> {
     let what = "change the default account";
     if let Served::Owner(owned) = served(deps, &request.harness, what).await? {
-        return owners::pass(deps, &owned, "set_default", &request, SWITCH_MS).await;
+        return owners::pass(deps, &owned, "set_default", &request.owned(), SWITCH_MS).await;
     }
+    let until = super::switch_now::now_until(deps, Instant::now());
     let account = request.account.trim();
     let before = read_snapshot(deps).await?;
     if before.account(account).is_none() {
@@ -394,7 +398,12 @@ pub(super) async fn set_default(
         });
     }
     let payload = json!({ "account": account });
-    let answer = ask(deps, tmux::GLOBAL_ID, payload, SWITCH_MS).await?;
+    let mut answer = ask(deps, tmux::GLOBAL_ID, payload, SWITCH_MS).await?;
+    // D394: tmux first; only a switch that waits has anything stopped, and
+    // a refusal stops nothing.
+    if request.now == Some(true) && answer["state"] == "waiting" {
+        answer = super::switch_now::stop_and_ask_again(deps, account, answer, until).await?;
+    }
     let default = default_after(deps, &answer).await?;
     let state = if answer["state"] == "waiting" {
         SwitchState::Waiting
@@ -408,6 +417,11 @@ pub(super) async fn set_default(
     let ids = |field: &str| -> Vec<String> {
         serde_json::from_value(answer[field].clone()).unwrap_or_default()
     };
+    let mut sessions = answer["waiting_for_sessions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    super::switch_now::name_conversations(deps, &mut sessions, until).await;
     Ok(SetDefaultResponse {
         state,
         default,
@@ -415,10 +429,7 @@ pub(super) async fn set_default(
         restarted: ids("restarted"),
         after_turn: ids("after_turn"),
         waiting_for: ids("waiting_for"),
-        waiting_for_sessions: answer["waiting_for_sessions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default(),
+        waiting_for_sessions: sessions,
         sessions_error: answer["sessions_error"].as_str().map(str::to_string),
     })
 }
@@ -661,6 +672,13 @@ pub(super) fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         super::SET_DEFAULT_ID,
         super::SET_DEFAULT_DESC,
         |d, r| async move { set_default(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        super::SWITCH_NOW_ID,
+        super::SWITCH_NOW_DESC,
+        |d, r| async move { super::switch_now::switch_now(&d, r).await },
     );
     register_internal(
         iii,

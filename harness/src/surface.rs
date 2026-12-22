@@ -210,6 +210,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<facade::SetDefaultRequest, facade::SetDefaultResponse>(
             accounts_facade::SET_DEFAULT_ID,
         ),
+        spec::<facade::SwitchNowRequest, facade::SwitchNowResponse>(accounts_facade::SWITCH_NOW_ID),
         spec::<facade::PinRequest, facade::PinResponse>(accounts_facade::PIN_ID),
         spec::<facade::UpdateRequest, facade::Account>(accounts_facade::UPDATE_ID),
         spec::<facade::RemoveRequest, facade::RemoveResponse>(accounts_facade::REMOVE_ID),

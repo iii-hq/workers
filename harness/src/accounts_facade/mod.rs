@@ -32,6 +32,7 @@ mod handlers;
 mod owners;
 mod pins;
 mod sign_in;
+mod switch_now;
 pub mod tmux;
 pub mod wire;
 
@@ -59,6 +60,7 @@ pub const SIGN_IN_STATUS_ID: &str = "harness::accounts::sign_in::status";
 pub const SIGN_IN_INPUT_ID: &str = "harness::accounts::sign_in::input";
 pub const SIGN_IN_CANCEL_ID: &str = "harness::accounts::sign_in::cancel";
 pub const SET_DEFAULT_ID: &str = "harness::accounts::set_default";
+pub const SWITCH_NOW_ID: &str = "harness::accounts::switch_now";
 pub const PIN_ID: &str = "harness::accounts::pin";
 pub const UPDATE_ID: &str = "harness::accounts::update";
 pub const REMOVE_ID: &str = "harness::accounts::remove";
@@ -107,7 +109,23 @@ pub const SIGN_IN_CANCEL_DESC: &str = "Internal (the person approves): stop a si
 pub const SET_DEFAULT_DESC: &str = "Internal (the person approves): make an account its family's \
      default. { state: switched | waiting | unchanged, default, following, restarted, after_turn, \
      waiting_for, waiting_for_sessions }: waiting means the switch waits for the agents on the new \
-     account's folder. Errors not_signed_in, blocked, owner_check_on, signing_in, busy.";
+     account's folder; each of the Chat's conversations among waiting_for_sessions has \
+     conversation, answering, sub_agents and commands. now: true (claude-code), when all the \
+     switch waits for is the Chat's conversations, also stops what holds it (an answer under way, \
+     sub-agents) in those conversations only; anything else that holds it (a terminal, a window, \
+     a conversation that went to work after that) stops nothing, and the answer is waiting with \
+     it. Errors not_signed_in, blocked, owner_check_on, signing_in, busy, replaced (now: a newer \
+     choice of the default came while the switch waited; nothing more stops).";
+pub const SWITCH_NOW_DESC: &str = "Internal (the person approves): move a Chat conversation to \
+     the account it is to run on now (claude-code): its agent stops its answer, its sub-agents and \
+     then itself with its background commands, and starts again, idle, on the account. { harness, \
+     conversation } answers { state: moved | unchanged, account?, stopped: { answer, sub_agents, \
+     commands } }. Errors not_supported, unknown_target (no such conversation), unknown_account, \
+     not_signed_in, busy (a sign-in or a switch under way, or its agent still at work where it \
+     was), failed. An error before its agent stops leaves the conversation where it was, though \
+     one while stopping may have stopped its answer or some sub-agents already (its message says \
+     what); failed after its agent stopped (it did not start on the account) leaves the \
+     conversation on the account, its agent stopped, for its next message to start.";
 pub const PIN_DESC: &str = "Internal (the person approves): pin a conversation, a project or a \
      tmux window to an account. { harness, target: { conversation } | { project } | { window }, \
      account: id | \"global\" | null }: global follows the default account even in a pinned \
@@ -172,6 +190,13 @@ pub struct Timings {
     /// How soon the Chat's harnesses are asked again what they run on, and
     /// the accounts' owners what they hold, when one of them did not answer.
     pub describe_again: Duration,
+    /// `set_default { now }`: the pauses before tmux's list is read again, once
+    /// what held the switch stopped (Claude Code says it is idle a moment
+    /// later).
+    pub now_again: Vec<Duration>,
+    /// The bound of the whole of a `set_default { now }`: within the
+    /// client's ([`SWITCH_MS`]).
+    pub now_within: Duration,
 }
 
 impl Default for Timings {
@@ -186,6 +211,8 @@ impl Default for Timings {
             check_grace: Duration::from_secs(20),
             stop_grace: Duration::from_secs(4),
             describe_again: Duration::from_secs(15),
+            now_again: [1, 2, 3, 4].map(Duration::from_secs).to_vec(),
+            now_within: Duration::from_millis(SWITCH_MS),
         }
     }
 }

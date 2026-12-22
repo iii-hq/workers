@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A command left in the background no longer holds a switch.** A session outside tmux on
+  the new account's folder (a Chat conversation, `claude --bg` by hand, Claude Code in a
+  terminal) whose turn ended with only a background command or a monitor running kept the
+  switch waiting for ever: `claude agents` lists it as `busy`, as it does one at work. The
+  worker now reads the word Claude Code itself recorded for the session
+  (`sessions/<pid>.json`), `shell` for this one, and a switch waits only for a turn, a
+  sub-agent, or a permission or a dialog. A `busy` session with no record, one that can't be
+  read, or another word in it still counts as at work. So does a `shell` one whose job
+  (`jobs/<id>/state.json`) lists a running sub-agent, or that cannot tell (the file missing,
+  unreadable, or with no `inFlight.kinds`): only a job that lists no sub-agent lets it move. A tmux window on that folder with
+  such a command waits as before: moving it would end the command.
+
 ## 0.4.0
 
 ### Added

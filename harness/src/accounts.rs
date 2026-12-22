@@ -43,6 +43,12 @@ pub const ACCOUNT_OPTION: &str = "account";
 /// Session metadata a client writes (`session::patch-meta`) to run a
 /// conversation on one account: an account id, or [`GLOBAL`].
 pub const SESSION_KEY: &str = "claude_account";
+
+/// The account a conversation's agent runs on, as its Chat harness writes
+/// it (harness-hub D390, `metadata.account_in_use`). Another session made
+/// from the conversation (a side chat's fork) or the conversation on
+/// another harness runs on none of it: they drop it (P156).
+pub const IN_USE_KEY: &str = "account_in_use";
 /// The same for every other account family (harness-hub D112): session
 /// metadata `accounts: {<family>: id | "global"}`.
 pub const SESSION_ACCOUNTS_KEY: &str = "accounts";
