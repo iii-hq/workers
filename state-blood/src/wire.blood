@@ -1,0 +1,118 @@
+/// The JSON messages of the iii worker protocol that this worker needs, as text in and out.
+namespace state_blood.wire
+
+/// A longer reply would cost the connection, so it goes out as an error instead.
+pub const MAX_REPLY_BYTES: u64 = 16_777_216
+
+pub const PONG: str = "{\"type\":\"pong\"}"
+
+pub enum Inbound {
+    /// Without an invocation_id the caller wants no reply.
+    Invoke { invocation_id: Option<str>, function_id: str, data: std.json.Value }
+    Ping
+    Registered { worker_id: str, reattach_token: Option<str> }
+    /// Without a function_id the whole worker was refused.
+    Rejected { code: str, function_id: Option<str> }
+    Ignored
+}
+
+/// Unknown and incomplete messages are Ignored; text that is not JSON fails.
+pub fn parse_inbound(text: [u8]) -> Inbound fails { state_blood.canon.BadJson } {
+    let m = state_blood.canon.parse(text)?
+    let kind = text_of(m, "type") ?? return Inbound.Ignored
+    match kind {
+        "ping" => Inbound.Ping,
+        "invokefunction" => {
+            let function_id = text_of(m, "function_id") ?? return Inbound.Ignored
+            let data: std.json.Value = std.json.Value.Null
+            if m.get_view("data") is .Some(v) { data = v.to_owned() }
+            Inbound.Invoke {
+                invocation_id: text_of(m, "invocation_id"),
+                function_id: move function_id,
+                data: move data,
+            }
+        },
+        "workerregistered" => {
+            let worker_id = text_of(m, "worker_id") ?? return Inbound.Ignored
+            Inbound.Registered { worker_id: move worker_id, reattach_token: text_of(m, "reattach_token") }
+        },
+        "registrationrejected" => {
+            let code = text_of(m, "code") ?? return Inbound.Ignored
+            Inbound.Rejected { code: move code, function_id: text_of(m, "function_id") }
+        },
+        _ => Inbound.Ignored,
+    }
+}
+
+/// Tells the engine who this worker is.
+pub fn announce(name: str, version: str, ns: Option<str>, pid: u32) -> str {
+    let out: str = "{\"type\":\"invokefunction\",\"function_id\":\"engine::workers::register\",\"action\":{\"type\":\"void\"},\"data\":{\"runtime\":\"blood\",\"os\":\"linux\""
+    put(mut out, "name", name)
+    put(mut out, "version", version)
+    if ns is .Some(n) { put(mut out, "namespace", n) }
+    out.push(",\"pid\":$pid,\"features\":[\"large-messages.v1\"]}}")
+    out
+}
+
+pub fn register_function(f: state_blood.handlers.FunctionSpec) -> str {
+    let out: str = "{\"type\":\"registerfunction\""
+    put(mut out, "id", f.id)
+    put(mut out, "description", f.description)
+    out.push(",\"request_format\":")
+    out.push(f.request_format)
+    out.push("}")
+    out
+}
+
+/// The first message after a reconnection: takes over from the lost connection.
+pub fn reattach(worker_id: str, token: Option<str>) -> str {
+    let out: str = "{\"type\":\"reattach\""
+    put(mut out, "previous_worker_id", worker_id)
+    if token is .Some(t) { put(mut out, "reattach_token", t) }
+    out.push("}")
+    out
+}
+
+pub fn result_ok(invocation_id: str, function_id: str, value: std.json.Value) -> str {
+    let out = result(invocation_id, function_id)
+    out.push(",\"result\":")
+    out.push(value.encode())
+    out.push("}")
+    if out.len() > MAX_REPLY_BYTES {
+        return result_err(invocation_id, function_id, "invocation_failed", "the reply has ${out.len()} bytes, over the limit of $MAX_REPLY_BYTES")
+    }
+    out
+}
+
+pub fn result_err(invocation_id: str, function_id: str, code: str, message: str) -> str {
+    let out = result(invocation_id, function_id)
+    out.push(",\"error\":{\"code\":")
+    out.push(std.json.encode(code))
+    put(mut out, "message", message)
+    out.push("}}")
+    out
+}
+
+pub fn namespace_header(ns: str) -> (str, str) {
+    ("x-iii-worker-namespace", std.enc.base64_str(std.bytes.of_str(ns), .UrlNoPad))
+}
+
+priv fn result(invocation_id: str, function_id: str) -> str {
+    let out: str = "{\"type\":\"invocationresult\""
+    put(mut out, "invocation_id", invocation_id)
+    put(mut out, "function_id", function_id)
+    out
+}
+
+/// Adds a text member to an object that already has one.
+priv fn put(mut out: str, name: str, value: str) {
+    out.push(",\"")
+    out.push(name)
+    out.push("\":")
+    out.push(std.json.encode(value))
+}
+
+priv fn text_of(m: std.json.Value, name: str) -> Option<str> {
+    let .Some(v) = m.get_view(name) else { return .None }
+    v.as_str()
+}

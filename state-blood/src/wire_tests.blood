@@ -1,0 +1,69 @@
+namespace state_blood
+
+test "encodes the messages the engine expects" {
+    assert json(wire.announce("state-blood", "0.1.0", .Some("blood"), 7))? == json(r#"{
+        "type":"invokefunction","function_id":"engine::workers::register","action":{"type":"void"},
+        "data":{"runtime":"blood","version":"0.1.0","name":"state-blood","os":"linux","pid":7,
+                "namespace":"blood","features":["large-messages.v1"]}}"#)?
+    assert !wire.announce("state-blood", "0.1.0", .None, 7).contains("namespace")
+    let spec = handlers.FunctionSpec { id: "state::get", description: "Read \"it\"", request_format: r#"{"type":"object"}"# }
+    assert json(wire.register_function(spec))? == json(r#"{
+        "type":"registerfunction","id":"state::get","description":"Read \"it\"","request_format":{"type":"object"}}"#)?
+    assert json(wire.reattach("w1", .Some("t")))? == json(r#"{"type":"reattach","previous_worker_id":"w1","reattach_token":"t"}"#)?
+    assert json(wire.reattach("w1", .None))? == json(r#"{"type":"reattach","previous_worker_id":"w1"}"#)?
+    assert json(wire.result_ok("i1", "state::get", std.json.Value.Null))? == json(r#"{
+        "type":"invocationresult","invocation_id":"i1","function_id":"state::get","result":null}"#)?
+    assert json(wire.result_err("i1", "f", "c", "m"))? == json(r#"{
+        "type":"invocationresult","invocation_id":"i1","function_id":"f","error":{"code":"c","message":"m"}}"#)?
+    assert json(wire.PONG)? == json(r#"{"type":"pong"}"#)?
+}
+
+test "the namespace travels as unpadded base64url" {
+    assert wire.namespace_header("blood") == ("x-iii-worker-namespace", "Ymxvb2Q")
+    assert wire.namespace_header("a>?") == ("x-iii-worker-namespace", "YT4_")
+}
+
+test "reads what the engine sends" {
+    match wire.parse_inbound(b"{\"type\":\"invokefunction\",\"invocation_id\":\"i1\",\"function_id\":\"state::get\",\"data\":{\"b\":1,\"a\":2},\"traceparent\":\"x\"}")? {
+        .Invoke { invocation_id, function_id, data } => {
+            assert invocation_id == .Some("i1")
+            assert function_id == "state::get"
+            assert data.encode() == "{\"a\":2,\"b\":1}"
+        },
+        _ => assert false,
+    }
+    match wire.parse_inbound(b"{\"type\":\"invokefunction\",\"function_id\":\"f\"}")? {
+        .Invoke { invocation_id, data, .. } => assert invocation_id is .None && data.is_null(),
+        _ => assert false,
+    }
+    match wire.parse_inbound(b"{\"type\":\"workerregistered\",\"worker_id\":\"w\",\"reattach_token\":\"t\",\"features\":[]}")? {
+        .Registered { worker_id, reattach_token } => assert worker_id == "w" && reattach_token == .Some("t"),
+        _ => assert false,
+    }
+    match wire.parse_inbound(b"{\"type\":\"registrationrejected\",\"code\":\"C\",\"namespace\":\"n\",\"owner_worker_id\":\"o\"}")? {
+        .Rejected { code, function_id } => assert code == "C" && function_id is .None,
+        _ => assert false,
+    }
+    assert wire.parse_inbound(b"{\"type\":\"ping\"}")? is .Ping
+    for text in ["{\"type\":\"functionregistered\"}", "{\"type\":\"new\"}", "{}", "[]", "{\"type\":\"invokefunction\"}"] {
+        assert wire.parse_inbound(std.bytes.of_str(text))? is .Ignored
+    }
+}
+
+test "broken text fails without a trap" {
+    let deep: Vec<u8> = []
+    for _ in 0..5000 { deep.push('[') }
+    for _ in 0..5000 { deep.push(']') }
+    assert (try wire.parse_inbound(deep)) is .Err(_)
+    assert (try wire.parse_inbound(b"lixo")) is .Err(_)
+    assert (try wire.parse_inbound(b"")) is .Err(_)
+    assert (try wire.parse_inbound(b"{\"type\":\"ping\"")) is .Err(_)
+    assert (try wire.parse_inbound(b"\xff\xfe")) is .Err(_)
+}
+
+test "a reply over the limit becomes an error" {
+    let big: Vec<u8> = Vec.filled(wire.MAX_REPLY_BYTES, 'x')
+    let reply = wire.result_ok("i1", "state::get", std.json.Value.Str { value: big.into_str()? })
+    assert reply.len() < 1000
+    assert reply.contains("\"i1\"") && reply.contains("invocation_failed")
+}
