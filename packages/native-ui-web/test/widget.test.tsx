@@ -31,6 +31,9 @@ const load = defineWidget({
       iii.ui.confirm({ title: 'Clear it?', confirm: 'Clear' }).catch(() => {})
       iii.ui.actionMenu(null, { actions: [{ label: 'Clear' }] }).catch(() => {})
       iii.ui.prompt({ title: 'A name', confirm: 'Save' }).catch(() => {})
+      iii.openUrl('https://acme.test/load').catch(() => {})
+      iii.share({ text: '42 %' }).catch(() => {})
+      iii.saveFile({ data: 'NDI=', mime: 'text/plain', filename: 'load.txt' }).catch(() => {})
     })
     createEffect(() => rows.set(Array.from({ length: w.params().rows }, (_, i) => ({ key: 'r' + i, name: 'Row ' + i }))))
     return (
@@ -125,7 +128,7 @@ describe('a widget in its cell', () => {
     await r.settle()
     expect(r.host.getState().dialog).toBeNull()
     expect(toVm(r.host).filter(([kind, , ok, error]) => kind === 8 && !ok && error.code === 'forbidden')).toHaveLength(
-      3,
+      6,
     )
   })
 

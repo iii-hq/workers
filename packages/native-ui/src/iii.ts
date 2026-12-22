@@ -90,8 +90,9 @@ export interface Ui {
   /**
    * A list of actions: an action sheet on the phone, a context menu (NSMenu)
    * on the Mac. Resolves with the index, or -1. From a widget this,
-   * `confirm` and `prompt` reject with `forbidden`: open a page that asks,
-   * or ask on the button itself.
+   * `confirm` and `prompt` reject with `forbidden`, as `iii.openUrl`,
+   * `share` and `saveFile`: open a page that asks, or ask on the button
+   * itself.
    */
   actionMenu(
     anchor: NodeRef | null,

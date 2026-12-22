@@ -119,7 +119,7 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
 | \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
 | \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box. |
-| \`iii.clipboard.writeText\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard, browser, share sheet and files. |
+| \`iii.clipboard.writeText\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard, browser, share sheet and files. From a [widget](/widget) the last three are \`forbidden\`. |
 | \`iii.reportError(err, { fatal? })\` | The log, or the app's failure screen. |
 
 ## Calls and observers

@@ -82,6 +82,9 @@ const notes = defineWidget({
         iii.ui.confirm({ title: 'Delete the notes?', confirm: 'Delete', destructive: true }),
         iii.ui.actionMenu(null, { actions: [{ label: 'Delete' }] }),
         iii.ui.prompt({ title: 'A name', confirm: 'Save' }),
+        iii.openUrl('https://acme.test/notes'),
+        iii.share({ text: 'Milk' }),
+        iii.saveFile({ data: 'TWlsaw==', mime: 'text/plain', filename: 'notes.txt' }),
       ]
       const said = asked.map((answer) => answer.then(String, (err: IiiError) => err.code))
       setAnswers((await Promise.all(said)).join(', '))

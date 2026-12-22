@@ -200,7 +200,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 \`\`\`
 
 - An invalid \`sizes\` fails the build: it must be a non-empty list of the widget's sizes, in S M L XL order, without repeats. So does a \`when\` that leads back to its own parameter.
-- **A widget asks nothing.** Home draws no dialog: \`iii.ui.confirm\`, \`actionMenu\` and \`prompt\` from a widget are \`forbidden\` at once, in every catalogue. Open a page that asks (\`open\`, or \`iii.nav.push\`), or ask on the button itself: the first press turns its text into the question, the second says yes.
+- **A widget asks nothing.** Home draws no dialog: \`iii.ui.confirm\`, \`actionMenu\` and \`prompt\`, \`iii.openUrl\`, \`iii.share\` and \`iii.saveFile\` from a widget are \`forbidden\` at once, in every catalogue. Open a page that asks (\`open\`, or \`iii.nav.push\`), or ask on the button itself: the first press turns its text into the question, the second says yes.
 - The same widget can be on Home several times with other parameters: each one is its own mount.
 - The build writes the declarations next to the bundle (\`native.widgets.json\` beside \`native.js\`) for the worker's descriptor, so Home lists the widgets before the app runs; an invalid declaration fails the build.
 - A widget is catalogue 4 whatever the app's pages declare: a host of catalogue 3 shows the app's pages and no widgets.
@@ -263,7 +263,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Diff: `
 - The host finds the changes: send both values whole. Not set on one side is a key created or deleted; \`null\` is a value.
 - \`max\` lines, then how many more; \`path\` compares only what is under it.
-- \`kind="words"\` (catalogue 6) is for texts people wrote: one text with what went struck through and what came marked, word by word, in the size \`role\` gives. Past 2,000 words of difference, all of the old goes and all of the new comes.
+- \`kind="words"\` (catalogue 6) is for texts people wrote: one text with what went struck through and what came marked, word by word, in the size \`role\` gives. Where the new word comes right after the old one, the host draws a space between them that neither text has. Past 2,000 words of difference, all of the old goes and all of the new comes.
 `,
   Treemap: `
 - The layout is squarified, the same on every host. An item of value 0 has no tile but stays in what a screen reader reads.
