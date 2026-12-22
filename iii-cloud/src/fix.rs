@@ -15,7 +15,7 @@ use crate::check::Selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id};
 use crate::error::{CloudError, Res};
-use crate::handoff::{Turn, deliver_turn, function_policy, own_checks};
+use crate::handoff::{Turn, deliver_turn, function_policy, let_read, own_checks};
 use crate::tool::git;
 use crate::types::*;
 
@@ -254,7 +254,9 @@ async fn send_first(
     }
     let out = ctx.plat.call("harness::send", request).await.ok()?;
     let text = |key: &str| out.get(key).and_then(Value::as_str).map(str::to_owned);
-    Some((text("session_id")?, text("turn_id")))
+    let session = text("session_id")?;
+    let_read(ctx, &session).await;
+    Some((session, text("turn_id")))
 }
 
 /// The machine's default model, as the chat settings write it (`<provider>::<id>`).

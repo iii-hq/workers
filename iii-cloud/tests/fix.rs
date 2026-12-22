@@ -745,6 +745,35 @@ async fn what_there_is_nothing_to_fix_for_is_refused_before_any_chat() {
     assert_eq!(w.refused(since).await, "ALREADY_FIXED");
 }
 
+/// The person asked for the fix: its agent reads what was asked with no OK. Only that, in that chat, and
+/// never where the machine's rules refuse it.
+#[tokio::test]
+async fn the_agent_of_a_fix_reads_its_request_with_no_ok() {
+    let granted = |w: &World| {
+        let calls = w.h.fake.calls.lock().unwrap();
+        let grants = calls.iter().filter(|c| c.0 == "approval::approve-always");
+        grants.map(|c| c.1.clone()).collect::<Vec<_>>()
+    };
+    for (verdict, grants) in [("needs_approval", 1), ("allow", 0), ("deny", 0)] {
+        let w = world(&["boom"]).await;
+        w.h.fake.on("approval::evaluate", move |request| {
+            assert_eq!(request["function_id"], "iii-cloud::handoff::brief");
+            Ok(json!({ "verdict": verdict }))
+        });
+        w.h.fake.on("approval::approve-always", |_| Ok(json!({})));
+        let got = w.ask(w.deploy_fix(FAILED)).await;
+        w.ends(no_risk());
+        w.sends(2).await;
+        let granted = granted(&w);
+        assert_eq!(granted.len(), grants, "{verdict}: {granted:?}");
+        for grant in granted {
+            let chat =
+                json!({"session_id": got.session_id, "function_id": "iii-cloud::handoff::brief"});
+            assert_eq!(grant, chat);
+        }
+    }
+}
+
 /// The page knows the folder, not the machine's id of its project: the chat is still the project's.
 #[tokio::test]
 async fn a_fix_asked_with_only_the_folder_is_filed_under_its_project() {

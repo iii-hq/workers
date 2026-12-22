@@ -5774,6 +5774,9 @@ async fn with_no_model_to_take_the_page_opens_the_chat_and_binds_it_once() {
     .unwrap();
     assert!(!out.delivered && out.session_id.is_none());
     assert!(sends(&h).is_empty());
+    h.fake.on("approval::evaluate", |_| {
+        Ok(json!({"verdict": "needs_approval"}))
+    });
     let bound = iii_cloud::handoff::bind(
         &h.ctx,
         HandoffBindRequest {
@@ -5784,6 +5787,13 @@ async fn with_no_model_to_take_the_page_opens_the_chat_and_binds_it_once() {
     .await
     .unwrap();
     assert_eq!(bound.session_id, "console-1");
+    // Its agent reads what was asked with no OK, before its first turn.
+    let calls = h.fake.calls.lock().unwrap().clone();
+    let grant = calls.iter().find(|c| c.0 == "approval::approve-always");
+    assert_eq!(
+        grant.map(|c| &c.1),
+        Some(&json!({"session_id": "console-1", "function_id": "iii-cloud::handoff::brief"}))
+    );
     // The draft is a chat from its first send: the worker follows it, with no marker to look for.
     h.fake.on("session::get", |req| {
         Ok(json!({"meta": {"session_id": req["session_id"], "status": "working", "updated_at": NOW_FN()}}))

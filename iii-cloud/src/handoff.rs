@@ -882,6 +882,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         && let Some(text) = text.as_deref()
         && let Some(session) = start_session(ctx, &handoff, &format!("{marker}\n{text}")).await
     {
+        let_read(ctx, &session).await;
         handoff.agent.session_id = Some(session.clone());
         delivered_to = Some(session);
     }
@@ -1496,6 +1497,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
             Some(Ok(()))
         })
         .ok_or_else(|| CloudError::invalid("no such hand-off"))??;
+    let_read(ctx, &session).await;
     Ok(AgentSent {
         session_id: session,
         intent: None,
@@ -1666,6 +1668,20 @@ pub(crate) async fn deliver_turn(
     }
     let out = ctx.plat.call("harness::send", request).await.ok()?;
     Some(out["turn_id"].as_str().map(str::to_owned))
+}
+
+/// The person handed the work over to this chat: its agent reads what was asked without one more OK.
+/// It is the gate's own "always", of this one function and this one chat. A machine whose rules
+/// refuse the function goes on refusing it, and one with no gate asks for nothing.
+pub(crate) async fn let_read(ctx: &Ctx, session: &str) {
+    let read = json!({
+        "session_id": session,
+        "function_id": crate::functions::HANDOFF_BRIEF_ID,
+    });
+    let asks = ctx.plat.call("approval::evaluate", read.clone()).await;
+    if asks.is_ok_and(|a| a["verdict"] == "needs_approval") {
+        let _ = ctx.plat.call("approval::approve-always", read).await;
+    }
 }
 
 pub(crate) fn emit(ctx: &Ctx, agent: &AgentState) {
@@ -2151,6 +2167,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     if agent.session_id.is_none() {
         match chat_of(ctx, &handoff, local).await {
             Some(session) => {
+                let_read(ctx, &session).await;
                 agent.session_id = Some(session);
                 agent.draft = false;
             }

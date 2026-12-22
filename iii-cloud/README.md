@@ -164,6 +164,13 @@ with its own check and, for production, its pull request: only the person deploy
 and the machine's approvals are what hold the agent's terminal. `iii-cloud::project::status` says how each fix goes
 (`fixes`).
 
+## The agent reads its own request
+
+Where the approval gate asks for an OK on every call, the agent of a hand-off reads what it was asked to do
+(`iii-cloud::handoff::brief`) without one. The worker records it as the gate's own "always", of that one function in
+that one chat, because the person who asked for the work asked for it to be read. The machine's rules still decide: where
+they refuse the function, nothing is recorded. Every other call goes on asking.
+
 ## Automatic mode
 
 The page's "Do it for me" (on the check stage of an imported environment, once it
