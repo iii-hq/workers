@@ -51,6 +51,7 @@ import {
   sends,
   settings,
   unread,
+  untold,
   useJournal,
 } from '../store'
 import { useQuestions } from '../tidying'
@@ -134,20 +135,24 @@ export function BookPage() {
 export function Nothing() {
   /** Above says why, and is the way to change it. */
   const amiss = () => sends() !== null && wrong(sends() as Sends) !== null
-  const learns = () => !sends() || !stopped((sends() as Sends).learning)
+  const learns = () => {
+    if (!settings().learns) return 'It is set not to learn from chats, so it knows only what you tell it here.'
+    const learning = sends()?.learning
+    if (untold()) return 'It can’t tell whether it learns from chats now. You can tell it something here.'
+    if (!learning || !stopped(learning)) {
+      return 'As you chat, it keeps what you say about yourself and your work. You can also tell it something here.'
+    }
+    return learning.state === 'blocked'
+      ? 'It is not learning from chats now. You can tell it something here.'
+      : 'Your chats wait to be learnt from. You can tell it something here.'
+  }
   return (
     <>
       <EmptyState
         testTag="empty"
         icon="brain"
         title="It knows nothing yet"
-        description={
-          !settings().learns
-            ? 'It is set not to learn from chats, so it knows only what you tell it here.'
-            : learns()
-              ? 'As you chat, it keeps what you say about yourself and your work. You can also tell it something here.'
-              : 'It is not learning from chats now. You can tell it something here.'
-        }
+        description={learns()}
         actions={
           <Button testTag="empty-new" small icon="plus" onPress={() => newMemory()}>
             Tell it something

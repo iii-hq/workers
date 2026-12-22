@@ -35,6 +35,8 @@ export interface World {
   only: boolean
   /** What `memory::providers` says of a feature: with any provider allowed, and with only what runs there. */
   goes: { learning: [any: Json, only: Json]; meaning: [any: Json, only: Json] }
+  /** The other workers that send memories to a model, as it names them. */
+  others: Json[]
   /** Holds an answer back: it says what was there when it was asked. */
   wait: (fn: string, payload: Json) => Promise<unknown> | undefined
   /** It tells its own writes, as the worker does. */
@@ -63,6 +65,12 @@ export const HELD: Json = {
   detail: 'local-only mode: no provider that runs on this machine is registered',
 }
 export const WORDS: Json = { ...HELD, detail: 'local-only mode: no embedding provider runs on this machine' }
+/** The router did not say who gets the calls, and they go on. */
+export const UNTOLD: Json = {
+  state: 'ready',
+  locality: 'unknown',
+  detail: 'router::embed::providers: invocation timed out',
+}
 export const OFF: Json = { state: 'off', locality: 'unknown' }
 
 export function world(more: Partial<World> = {}): World {
@@ -91,6 +99,7 @@ export function world(more: Partial<World> = {}): World {
       learning: [ready('anthropic', 'Anthropic', 'remote', 'anthropic::claude-haiku'), HELD],
       meaning: [ready('openai', 'OpenAI', 'remote', 'text-embedding-3-small'), WORDS],
     },
+    others: [],
     wait: () => undefined,
     tells: true,
     ...more,
@@ -186,6 +195,7 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
         extraction: w.learns ? w.goes.learning[at] : OFF,
         embeddings: w.goes.meaning[at],
         embedding_choices: [],
+        other_senders: w.others,
       }
     },
     'memory::local-only': (p) => {

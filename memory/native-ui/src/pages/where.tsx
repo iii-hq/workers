@@ -5,6 +5,7 @@ import {
   Card,
   Column,
   createEffect,
+  createMemo,
   createSignal,
   Divider,
   Icon,
@@ -16,8 +17,9 @@ import {
   Switch,
   Text,
 } from '@iii-dev/native-ui'
-import { type Goes, leaving, modelName, outside, type Sends, stopped, THERE, told, wrong } from '../model/goes'
-import { onlyThere, ready, sends, settings, wouldSend } from '../store'
+import { beyond, type Goes, goings, leaving, modelName, NAMELESS, type Sends, THERE, told, wrong } from '../model/goes'
+import { capital } from '../model/words'
+import { onlyThere, readWhere, ready, sends, settings, untold, wouldSend } from '../store'
 import { Busy, Heading, isWide, once } from '../ui'
 
 const [open, setOpen] = createSignal(false)
@@ -34,7 +36,7 @@ export function Amiss() {
                 <Icon name="triangle-alert" size={18} tone="warning" />
                 <Column weight={1}>
                   <Text role="strong" text={it().said} />
-                  <Text role="small" tone="muted" maxLines={3} text={it().why} />
+                  <Text role="small" tone="muted" maxLines={4} text={it().why} />
                 </Column>
                 <Icon name="chevron-right" />
               </Row>
@@ -49,21 +51,21 @@ export function Amiss() {
 
 /** After the rules: who gets its text, and the way to change it. */
 export function Goings() {
-  const to = (s: Sends) => {
-    const names = outside(s)
-    if (names.length) return `To ${names.join(' and ')}`
-    return [s.learning, s.meaning].some((g) => g.state === 'ready') ? `It stays on ${THERE}` : 'To no model'
+  const line = () => {
+    if (untold()) return { to: 'It can’t tell now', more: `Take it as leaving ${THERE}` }
+    const s = sends()
+    return s && goings(s)
   }
   return (
-    <Show when={sends()}>
-      {(s) => (
+    <Show when={line()}>
+      {(line) => (
         <Column gap={8} testTag="goings">
           <Heading text="Where its text goes" />
           <Card testTag="goes" onPress={() => setOpen(true)}>
             <Row gap={12} align="center">
               <Column weight={1}>
-                <Text role="strong" text={to(s())} />
-                <Text role="small" tone="muted" text="To learn from chats, and to compare by meaning" />
+                <Text role="strong" text={line().to} />
+                <Text role="small" tone="muted" text={line().more} />
               </Column>
               <Icon name="chevron-right" />
             </Row>
@@ -80,15 +82,17 @@ function Who(props: { testTag: string; what: string; off: string; goes: Goes }) 
   const who = () => {
     if (g().state === 'off') return props.off
     if (g().state !== 'ready') return 'No model does it now.'
-    return [g().name, g().model && modelName(g().model as string)].filter(Boolean).join(', ')
+    const model = g().model
+    return [g().name ?? capital(NAMELESS), model && modelName(model)].filter(Boolean).join(', ')
   }
   const where = () => {
     if (g().state !== 'ready') return ''
     if (g().where === 'local') return `On ${THERE}`
-    return g().where === 'remote' ? `It leaves ${THERE}` : 'It does not say where it runs, so take it as leaving'
+    if (g().where === 'remote') return `It leaves ${THERE}`
+    return `${g().why ? 'It can’t tell where that runs' : 'It does not say where it runs'}, so take it as leaving`
   }
   const amiss = () => {
-    if (stopped(g())) return g().why
+    if (g().why) return g().why
     if (g().failed) return `The last call failed: ${g().failed}`
     return g().waits ? `Some memories still wait for it: ${g().waits}` : null
   }
@@ -97,6 +101,12 @@ function Who(props: { testTag: string; what: string; off: string; goes: Goes }) 
       <Text role="small" tone="muted" text={props.what} />
       <Text role="strong" text={who()} />
       <Text role="small" tone={g().where === 'local' ? 'success' : 'secondary'} visible={!!where()} text={where()} />
+      <Text
+        role="small"
+        tone="secondary"
+        visible={g().state === 'ready' && g().waiting.length > 0}
+        text={`${g().waiting.join(' or ')} gets it instead once it answers again.`}
+      />
       <Text role="small" tone="warning" visible={!!amiss()} text={amiss() ? told(amiss() as string) : ''} />
     </Column>
   )
@@ -108,16 +118,30 @@ export function WhereItGoes() {
   const [would, setWould] = createSignal<Sends | null>(null)
   const [answered, setAnswered] = createSignal(false)
   /** The person turned it off, and reads to whom it goes before any of it leaves. */
-  const [asking, setAsking] = createSignal(false)
+  const [wanted, setWanted] = createSignal(false)
+  const asking = () => wanted() && would() !== null
   const [failed, setFailed] = createSignal('')
+  // What was read with the page may be old by the time it is opened.
   createEffect(() => {
-    if (!open() || !sends()?.only) return
+    if (open()) void readWhere()
+  })
+  const held = createMemo(() => open() && sends()?.only === true)
+  createEffect(() => {
+    if (!held()) return
+    onCleanup(() => {
+      setWanted(false)
+      setWould(null)
+      setAnswered(false)
+    })
+  })
+  // Asked again with each reading: the question on screen says who gets it now.
+  createEffect(() => {
+    if (!held()) return
+    sends()
     let here = true
     onCleanup(() => {
       here = false
-      setAsking(false)
     })
-    setAnswered(false)
     void wouldSend().then((s) => {
       if (!here) return
       setWould(s)
@@ -131,10 +155,10 @@ export function WhereItGoes() {
   const turn = async (on: boolean) => {
     const refused = await onlyThere(on)
     setFailed(refused && `Couldn’t turn it ${on ? 'on' : 'off'}: ${refused}`)
-    setAsking(false)
+    setWanted(false)
   }
   const line = (s: Sends) => {
-    if (!s.only) return `Turn it on, and only models on ${THERE} get it.`
+    if (!s.only) return `Turn it on, and Memory uses only models on ${THERE}.`
     const to = would()
     if (to) return asking() ? leaving(to) : `Turn it off, and ${lower(leaving(to))}`
     return answered()
@@ -142,7 +166,20 @@ export function WhereItGoes() {
       : 'Asking whom it would go to…'
   }
   return (
-    <Sheet testTag="where" open={open() && sends() !== null} title="Where its text goes" onDismiss={close}>
+    <Sheet
+      testTag="where"
+      open={open() && (sends() !== null || untold() !== '')}
+      title="Where its text goes"
+      onDismiss={close}
+    >
+      <Show when={untold()}>
+        {(why) => (
+          <Column gap={2} padding={[4, 0, 12, 0]} testTag="untold">
+            <Text role="strong" text={`It can’t tell now who gets its text, so take it as leaving ${THERE}.`} />
+            <Text role="small" tone="warning" text={why()} />
+          </Column>
+        )}
+      </Show>
       <Show when={sends()}>
         {(s) => (
           <Column gap={16} padding={[4, 0, 12, 0]}>
@@ -169,7 +206,7 @@ export function WhereItGoes() {
                   checked={s().only && !asking()}
                   enabled={iii.env.online && (!s().only || would() !== null)}
                   onChange={(on: boolean) => {
-                    if (s().only) setAsking(!on)
+                    if (s().only) setWanted(!on)
                     else void once('where', () => turn(on))
                   }}
                 />
@@ -180,12 +217,14 @@ export function WhereItGoes() {
                 <Busy testTag="let-go" kind="primary" about={`where ${line(s())}`} act={() => turn(false)}>
                   Let it leave
                 </Busy>
-                <Button testTag="keep" kind="ghost" small onPress={() => setAsking(false)}>
+                <Button testTag="keep" kind="ghost" small onPress={() => setWanted(false)}>
                   Keep it there
                 </Button>
               </Row>
-              <Text testTag="only-failed" role="small" tone="warning" visible={!!failed()} text={failed()} />
             </Column>
+            <Show when={s().others[0]}>
+              {(other) => <Text testTag="others" role="small" tone="warning" text={beyond(other())} />}
+            </Show>
             <Text
               role="small"
               tone="muted"
@@ -194,6 +233,14 @@ export function WhereItGoes() {
           </Column>
         )}
       </Show>
+      <Text
+        testTag="only-failed"
+        role="small"
+        tone="warning"
+        padding={[0, 0, 12, 0]}
+        visible={!!failed()}
+        text={failed()}
+      />
     </Sheet>
   )
 }

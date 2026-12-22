@@ -48,6 +48,7 @@ import {
   settings,
   sourceOf,
   useMemory,
+  useWhere,
   whereabouts,
 } from './store'
 
@@ -78,6 +79,7 @@ export function Body(props: { testTag: string; children?: JSX.Element }) {
 /** A page of the app: it follows the worker while it is open. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
   useMemory()
+  useWhere()
   return <View params={props.params} />
 }
 

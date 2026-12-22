@@ -194,9 +194,13 @@ export const SHORTCUTS = [
 
 /** An older app tells a key held down again: first within `HELD`, and then every `REPEAT` at most. */
 const HELD = 1000
-const REPEAT = 150
+const REPEAT = 700
 let [pressed, presses] = [Number.NEGATIVE_INFINITY, 0]
-/** Whether a key was pressed now, and not held since before: one that comes soon waits to see if more do. */
+/**
+ * Whether a key was pressed now, and not held since before. One that comes
+ * soon after another is none: the next memory has not been read by then. One
+ * a little later waits to see if more do, for then it is held.
+ */
 async function anew(): Promise<boolean> {
   const [ago, mine] = [Date.now() - pressed, ++presses]
   pressed = Date.now()

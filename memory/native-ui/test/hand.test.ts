@@ -127,7 +127,7 @@ describe('what changes by itself stays out from under the finger', () => {
     const w = world()
     await page('memory', w, { bank: SHOP, id: 's7' })
     await theirs(w, 'memory::update', { bank: SHOP, id: 's7', text: 'Releases leave on Mondays.' })
-    await host.tick(600)
+    await host.tick(700)
     await theirs(w, 'memory::update', { bank: SHOP, id: 's7', text: 'Releases leave on Sundays.' })
     await lands(host, 'got')
     expect(read(host, 'news')).toEqual(['Reworded just now'])
@@ -141,7 +141,7 @@ describe('what changes by itself stays out from under the finger', () => {
     await host.press('change')
     await host.type('draft', 'Releases leave on Thursdays.')
     await theirs(w, 'memory::update', { bank: SHOP, id: 's7', text: 'Releases leave on Mondays.' })
-    await host.tick(600)
+    await host.tick(700)
     await theirs(w, 'memory::update', { bank: SHOP, id: 's7', text: 'Releases leave on Sundays.' })
     for (const tag of ['mine', 'theirs']) await lands(host, tag)
     expect(read(host, 'meanwhile')).toContain('Releases leave on Sundays.')
@@ -156,7 +156,7 @@ describe('what changes by itself stays out from under the finger', () => {
     await host.press(`place:${SHOP}`)
     await host.press(`text:${SHOP}/s7`)
     await theirs(w, 'memory::update', { bank: SHOP, id: 's7', again: true })
-    await host.tick(600)
+    await host.tick(700)
     await theirs(w, 'memory::update', { bank: SHOP, id: 's7', again: true })
     for (const act of ['right', 'change', 'forget']) await lands(host, `${act}:${SHOP}/s7`)
     expect(wrote()).toEqual([])
@@ -260,9 +260,8 @@ describe('what changes by itself stays out from under the finger', () => {
     await host.press('got')
     await host.shortcut('delete')
     expect(wrote()).toEqual([])
-    await host.tick(500)
+    await host.tick(1000)
     await host.shortcut('delete')
-    await host.tick(150)
     expect(wrote()).toEqual(['delete y4@2'])
   })
 
@@ -353,7 +352,7 @@ describe('the widget', () => {
     const w = world()
     await widget(w)
     await sooner(w)
-    await host.tick(600)
+    await host.tick(700)
     expect(read(host, 'still-text')).toEqual(['#471 needs a second review from Mira.'])
   })
 
@@ -400,7 +399,7 @@ describe('two taps are one answer', () => {
     await wide(w)
     await twice(`forget:${YOU}/y4`, `forget:${SHOP}/s3`)
     expect(wrote()).toEqual(['delete y4@1'])
-    await host.tick(600)
+    await host.tick(700)
     await host.shortcut('delete')
     await host.tick(100)
     await host.shortcut('delete')
@@ -411,22 +410,31 @@ describe('two taps are one answer', () => {
     ['delete', 'delete y4@1'],
     ['y', 'update y4@1'],
   ]) {
-    it(`the key held down, in an app that tells it again and again: ${key}`, async () => {
-      const w = world()
-      await wide(w)
-      await host.tick(200)
-      await host.shortcut(key)
-      await host.tick(660)
-      for (let i = 0; i < 90; i++) {
+    // How long until it tells it again, how often then, and how many times. The last: let go right after the first.
+    for (const [after, every, times] of [
+      [660, 33, 90],
+      [800, 33, 40],
+      [300, 300, 9],
+      [500, 500, 6],
+      [660, 33, 1],
+    ]) {
+      it(`the key held down, in an app that tells it again after ${after} ms, ${times} times: ${key}`, async () => {
+        const w = world()
+        await wide(w)
+        await host.tick(200)
         await host.shortcut(key)
-        await host.tick(33)
-      }
-      await host.tick(400)
-      expect(wrote()).toEqual([first])
-      await host.tick(1000)
-      await host.shortcut(key)
-      expect(wrote()).toHaveLength(2)
-    })
+        await host.tick(after)
+        for (let i = 0; i < times; i++) {
+          await host.shortcut(key)
+          await host.tick(every)
+        }
+        await host.tick(800)
+        expect(wrote()).toEqual([first])
+        await host.tick(1000)
+        await host.shortcut(key)
+        expect(wrote()).toHaveLength(2)
+      })
+    }
   }
 
   it('the key pressed again soon is meant, when no other comes with it', async () => {
@@ -436,7 +444,7 @@ describe('two taps are one answer', () => {
     await host.shortcut('delete')
     await host.tick(700)
     await host.shortcut('delete')
-    await host.tick(150)
+    await host.tick(700)
     expect(wrote()).toEqual(['delete y4@1', 'delete s3@1'])
   })
 
@@ -451,13 +459,13 @@ describe('two taps are one answer', () => {
     await wide(w)
     await again()
     await host.select('table', `${SHOP}/s7`)
-    await host.tick(400)
+    await host.tick(700)
     expect(wrote()).toEqual(['delete y4@1'])
     expect(read(host, 'pane-text')).toEqual(['Releases leave on Fridays, before 16:00.'])
 
     await again()
     await host.env({ online: false })
-    await host.tick(400)
+    await host.tick(700)
     expect(wrote()).toEqual(['delete y4@1', 'delete s7@3'])
     // As with any key while it is offline: it does nothing, and says no more than the buttons do.
     expect(host.toasts.map((t) => t.text)).not.toContain('The engine is not connected')
@@ -496,7 +504,7 @@ describe('two taps are one answer', () => {
     await twice('right')
     expect(host.prop('right', 'loading')).toBe(true)
     expect(wrote()).toEqual(['update s7@3'])
-    await host.tick(600)
+    await host.tick(700)
     expect(host.prop('right', 'loading')).toBe(false)
   })
 
@@ -559,7 +567,7 @@ describe('answers that cross', () => {
     const w = world()
     await page('memory', w, { bank: SHOP, id: 's7' })
     await host.press('right')
-    await host.tick(600)
+    await host.tick(700)
     answersOf(w)['memory::update']({ bank: SHOP, id: 's7', text: 'Releases leave on Mondays.' } as never, host)
     await host.press('forget')
     await host.tick(400)

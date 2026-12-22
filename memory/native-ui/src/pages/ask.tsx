@@ -30,7 +30,7 @@ import { type LeftOut, type Matched, type Memory, type Preview, type Told, WEEK_
 import { modelName, THERE } from '../model/goes'
 import { count, grouped } from '../model/time'
 import { shown, sizeOf, through, whyNot } from '../model/told'
-import { heard } from '../model/words'
+import { capital, heard } from '../model/words'
 import { copy, embedder, mark, memory, moment, place, ready, rulesOf, sends, settings, whatIs } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useHeld, useOpened, Waiting } from '../ui'
 
@@ -137,7 +137,7 @@ function How(props: { asking: Asking; ask: () => void }) {
     if (!model) return alone()
     const name = modelName(model.model)
     const at = `${name}${model.provider ? ` at ${model.provider}` : ''}`
-    if (silent()) return `${name} did not answer, so this is by words alone.`
+    if (silent()) return `${model.provider ? name : capital(name)} did not answer, so this is by words alone.`
     if (props.asking.meant()) {
       return `By words and by meaning, ${model.here ? `with ${name} on this engine` : `through ${at}`}.`
     }

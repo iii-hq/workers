@@ -138,14 +138,51 @@ const NONE: Banks = {
   words: true,
 }
 
-/** Where its text goes; null: not known yet, or a worker that does not say. Then nothing is said of it. */
+/** Where its text goes; null: not known now, and `untold` says why, or a worker that does not say. */
 export const [sends, setSends] = createSignal<Sends | null>(null)
+const [silence, setSilence] = createSignal<{ why: string; absent: boolean } | null>(null)
+/** Why nobody can tell now where it goes; '': it is told, or the worker is one of before, that never says it. */
+export const untold = (): string => {
+  const no = silence()
+  return no && !(no.absent && !settings().words) ? no.why : ''
+}
 let asks = 0
+/** How often it is asked again while a page is on screen: nobody tells when the router picks another. */
+const OFTEN = 30 * SECOND
+/** And while there is no answer to go by. */
+const SOON = 5 * SECOND
+let pages = 0
+let soon: ReturnType<typeof setTimeout> | undefined
 /** Reads it by itself: it asks the router, which may be slow, and nothing waits for it. */
-async function readWhere(): Promise<void> {
+export async function readWhere(): Promise<void> {
   const mine = ++asks
-  const found = await iii.call(FN.providers, {}, { timeoutMs: 10_000 }).then(readSends, () => null)
-  if (mine === asks) setSends(found)
+  clearTimeout(soon)
+  let found: Sends | null = null
+  let no = { why: 'The memory worker answered something else.', absent: false }
+  try {
+    found = readSends(await iii.call(FN.providers, {}, { timeoutMs: 10_000 }))
+  } catch (e) {
+    no = { why: why(e), absent: (e as { code?: string } | null)?.code === 'function_not_found' }
+  }
+  if (mine !== asks) return
+  batch(() => {
+    setSends(found)
+    setSilence(found ? null : no)
+  })
+  if (pages) soon = setTimeout(() => void readWhere(), found ? OFTEN : SOON)
+}
+/** In a page: where its text goes stays what it is now, also when the person is back from one over it. */
+export function useWhere(): void {
+  createEffect(() => {
+    if (!iii.env.visible) return
+    // The first time it is read with all the rest.
+    if (pages++ === 0 && asks) void readWhere()
+    onCleanup(() => {
+      pages--
+      if (!pages) clearTimeout(soon)
+      else if (untrack(() => iii.env.visible)) void readWhere()
+    })
+  })
 }
 /** Where it would go with any provider allowed: a draft, which changes nothing. */
 export const wouldSend = (): Promise<Sends | null> =>
@@ -163,11 +200,14 @@ export async function onlyThere(on: boolean): Promise<string> {
   return ''
 }
 
+const UNNAMED: Embedding = { model: 'a model it can’t name', provider: null, here: false }
 /** Who compares by meaning, once one answered. Where it runs is the router's word, when the worker tells it. */
 export function embedder(): Embedding | null {
   const { embedding } = settings()
   const goes: Goes | undefined = sends()?.meaning
-  if (!embedding || !goes) return embedding
+  if (!embedding || !(goes || untold())) return embedding
+  // Who answered last need not be who answers next.
+  if (!goes || (goes.state === 'ready' && !goes.name)) return UNNAMED
   if (goes.state !== 'ready') return null
   const here = goes.where === 'local'
   const model = goes.model ?? (goes.id === embedding.provider ? embedding.model : null)
