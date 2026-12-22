@@ -87,4 +87,5 @@ the person's approval.
 ## What it keeps private
 
 Only ids, names and states of work: never command lines, environment,
-prompts, output or file contents.
+prompts, output or file contents. Until it has a title, a conversation's name
+is the start of what the person asked, up to 60 characters.

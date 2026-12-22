@@ -5,6 +5,8 @@
 //! tested without an engine. What goes in a record is limited by construction
 //! (§1.6): the session's title is its name, and nothing else of the
 //! conversation (no prompt, message, path, argument or error text) is read.
+//! Until the first turn ends that title is the start of what the person asked
+//! (`titles::start_of`).
 
 use std::collections::BTreeMap;
 
