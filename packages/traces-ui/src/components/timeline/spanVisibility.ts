@@ -98,6 +98,30 @@ export function deriveSpanGroups<T>(
     .sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : 1))
 }
 
+/**
+ * Span groups every one of whose spans sits on a hidden worker: hidden by
+ * the worker, so the filter menu shows them unticked and disabled rather
+ * than ticked-but-invisible. Internal spans don't count.
+ */
+export function coveredSpanGroups(
+  spans: readonly SpanFilterKeys[],
+  hiddenWorkers: ReadonlySet<string> | undefined,
+): Set<string> {
+  const covered = new Set<string>()
+  if (!hiddenWorkers || hiddenWorkers.size === 0) return covered
+  const shown = new Set<string>()
+  for (const s of spans) {
+    if (s.internalKey || !s.groupKey) continue
+    if (s.workerKey != null && hiddenWorkers.has(s.workerKey)) {
+      covered.add(s.groupKey)
+    } else {
+      shown.add(s.groupKey)
+    }
+  }
+  for (const key of shown) covered.delete(key)
+  return covered
+}
+
 /** Guard against malformed parent chains; real traces are far shallower. */
 const MAX_PARENT_WALK = 1000
 
