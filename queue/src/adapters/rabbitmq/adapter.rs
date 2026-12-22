@@ -971,6 +971,11 @@ impl QueueAdapter for RabbitMQAdapter {
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0);
 
+                    let sent_at = payload
+                        .get("job")
+                        .and_then(|j| j.get("created_at"))
+                        .and_then(|v| v.as_u64());
+
                     serde_json::json!({
                         "id": id,
                         "payload": job_payload,
@@ -978,6 +983,7 @@ impl QueueAdapter for RabbitMQAdapter {
                         "failed_at": failed_at,
                         "retries": retries,
                         "size_bytes": raw_data.len() as u64,
+                        "sent_at": sent_at,
                     })
                 };
 

@@ -8,9 +8,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::adapter::{QueueAdapter, SwappableAdapter};
+use crate::adapter::{FunctionQueueConfig, QueueAdapter, SwappableAdapter};
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
 use crate::store::Job;
+use crate::tries::Try;
 
 pub const PUBLISH_FN_ID: &str = "iii::durable::publish";
 pub const REDRIVE_FN_ID: &str = "iii::queue::redrive";
@@ -22,6 +23,20 @@ pub const DLQ_TOPICS_FN_ID: &str = "engine::queue::dlq_topics";
 pub const DLQ_MESSAGES_FN_ID: &str = "engine::queue::dlq_messages";
 pub const DEFINE_QUEUE_FN_ID: &str = "queue::define";
 pub const ENQUEUE_FUNCTION_FN_ID: &str = "engine::queue::enqueue";
+
+// The same functions under the worker's own name, where its screen may call
+// them (a native app calls only its worker's namespace), and what is only
+// there. The names above stay for everyone who has them.
+pub const QUEUE_TOPICS_FN_ID: &str = "queue::topics";
+pub const QUEUE_STATS_FN_ID: &str = "queue::stats";
+pub const QUEUE_DEAD_FN_ID: &str = "queue::dead";
+pub const QUEUE_REDRIVE_FN_ID: &str = "queue::redrive";
+pub const QUEUE_REDRIVE_MESSAGE_FN_ID: &str = "queue::redrive-message";
+pub const QUEUE_DISCARD_FN_ID: &str = "queue::discard";
+pub const QUEUE_PUBLISH_FN_ID: &str = "queue::publish";
+pub const QUEUE_ENQUEUE_FN_ID: &str = "queue::enqueue";
+pub const QUEUE_REPLACE_FN_ID: &str = "queue::replace";
+pub const QUEUE_WAITING_FN_ID: &str = "queue::waiting";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct PublishInput {
@@ -96,6 +111,8 @@ pub struct TopicStatsOutput {
     pub dlq_depth: u64,
     pub delivered: u64,
     pub failed: u64,
+    /// The rules of a named queue (`queue::define`'s `config`, whole). `null`
+    /// for a topic: its rules are in the code of whoever subscribes to it.
     pub config: Option<Value>,
 }
 
@@ -124,10 +141,87 @@ fn default_dlq_limit() -> u64 {
 pub struct DlqMessage {
     pub id: String,
     pub payload: Value,
+    /// Why its last delivery failed, or that it did when that was not kept.
     pub error: String,
+    /// When it gave up. For a message that gave up before its tries were
+    /// kept (no `tries`), when it was sent.
     pub failed_at: u64,
     pub retries: u32,
     pub size_bytes: u64,
+    /// When it was sent, epoch ms. Absent when the transport doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
+    /// Its failed deliveries, oldest first, the last 20 of them. Absent when
+    /// they were not kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tries: Vec<Try>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ReplaceInput {
+    #[serde(alias = "topic")]
+    pub queue: String,
+    /// The dead letter's id, as `queue::dead` gives it.
+    pub message_id: String,
+    /// What the function gets instead: the data alone, also for a named
+    /// queue, whose dead letters `queue::dead` shows in their envelope.
+    pub data: Value,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct ReplaceResult {
+    pub queue: String,
+    pub message_id: String,
+    /// `false`: it was not among the dead letters any more, and nothing
+    /// changed.
+    pub replaced: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct WaitingInput {
+    #[serde(alias = "topic")]
+    pub queue: String,
+    /// At most 200.
+    #[serde(default = "default_waiting_limit")]
+    pub limit: u64,
+    /// Also what each one holds.
+    #[serde(default)]
+    pub payloads: bool,
+}
+
+/// The most messages one `queue::waiting` answers.
+pub const MAX_WAITING: u64 = 200;
+
+fn default_waiting_limit() -> u64 {
+    50
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct WaitingMessage {
+    pub id: String,
+    /// Epoch ms.
+    pub sent_at: u64,
+    /// The deliveries that failed so far.
+    pub tries: u32,
+    /// When it is handed out next, epoch ms: a past time means as soon as one
+    /// of the running ones ends.
+    pub next_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct WaitingOutput {
+    pub queue: String,
+    /// The ids of the ones handed out and not settled yet, at most 200.
+    pub running: Vec<String>,
+    /// How many wait, also past `limit`.
+    pub waiting: u64,
+    /// How many of `waiting` failed before.
+    pub retrying: u64,
+    /// The ones that wait for their next try first, the soonest first, then
+    /// the others in line.
+    pub messages: Vec<WaitingMessage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,77 +243,177 @@ pub fn register_all(
             let runtime = define_runtime.clone();
             async move { runtime.define(input).await }
         })
-        .description("Define and start a durable named function queue"),
+        .description(
+            "Set the rules of a named queue: how often it tries, how long it waits, how many \
+             run at a time. Writes; a field left out goes back to its default",
+        ),
     );
 
+    for (id, description) in [
+        (
+            ENQUEUE_FUNCTION_FN_ID,
+            "Internal provider for CallAction::Enqueue",
+        ),
+        (
+            QUEUE_ENQUEUE_FN_ID,
+            "Send a job to a named queue, to run any function you name. Writes: the function \
+             is called",
+        ),
+    ] {
+        let runtime = runtime.clone();
+        project_iii.register_function(
+            id,
+            RegisterFunction::new_async(move |input: EnqueueInput| {
+                let runtime = runtime.clone();
+                async move { runtime.enqueue(input).await }
+            })
+            .description(description),
+        );
+    }
+
+    for (id, description) in [
+        (PUBLISH_FN_ID, "Enqueue a message onto a queue topic"),
+        (
+            QUEUE_PUBLISH_FN_ID,
+            "Send a message to everyone who listens to a topic. Writes: each listener is called",
+        ),
+    ] {
+        let adapter = adapter.clone();
+        project_iii.register_function(
+            id,
+            RegisterFunction::new_async(move |input: PublishInput| {
+                let adapter = adapter.clone();
+                async move { publish(adapter, input).await }
+            })
+            .description(description),
+        );
+    }
+
+    for (id, description) in [
+        (
+            REDRIVE_FN_ID,
+            "Redrive all DLQ messages back to the main queue",
+        ),
+        (
+            QUEUE_REDRIVE_FN_ID,
+            "Put back every message of a queue that gave up. Writes: each is tried again from \
+             the first try",
+        ),
+    ] {
+        let adapter = adapter.clone();
+        project_iii.register_function(
+            id,
+            RegisterFunction::new_async(move |input: RedriveInput| {
+                let adapter = adapter.clone();
+                async move { redrive(adapter, input).await }
+            })
+            .description(description),
+        );
+    }
+
+    for (id, description) in [
+        (
+            REDRIVE_MESSAGE_FN_ID,
+            "Redrive a single DLQ message by ID back to the main queue",
+        ),
+        (
+            QUEUE_REDRIVE_MESSAGE_FN_ID,
+            "Put back one message that gave up. Writes: it is tried again from the first try",
+        ),
+    ] {
+        let adapter = adapter.clone();
+        project_iii.register_function(
+            id,
+            RegisterFunction::new_async(move |input: RedriveSingleInput| {
+                let adapter = adapter.clone();
+                async move { redrive_message(adapter, input).await }
+            })
+            .description(description),
+        );
+    }
+
+    for (id, description) in [
+        (
+            DISCARD_MESSAGE_FN_ID,
+            "Discard (purge) a single DLQ message by ID",
+        ),
+        (
+            QUEUE_DISCARD_FN_ID,
+            "Throw away one message that gave up, for good. Writes: it cannot be brought back",
+        ),
+    ] {
+        let adapter = adapter.clone();
+        project_iii.register_function(
+            id,
+            RegisterFunction::new_async(move |input: RedriveSingleInput| {
+                let adapter = adapter.clone();
+                async move { discard_message(adapter, input).await }
+            })
+            .description(description),
+        );
+    }
+
+    let replace_adapter = adapter.clone();
+    let replace_runtime = runtime.clone();
     project_iii.register_function(
-        ENQUEUE_FUNCTION_FN_ID,
-        RegisterFunction::new_async(move |input: EnqueueInput| {
-            let runtime = runtime.clone();
-            async move { runtime.enqueue(input).await }
+        QUEUE_REPLACE_FN_ID,
+        RegisterFunction::new_async(move |input: ReplaceInput| {
+            let (adapter, runtime) = (replace_adapter.clone(), replace_runtime.clone());
+            async move {
+                let config = runtime.config_snapshot().await;
+                replace(adapter, config.queue_configs.get(&input.queue), input).await
+            }
         })
-        .description("Internal provider for CallAction::Enqueue"),
+        .description(
+            "Put back one message that gave up with other data in it, in one step. Writes: the \
+             data it had is gone, and it is tried again from the first try",
+        ),
     );
 
-    let publish_adapter = adapter.clone();
-    project_iii.register_function(
-        PUBLISH_FN_ID,
-        RegisterFunction::new_async(move |input: PublishInput| {
-            let adapter = publish_adapter.clone();
-            async move { publish(adapter, input).await }
-        })
-        .description("Enqueue a message onto a queue topic"),
-    );
+    for (id, description) in [
+        (
+            LIST_TOPICS_FN_ID,
+            "List all queue topics with their broker type",
+        ),
+        (
+            QUEUE_TOPICS_FN_ID,
+            "The queues and topics there are, with their broker type. Read-only",
+        ),
+    ] {
+        let adapter = adapter.clone();
+        project_iii.register_function(
+            id,
+            RegisterFunction::new_async(move |_input: ListTopicsInput| {
+                let adapter = adapter.clone();
+                async move { list_topics(adapter).await }
+            })
+            .description(description),
+        );
+    }
 
-    let redrive_adapter = adapter.clone();
-    project_iii.register_function(
-        REDRIVE_FN_ID,
-        RegisterFunction::new_async(move |input: RedriveInput| {
-            let adapter = redrive_adapter.clone();
-            async move { redrive(adapter, input).await }
-        })
-        .description("Redrive all DLQ messages back to the main queue"),
-    );
-
-    let redrive_message_adapter = adapter.clone();
-    project_iii.register_function(
-        REDRIVE_MESSAGE_FN_ID,
-        RegisterFunction::new_async(move |input: RedriveSingleInput| {
-            let adapter = redrive_message_adapter.clone();
-            async move { redrive_message(adapter, input).await }
-        })
-        .description("Redrive a single DLQ message by ID back to the main queue"),
-    );
-
-    let discard_adapter = adapter.clone();
-    project_iii.register_function(
-        DISCARD_MESSAGE_FN_ID,
-        RegisterFunction::new_async(move |input: RedriveSingleInput| {
-            let adapter = discard_adapter.clone();
-            async move { discard_message(adapter, input).await }
-        })
-        .description("Discard (purge) a single DLQ message by ID"),
-    );
-
-    let list_adapter = adapter.clone();
-    project_iii.register_function(
-        LIST_TOPICS_FN_ID,
-        RegisterFunction::new_async(move |_input: ListTopicsInput| {
-            let adapter = list_adapter.clone();
-            async move { list_topics(adapter).await }
-        })
-        .description("List all queue topics with their broker type"),
-    );
-
-    let stats_adapter = adapter.clone();
-    project_iii.register_function(
-        TOPIC_STATS_FN_ID,
-        RegisterFunction::new_async(move |input: TopicStatsInput| {
-            let adapter = stats_adapter.clone();
-            async move { topic_stats(adapter, input).await }
-        })
-        .description("Get queue depth, delivered and failed counts for a topic"),
-    );
+    for (id, description) in [
+        (
+            TOPIC_STATS_FN_ID,
+            "Get queue depth, delivered and failed counts for a topic",
+        ),
+        (
+            QUEUE_STATS_FN_ID,
+            "What waits in a queue, what gave up, what it did so far and its rules. Read-only",
+        ),
+    ] {
+        let (adapter, runtime) = (adapter.clone(), runtime.clone());
+        project_iii.register_function(
+            id,
+            RegisterFunction::new_async(move |input: TopicStatsInput| {
+                let (adapter, runtime) = (adapter.clone(), runtime.clone());
+                async move {
+                    let config = runtime.config_snapshot().await;
+                    topic_stats(adapter, config.queue_configs.get(&input.topic), input).await
+                }
+            })
+            .description(description),
+        );
+    }
 
     let dlq_topics_adapter = adapter.clone();
     project_iii.register_function(
@@ -231,14 +425,38 @@ pub fn register_all(
         .description("List dead-letter (DLQ) topics with their message counts"),
     );
 
-    let dlq_messages_adapter = adapter;
+    for (id, description) in [
+        (
+            DLQ_MESSAGES_FN_ID,
+            "Browse the dead-lettered (DLQ) messages of a queue",
+        ),
+        (
+            QUEUE_DEAD_FN_ID,
+            "The messages of a queue that gave up, whole, with why each try failed. Read-only, \
+             and it can hold customers' data",
+        ),
+    ] {
+        let adapter = adapter.clone();
+        project_iii.register_function(
+            id,
+            RegisterFunction::new_async(move |input: DlqMessagesInput| {
+                let adapter = adapter.clone();
+                async move { dlq_messages(adapter, input).await }
+            })
+            .description(description),
+        );
+    }
+
     project_iii.register_function(
-        DLQ_MESSAGES_FN_ID,
-        RegisterFunction::new_async(move |input: DlqMessagesInput| {
-            let adapter = dlq_messages_adapter.clone();
-            async move { dlq_messages(adapter, input).await }
+        QUEUE_WAITING_FN_ID,
+        RegisterFunction::new_async(move |input: WaitingInput| {
+            let adapter = adapter.clone();
+            async move { waiting(adapter, input).await }
         })
-        .description("Browse the dead-lettered (DLQ) messages of a queue"),
+        .description(
+            "Which messages wait in a queue, when each is tried next, and how many run now. \
+             Read-only; with `payloads` it can hold customers' data",
+        ),
     );
 }
 
@@ -321,8 +539,10 @@ pub async fn list_topics(adapter: Arc<SwappableAdapter>) -> Result<Vec<TopicInfo
         .collect())
 }
 
+/// `config`: the rules of the named queue the topic is, if it is one.
 pub async fn topic_stats(
     adapter: Arc<SwappableAdapter>,
+    config: Option<&FunctionQueueConfig>,
     input: TopicStatsInput,
 ) -> Result<TopicStatsOutput, Error> {
     if input.topic.is_empty() {
@@ -338,7 +558,83 @@ pub async fn topic_stats(
         dlq_depth: stats.dlq_depth,
         delivered: stats.delivered,
         failed: stats.failed,
-        config: None,
+        config: config.and_then(|config| serde_json::to_value(config).ok()),
+    })
+}
+
+/// `config`: the rules of the named queue the message is in, if it is one.
+pub async fn replace(
+    adapter: Arc<SwappableAdapter>,
+    config: Option<&FunctionQueueConfig>,
+    input: ReplaceInput,
+) -> Result<ReplaceResult, Error> {
+    let ReplaceInput {
+        queue,
+        message_id,
+        data,
+    } = input;
+    validate_message(&queue, &message_id)?;
+    // Without its group a FIFO message is dead-lettered as it is taken.
+    if let Some(field) = config
+        .filter(|config| config.r#type == "fifo")
+        .and_then(|config| config.message_group_field.as_deref())
+    {
+        let grouped = match data.get(field) {
+            Some(Value::String(group)) => !group.is_empty(),
+            Some(Value::Number(_)) => true,
+            _ => false,
+        };
+        if !grouped {
+            return Err(Error::Handler(format!(
+                "queue '{queue}' runs in order by '{field}': it must be a non-empty string or a number"
+            )));
+        }
+    }
+    let replaced = adapter
+        .replace_dlq_message(&queue, &message_id, data)
+        .await
+        .map_err(|e| Error::Handler(e.to_string()))?;
+    Ok(ReplaceResult {
+        queue,
+        message_id,
+        replaced,
+    })
+}
+
+pub async fn waiting(
+    adapter: Arc<SwappableAdapter>,
+    input: WaitingInput,
+) -> Result<WaitingOutput, Error> {
+    if input.queue.is_empty() {
+        return Err(Error::Handler("Queue name is required".to_string()));
+    }
+    let Some(mut waiting) = adapter
+        .waiting(&input.queue, input.limit.min(MAX_WAITING) as usize)
+        .await
+        .map_err(|e| Error::Handler(e.to_string()))?
+    else {
+        let name = adapter.current_name().await;
+        return Err(Error::Handler(format!(
+            "the {name} adapter cannot say which messages wait without taking them"
+        )));
+    };
+    waiting.running.truncate(MAX_WAITING as usize);
+    Ok(WaitingOutput {
+        queue: input.queue,
+        running: waiting.running,
+        waiting: waiting.waiting,
+        retrying: waiting.retrying,
+        messages: waiting
+            .jobs
+            .into_iter()
+            .map(|job| WaitingMessage {
+                id: job.id,
+                sent_at: job.enqueued_at_ms,
+                tries: job.attempts,
+                next_at: job.ready_at_ms,
+                payload: input.payloads.then_some(job.payload),
+            })
+            .collect(),
     })
 }
 
@@ -396,10 +692,14 @@ pub async fn dlq_messages(
 }
 
 fn validate_single_input(input: &RedriveSingleInput) -> Result<(), Error> {
-    if input.queue.is_empty() {
+    validate_message(&input.queue, &input.message_id)
+}
+
+fn validate_message(queue: &str, message_id: &str) -> Result<(), Error> {
+    if queue.is_empty() {
         return Err(Error::Handler("Queue name is required".to_string()));
     }
-    if input.message_id.is_empty() {
+    if message_id.is_empty() {
         return Err(Error::Handler("Message ID is required".to_string()));
     }
     Ok(())
@@ -407,13 +707,19 @@ fn validate_single_input(input: &RedriveSingleInput) -> Result<(), Error> {
 
 fn dlq_message_from_job(job: Job) -> DlqMessage {
     let size_bytes = serde_json::to_vec(&job.payload).map_or(0, |bytes| bytes.len() as u64);
+    let last = job.tries.last();
     DlqMessage {
         id: job.id,
         payload: job.payload,
-        error: "function call failed".to_string(),
-        failed_at: job.enqueued_at_ms,
+        error: last.map_or_else(
+            || "function call failed".to_string(),
+            |last| last.error.clone(),
+        ),
+        failed_at: last.map_or(job.enqueued_at_ms, Try::failed_at),
         retries: job.attempts,
         size_bytes,
+        sent_at: Some(job.enqueued_at_ms),
+        tries: job.tries,
     }
 }
 
@@ -581,6 +887,7 @@ mod tests {
             attempts,
             enqueued_at_ms: 0,
             ready_at_ms: 0,
+            tries: vec![],
         })
         .unwrap()
     }
@@ -731,18 +1038,37 @@ mod tests {
             delivered: 2,
             failed: 1,
         }));
-        let stats = topic_stats(
-            adapter,
-            TopicStatsInput {
-                topic: "demo".to_string(),
-            },
-        )
-        .await
-        .unwrap();
+        let demo = || TopicStatsInput {
+            topic: "demo".to_string(),
+        };
+        let stats = topic_stats(adapter.clone(), None, demo()).await.unwrap();
         assert_eq!(stats.depth, 1);
         assert_eq!(stats.dlq_depth, 1);
         assert_eq!(stats.delivered, 2);
         assert_eq!(stats.failed, 1);
+        // A topic's rules are in its subscribers' code.
+        assert_eq!(stats.config, None);
+    }
+
+    /// `queue::define` sets every field: what the stats say can be sent back
+    /// with one changed.
+    #[tokio::test]
+    async fn the_stats_of_a_named_queue_carry_rules_that_define_takes() {
+        let (adapter, _mock) = adapter();
+        let rules = FunctionQueueConfig {
+            max_retries: 4,
+            backoff_ms: 10_000,
+            r#type: "fifo".to_string(),
+            message_group_field: Some("to".to_string()),
+            ..FunctionQueueConfig::default()
+        };
+        let input = TopicStatsInput {
+            topic: "emails".to_string(),
+        };
+        let stats = topic_stats(adapter, Some(&rules), input).await.unwrap();
+        let define = json!({"queue": "emails", "config": stats.config});
+        let back: DefineQueueInput = serde_json::from_value(define).unwrap();
+        assert_eq!(back.config, rules);
     }
 
     #[tokio::test]
@@ -826,8 +1152,79 @@ mod tests {
                 failed_at: 123,
                 retries: 1,
                 size_bytes: 13,
+                sent_at: None,
+                tries: vec![],
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn a_dead_letter_says_when_it_was_sent_and_why_each_try_failed() {
+        let (adapter, mock) = adapter();
+        let tries = [(1_000, 30, "no reply"), (11_100, 20, "refused")]
+            .map(|(at, took_ms, error)| json!({"at": at, "took_ms": took_ms, "error": error}));
+        let mut job = job_value("m1", json!({"to": "lia"}), 2);
+        job["enqueued_at_ms"] = json!(900);
+        let old = job.clone();
+        job["tries"] = json!(tries);
+        *mock.dlq_messages_result.lock().unwrap() = Some(Ok(vec![job, old]));
+        let messages = dlq_messages(
+            adapter,
+            DlqMessagesInput {
+                topic: "demo".to_string(),
+                offset: 0,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap();
+        let [message, old] = messages.as_slice() else {
+            panic!("{messages:?}");
+        };
+        assert_eq!((message.sent_at, message.failed_at), (Some(900), 11_120));
+        assert_eq!(message.error, "refused");
+        assert_eq!(serde_json::to_value(&message.tries).unwrap(), json!(tries));
+        // From before they were kept: as it was, and no field that pretends.
+        assert_eq!(old.error, "function call failed");
+        assert_eq!((old.sent_at, old.failed_at), (Some(900), 900));
+        assert!(serde_json::to_value(old).unwrap().get("tries").is_none());
+    }
+
+    #[tokio::test]
+    async fn waiting_and_replace_are_refused_by_an_adapter_without_them() {
+        let (adapter, _mock) = adapter();
+        let input = json!({"queue": "demo", "limit": 5});
+        let err = waiting(adapter.clone(), serde_json::from_value(input).unwrap())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("mock adapter"), "{err}");
+        let input = json!({"queue": "demo", "message_id": "m1", "data": 1});
+        let err = replace(adapter, None, serde_json::from_value(input).unwrap())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("in one step"), "{err}");
+    }
+
+    /// Without its group a FIFO message would be dead-lettered as it is taken.
+    #[tokio::test]
+    async fn a_replaced_message_of_a_fifo_queue_keeps_a_group() {
+        let (adapter, _mock) = adapter();
+        let rules = FunctionQueueConfig {
+            r#type: "fifo".to_string(),
+            message_group_field: Some("to".to_string()),
+            ..FunctionQueueConfig::default()
+        };
+        for data in [json!({}), json!({"to": ""}), json!({"to": null}), json!(1)] {
+            let input = ReplaceInput {
+                queue: "emails".to_string(),
+                message_id: "m1".to_string(),
+                data,
+            };
+            let err = replace(adapter.clone(), Some(&rules), input)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("'to'"), "{err}");
+        }
     }
 
     #[tokio::test]

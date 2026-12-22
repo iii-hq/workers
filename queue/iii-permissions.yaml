@@ -1,0 +1,19 @@
+# Agent permissions for the queue worker.
+version: 1
+
+rules:
+  # The same functions as `iii::durable::publish` and
+  # `engine::queue::enqueue`, under the worker's own name. A publish calls
+  # every listener of a topic, and an enqueue any function by its name, past
+  # what that function's own rule says: neither is an agent's to call.
+  - '!queue::publish'
+  - '!queue::enqueue'
+  # Counts, rules and names: nothing a message holds.
+  - queue::overview
+  - queue::topics
+  - queue::stats
+  # `queue::dead` and `queue::waiting` have no rule, so they ask: a message
+  # holds what its sender put in it (a customer's address, say), and an error
+  # may repeat it.
+  # What changes a queue asks too: `queue::redrive`, `queue::redrive-message`,
+  # `queue::replace`, `queue::discard` (for good) and `queue::define`.

@@ -311,6 +311,10 @@ impl QueueAdapter for RedisAdapter {
         Err(anyhow::anyhow!(DLQ_NOT_SUPPORTED))
     }
 
+    async fn abilities(&self) -> crate::adapter::Abilities {
+        crate::adapter::Abilities::default()
+    }
+
     async fn dlq_count(&self, _topic: &str) -> anyhow::Result<u64> {
         Err(anyhow::anyhow!(DLQ_NOT_SUPPORTED))
     }

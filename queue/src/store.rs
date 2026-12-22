@@ -40,6 +40,8 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 
+use crate::tries::Try;
+
 const STORE_FILE_NAME: &str = "queue_store.json";
 const JOURNAL_FILE_NAME: &str = "queue_store.journal";
 
@@ -55,6 +57,23 @@ pub struct Job {
     pub enqueued_at_ms: u64,
     #[serde(default)]
     pub(crate) ready_at_ms: u64,
+    /// The deliveries that failed since it was sent or put back, oldest
+    /// first. Empty on a message that failed before they were kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tries: Vec<Try>,
+}
+
+/// What waits in a queue, and how many of its jobs run now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Waiting {
+    /// The ids of the jobs handed out and not settled yet.
+    pub running: Vec<String>,
+    pub waiting: u64,
+    /// How many of `waiting` failed before and wait for their next try.
+    pub retrying: u64,
+    /// The ones to be tried again first, the soonest first, then the others
+    /// in line.
+    pub jobs: Vec<Job>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +83,9 @@ pub struct TopicStats {
     pub delivered: u64,
     pub failed: u64,
 }
+
+/// Makes a dead letter's new payload of the one it has.
+pub type FixPayload<'a> = dyn Fn(&Value) -> Value + Send + Sync + 'a;
 
 #[async_trait]
 pub trait QueueStore: Send + Sync + 'static {
@@ -113,6 +135,22 @@ pub trait QueueStore: Send + Sync + 'static {
     async fn redrive_dlq(&self, topic: &str) -> anyhow::Result<u64>;
     async fn redrive_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool>;
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool>;
+    /// Put a dead letter back in line with the payload `fixed` makes of its
+    /// own, as one change: there is no moment with both contents, nor with
+    /// neither. `false` when it is not there any more.
+    async fn replace_dlq_message(
+        &self,
+        _topic: &str,
+        _job_id: &str,
+        _fixed: &FixPayload<'_>,
+    ) -> anyhow::Result<bool> {
+        anyhow::bail!("this queue store cannot replace a dead letter")
+    }
+    /// What waits in `topic`, with at most `limit` of its jobs. `None` when
+    /// the store cannot tell.
+    async fn waiting(&self, _topic: &str, _limit: usize) -> Option<Waiting> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -166,6 +204,12 @@ enum Mutation {
     DiscardDlqMessage {
         topic: String,
         job_id: String,
+    },
+    ReplaceDlqMessage {
+        topic: String,
+        job_id: String,
+        payload: Value,
+        ready_at_ms: u64,
     },
 }
 
@@ -327,6 +371,19 @@ impl QueueStore for InMemoryStore {
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool> {
         discard_dlq_message(&self.shared, topic, job_id).await
     }
+
+    async fn replace_dlq_message(
+        &self,
+        topic: &str,
+        job_id: &str,
+        fixed: &FixPayload<'_>,
+    ) -> anyhow::Result<bool> {
+        replace_dlq_message(&self.shared, topic, job_id, fixed).await
+    }
+
+    async fn waiting(&self, topic: &str, limit: usize) -> Option<Waiting> {
+        Some(waiting(&self.shared, topic, limit).await)
+    }
 }
 
 #[async_trait]
@@ -392,6 +449,19 @@ impl QueueStore for FileStore {
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool> {
         discard_dlq_message(&self.shared, topic, job_id).await
     }
+
+    async fn replace_dlq_message(
+        &self,
+        topic: &str,
+        job_id: &str,
+        fixed: &FixPayload<'_>,
+    ) -> anyhow::Result<bool> {
+        replace_dlq_message(&self.shared, topic, job_id, fixed).await
+    }
+
+    async fn waiting(&self, topic: &str, limit: usize) -> Option<Waiting> {
+        Some(waiting(&self.shared, topic, limit).await)
+    }
 }
 
 async fn enqueue(shared: &SharedStore, topic: &str, payload: Value) -> anyhow::Result<String> {
@@ -402,6 +472,7 @@ async fn enqueue(shared: &SharedStore, topic: &str, payload: Value) -> anyhow::R
         attempts: 0,
         enqueued_at_ms: now,
         ready_at_ms: now,
+        tries: Vec::new(),
     };
     let id = job.id.clone();
     let mutation = Mutation::Enqueue {
@@ -610,6 +681,70 @@ async fn discard_dlq_message(
     Ok(true)
 }
 
+async fn replace_dlq_message(
+    shared: &SharedStore,
+    topic: &str,
+    job_id: &str,
+    fixed: &FixPayload<'_>,
+) -> anyhow::Result<bool> {
+    {
+        let mut data = shared.inner.lock().await;
+        let Some(job) = data
+            .dlqs
+            .get(topic)
+            .and_then(|jobs| jobs.iter().find(|job| job.id == job_id))
+        else {
+            return Ok(false);
+        };
+        let mutation = Mutation::ReplaceDlqMessage {
+            topic: topic.to_string(),
+            job_id: job_id.to_string(),
+            payload: fixed(&job.payload),
+            ready_at_ms: now_ms(),
+        };
+        commit(shared, &mut data, &mutation)?;
+    }
+    shared.notify_ready(topic);
+    Ok(true)
+}
+
+async fn waiting(shared: &SharedStore, topic: &str, limit: usize) -> Waiting {
+    let now = now_ms();
+    let data = shared.inner.lock().await;
+    let queue = data.queues.get(topic);
+    let mut later = queue
+        .into_iter()
+        .flatten()
+        .filter(|job| job.ready_at_ms > now)
+        .collect::<Vec<_>>();
+    later.sort_by_key(|job| job.ready_at_ms);
+    let ready = queue
+        .into_iter()
+        .flatten()
+        .filter(|job| job.ready_at_ms <= now);
+    Waiting {
+        running: data
+            .inflight
+            .get(topic)
+            .into_iter()
+            .flatten()
+            .map(|job| job.id.clone())
+            .collect(),
+        waiting: queue.map_or(0, |jobs| jobs.len() as u64),
+        retrying: queue
+            .into_iter()
+            .flatten()
+            .filter(|job| job.attempts > 0)
+            .count() as u64,
+        jobs: later
+            .into_iter()
+            .chain(ready)
+            .take(limit)
+            .cloned()
+            .collect(),
+    }
+}
+
 fn dlq_contains(data: &StoreData, topic: &str, job_id: &str) -> bool {
     data.dlqs
         .get(topic)
@@ -681,6 +816,7 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
             let mut jobs = data.dlqs.remove(topic).unwrap_or_default();
             for job in &mut jobs {
                 job.attempts = 0;
+                job.tries.clear();
                 job.ready_at_ms = *ready_at_ms;
             }
             data.queues.entry(topic.clone()).or_default().extend(jobs);
@@ -695,12 +831,29 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
                 return;
             };
             job.attempts = 0;
+            job.tries.clear();
             job.ready_at_ms = *ready_at_ms;
             data.queues.entry(topic.clone()).or_default().push_back(job);
             sync_depths(data, topic);
         }
         Mutation::DiscardDlqMessage { topic, job_id } => {
             take_dlq_message(data, topic, job_id);
+            sync_depths(data, topic);
+        }
+        Mutation::ReplaceDlqMessage {
+            topic,
+            job_id,
+            payload,
+            ready_at_ms,
+        } => {
+            let Some(mut job) = take_dlq_message(data, topic, job_id) else {
+                return;
+            };
+            job.payload = payload.clone();
+            job.attempts = 0;
+            job.tries.clear();
+            job.ready_at_ms = *ready_at_ms;
+            data.queues.entry(topic.clone()).or_default().push_back(job);
             sync_depths(data, topic);
         }
     }
@@ -1525,6 +1678,11 @@ mod tests {
                 attempts: 1,
                 enqueued_at_ms: 2,
                 ready_at_ms: 3,
+                tries: vec![Try {
+                    at: 2,
+                    took_ms: 1,
+                    error: "no \"reply\"\u{e9}".to_string(),
+                }],
             },
             retrying: true,
         };
@@ -1633,6 +1791,146 @@ mod tests {
         })
         .await
         .expect("the compactor must fold the journal into the snapshot");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn no_reply(at: u64) -> Try {
+        Try {
+            at,
+            took_ms: 30,
+            error: "no reply".to_string(),
+        }
+    }
+
+    async fn dead_letter(store: &dyn QueueStore, payload: Value) -> String {
+        let id = store.enqueue("demo", payload).await.unwrap();
+        let mut job = store.dequeue("demo").await.unwrap().unwrap();
+        job.tries.push(no_reply(7));
+        store.nack("demo", job, 1, 1).await.unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn a_dead_letter_keeps_its_tries_and_a_put_back_begins_without_them() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let id = dead_letter(store.as_ref(), json!(1)).await;
+                assert_eq!(store.dlq_messages("demo", 1).await[0].tries, [no_reply(7)]);
+                assert!(store.redrive_dlq_message("demo", &id).await.unwrap());
+                let job = store.dequeue("demo").await.unwrap().unwrap();
+                assert_eq!((job.attempts, job.tries.len()), (0, 0));
+                store.ack("demo", &job.id).await.unwrap();
+
+                dead_letter(store.as_ref(), json!(2)).await;
+                assert_eq!(store.redrive_dlq("demo").await.unwrap(), 1);
+                let job = store.dequeue("demo").await.unwrap().unwrap();
+                assert!(job.tries.is_empty());
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_replaced_dead_letter_is_in_line_once_with_its_new_payload() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let id = dead_letter(store.as_ref(), json!({"to": "casa-lume"})).await;
+                let fixed = json!({"to": "casa-lume.com.br"});
+                assert!(
+                    store
+                        .replace_dlq_message("demo", &id, &|_| fixed.clone())
+                        .await
+                        .unwrap()
+                );
+                // A second tap finds nothing: the message exists once.
+                assert!(
+                    !store
+                        .replace_dlq_message("demo", &id, &|_| fixed.clone())
+                        .await
+                        .unwrap()
+                );
+                let stats = store.topic_stats("demo").await;
+                assert_eq!((stats.depth, stats.dlq_depth), (1, 0));
+                let job = store.dequeue("demo").await.unwrap().unwrap();
+                assert_eq!((job.id, job.payload), (id, fixed));
+                assert_eq!((job.attempts, job.tries.len()), (0, 0));
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_replaced_dead_letter_survives_a_restart_once() {
+        let dir = temp_store_dir();
+        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let id = dead_letter(&store, json!("wrong")).await;
+        store
+            .replace_dlq_message("demo", &id, &|was| json!([was, "right"]))
+            .await
+            .unwrap();
+        drop(store);
+        let reopened = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        assert_eq!(
+            payloads_in_order(&reopened, "demo").await,
+            vec![json!(["wrong", "right"])]
+        );
+        assert_eq!(reopened.topic_stats("demo").await.dlq_depth, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn waiting_says_what_runs_and_what_is_tried_next() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                for payload in ["later", "sooner", "runs"] {
+                    store.enqueue("demo", json!(payload)).await.unwrap();
+                }
+                for backoff in [90_000, 60_000] {
+                    let mut job = store.dequeue("demo").await.unwrap().unwrap();
+                    job.tries.push(no_reply(7));
+                    store.nack("demo", job, 5, backoff).await.unwrap();
+                }
+                let runs = store.dequeue("demo").await.unwrap().unwrap().id;
+                store.enqueue("demo", json!("in line")).await.unwrap();
+
+                let all = store.waiting("demo", 10).await.unwrap();
+                assert_eq!((all.waiting, all.retrying), (3, 2));
+                assert_eq!(all.running, [runs]);
+                let payloads = |waiting: &Waiting| {
+                    waiting
+                        .jobs
+                        .iter()
+                        .map(|job| job.payload.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(payloads(&all), ["sooner", "later", "in line"]);
+                assert_eq!(all.jobs[0].tries.len(), 1);
+                let one = store.waiting("demo", 1).await.unwrap();
+                assert_eq!((one.waiting, payloads(&one)), (3, vec![json!("sooner")]));
+                let none = store.waiting("nothing", 10).await.unwrap();
+                assert_eq!(none, Waiting::default());
+                store
+            })
+        })
+        .await;
+    }
+
+    /// A store from before the tries were kept reads as it did.
+    #[tokio::test]
+    async fn a_dead_letter_from_before_has_no_tries() {
+        let dir = temp_store_dir();
+        let job = json!({"id": "old", "payload": 1, "attempts": 5, "enqueued_at_ms": 9, "ready_at_ms": 9});
+        let snapshot = json!({
+            "revision": 1, "queues": {}, "dlqs": {"demo": [job.clone()]}, "stats": {},
+        });
+        std::fs::write(dir.join(STORE_FILE_NAME), snapshot.to_string()).unwrap();
+        let store = FileStore::open(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let read = store.dlq_messages("demo", 1).await.remove(0);
+        assert!(read.tries.is_empty());
+        // And without them it is written as it was.
+        assert_eq!(serde_json::to_value(read).unwrap(), job);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

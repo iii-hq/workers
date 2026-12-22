@@ -1,0 +1,419 @@
+//! Every queue in one answer, with what the last five minutes were: what a
+//! screen needs to open on, without a call per queue and without watching
+//! first.
+//!
+//! A [`Recorder`] reads the counts of every queue every [`EVERY`] and keeps
+//! the last [`SAMPLES`] of each, in memory. The counts only: no message, no
+//! name of a message, nothing a payload holds.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
+
+use crate::adapter::{Abilities, QueueAdapter, SwappableAdapter};
+use crate::runtime::FunctionQueueRuntime;
+use crate::store::TopicStats;
+use crate::tries::now_ms;
+use crate::zone::Clock;
+
+pub const OVERVIEW_FN_ID: &str = "queue::overview";
+
+const EVERY: Duration = Duration::from_secs(10);
+/// Five minutes: 30 stretches need 31 readings.
+const SAMPLES: usize = 31;
+/// Queues beyond this many are answered without their last minutes.
+const MAX_QUEUES: usize = 500;
+
+/// A queue's counts at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reading {
+    depth: u64,
+    running: u64,
+    delivered: u64,
+    failed: u64,
+}
+
+impl Reading {
+    /// Whether `self` can come after `before`: the totals only grow, so a
+    /// smaller one is another store (an adapter swap).
+    fn follows(&self, before: &Self) -> bool {
+        self.delivered >= before.delivered && self.failed >= before.failed
+    }
+
+    /// How many came in since `before`: the ones there now, and the ones that
+    /// left meanwhile. One put back comes in too.
+    fn arrived_since(&self, before: &Self) -> u64 {
+        let here = |reading: &Self| reading.depth + reading.running;
+        (here(self) + (self.delivered - before.delivered) + (self.failed - before.failed))
+            .saturating_sub(here(before))
+    }
+}
+
+/// How many arrived, were done and gave up in each stretch, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Recent {
+    /// Where the last stretch ends, epoch ms.
+    pub until: u64,
+    /// How long each stretch is.
+    pub every_ms: u64,
+    /// What came in, the ones put back among them. At most 30 stretches:
+    /// fewer after the worker started.
+    pub arrived: Vec<u64>,
+    pub done: Vec<u64>,
+    pub gave_up: Vec<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Readings {
+    until: u64,
+    queues: HashMap<String, VecDeque<Reading>>,
+}
+
+impl Readings {
+    /// Takes one reading of every queue there is; one that is not there any
+    /// more is forgotten.
+    fn take(&mut self, at: u64, now: impl IntoIterator<Item = (String, Reading)>) {
+        let mut before = std::mem::take(&mut self.queues);
+        self.until = at;
+        for (name, reading) in now.into_iter().take(MAX_QUEUES) {
+            let mut readings = before.remove(&name).unwrap_or_default();
+            if readings.back().is_some_and(|last| !reading.follows(last)) {
+                readings.clear();
+            }
+            readings.push_back(reading);
+            if readings.len() > SAMPLES {
+                readings.pop_front();
+            }
+            self.queues.insert(name, readings);
+        }
+    }
+
+    fn recent(&self, name: &str) -> Option<Recent> {
+        let readings = self.queues.get(name).filter(|all| all.len() > 1)?;
+        let mut recent = Recent {
+            until: self.until,
+            every_ms: EVERY.as_millis() as u64,
+            ..Recent::default()
+        };
+        for (before, after) in readings.iter().zip(readings.iter().skip(1)) {
+            recent.arrived.push(after.arrived_since(before));
+            recent.done.push(after.delivered - before.delivered);
+            recent.gave_up.push(after.failed - before.failed);
+        }
+        Some(recent)
+    }
+}
+
+/// Keeps the last minutes of every queue. One per worker.
+#[derive(Clone, Default)]
+pub struct Recorder {
+    readings: Arc<Mutex<Readings>>,
+}
+
+impl Recorder {
+    /// Reads the counts from now on, until the handle is aborted.
+    pub fn start(&self, adapter: Arc<SwappableAdapter>) -> JoinHandle<()> {
+        let recorder = self.clone();
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(EVERY);
+            // A late tick is one stretch like the others: they stay `EVERY` apart.
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                recorder.read(&adapter, now_ms()).await;
+            }
+        })
+    }
+
+    async fn read(&self, adapter: &SwappableAdapter, at: u64) {
+        // One adapter for the whole reading, also when it is being swapped.
+        let adapter = adapter.current().await;
+        let mut now = Vec::new();
+        // Without totals there is no pace to keep, and reading them would
+        // cost the broker a round trip per queue.
+        if adapter.abilities().await.totals {
+            for topic in adapter.list_topics().await.unwrap_or_default() {
+                let Ok(stats) = adapter.topic_stats(&topic.name).await else {
+                    continue;
+                };
+                let running = running(adapter.as_ref(), &topic.name).await.unwrap_or(0);
+                now.push((topic.name, reading(&stats, running)));
+            }
+        }
+        self.readings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(at, now);
+    }
+
+    fn recent(&self, name: &str) -> Option<Recent> {
+        self.readings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recent(name)
+    }
+}
+
+fn reading(stats: &TopicStats, running: u64) -> Reading {
+    Reading {
+        depth: stats.depth,
+        running,
+        delivered: stats.delivered,
+        failed: stats.failed,
+    }
+}
+
+async fn running(adapter: &dyn QueueAdapter, topic: &str) -> Option<u64> {
+    Some(adapter.waiting(topic, 0).await.ok()??.running.len() as u64)
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct OverviewInput {
+    /// The IANA name of the timezone the reader writes times in, for `clock`.
+    #[serde(default)]
+    pub time_zone: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct OverviewQueue {
+    pub name: String,
+    /// What waits. `null` when the transport doesn't say (a topic on
+    /// RabbitMQ, anything on Redis).
+    pub depth: Option<u64>,
+    /// Handed out and not settled yet; `null` when the transport doesn't say.
+    pub running: Option<u64>,
+    /// What gave up; `null` when the transport doesn't say.
+    pub dlq_depth: Option<u64>,
+    /// Totals since the store began; `null` when the transport doesn't count.
+    pub delivered: Option<u64>,
+    pub failed: Option<u64>,
+    /// The rules of a named queue; absent for a topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
+    /// The last five minutes; absent until there are two readings, and on a
+    /// transport without totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent: Option<Recent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct OverviewOutput {
+    /// `builtin`, `rabbitmq` or `redis`.
+    pub adapter: String,
+    /// What this one can tell and do.
+    pub can: Abilities,
+    pub clock: Clock,
+    pub queues: Vec<OverviewQueue>,
+}
+
+pub async fn overview(
+    adapter: Arc<SwappableAdapter>,
+    runtime_queues: &std::collections::BTreeMap<String, crate::adapter::FunctionQueueConfig>,
+    recorder: &Recorder,
+    input: OverviewInput,
+) -> Result<OverviewOutput, Error> {
+    let name = adapter.current_name().await;
+    let can = adapter.abilities().await;
+    let topics = adapter
+        .list_topics()
+        .await
+        .map_err(|e| Error::Handler(e.to_string()))?;
+    let mut queues = Vec::with_capacity(topics.len());
+    for topic in topics {
+        let config = runtime_queues.get(&topic.name);
+        // RabbitMQ counts the queues it declares itself: a topic's live in
+        // its subscribers', and it answers zero for them. Not the same as
+        // nothing waiting.
+        let counts = can.totals || (can.dead && config.is_some());
+        let stats = if counts {
+            let stats = adapter.topic_stats(&topic.name).await;
+            Some(stats.map_err(|e| Error::Handler(e.to_string()))?)
+        } else {
+            None
+        };
+        let total =
+            |count: fn(&TopicStats) -> u64| stats.as_ref().filter(|_| can.totals).map(count);
+        queues.push(OverviewQueue {
+            depth: stats.as_ref().map(|stats| stats.depth),
+            running: running(adapter.as_ref(), &topic.name).await,
+            dlq_depth: stats.as_ref().map(|stats| stats.dlq_depth),
+            delivered: total(|stats| stats.delivered),
+            failed: total(|stats| stats.failed),
+            config: config.and_then(|config| serde_json::to_value(config).ok()),
+            recent: recorder.recent(&topic.name),
+            name: topic.name,
+        });
+    }
+    queues.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(OverviewOutput {
+        adapter: name,
+        can,
+        clock: Clock::around(chrono::Utc::now(), input.time_zone.as_deref()),
+        queues,
+    })
+}
+
+pub fn register(
+    iii: &Arc<IIIClient>,
+    adapter: Arc<SwappableAdapter>,
+    runtime: FunctionQueueRuntime,
+    recorder: Recorder,
+) {
+    iii.register_function(
+        OVERVIEW_FN_ID,
+        RegisterFunction::new_async(move |input: OverviewInput| {
+            let (adapter, runtime, recorder) = (adapter.clone(), runtime.clone(), recorder.clone());
+            async move {
+                let config = runtime.config_snapshot().await;
+                overview(adapter, &config.queue_configs, &recorder, input).await
+            }
+        })
+        .description(
+            "Every queue with what waits, what gave up, its rules and what its last five \
+             minutes were. Read-only; no message is in it",
+        )
+        // A screen asks every few seconds: its spans would bury the others'.
+        .metadata(serde_json::json!({ "trace_hidden": true })),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::FunctionQueueConfig;
+    use crate::adapters::builtin::BuiltinAdapter;
+    use crate::store::InMemoryStore;
+    use crate::subscribers::Invoker;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn at(depth: u64, running: u64, delivered: u64, failed: u64) -> Reading {
+        Reading {
+            depth,
+            running,
+            delivered,
+            failed,
+        }
+    }
+
+    #[test]
+    fn the_pace_is_what_came_in_what_was_done_and_what_gave_up() {
+        let mut readings = Readings::default();
+        for (when, reading) in [
+            (10, at(5, 1, 100, 2)),
+            // 3 done, 1 gave up, 2 more here than before: 6 came in.
+            (20, at(7, 1, 103, 3)),
+            // Nothing happened.
+            (30, at(7, 1, 103, 3)),
+            // Thrown away from the dead letters: nothing here changes.
+            (40, at(0, 0, 111, 3)),
+        ] {
+            readings.take(when, [("emails".to_string(), reading)]);
+        }
+        let recent = readings.recent("emails").unwrap();
+        assert_eq!((recent.until, recent.every_ms), (40, 10_000));
+        assert_eq!(recent.arrived, [6, 0, 0]);
+        assert_eq!(recent.done, [3, 0, 8]);
+        assert_eq!(recent.gave_up, [1, 0, 0]);
+    }
+
+    #[test]
+    fn five_minutes_are_kept_and_a_queue_that_is_gone_is_forgotten() {
+        let mut readings = Readings::default();
+        for i in 0..100 {
+            readings.take(i, [("a".to_string(), at(0, 0, i, 0))]);
+        }
+        assert_eq!(readings.recent("a").unwrap().done.len(), 30);
+        readings.take(100, [("b".to_string(), at(0, 0, 0, 0))]);
+        assert_eq!(readings.recent("a"), None);
+        assert_eq!(readings.queues.len(), 1);
+        // One reading is no pace.
+        assert_eq!(readings.recent("b"), None);
+    }
+
+    #[test]
+    fn totals_that_go_down_begin_anew() {
+        let mut readings = Readings::default();
+        for (when, delivered) in [(1, 50), (2, 60), (3, 1), (4, 2)] {
+            readings.take(when, [("a".to_string(), at(0, 0, delivered, 0))]);
+        }
+        assert_eq!(readings.recent("a").unwrap().done, [1]);
+    }
+
+    #[test]
+    fn only_so_many_queues_are_kept() {
+        let mut readings = Readings::default();
+        let all = (0..MAX_QUEUES + 20).map(|i| (format!("q{i}"), at(0, 0, 0, 0)));
+        readings.take(1, all);
+        assert_eq!(readings.queues.len(), MAX_QUEUES);
+    }
+
+    struct Quiet;
+
+    #[async_trait::async_trait]
+    impl Invoker for Quiet {
+        async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_overview_has_every_queue_its_rules_and_its_last_minutes() {
+        let builtin = Arc::new(BuiltinAdapter::new(
+            Arc::new(InMemoryStore::new()),
+            Arc::new(Quiet),
+        ));
+        let config = FunctionQueueConfig {
+            max_retries: 4,
+            ..FunctionQueueConfig::default()
+        };
+        builtin
+            .setup_function_queue("emails", &config)
+            .await
+            .unwrap();
+        let adapter = Arc::new(SwappableAdapter::new(builtin, "builtin"));
+        let queues = BTreeMap::from([("emails".to_string(), config)]);
+        let recorder = Recorder::default();
+        recorder.read(&adapter, 1_000).await;
+        adapter
+            .publish_to_function_queue(
+                "emails",
+                "mailer::send",
+                json!({}),
+                "m1",
+                4,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        recorder.read(&adapter, 11_000).await;
+
+        let input = OverviewInput {
+            time_zone: Some("America/Sao_Paulo".to_string()),
+        };
+        let answer = overview(adapter, &queues, &recorder, input).await.unwrap();
+        assert_eq!(answer.adapter, "builtin");
+        assert!(answer.can.totals && answer.can.replace);
+        assert_eq!(answer.clock.timezone, "America/Sao_Paulo");
+        let [emails] = answer.queues.as_slice() else {
+            panic!("{:?}", answer.queues);
+        };
+        assert_eq!((emails.depth, emails.running), (Some(1), Some(0)));
+        assert_eq!((emails.dlq_depth, emails.delivered), (Some(0), Some(0)));
+        assert_eq!(emails.config.as_ref().unwrap()["max_retries"], 4);
+        let recent = emails.recent.as_ref().unwrap();
+        assert_eq!((recent.until, &recent.arrived[..]), (11_000, &[1][..]));
+    }
+}

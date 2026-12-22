@@ -22,10 +22,11 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
-use crate::store::{InMemoryStore, TopicStats};
+use crate::adapter::{Abilities, FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
+use crate::store::{InMemoryStore, TopicStats, Waiting};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
+use crate::tries::Try;
 
 use super::builtin::BuiltinAdapter;
 
@@ -82,6 +83,31 @@ impl QueueAdapter for MemoryAdapter {
 
     async fn discard_dlq_message(&self, topic: &str, message_id: &str) -> anyhow::Result<bool> {
         self.inner.discard_dlq_message(topic, message_id).await
+    }
+
+    async fn abilities(&self) -> Abilities {
+        self.inner.abilities().await
+    }
+
+    async fn replace_dlq_message(
+        &self,
+        topic: &str,
+        message_id: &str,
+        data: Value,
+    ) -> anyhow::Result<bool> {
+        self.inner
+            .replace_dlq_message(topic, message_id, data)
+            .await
+    }
+
+    async fn waiting(&self, topic: &str, limit: usize) -> anyhow::Result<Option<Waiting>> {
+        self.inner.waiting(topic, limit).await
+    }
+
+    async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
+        self.inner
+            .note_failures(queue_name, delivery_id, failed)
+            .await;
     }
 
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64> {

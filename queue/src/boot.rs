@@ -32,10 +32,12 @@ pub struct BootHandle {
     pub apply_lock: ApplyLock,
     pub runtime: FunctionQueueRuntime,
     connection_supervisor: JoinHandle<()>,
+    recorder: JoinHandle<()>,
 }
 
 impl BootHandle {
     pub async fn shutdown(self) {
+        self.recorder.abort();
         {
             // Under the apply lock, so an adapter rebuild is never cut halfway.
             let _guard = self.apply_lock.write().await;
@@ -86,6 +88,9 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
     runtime.start().await?;
 
     crate::functions::register_all(&project_iii, adapter.clone(), runtime.clone());
+    let recent = crate::overview::Recorder::default();
+    let recorder = recent.start(adapter.clone());
+    crate::overview::register(&project_iii, adapter.clone(), runtime.clone(), recent);
     // Every subscriber is a `queue::on-message` observer.
     crate::on_message::register(&project_iii, subscribers.clone());
 
@@ -102,6 +107,7 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
         apply_lock,
         runtime,
         connection_supervisor,
+        recorder,
     })
 }
 

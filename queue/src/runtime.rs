@@ -16,6 +16,7 @@ use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, SwappableA
 use crate::boot::{ApplyLock, ConfigCell};
 use crate::config::QueueConfig;
 use crate::subscribers::{Invoker, Subscribers};
+use crate::tries::{self, Delivery};
 
 const MAX_RESTART_REDELIVERIES: u32 = 3;
 const DEFAULT_NAMESPACE: &str = "default";
@@ -1010,6 +1011,7 @@ async fn process_standard_message(
     let Ok(_permit) = active.acquire_owned().await else {
         return;
     };
+    let delivery = Delivery::begin();
     let result = invoke_message_with_restart_policy(
         queue,
         &invoker,
@@ -1019,12 +1021,15 @@ async fn process_standard_message(
         redeliver_on_engine_restart,
     )
     .await;
-    let operation = if result.is_ok() {
-        adapter.ack_function_queue(queue, message.delivery_id).await
-    } else {
+    let operation = if let Err(error) = &result {
+        adapter
+            .note_failures(queue, message.delivery_id, vec![delivery.failed(error)])
+            .await;
         adapter
             .nack_function_queue(queue, message.delivery_id, message.attempt, max_retries)
             .await
+    } else {
+        adapter.ack_function_queue(queue, message.delivery_id).await
     };
     if let Err(err) = operation {
         tracing::error!(queue = %queue, function_id = %message.function_id, error = %err, "function queue acknowledgement failed");
@@ -1044,6 +1049,8 @@ async fn process_fifo_message(
     message: QueueMessage,
 ) {
     let mut attempt = message.attempt;
+    // Kept here until the job is settled: it is retried in place.
+    let mut failed = Vec::new();
     loop {
         if !wait_for_function(
             &invoker,
@@ -1059,7 +1066,8 @@ async fn process_fifo_message(
         let Ok(permit) = active.clone().acquire_owned().await else {
             return;
         };
-        let succeeded = invoke_message_with_restart_policy(
+        let delivery = Delivery::begin();
+        let result = invoke_message_with_restart_policy(
             queue,
             &invoker,
             &message,
@@ -1067,17 +1075,20 @@ async fn process_fifo_message(
             timeout_ms,
             redeliver_on_engine_restart,
         )
-        .await
-        .is_ok();
+        .await;
         drop(permit);
-        if succeeded {
+        let Err(error) = result else {
             if let Err(err) = adapter.ack_function_queue(queue, message.delivery_id).await {
                 tracing::error!(queue = %queue, function_id = %message.function_id, error = %err, "function queue acknowledgement failed");
             }
             return;
-        }
+        };
+        tries::note(&mut failed, [delivery.failed(&error)]);
 
         if attempt >= max_retries {
+            adapter
+                .note_failures(queue, message.delivery_id, failed)
+                .await;
             if let Err(err) = adapter
                 .nack_function_queue(queue, message.delivery_id, max_retries, max_retries)
                 .await
@@ -2188,5 +2199,137 @@ mod tests {
         assert_eq!(invoker.calls.load(Ordering::SeqCst), 3);
         assert!(adapter.acked.lock().unwrap().is_empty());
         assert_eq!(*adapter.nacked.lock().unwrap(), vec![(11, 2, 2)]);
+    }
+
+    /// Fails every call, with the number of the call.
+    #[derive(Default)]
+    struct RefusingInvoker {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Invoker for RefusingInvoker {
+        async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Err(format!("refused {call}"))
+        }
+    }
+
+    /// A named queue over the builtin adapter whose function always fails,
+    /// run until its one message gives up; then what `queue::dead` says of it
+    /// and what `queue::replace` puts in its place.
+    async fn give_up(queue_type: &str) {
+        use crate::adapters::builtin::BuiltinAdapter;
+        use crate::functions::{DlqMessagesInput, ReplaceInput, dlq_messages, replace};
+        use crate::store::InMemoryStore;
+
+        let invoker: Arc<dyn Invoker> = Arc::new(RefusingInvoker::default());
+        let builtin: Arc<dyn QueueAdapter> = Arc::new(BuiltinAdapter::new(
+            Arc::new(InMemoryStore::new()),
+            invoker.clone(),
+        ));
+        let config = FunctionQueueConfig {
+            max_retries: 2,
+            backoff_ms: 1,
+            r#type: queue_type.to_string(),
+            message_group_field: (queue_type == "fifo").then(|| "to".to_string()),
+            ..FunctionQueueConfig::default()
+        };
+        builtin
+            .setup_function_queue("emails", &config)
+            .await
+            .unwrap();
+        let receiver = builtin.consume_function_queue("emails", 4).await.unwrap();
+        let queue = "emails".to_string();
+        let consumer = if queue_type == "fifo" {
+            tokio::spawn(run_grouped_fifo(
+                queue,
+                config.clone(),
+                builtin.clone(),
+                invoker,
+                receiver,
+            ))
+        } else {
+            tokio::spawn(run_concurrent(
+                queue,
+                config.clone(),
+                builtin.clone(),
+                invoker,
+                receiver,
+            ))
+        };
+        builtin
+            .publish_to_function_queue(
+                "emails",
+                "mailer::send",
+                json!({"to": "casa-lume"}),
+                "receipt-1",
+                2,
+                1,
+                Some("trace".to_string()),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        for _ in 0..400 {
+            if builtin.dlq_count("emails").await.unwrap() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        consumer.abort();
+        let adapter = Arc::new(SwappableAdapter::new(builtin.clone(), "builtin"));
+        let dead = || async {
+            let input = DlqMessagesInput {
+                topic: "emails".to_string(),
+                offset: 0,
+                limit: 10,
+            };
+            dlq_messages(adapter.clone(), input).await.unwrap()
+        };
+        let message = dead().await.remove(0);
+        let errors: Vec<_> = message.tries.iter().map(|t| t.error.as_str()).collect();
+        assert_eq!(errors, ["refused 1", "refused 2", "refused 3"]);
+        assert_eq!((message.retries, message.error.as_str()), (3, "refused 3"));
+        assert!(message.sent_at.unwrap() <= message.tries[0].at);
+        assert!(message.tries.is_sorted_by_key(|t| t.at));
+        assert_eq!(message.failed_at, message.tries[2].failed_at());
+
+        let fixed = ReplaceInput {
+            queue: "emails".to_string(),
+            message_id: message.id.clone(),
+            data: json!({"to": "casa-lume.com.br"}),
+        };
+        let answer = replace(adapter.clone(), Some(&config), fixed.clone())
+            .await
+            .unwrap();
+        assert!(answer.replaced);
+        assert!(dead().await.is_empty());
+        // The function, its trace and its tries are the envelope's own.
+        let waiting = builtin.waiting("emails", 5).await.unwrap().unwrap();
+        let job = &waiting.jobs[0];
+        assert_eq!(job.id, message.id);
+        assert_eq!(job.payload["data"], json!({"to": "casa-lume.com.br"}));
+        assert_eq!(job.payload["function_id"], "mailer::send");
+        assert_eq!(job.payload["traceparent"], "trace");
+        assert_eq!((job.attempts, job.tries.len()), (0, 0));
+        // Asked again, it changes nothing.
+        let again = replace(adapter, Some(&config), fixed).await.unwrap();
+        assert!(!again.replaced);
+        builtin.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_message_that_gives_up_keeps_why_each_try_failed() {
+        give_up("standard").await;
+    }
+
+    /// A FIFO queue retries in place: its one settlement carries every try.
+    #[tokio::test]
+    async fn a_fifo_message_that_gives_up_keeps_why_each_try_failed() {
+        give_up("fifo").await;
     }
 }

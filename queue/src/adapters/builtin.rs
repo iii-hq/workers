@@ -86,6 +86,7 @@ use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo}
 use crate::store::{Job, QueueStore, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
+use crate::tries::{self, Delivery, Try};
 
 /// `engine/src/builtins/queue.rs` `QueueConfig::default()` (max_attempts).
 const DEFAULT_MAX_RETRIES: u32 = 3;
@@ -155,6 +156,9 @@ pub struct BuiltinAdapter {
     function_consumers: Arc<Mutex<Vec<FunctionConsumerHandle>>>,
     delivery_counter: Arc<AtomicU64>,
     consumer_counter: AtomicU64,
+    /// Why the deliveries about to be NACKed failed, until their NACK keeps
+    /// it with the job.
+    failures: Mutex<HashMap<u64, Vec<Try>>>,
 }
 
 #[derive(Debug)]
@@ -253,6 +257,7 @@ impl BuiltinAdapter {
             function_consumers: Arc::new(Mutex::new(Vec::new())),
             delivery_counter: Arc::new(AtomicU64::new(1)),
             consumer_counter: AtomicU64::new(1),
+            failures: Mutex::new(HashMap::new()),
         }
     }
 
@@ -464,6 +469,76 @@ impl QueueAdapter for BuiltinAdapter {
             if self
                 .store
                 .discard_dlq_message(&queue_name, message_id)
+                .await?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn note_failures(&self, _queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
+        self.failures.lock().await.insert(delivery_id, failed);
+    }
+
+    async fn abilities(&self) -> crate::adapter::Abilities {
+        crate::adapter::Abilities {
+            dead: true,
+            totals: true,
+            waiting: true,
+            replace: true,
+        }
+    }
+
+    async fn waiting(
+        &self,
+        topic: &str,
+        limit: usize,
+    ) -> anyhow::Result<Option<crate::store::Waiting>> {
+        let mut all = crate::store::Waiting::default();
+        for queue_name in self.store_queues(topic).await {
+            let Some(one) = self.store.waiting(&queue_name, limit).await else {
+                return Ok(None);
+            };
+            all.running.extend(one.running);
+            all.waiting += one.waiting;
+            all.retrying += one.retrying;
+            all.jobs.extend(one.jobs);
+        }
+        // Each queue comes in this order; together they are not in it.
+        let now = crate::tries::now_ms();
+        all.jobs.sort_by_key(|job| {
+            let later = job.ready_at_ms > now;
+            (!later, if later { job.ready_at_ms } else { 0 })
+        });
+        all.jobs.truncate(limit);
+        Ok(Some(all))
+    }
+
+    async fn replace_dlq_message(
+        &self,
+        topic: &str,
+        message_id: &str,
+        data: Value,
+    ) -> anyhow::Result<bool> {
+        for queue_name in self.store_queues(topic).await {
+            // A named queue's dead letter is its envelope: only the data in
+            // it changes. Every other one is the data itself.
+            let is_function_queue =
+                queue_name == topic && self.function_queue_configs.read().await.contains_key(topic);
+            let with_data = |payload: &Value| {
+                if is_function_queue
+                    && let Ok(mut envelope) =
+                        serde_json::from_value::<FunctionQueueEnvelope>(payload.clone())
+                {
+                    envelope.data = data.clone();
+                    return serde_json::to_value(envelope).unwrap_or_else(|_| data.clone());
+                }
+                data.clone()
+            };
+            if self
+                .store
+                .replace_dlq_message(&queue_name, message_id, &with_data)
                 .await?
             {
                 return Ok(true);
@@ -776,6 +851,8 @@ impl QueueAdapter for BuiltinAdapter {
         attempt: u32,
         max_retries: u32,
     ) -> anyhow::Result<()> {
+        // Taken first: a delivery that is gone leaves nothing behind.
+        let failed = self.failures.lock().await.remove(&delivery_id);
         let delivery = self
             .function_deliveries
             .lock()
@@ -796,6 +873,7 @@ impl QueueAdapter for BuiltinAdapter {
         // config counts retries after the initial delivery.
         let mut job = delivery.job.clone();
         job.attempts = job.attempts.max(attempt);
+        tries::note(&mut job.tries, failed.into_iter().flatten());
         let nacked = self
             .store
             .nack(
@@ -1168,8 +1246,9 @@ async fn process_job(
     store: &Arc<dyn QueueStore>,
     invoker: &Arc<dyn Invoker>,
     cfg: &PollerConfig,
-    job: Job,
+    mut job: Job,
 ) {
+    let delivery = Delivery::begin();
     let result = cfg
         .subscriber
         .deliver(invoker.as_ref(), job.payload.clone())
@@ -1177,7 +1256,8 @@ async fn process_job(
 
     let settled = match result {
         Ok(_) => store.ack(&cfg.queue_name, &job.id).await,
-        Err(_err) => {
+        Err(error) => {
+            tries::note(&mut job.tries, [delivery.failed(&error)]);
             store
                 .nack(&cfg.queue_name, job, cfg.max_retries, cfg.backoff_ms)
                 .await
@@ -2574,6 +2654,33 @@ mod tests {
         let peeked = adapter.dlq_peek("demo", 0, 10).await.unwrap();
         assert_eq!(peeked.len(), 1);
         assert_eq!(peeked[0]["attempts"], json!(2));
+        let tries = peeked[0]["tries"].as_array().unwrap();
+        assert_eq!(tries.len(), 2);
+        assert!(tries.iter().all(|t| t["error"] == "backend failed"));
+
+        // A topic's dead letter is the data itself: fixed, only the
+        // subscriber that failed gets it again.
+        invoker.fail_backend.store(false, Ordering::SeqCst);
+        let id = peeked[0]["id"].as_str().unwrap();
+        let fixed = json!({"function_id": "data that looks like an envelope"});
+        assert!(
+            adapter
+                .replace_dlq_message("demo", id, fixed.clone())
+                .await
+                .unwrap()
+        );
+        wait_until(|| async { invoker.calls().await.len() == 3 }).await;
+        assert_eq!(
+            invoker.calls().await[2],
+            ("backend".to_string(), fixed.clone())
+        );
+        assert_eq!(adapter.dlq_count("demo").await.unwrap(), 0);
+        assert!(
+            !adapter
+                .replace_dlq_message("demo", id, fixed)
+                .await
+                .unwrap()
+        );
         adapter.shutdown().await;
     }
 
