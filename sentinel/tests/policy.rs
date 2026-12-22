@@ -180,6 +180,26 @@ fn nothing_it_can_call_takes_the_address_of_a_server() {
     assert!(denied("web::fetch"), "not even by somebody else's list");
 }
 
+/// The list can't say which repository, so a read that takes one reads them all.
+#[test]
+fn of_github_an_investigation_has_the_searches_alone() {
+    for reads_code in [true, false] {
+        let github: Vec<_> = investigation_allow(reads_code)
+            .into_iter()
+            .filter(|id| id.starts_with("github::") || id.contains('*'))
+            .collect();
+        assert_eq!(
+            github,
+            [
+                "github::search::code",
+                "github::search::issues",
+                "github::search::prs",
+                "github::search::repos",
+            ]
+        );
+    }
+}
+
 #[test]
 fn there_is_no_code_to_read_without_a_checkout_to_be_held_to() {
     let without = investigation_allow(false);

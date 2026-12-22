@@ -1011,10 +1011,16 @@ pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 ///
 /// Nothing here may take an address, or a name that can hold one. There is no
 /// `web::*`, where a plain GET carries a file, and no GitHub read that takes a
-/// `repo` or an `owner`: `gh` reads `HOST/OWNER/REPO`, and asks that host. They
-/// come back when the github worker says that it checks the name. Never
-/// `github::*`, which also holds `github::exec`, `github::api`, the comments
-/// and the merge.
+/// `repo` or an `owner`: `gh` reads `HOST/OWNER/REPO`, and asks that host.
+///
+/// A github worker that refuses a host (`github::info`, `repo_boundary`) is not
+/// enough to list them here. This list names functions and not what they are
+/// called with, so the agent would read every repository the login of `gh` can
+/// see, and another worker can register `github::info` first and say so. They
+/// come back as a function of this worker's, that names the repository of the
+/// project by itself and asks `engine::functions::info` whose the reads are.
+/// Never `github::*`, which also holds `github::exec`, `github::api`, the
+/// comments and the merge.
 pub const INVESTIGATION_ALLOW: [&str; 16] = [
     "coder::info",
     "coder::read-file",

@@ -160,10 +160,9 @@ What the agent reads can still leave the machine. The provider of its model
 gets the whole conversation, GitHub gets the words of a search, under the login
 of `gh` on this machine, and the diagnosis and its notes go into this worker's
 store. The agent can't pick another server: an address can carry a file out, so
-it has no web, and it reads a repository, a pull request, an issue or a run on
-GitHub only when the `github` worker says that it refuses a repository that
-names a host (`github::info` answers `repo_boundary: true`). A picture in a
-reply is an address too, and a browser that draws the reply asks for it.
+it has no web, and of GitHub it has the searches and no function that takes the
+name of a repository. A picture in a reply is an address too, and a browser that
+draws the reply asks for it.
 
 With a harness from before a session could be held, an investigation gets no
 code to read, and the first message you type in it brings back every function

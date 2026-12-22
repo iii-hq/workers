@@ -82,8 +82,6 @@ struct FakeHarnessState {
     append_fails: bool,
     /// A harness from before a session could ask to be held to its folder.
     cannot_hold: bool,
-    /// The github worker says that it refuses a host in a repository's name.
-    checks_repos: bool,
     /// `stop` closes the pass as the stopped turn's doorbell would.
     doorbell_during_stop: bool,
     /// Rows observed inside the `send` call, to prove the store was written
@@ -171,9 +169,6 @@ impl Harness for FakeHarness {
     }
     async fn holds_to_a_folder(&self) -> bool {
         !self.state.lock().unwrap().cannot_hold
-    }
-    async fn checks_repos(&self) -> bool {
-        self.state.lock().unwrap().checks_repos
     }
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         self.state.lock().unwrap().calls.push(Call::Grant {
@@ -598,20 +593,24 @@ async fn both_turns(fixture: &Fixture) -> Vec<Value> {
     fixture.harness.state.lock().unwrap().requests.clone()
 }
 
-/// `gh` asks whatever host stands in a repository's name.
+/// The harness holds a session to functions, not to what they are called with:
+/// a read that takes a repository would read every one `gh` has a login for.
 #[tokio::test]
-async fn a_repository_on_github_is_read_only_when_its_worker_checks_the_name() {
-    for checks_repos in [false, true] {
-        let f = fixture_with(MODEL, compose_checkout()).await;
-        f.harness.state.lock().unwrap().checks_repos = checks_repos;
-        let turns = both_turns(&f).await;
-        assert_eq!(turns.len(), 2);
-        for turn in turns {
-            let allow = turn["options"]["functions"]["allow"].as_array().unwrap();
-            assert!(allow.contains(&json!("github::search::issues")));
-            assert_eq!(allow.contains(&json!("github::repo::view")), checks_repos);
-            assert_eq!(allow.contains(&json!("github::pr::diff")), checks_repos);
-        }
+async fn neither_turn_brings_a_github_function_that_takes_a_repository() {
+    let turns = both_turns(&fixture_with(MODEL, compose_checkout()).await).await;
+    assert_eq!(turns.len(), 2, "the pass and its nudge");
+    for turn in turns {
+        let allow = turn["options"]["functions"]["allow"].as_array().unwrap();
+        let github: Vec<&str> = allow
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|id| id.starts_with("github::"))
+            .collect();
+        assert!(!github.is_empty());
+        assert!(
+            github.iter().all(|id| id.starts_with("github::search::")),
+            "{github:?}"
+        );
     }
 }
 
