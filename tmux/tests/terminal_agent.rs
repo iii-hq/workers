@@ -101,6 +101,7 @@ fn world(projects: Vec<ProjectFolders>) -> World {
             monitor,
             transcripts: Default::default(),
             projects: Default::default(),
+            codex_homes: Default::default(),
         },
         provider,
     }
@@ -120,9 +121,7 @@ async fn open_agent(w: &World, name: &str, cwd: &str, screen: &Path, agent: &str
             name: Some(name.into()),
             cwd: Some(cwd.into()),
             command: Some(command),
-            window_name: None,
-            remain_on_exit: false,
-            claude: None,
+            ..Default::default()
         },
     )
     .await
@@ -480,9 +479,7 @@ async fn open_scripted(
             name: Some(name.into()),
             cwd: Some("/".into()),
             command: Some(command),
-            window_name: None,
-            remain_on_exit: false,
-            claude: None,
+            ..Default::default()
         },
     )
     .await
