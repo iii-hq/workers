@@ -135,6 +135,18 @@ impl Loaded {
     }
 }
 
+/// Silence after the sound the second pass reads. Without it a recording that
+/// stops with the last word, as one made by holding a button does, comes back
+/// with one word more or a wrong last one.
+const TAIL_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 2 / 5;
+
+fn with_tail(samples: &[f32]) -> Vec<f32> {
+    let mut sound = Vec::with_capacity(samples.len() + TAIL_SAMPLES);
+    sound.extend_from_slice(samples);
+    sound.resize(samples.len() + TAIL_SAMPLES, 0.0);
+    sound
+}
+
 /// A loaded second-pass recognizer.
 pub struct FinalLoaded {
     cpu: OnceLock<Result<OfflineRecognizer, String>>,
@@ -171,11 +183,13 @@ impl FinalLoaded {
             .map_err(Clone::clone)
     }
 
-    /// Decode one utterance. Empty when the model heard nothing.
+    /// Decode one utterance, with [`TAIL_SAMPLES`] of silence after it. Empty
+    /// when the model heard nothing.
     pub async fn refine(self: &Arc<Self>, samples: &[f32]) -> Result<String, String> {
         if samples.is_empty() {
             return Ok(String::new());
         }
+        let samples = &with_tail(samples)[..];
         #[cfg(voice_accelerator)]
         {
             let mut slot = self.accelerator.lock().await;
@@ -1012,6 +1026,14 @@ mod tests {
             },
         ];
         assert_eq!(join_segments(&segs), "Hello world");
+    }
+
+    #[test]
+    fn the_second_pass_reads_a_silence_after_the_last_word() {
+        let sound = with_tail(&[0.5, -0.5]);
+        assert_eq!(sound.len(), 2 + TAIL_SAMPLES);
+        assert_eq!(sound[..2], [0.5, -0.5]);
+        assert!(sound[2..].iter().all(|sample| *sample == 0.0));
     }
 
     #[test]
