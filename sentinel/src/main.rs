@@ -29,15 +29,12 @@ use sentinel::iii_runtime::{
 use sentinel::ingest::{Ingest, ring::PhantomRing};
 use sentinel::investigation::Investigations;
 use sentinel::investigation::proxies::Proxies;
-use sentinel::normalize::Normalizer;
 use sentinel::observers::Observers;
 use sentinel::registry::Registry;
 use sentinel::service::Service;
 use sentinel::store::Store;
 use sentinel::triage::Triage;
-use sentinel::{
-    Counters, IngestJob, Redactor, configuration, dependencies, events, functions, manifest,
-};
+use sentinel::{Counters, IngestJob, configuration, dependencies, events, functions, manifest};
 use tokio::sync::RwLock;
 
 /// How often the observers are reconciled and stale work is swept.
@@ -228,8 +225,7 @@ async fn claim_dependencies(
     observers: Observers,
     deps: Arc<functions::Deps<IiiRegistry>>,
 ) {
-    dependencies::claim(store.clone(), queue, counters).await;
-    tokio::spawn(rescan_store(store, config.clone()));
+    dependencies::claim(store, queue, counters).await;
 
     let mut interval = tokio::time::interval(RECOVERY_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -244,19 +240,6 @@ async fn claim_dependencies(
         let events = deps.investigations.reconcile().await;
         functions::broadcast(&deps, events).await;
         interval.tick().await;
-    }
-}
-
-/// Take out of the store what an older redactor let in, once.
-async fn rescan_store(store: Arc<Store<IiiDb>>, config: sentinel::ConfigCell) {
-    let config = config.read().await.clone();
-    let redactor = Redactor::new(&config.redaction.patterns).unwrap_or_default();
-    let normalizer = Normalizer::new(&config.fingerprint.identity_numbers);
-    match sentinel::rescan::rescan(&store, &redactor, &normalizer).await {
-        Ok(0) => {}
-        Ok(rows) => tracing::info!(rows, "redacted what an older version had stored"),
-        // The next start picks it up again.
-        Err(error) => tracing::warn!(%error, "could not go through the store again"),
     }
 }
 

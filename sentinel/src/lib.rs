@@ -35,7 +35,6 @@ pub mod observers;
 pub mod offload;
 pub mod redact;
 pub mod registry;
-pub mod rescan;
 pub mod retention;
 pub mod service;
 mod status;
