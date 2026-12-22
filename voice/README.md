@@ -538,24 +538,8 @@ to a dictation or a call stays in memory and is never written to disk, to a log
 or to a trace; local synthesis and an external Whisper command use a private
 temporary file that is deleted at once.
 
-iii's workers record what their functions get and answer on their trace spans,
-which the engine keeps on disk (30 days unless `iii-observability` says
-otherwise). This worker never does, whatever `III_DISABLE_TRACE_PAYLOADS` says,
-so neither the sound nor the words of a dictation are there; `voice::doctor`
-says so in `keeps: { sound: false, words: false }`, as the process runs. Others
-still do:
-
-- **The function that gets the events** is somebody else's. A worker on an iii
-  SDK that receives `voice::call::*` events records their `audio_base64`, and
-  one that observes `voice::on-transcript` or `voice::on-call` the words, unless
-  it sets `III_DISABLE_TRACE_PAYLOADS=1`.
-- **A call's words** are messages of a conversation: the harness and
-  session-manager keep them, in the conversation and in their traces, as they
-  keep what is typed. The harness also labels every span of a turn, in this
-  worker too, with the first 30 characters of its message and the title of its
-  conversation.
-- **With the `router` backends** the sound goes through llm-router and the
-  provider's worker, and stays in their traces.
+What it sends is below, and what the engine's traces keep of it is in
+[What the traces keep](#what-the-traces-keep).
 
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
@@ -619,7 +603,45 @@ the `openai` backend with an empty `api_key`.
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
-| `voice::doctor` | Backends, model state, the clean-up model, open sessions. |
+| `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
+
+## What the traces keep
+
+iii's workers record what their functions get and answer on their trace spans,
+which the engine keeps on its machine, for 30 days unless `iii-observability`
+says otherwise. This worker never records them, whatever
+`III_DISABLE_TRACE_PAYLOADS` says, and its errors name the field they refuse
+instead of repeating it. Its spans keep names, times and errors.
+
+Other workers still record what this one sends them. `voice::doctor` says what
+that comes to for a dictation, as the worker is configured now:
+
+```json
+"keeps": { "sound": false, "words": true }
+```
+
+| | `sound` is `true` | `words` is `true` |
+| --- | --- | --- |
+| `stt.backend: router` | yes: llm-router gets the audio | yes |
+| `stt.cleanup.enabled` (the default) | no: the clean-up sends text only | yes: llm-router gets the transcript |
+| Neither | no | no |
+
+It speaks of dictations alone. With `tts.backend: router`, llm-router gets the
+text to read aloud and answers its sound. A worker that observes
+`voice::on-transcript` records the words itself, and the harness labels every
+span of an agent's turn with the start of its message. Without `keeps`, the
+worker is older than the field, and its traces keep both.
+
+A call is not a dictation, and more workers handle it:
+
+- **Its words** are messages of a conversation, kept like any that is typed: in
+  the conversation, and in the traces of the workers a turn goes through (the
+  harness, session-manager, `state`, `context-manager`, `queue`,
+  `approval-gate` and llm-router).
+- **Its sound**, what the voice reads, goes to the function that gets the
+  `voice::call::*` events, and that is somebody else's: a worker on an iii SDK
+  records their `audio_base64` unless it sets `III_DISABLE_TRACE_PAYLOADS=1`.
+  Who observes `voice::on-call` gets the words, without the sound.
 
 ## Events
 

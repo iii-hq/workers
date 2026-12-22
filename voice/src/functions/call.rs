@@ -93,11 +93,11 @@ fn refusal(code: &str, message: impl Into<String>) -> String {
     json!({ "code": code, "message": message.into() }).to_string()
 }
 
-fn refused(call_id: &str, refused: Refused) -> String {
+fn refused(refused: Refused) -> String {
     match refused {
         Refused::NotFound => refusal(
             "call_not_found",
-            format!("no call `{call_id}`; start one with voice::call::start"),
+            "no call with this call_id; start one with voice::call::start",
         ),
         Refused::Stranger => refusal(
             "wrong_call_token",
@@ -184,7 +184,7 @@ async fn check_side_chat(state: &AppState, session_id: &str) -> Result<(), Strin
     if !of("side_chat_of") || of("side_chat_question") {
         return Err(refusal(
             "not_a_side_chat",
-            format!("`{session_id}` is not a side chat; open one with harness::side-chat::open"),
+            "this session is not a side chat; open one with harness::side-chat::open",
         ));
     }
     waiting(&state.iii, session_id)
@@ -318,7 +318,6 @@ pub struct PushResponse {
 }
 
 pub async fn push(state: &AppState, req: PushRequest) -> Result<PushResponse, String> {
-    let refused = |error| refused(&req.call_id, error);
     let call = state
         .calls
         .get(&req.call_id, &req.call_token)
@@ -356,7 +355,6 @@ pub struct CutResponse {
 }
 
 pub async fn cut(state: &AppState, req: CutRequest) -> Result<CutResponse, String> {
-    let refused = |error| refused(&req.call_id, error);
     let call = state
         .calls
         .get(&req.call_id, &req.call_token)
@@ -389,7 +387,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
     let call = state
         .calls
         .get(&req.call_id, &req.call_token)
-        .map_err(|error| refused(&req.call_id, error))?;
+        .map_err(refused)?;
     let summary = call.end(EndReason::Stopped).await;
     Ok(StopResponse {
         call_id: call.id.clone(),
@@ -440,7 +438,7 @@ mod tests {
 
     #[test]
     fn who_only_heard_of_a_call_is_refused() {
-        let refusal: Value = serde_json::from_str(&refused("c_1", Refused::Stranger)).unwrap();
+        let refusal: Value = serde_json::from_str(&refused(Refused::Stranger)).unwrap();
         assert_eq!(refusal["code"], "wrong_call_token");
         // An app from before the token learns the same.
         let old: PushRequest =

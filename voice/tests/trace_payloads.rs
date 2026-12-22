@@ -195,6 +195,28 @@ async fn speech_service(sound: Vec<u8>) -> u16 {
     port
 }
 
+/// The spans that ended in one frame of telemetry. The SDK also announces each
+/// span as it starts, by the same name, with a zero end and no payload yet:
+/// that one proves nothing.
+fn ended_spans(frame: &[u8]) -> Vec<String> {
+    let json = frame.iter().position(|byte| *byte == b'{');
+    let Some(Ok(batch)) = json.map(|at| serde_json::from_slice::<Value>(&frame[at..])) else {
+        return Vec::new();
+    };
+    let each = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
+    each(&batch, "resourceSpans")
+        .iter()
+        .flat_map(|resource| each(resource, "scopeSpans"))
+        .flat_map(|scope| each(&scope, "spans"))
+        .filter(|span| {
+            span["endTimeUnixNano"]
+                .as_str()
+                .is_some_and(|end| end != "0")
+        })
+        .filter_map(|span| span["name"].as_str().map(str::to_string))
+        .collect()
+}
+
 fn holds(bytes: &[u8], what: &str) -> bool {
     bytes.windows(what.len()).any(|w| w == what.as_bytes())
 }
@@ -206,6 +228,8 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     let voice: Vec<u8> = (0..4_800u32).map(|i| (i * 11 % 241) as u8).collect();
     let service = speech_service(voice.clone()).await;
     let engine = Engine::start(json!({
+        // It would send the words of a dictation to another worker.
+        "stt": { "cleanup": { "enabled": false } },
         "tts": {
             "backend": "openai",
             "openai": { "base_url": format!("http://127.0.0.1:{service}/v1") },
@@ -236,6 +260,32 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         (
             "voice::call::push",
             json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": base64(&microphone) }),
+        ),
+        // The same in the wrong fields: a refusal is kept with its span.
+        (
+            "voice::dictation::push",
+            json!({ "session_id": base64(&microphone), "seq": 1, "pcm16_base64": "" }),
+        ),
+        (
+            "voice::dictation::push",
+            json!({ "session_id": "d_0", "seq": base64(&microphone), "pcm16_base64": "" }),
+        ),
+        ("voice::transcribe", json!({ "path": base64(&microphone) })),
+        (
+            "voice::speak",
+            json!({ "text": "Hi", "text_format": WORDS }),
+        ),
+        (
+            "voice::call::push",
+            json!({ "call_id": base64(&microphone), "seq": 1, "pcm16_base64": "" }),
+        ),
+        (
+            "voice::call::push",
+            json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": "", "playing": base64(&microphone) }),
+        ),
+        (
+            "voice::call::start",
+            json!({ "session_id": base64(&microphone), "output_function_id": "app::voice-call" }),
         ),
         ("voice::speak", json!({ "text": WORDS })),
         ("voice::doctor", json!({})),
@@ -284,7 +334,20 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         "{doctor}"
     );
 
-    // Its spans leave in batches, the last one as it stops.
+    // A span carries its payloads once it ends, and leaves in a later batch.
+    for (function_id, _) in &calls {
+        let span = format!("execute {function_id}");
+        let made = calls.iter().filter(|(id, _)| id == function_id).count();
+        engine
+            .until(&format!("the ended spans of {function_id}"), |engine| {
+                let wire = engine.wire.lock().unwrap();
+                let frames = wire.iter().filter(|(path, _)| path == "/otel");
+                let ended = frames.flat_map(|(_, bytes)| ended_spans(bytes));
+                (ended.filter(|name| *name == span).count() >= made).then_some(())
+            })
+            .await;
+    }
+
     let stopped = Command::new("kill")
         .args(["-TERM", &worker.0.id().to_string()])
         .status()
@@ -300,13 +363,6 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     let logged = std::fs::read(&log).unwrap();
     std::fs::remove_file(&log).unwrap();
     assert!(holds(&logged, "voice worker ready"), "the log was not kept");
-    for (function_id, _) in &calls {
-        let span = format!("execute {function_id}");
-        assert!(
-            traces.iter().any(|(_, bytes)| holds(bytes, &span)),
-            "the trace of {function_id} never arrived: nothing was checked"
-        );
-    }
     // Any part of it, wherever it would start.
     let marks = [
         ("the microphone", base64(&microphone)[400..480].to_string()),

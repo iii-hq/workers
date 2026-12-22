@@ -24,6 +24,7 @@ use crate::call::driver::Calls;
 use crate::configuration::ConfigCell;
 use crate::engine::Engine;
 use crate::events::Emitter;
+use crate::refusal::Checked;
 use crate::session::Sessions;
 use crate::tts::Speaker;
 
@@ -121,9 +122,12 @@ macro_rules! register {
         let state = $state.clone();
         $iii.register_function(
             $id,
-            RegisterFunction::new_async(move |req| {
+            RegisterFunction::new_async(move |Checked { request, sent }| {
                 let state = state.clone();
-                async move { $handler(&state, req).await.map_err(Error::Handler) }
+                async move {
+                    let answer = $handler(&state, request).await;
+                    answer.map_err(|error| Error::Handler(sent.hide(error)))
+                }
             })
             .description($desc)
             .observable(!SEALED.contains(&$id))
