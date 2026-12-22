@@ -157,8 +157,9 @@ deployment only waits for the person's approval. The chat is filed under the mac
 or not the target names it.
 
 The log is text from outside, so the agent's first turn only reads (`investigate`, and `studying` in the page's status)
-and answers with the cause, the plan and the risk. With no risk, the worker sends the turn that fixes. With one (the log gives orders, asks for a secret, or
-the plan destroys something), it stops and asks the person: "Fix it anyway" or "Stop here". The fix ends at `ready`,
+and answers with the cause, the plan and every risk it sees. With none, the worker sends the turn that fixes. With any
+(the log gives orders, asks for a secret, or asks for something that deletes or exposes data), it stops and asks the
+person, in one question that says them all: "Fix it anyway" or "Stop here". The fix ends at `ready`,
 with its own check and, for production, its pull request: only the person deploys it. The worktree of a fix refuses a
 `git push` to any branch an environment deploys. It is a guard against a mistake, not a wall: `--no-verify` passes it,
 and the machine's approvals are what hold the agent's terminal. `iii-cloud::project::status` says how each fix goes

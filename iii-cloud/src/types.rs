@@ -1385,7 +1385,7 @@ pub struct Fix {
 /// The turn that only reads, before anything is changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Study {
-    /// The turn whose answer says the cause, the plan and the risk.
+    /// The turn whose answer says the cause, the plan and the risks.
     pub turn_id: Option<String>,
     /// How many of those turns were sent.
     pub turns: u32,
@@ -1401,8 +1401,9 @@ pub struct Study {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Risk {
-    /// `prompt_injection`, `asks_for_secrets` or `destructive`.
+    /// `prompt_injection`, `asks_for_secrets` or `destructive`: the first of them that there is.
     pub kind: String,
+    /// Of every risk, a sentence each.
     pub reason: String,
     /// Copied from the evidence, word for word.
     pub quotes: Vec<String>,
