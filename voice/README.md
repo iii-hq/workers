@@ -628,11 +628,13 @@ that comes to for a dictation, as the worker is configured now:
 | `stt.cleanup.enabled` (the default) | no: the clean-up sends text only | yes: llm-router gets the transcript |
 | Neither | no | no |
 
-It speaks of dictations alone. With `tts.backend: router`, llm-router gets the
-text to read aloud and answers its sound. A worker that observes
-`voice::on-transcript` records the words itself, and the harness labels every
-span of an agent's turn with the start of its message. Without `keeps`, the
-worker is older than the field, and its traces keep both.
+`cleanup` in `voice::dictation::stop` turns the clean-up on or off for that
+dictation alone, whatever `keeps` says. `keeps` speaks of dictations alone. With
+`tts.backend: router`, llm-router gets the text to read aloud and answers its
+sound. A worker that observes `voice::on-transcript` records the words itself,
+and the harness labels every span of an agent's turn with the start of its
+message. Without `keeps`, the worker is older than the field, and its traces
+keep both.
 
 A call is not a dictation, and more workers handle it:
 

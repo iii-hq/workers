@@ -439,12 +439,12 @@ that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
 `options.voice: { heard?, returnable? }` says that the message was said aloud
-and that its reply will be read aloud (the voice worker's calls send it). In a side chat a
-`side-chat-voice` notice, told once while it stays in the window, asks for at
-most three short sentences of plain prose that name file and line in brackets,
-says that the words may be misheard, somebody else's or the agent's own from the
-speaker, and asks to confirm before anything hard to undo;
-the first typed message after it gets one that takes it back. `heard` is the
+and that its reply will be read aloud (the voice worker's calls send it). In a
+side chat a `side-chat-voice` notice, told once while it stays in the window,
+asks for at most three short sentences of plain prose that name file and line in
+brackets, says that the words may be misheard, somebody else's or the agent's
+own from the speaker, and asks to confirm before anything hard to undo; the
+first typed message after it gets one that takes it back. `heard` is the
 end of what the person heard of the last reply before cutting it (`""`:
 nothing), told once in a `side-chat-voice-cut` notice. Notices, not the system
 prompt: the side chat keeps reading its conversation's prompt cache.
