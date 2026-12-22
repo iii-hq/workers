@@ -781,6 +781,9 @@ async fn the_switch_is_in_force_once_it_answers_and_writes_nothing_else() {
     assert_eq!(stack.engine.lock().unwrap().entry, off, "the template too");
     assert_eq!(stack.recall().await["retrieval"], HYBRID);
     assert_eq!(stack.reached(), ["openai"]);
+    let tried = json!({ "bank": BANK, "query": "which port has billing" });
+    let preview = stack.call("memory::preview", tried.clone()).await;
+    assert_eq!(preview["retrieval"], HYBRID, "{preview}");
 
     assert_eq!(
         switch(&stack, true).await,
@@ -789,6 +792,9 @@ async fn the_switch_is_in_force_once_it_answers_and_writes_nothing_else() {
     assert_eq!(stack.engine.lock().unwrap().entry, written);
     let sent = stack.engine.lock().unwrap().reached.len();
     assert_eq!(stack.recall().await["retrieval"], LEXICAL);
+    // Nor by the vector a provider gave before for this very question.
+    let preview = stack.call("memory::preview", tried).await;
+    assert_eq!(preview["retrieval"], LEXICAL, "{preview}");
     assert_eq!(stack.engine.lock().unwrap().reached.len(), sent);
 
     // An entry it can't read is not written over.

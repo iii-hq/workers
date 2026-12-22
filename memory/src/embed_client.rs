@@ -305,13 +305,14 @@ pub async fn backfill_bank(deps: Arc<Deps>, bank_name: String) {
     }
 }
 
+/// Why a backfill pass failed: `router::embed` with its target, or the write,
+/// which is of no target.
+type BackfillError = (Option<EmbedTarget>, String);
+
 /// Per bank, the latest failure of a backfill pass, kept until a pass leaves
-/// the bank with nothing to embed: of `router::embed` with its target, or of
-/// the write, which is of no target.
-fn embed_errors() -> std::sync::MutexGuard<'static, HashMap<String, (Option<EmbedTarget>, String)>>
-{
-    static ERRORS: OnceLock<Mutex<HashMap<String, (Option<EmbedTarget>, String)>>> =
-        OnceLock::new();
+/// the bank with nothing to embed.
+fn embed_errors() -> std::sync::MutexGuard<'static, HashMap<String, BackfillError>> {
+    static ERRORS: OnceLock<Mutex<HashMap<String, BackfillError>>> = OnceLock::new();
     ERRORS
         .get_or_init(Default::default)
         .lock()
