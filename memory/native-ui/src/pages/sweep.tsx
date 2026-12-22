@@ -97,6 +97,9 @@ const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
 const PANE = 372
 /** Of the columns, by their id. */
 const WIDTHS = { text: 300, where: 128, said: 88, last: 92, told: 116 }
+// Outside the component: a new function makes the grid go over every row again.
+const quiet = () => 'muted' as const
+const endsSoon = (row: SweepRow) => (row.ends ? 'attention' : 'muted')
 /** What the table has for a row's words in a window that has no room for all of its columns; null: it has. */
 const cramped = (): number | null => {
   const { text, where, said, last, told } = WIDTHS
@@ -374,7 +377,7 @@ function Table(props: { sweep: Sweeping }) {
         id: 'last',
         title: gone() ? 'Gone' : 'Last',
         width: WIDTHS.last,
-        tone: () => 'muted',
+        tone: quiet,
         summary: { kind: 'text', text: `${today((m) => m.gone ?? m.last)} today` },
       },
       {
@@ -382,7 +385,7 @@ function Table(props: { sweep: Sweeping }) {
         title: 'Told',
         width: WIDTHS.told,
         sortable: !gone(),
-        tone: (row) => (row.ends ? 'attention' : 'muted'),
+        tone: endsSoon,
         ...(gone() ? {} : { summary: { kind: 'text' as const, text: `${ending} run${ending === 1 ? 's' : ''} out` } }),
       },
     ]
