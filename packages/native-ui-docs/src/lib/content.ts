@@ -113,7 +113,7 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.app\` | \`{ key: 'worker:<ns>', ns }\` |
 | \`iii.call(fn, payload?, { timeoutMs? })\` | Calls a function of the app's own namespace. |
 | \`iii.on(fn, { args?, filters? }, handler)\` | Observes a function of the app's namespace; returns an unsubscribe. |
-| \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`; from a widget, \`push\` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget. |
+| \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`; from a widget, \`push\` opens the app with the page on top (catalogue 6; before it, a widget's own \`open\` does), within 5 s of a touch on a widget. |
 | \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. From a [widget](/widget) the three questions are \`forbidden\`. |
 | \`iii.chat\` | \`start(text)\`, \`open(session)\`: the app's Chat (catalogue 6). |
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
@@ -180,7 +180,7 @@ api-ui
 
 ## The Chat
 
-Catalogue 6. \`iii.chat.start(text)\` opens the app's Chat at a new conversation with \`text\` (up to ${catalog.limits.maxChatTextChars.toLocaleString('en-US')} characters) in its field: nothing is sent, the person reads it, changes it and sends it. The text is words and nothing else: a \`#file(…)\`, a mention or a \`/\` command in it attaches and runs nothing. \`iii.chat.open(session)\` opens a conversation that exists. Both resolve \`true\` when the Chat opened, and \`false\` when the environment has no Chat or no such conversation. From a [widget](/widget) both need a touch of the last 5 s, as \`iii.nav.push\`; else they are \`forbidden\`.
+Catalogue 6. \`iii.chat.start(text)\` opens the app's Chat at a new conversation with \`text\` (up to ${catalog.limits.maxChatTextChars.toLocaleString('en-US')} characters) in its field: nothing is sent, the person reads it, changes it and sends it. It may be a stranger's: the app keeps as words each form that its composers, the engine and Claude Code read as more. A \`#file(…)\`, a mention and a \`/skill:…\` get a character nobody sees after their sign; a \`/\`, \`!\` or \`&\` that starts the text, and an \`@\` before a path that leaves the folder or is hidden, get a backslash before it. A file of the folder (\`@src/a.ts\`) may still be attached: the agent works there already. \`iii.chat.open(session)\` opens a conversation that exists. Both resolve \`true\` when the Chat opened, and \`false\` when the environment has no Chat or no such conversation. From a [widget](/widget) both need a touch of the last 5 s, as \`iii.nav.push\`; else they are \`forbidden\`.
 
 \`\`\`example
 api-chat

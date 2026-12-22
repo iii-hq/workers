@@ -418,13 +418,14 @@ export function BarsPage() {
       </Section>
       <Section title="READ, AND THERE WAS NONE; NOT READ">
         <Chart testTag="br-zeros" kind="bar" series={[4, 0, 0, 2, null, null, 0, 5]} zeros height={90} />
+        <Chart testTag="br-zeros-small" kind="bar" series={[0, 420, 1, 380, 0, 2, null, 510]} zeros height={90} />
         <Chart
           testTag="br-zeros-opposed"
           kind="bar"
           stack="opposed"
           series={[
-            [4, 0, 0, 2, null, 0],
-            [1, 3, 0, 0, null, null],
+            [400, 0, 0, 2, null, 0, 1],
+            [1, 300, 0, 0, null, null, 280],
           ]}
           zeros
           height={120}

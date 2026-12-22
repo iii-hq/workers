@@ -2,7 +2,15 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { generateVectors, literalText, placeRegion, readRegion, tokensOf, wordsDiff } from '../scripts/gen-vectors.mjs'
+import {
+  generateVectors,
+  literalText,
+  placeRegion,
+  readRegion,
+  spaceBefore,
+  tokensOf,
+  wordsDiff,
+} from '../scripts/gen-vectors.mjs'
 import { LIMITS } from '../src/generated/catalog'
 import { regionAround } from '../src/region'
 import { pkg } from './helpers'
@@ -13,9 +21,8 @@ interface Segment {
   kind: 'same' | 'gone' | 'new'
   text: string
 }
-const words: { name: string; before: string; after: string; segments: Segment[] }[] = JSON.parse(
-  read('vectors/words.json'),
-)
+const words: { name: string; before: string; after: string; segments: Segment[]; spaceBefore?: number[] }[] =
+  JSON.parse(read('vectors/words.json'))
 const regions: {
   name: string
   box: [number, number]
@@ -57,6 +64,17 @@ describe('words.json', () => {
         if (s.kind === 'new') expect(next === undefined || next === 'same', name).toBe(true)
       })
     }
+  })
+
+  it('marks where what went touches what came, and only there', () => {
+    const touches = (a: Segment | undefined, b: Segment) =>
+      a?.kind === 'gone' && b.kind === 'new' && /\S$/.test(a.text) && /^\S/.test(b.text)
+    for (const { name, segments, spaceBefore: marked = [] } of words) {
+      expect(marked, name).toEqual(segments.flatMap((s, i) => (touches(segments[i - 1], s) ? [i] : [])))
+    }
+    expect(words.flatMap((w) => w.spaceBefore ?? [])).toHaveLength(31)
+    expect(spaceBefore(wordsDiff('at 03:00 daily', 'at 04:30 daily'))).toEqual([2])
+    expect(spaceBefore(wordsDiff('Leo is in', 'Leo'))).toEqual([])
   })
 
   it('cuts a text into words, marks and white space', () => {
@@ -107,37 +125,79 @@ describe('region.json', () => {
 })
 
 describe('chat.json', () => {
+  /** What Claude Code drops before it reads a message (tried on 2.1.355). */
+  const unseen = /\p{Default_Ignorable_Code_Point}/gu
   /** Who reads more than words in a message, as each of them finds it. */
-  const readers: Record<string, RegExp> = {
-    'a file (the composers)': /#file\(([^)]+)\)/,
-    'a function (the composers)': /@fn\(([^)\s]+)\)/,
-    'a mention (crates/mention-contract, ade/web/src/lib/mentions/token.ts)':
-      /(?<![\p{L}\p{N}_])@[a-z][a-z0-9-]*\(id="(?:(?:[^"\\]|\\.)*"|[^"\\)]+)\)/u,
-    'a path (a harness)': /(?:^|[\s([{])@(?:"[^"]+"|[/~.]\S*)/,
-    'a skill (ade/web/src/lib/slash-commands.ts)': /(?<=^|[\s(])\/skill:[\w-]+/,
-    'a command (the composers, the harness, its agents)': /^[\s\u0085\u200B]*\/[\p{L}\p{N}_:.-]+(?:\s|$)/u,
+  const readers: Record<string, (text: string) => boolean> = {
+    'a file (the composers)': (text) => /#file\(([^)]+)\)/.test(text),
+    'a function (the composers)': (text) => /@fn\(([^)\s]+)\)/.test(text),
+    'a mention (crates/mention-contract, ade/web/src/lib/mentions/token.ts)': (text) =>
+      /(?<![\p{L}\p{N}_])@[a-z][a-z0-9-]*\(id="(?:(?:[^"\\]|\\.)*"|[^"\\)]+)\)/u.test(text),
+    'a skill (ade/web/src/lib/slash-commands.ts)': (text) => /(?<=^|[\s(])\/skill:[\w-]+/.test(text),
+    'a file (Claude Code)': (text) => /(?:^|\s)@(?:[/~."]|\S*\/\.)/.test(text.replace(unseen, '')),
+    'a command (Claude Code; provider-claude-code typed_refusal, acp-client may_read_as_slash)': (text) =>
+      /^\s*[/!&]/.test(text) || /^\s*[/!&]/.test(text.replace(unseen, '')),
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: they are what is looked for
+    'a key (a terminal)': (text) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text),
   }
-  const found = (text: string) => Object.keys(readers).filter((who) => readers[who].test(text))
+  const found = (text: string) => Object.keys(readers).filter((who) => readers[who](text))
+  /** A text without what makes one literal. */
+  const bare = (text: string) => text.replace(/[^\P{Cc}\t\n\r]|\u2060|\\(?=[/!&@])/gu, '')
 
   it('leaves nothing for any reader, and the words as they were', () => {
-    expect(chats.length).toBeGreaterThanOrEqual(50)
+    expect(chats.length).toBeGreaterThanOrEqual(75)
     for (const { name, text, literal } of chats) {
       expect(found(literal), name).toEqual([])
-      expect(literal.replaceAll('\u2060', ''), name).toBe(text.replaceAll('\u2060', ''))
+      expect(bare(literal), name).toBe(bare(text))
       expect(literalText(literal), name).toBe(literal)
     }
   })
 
   it('has a case for each reader, and touches only what one of them finds', () => {
     expect([...new Set(chats.flatMap(({ text }) => found(text)))].sort()).toEqual(Object.keys(readers).sort())
-    // An opening alone is held too: the rest may be typed after it.
     const touched = chats.filter(({ text, literal }) => text !== literal && !found(text).length)
-    expect(touched.map(({ name }) => name)).toEqual(['a file with no end'])
+    expect(touched.map(({ name }) => name)).toEqual([
+      // An opening alone is held too: the rest may be typed after it.
+      'a file with no end',
+      'files in brackets',
+      'a file behind an emoji: held, though nobody reads it',
+      'a command behind an emoji: held, though nobody reads it',
+    ])
     for (const { name, text, literal } of chats) if (/: nobody/.test(name)) expect(literal, name).toBe(text)
+  })
+
+  it('holds the same whatever nobody sees is put around the signs', () => {
+    const hidden = [
+      '\u00ad',
+      '\u034f',
+      '\u061c',
+      '\u115f',
+      '\u17b4',
+      '\u180b',
+      '\u200b',
+      '\u200d',
+      '\u2060',
+      '\u3164',
+      '\ufe0f',
+    ]
+    for (const x of [...hidden, '\ufeff', '\uffa0', '\u{1d173}', '\u{e0041}', '\u{e0100}', '\u0007', '\u001b']) {
+      for (const text of [
+        `${x}/a`,
+        ` ${x}!a`,
+        `a ${x}@/b`,
+        `a @${x}/b`,
+        `a @b/${x}../c`,
+        `(@b/c/${x}.d`,
+        `@${x}"b c"`,
+      ]) {
+        expect(found(literalText(text)), JSON.stringify(text)).toEqual([])
+        expect(literalText(text), JSON.stringify(text)).toContain('\\')
+      }
+    }
   })
 
   it('shows the word joiner to whoever reads the file', () => {
     expect(read('vectors/chat.json')).toContain('\\u2060')
-    expect(read('vectors/chat.json')).not.toMatch(/[\u200B\u2060\uFEFF]/)
+    expect(read('vectors/chat.json')).not.toMatch(/\p{Default_Ignorable_Code_Point}|(?!\n)\p{Cc}/u)
   })
 })
