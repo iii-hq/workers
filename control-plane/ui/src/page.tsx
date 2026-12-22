@@ -16,12 +16,12 @@ import {
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, MessageSquare, Pause, Plus, RefreshCw, Sparkles, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchFederation } from './api'
+import { fetchFederation, type WorkSnapshot } from './api'
 import { fetchChannels, fetchOrigin, firstInstruction, markSeen } from './api-company'
 import { activityCommands, AskBar, focusAskBar, openConversationOf, useActivityChat } from './askbar'
 import type { HistoryFilters } from './board-data'
 import { Briefing } from './briefing'
-import { setChatSession, setSelection } from './chat-context'
+import { setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
 import { contextOf, isTicket } from './company'
 import { DoneLine, useQuestion } from './confirm-view'
@@ -36,7 +36,7 @@ import { useIsPhone, useWidth } from './media'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
 import { heavyChip, stillHeavy } from './heavy'
-import { isCatchingUp, isUnresponsive, queueEntries, stripView, workViewState } from './model'
+import { queueEntries, STARTING_STRIP, stripView, workViewState } from './model'
 import { hasMessageBox, ownActivityId } from './model-detail'
 import { channelDown, type GroupBy, isMessageItem, messageThreadOf, settleUnlinked, splitMessages, threadIdOf } from './model-messages'
 import { bulkCounts, flagsOf, isScheduled } from './model-work'
@@ -45,11 +45,12 @@ import { openInTerminal } from './outside'
 import { PreviewHost } from './preview'
 import { QueueCard, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
+import { pictureOf, readPicture } from './picture'
 import { useStarted } from './started'
 import { JustStarted } from './started-view'
+import { Shown, SLOW_MS, StartSteps, useKeepPicture, useLasting } from './starting'
 import { MachineStrip } from './strip'
 import type { ActivityDetail, ActivitySummary, AttentionItem, OriginLink } from './types'
-import { MapDrawing } from './ui'
 import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './views'
 import { NO_FILTERS, type Filters, type MessagePageHandlers, WorkError, WorkSkeleton, WorkView, type WorkPageHandlers } from './work'
 
@@ -58,6 +59,8 @@ export const DETAIL_PAGE_ID = 'control-plane-activity'
 
 const VIEWS = ['work', 'attention', 'resources', 'history', 'policies', 'sharing'] as const
 export type ViewId = (typeof VIEWS)[number]
+
+const NONE: never[] = []
 
 function isView(value: unknown): value is ViewId {
   return typeof value === 'string' && (VIEWS as readonly string[]).includes(value)
@@ -101,7 +104,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   }, [view])
   const work = useWork(host)
   const machine = useMachine(host)
-  const following = useLiveState(work, machine)
+  const following = useLiveState(host, work, machine)
   const chat = useActivityChat(host)
   const [scope, setScope] = useBriefingScope()
   const summary = useSummary(host, scope)
@@ -119,7 +122,16 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     if (context?.new_work) setAsked(context.new_work)
   }, [context, pane.panelContext?.id, setView])
 
-  const raw = work.data
+  // While the machine starts, or before the first answer, the page shows the last picture it kept (contract 5.8).
+  const [picture] = useState(readPicture)
+  const slow = useLasting(work.data == null, SLOW_MS)
+  const paused = following.state === 'paused'
+  const ready = work.data?.status.state === 'ready'
+  const starting = !paused && !ready && (work.data != null || slow)
+  const pictured = !ready && picture != null
+  const raw = pictured ? picture.work : work.data
+  /** When what the page shows is from, once it is not now any more. */
+  const oldAt = pictured ? picture.at : paused && work.data ? following.at : null
   // Q13 (a): what no project holds stays out of every count; the Other messages fold reads `raw`.
   const snapshot = useMemo(() => (raw ? settleUnlinked(raw) : raw), [raw])
   const active = snapshot?.active ?? []
@@ -128,10 +140,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     error: work.error,
     activeCount: active.length,
     completedCount: snapshot?.completed.length ?? 0,
-    status: snapshot?.status.state ?? null,
   }
   const state = workViewState(load)
-  const unresponsive = isUnresponsive(load)
   const phone = useIsPhone()
   const known = useMemo(() => new Map<string, ActivitySummary>(active.map((a) => [a.id, a])), [active])
   useEffect(() => {
@@ -148,7 +158,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     },
     [known, snapshot],
   )
-  const strip = stripView(machine.summary, active, unresponsive)
+  const strip = starting ? STARTING_STRIP : stripView(machine.summary, active)
   const projects = useMemo(() => snapshot?.projects ?? [], [snapshot])
   const projectName = useCallback((id: string | null) => projects.find((p) => p.id === id)?.name ?? null, [projects])
 
@@ -157,7 +167,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const narrow = width > 0 && width < 720
   const small = narrow || phone
   const side = wide && view === 'work'
-  const heavy = useMemo(() => (unresponsive ? [] : stillHeavy(machine.summary?.heavy, new Set(snapshot?.completed.map((a) => a.id)))), [machine.summary, snapshot, unresponsive])
+  const heavy = useMemo(() => (oldAt != null ? [] : stillHeavy(machine.summary?.heavy, new Set(snapshot?.completed.map((a) => a.id)))), [machine.summary, snapshot, oldAt])
   const flags = useMemo(() => flagsOf(snapshot?.attention ?? [], known, heavy), [snapshot, known, heavy])
   const question = useQuestion({
     host,
@@ -183,14 +193,15 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   }, [filterProject, selectedActivity])
 
   // "Since you last looked" moves when the person leaves Activity after the briefing was visible.
-  useMarkSeen(() => void markSeen(host.iii), view === 'work' && state === 'ready')
+  useMarkSeen(() => void markSeen(host.iii), view === 'work' && state === 'ready' && oldAt == null)
 
   const link = federation.data?.link
-  const others = othersChip(summary.data?.other_machines)
+  const seen = summary.data ?? picture?.summary ?? null
+  const others = othersChip(seen?.other_machines)
   const signedOut = link?.state === 'signed_out' || link?.state === 'worker_missing'
-  const chips = useMemo(() => (summary.data ? projectChips(summary.data, projects) : []), [summary.data, projects])
+  const chips = useMemo(() => (seen ? projectChips(seen, projects) : []), [seen, projects])
   const order = useMemo(() => chips.map((c) => c.id), [chips])
-  const browsers = summary.data ? newBrowsers(federation.data?.chat_keys, summary.data.window.from) : 0
+  const browsers = seen ? newBrowsers(federation.data?.chat_keys, seen.window.from) : 0
 
   // A message thread has no activity detail: the row, a click or Enter, opens the message screen.
   const openThread = useCallback(
@@ -315,7 +326,9 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenChannel: (row) => openChannel(snapshot?.attention.find((i) => i.id === row.itemId)?.activity_id ?? null),
     channelDown: (channel) => channelDown(channelRows.data, channel),
   }
-  const messageRows = useMessageRows(host, raw?.attention ?? [], raw?.active ?? [], projectName)
+  const liveMessages = useMessageRows(host, (!pictured && raw?.attention) || NONE, raw?.active ?? NONE, projectName)
+  const messageRows = pictured ? picture.messages : liveMessages
+  useKeepPicture(host, PAGE_ID, ready && !work.error && work.data && summary.data ? () => pictureOf({ work: work.data as WorkSnapshot, messages: liveMessages, summary: summary.data, machine: federation.data?.machine_name ?? picture?.machine ?? null }) : null, work.at)
 
   // The commands of the palette.
   useEffect(() => {
@@ -460,7 +473,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else {
       body = <SharingView host={host} active={active} />
     }
-  } else if (state === 'loading') body = <WorkSkeleton phone={small} />
+  } else if (state === 'loading' && !starting) body = <WorkSkeleton phone={small} />
+  else if (starting && !pictured) body = null
   else if (state === 'error') body = <WorkError message={work.error ?? ''} onRetry={work.refresh} />
   else if (snapshot) {
     const rowLine = lineAt('row') && question.request?.target.activity_id ? { id: question.request.target.activity_id, node: lineAt('row') } : null
@@ -544,7 +558,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           selectedId={selectedId}
           onSelect={onSelect}
           onOpenAttention={() => setView('attention')}
-          summary={summary.data}
+          summary={seen}
           order={order}
           beside={sideOpen ? (question.panel ? 'preview' : 'detail') : null}
           marks={question.marks}
@@ -569,7 +583,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           started={<JustStarted started={started} selectedId={selectedId} onOpen={onOpen} onOpenChat={(id) => openConversationOf(host, id)} phone={small} />}
           briefing={
             <Briefing
-              summary={summary}
+              summary={{ ...summary, data: seen }}
               scope={scope}
               onScope={setScope}
               projects={projects}
@@ -577,12 +591,10 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               onSelectProject={(id) => setFilters({ ...filters, project: id ?? 'all' })}
               newBrowsers={browsers}
               onOpenBrowsers={() => setView('sharing')}
-              offline={unresponsive}
+              asOf={following.state === 'reconnecting' && !pictured ? following.at : null}
               phone={small}
             />
           }
-          dim={unresponsive}
-          catchingUp={isCatchingUp(load.status)}
           messageHandlers={messageHandlers}
           messageRows={messageRows}
           scheduleCounts={schedules.data && scheduleCounts(splitHousekeeping(schedules.data.rows).rows)}
@@ -630,29 +642,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         </>
       )
     }
-    body = (
-      <>
-        {body}
-        {unresponsive && (
-          <div className="cp-ui-over">
-            <div className="cp-ui-card" role="alert">
-              <MapDrawing kind="broken" />
-              <StatusPanel
-                variant="alert"
-                headline="The control plane isn't responding"
-                detail="Your work keeps running."
-                action={
-                  <Button size="sm" variant="secondary" onClick={work.refresh}>
-                    <RefreshCw size={16} />
-                    Retry
-                  </Button>
-                }
-              />
-            </div>
-          </div>
-        )}
-      </>
-    )
   }
 
   const newWorkView = newWork && (
@@ -666,7 +655,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       ticket={newWork.ticket}
       from={newWork.from}
       phone={small}
-      offline={unresponsive}
+      offline={paused}
       onMade={({ activityId, scheduled, ticket }) => {
         setNewWork(null)
         setView('work')
@@ -687,6 +676,11 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       onOpenModels={() => host.panels?.openScreen?.({ screen: 'workers' })}
     />
   )
+  // Everything again; a client that gave up only comes back with the page.
+  const reload = () => {
+    if (following.gaveUp) window.location.reload()
+    else for (const read of [work, machine, summary, schedules, federation, channelRows]) read.refresh()
+  }
   // One text box per screen: where another one is open, the ask bar leaves and the header asks instead.
   const writing = Boolean((small && drillOpen && selectedSchedule) || (view === 'work' && (message != null || (!question.panel && selectedActivity != null && hasMessageBox(selectedActivity)))))
   const startWork = (
@@ -711,28 +705,36 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
                 Ask
               </Button>
             )}
-            <Button size="sm" variant="ghost" aria-pressed={chat.isOpen} onClick={chat.isOpen ? chat.close : chat.open} disabled={!chat.available}>
+            <Button size="sm" variant="ghost" aria-pressed={chat.isOpen} aria-label="Chat" onClick={chat.isOpen ? chat.close : chat.open} disabled={!chat.available}>
               <MessageSquare size={16} />
-              Chat
+              {!(small && paused) && 'Chat'}
             </Button>
             <LiveBadge
-              live={following.state === 'live'}
-              error={following.state === 'paused'}
-              label={following.state === 'reconnecting' ? (following.at == null ? 'Connecting…' : 'Reconnecting…') : undefined}
+              live={!starting && following.state === 'live'}
+              busy={!starting && following.state === 'reconnecting'}
+              label={starting ? 'Starting' : paused ? 'Paused' : following.state === 'live' ? undefined : following.at == null ? 'Connecting…' : 'Reconnecting…'}
+              title={paused ? "The control plane isn't answering. Your work keeps running." : undefined}
             />
+            {paused && (
+              <Button size="sm" variant="secondary" onClick={reload}>
+                <RefreshCw size={16} />
+                Reload
+              </Button>
+            )}
           </>
         }
       />
       <MachineStrip
         view={strip}
-        perCore={unresponsive ? null : machine.perCore}
+        perCore={starting ? null : machine.perCore}
         heavy={heavyChip(heavy)}
         line={question.stopping ? null : lineAt('strip')}
         stopping={question.stopping}
         stopped={question.stopped}
         sorted={view === 'work' && filters.show === 'all' && filters.sort === 'cpu'}
-        loading={machine.summary == null && !unresponsive && work.loading}
+        loading={machine.summary == null && !starting && !paused && work.loading}
         phone={small}
+        old={paused}
         onSort={() => (view === 'work' && filters.show === 'all' && filters.sort === 'cpu' ? setFilters({ ...filters, sort: 'tree' }) : showBy('cpu'))}
         onShow={showBy}
         onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
@@ -764,21 +766,22 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
                       }))}
                     />
                   </div>
-                  {!small && startWork}
+                  {!small && !starting && startWork}
                 </div>
               )}
-              {body}
+              {starting && <StartSteps machine={federation.data?.machine_name ?? picture?.machine ?? null} />}
+              <Shown at={oldAt}>{body}</Shown>
             </div>
           </div>
           {!writing && (
             <div className={`cp-fs-dock ${small ? 'is-narrow' : ''}`}>
               <div className="cp-fs-dock-in">
-                {small && (
+                {small && !starting && (
                   <Button className="cp-fs-new" size="lg" variant="primary" aria-label="New work" onClick={handlers.onNewWork}>
                     <Plus size={18} />
                   </Button>
                 )}
-                <AskBar host={host} projects={projects} narrow={small} offline={unresponsive} />
+                <AskBar host={host} projects={projects} narrow={small} offline={paused} starting={starting} />
               </div>
             </div>
           )}

@@ -20,7 +20,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { Check, ChevronDown, ChevronRight, Folder, History, KeyRound, RefreshCw, Ticket, X } from '@iii-workers/icons'
+import { Check, ChevronDown, ChevronRight, Folder, History, KeyRound, LoaderCircle, RefreshCw, Ticket, X } from '@iii-workers/icons'
 import { useMemo } from 'react'
 import {
   BRIEFING_SCOPES,
@@ -39,7 +39,7 @@ import {
   stripFits,
   ticketsLine,
 } from './company'
-import { briefingLine } from './first'
+import { asOf, briefingLine } from './first'
 import type { Live } from './live'
 import { useWidth } from './media'
 import type { ProjectRow, SummaryResponse } from './types'
@@ -176,14 +176,12 @@ function BriefingBody({
   selectedId,
   onSelect,
   onOpenProjectSelect,
-  dim,
 }: {
   projects: BriefingProject[]
   columns: number
   selectedId: string | null
   onSelect: (id: string | null) => void
   onOpenProjectSelect?: () => void
-  dim: boolean
 }) {
   const { shown, more } = splitBriefing(projects, columns)
   return (
@@ -194,7 +192,7 @@ function BriefingBody({
             key={p.id}
             project={p}
             selected={selectedId === p.id}
-            dim={dim || (selectedId != null && selectedId !== p.id)}
+            dim={selectedId != null && selectedId !== p.id}
             onSelect={() => onSelect(selectedId === p.id ? null : p.id)}
           />
         ))}
@@ -223,11 +221,12 @@ export interface BriefingProps {
   newBrowsers: number
   /** Sharing, where each browser is listed with Block. */
   onOpenBrowsers: () => void
-  offline?: boolean
+  /** Connecting again: when what it says is from. */
+  asOf: number | null
   phone: boolean
 }
 
-export function Briefing({ summary: live, scope, onScope, projects: rows, selectedProjectId, onSelectProject, onOpenProjectSelect, newBrowsers, onOpenBrowsers, offline, phone }: BriefingProps) {
+export function Briefing({ summary: live, scope, onScope, projects: rows, selectedProjectId, onSelectProject, onOpenProjectSelect, newBrowsers, onOpenBrowsers, asOf: old, phone }: BriefingProps) {
   const [open, setOpen] = usePaneState<boolean>('control-plane:briefing:open', false)
   const summary = live.data
   const { ref, width } = useWidth()
@@ -257,7 +256,7 @@ export function Briefing({ summary: live, scope, onScope, projects: rows, select
     <section className="cp-fs-briefing" aria-label="Briefing" ref={ref}>
       <div className={`cp-fs-brief ${phone ? 'is-phone' : ''}`}>
         <button type="button" className="cp-fs-brief-t" aria-expanded={open} aria-label={[title, words.length ? words.map((w) => w.text).join(', ') : 'nothing new'].join(': ')} disabled={!summary} onClick={() => setOpen(!open)} />
-        <History size={16} aria-hidden="true" />
+        {old != null || live.loading ? <LoaderCircle size={16} className="iii-ui-spin" aria-hidden="true" /> : <History size={16} aria-hidden="true" />}
         <b>{title}</b>
         {!summary && <Skeleton className="cp-ui-sk" style={{ width: 160 }} />}
         {summary && words.length === 0 && <span className="cp-ui-faint">Nothing new</span>}
@@ -281,6 +280,7 @@ export function Briefing({ summary: live, scope, onScope, projects: rows, select
           )
         })}
         {!phone && <span className="cp-ui-sp" />}
+        {old != null && !phone && <span className="cp-ui-faint">{asOf(old).replace('As', 'as')}</span>}
         {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
       </div>
       {open && summary && (
@@ -293,7 +293,7 @@ export function Briefing({ summary: live, scope, onScope, projects: rows, select
           </div>
           {projects.length === 0 && <EmptyState compact icon={Folder} title="No projects yet" description="A project appears here when work runs in one of its folders. Start an agent with New work." />}
           {quiet && <p className="cp-co-note">{quietLine(projects.length)}</p>}
-          <BriefingBody projects={projects} columns={columns} selectedId={selectedProjectId} onSelect={onSelectProject} onOpenProjectSelect={onOpenProjectSelect} dim={Boolean(offline)} />
+          <BriefingBody projects={projects} columns={columns} selectedId={selectedProjectId} onSelect={onSelectProject} onOpenProjectSelect={onOpenProjectSelect} />
         </div>
       )}
     </section>

@@ -13,7 +13,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Eyebrow,
   IconButton,
   Popover,
   PopoverContent,
@@ -39,7 +38,6 @@ import {
   isAccepted,
   isMessageItem,
   isRefusal,
-  type MessageChannelId,
   type MessageGroup,
   type MessageRowModel,
   messageRow,
@@ -353,7 +351,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
             <span className="cp-wk-need-x1">
               <b>{names}</b> <span>{[row.project?.name ?? row.where, age].filter(Boolean).join(' · ')}</span>
             </span>
-            <span className="cp-wk-need-x2">“{row.firstLine}”</span>
+            <span className="cp-wk-need-x2">{row.firstLine ? `“${row.firstLine}”` : row.where}</span>
           </button>
           <span className="cp-wk-need-a">
             {answered ? (
@@ -379,9 +377,11 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
           <b>{names}</b>
           <span className="cp-ui-faint cp-ms-where">{row.where}</span>
         </span>
-        <button type="button" className="cp-ms-quote" onClick={() => handlers.onOpenMessage(row, 'reply')} title={row.firstLine}>
-          <span className="cp-ui-trunc">“{row.firstLine}”</span>
-        </button>
+        {row.firstLine && (
+          <button type="button" className="cp-ms-quote" onClick={() => handlers.onOpenMessage(row, 'reply')} title={row.firstLine}>
+            <span className="cp-ui-trunc">“{row.firstLine}”</span>
+          </button>
+        )}
         <span className="cp-ms-r">
           {projectChip}
           <span className="cp-wk-age">{age}</span>

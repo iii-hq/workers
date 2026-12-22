@@ -120,31 +120,3 @@ export function FactList({ rows }: { rows: { label: string; value: ReactNode; mo
     </dl>
   )
 }
-
-/** One-sentence drawings for empty, loading and error states are the kit's EmptyState and StatusPanel; this is the small map drawing they sit on. */
-export function MapDrawing({ kind }: { kind: 'empty' | 'assembling' | 'broken' }) {
-  return (
-    // lint-allow no-inline-svg: a state drawing, not an icon
-    <svg className={`cp-ui-drawing is-${kind}`} viewBox="0 0 160 80" width={160} height={80} aria-hidden="true">
-      <rect className="cp-ui-d-rg" x={6} y={6} width={148} height={68} rx={12} />
-      {kind === 'broken' ? (
-        <>
-          <path className="cp-ui-d-ed" d="M34,40 L66,40" />
-          <path className="cp-ui-d-ed" d="M94,40 L126,40" />
-          <circle className="cp-ui-d-nd" cx={26} cy={40} r={8} />
-          <circle className="cp-ui-d-nd" cx={134} cy={40} r={8} />
-        </>
-      ) : (
-        <>
-          <path className="cp-ui-d-ed" d="M44,40 C60,40 64,24 80,24" />
-          <path className="cp-ui-d-ed" d="M44,40 C60,40 64,56 80,56" />
-          <path className="cp-ui-d-ed" d="M96,24 L116,24" />
-          <circle className="cp-ui-d-nd" cx={34} cy={40} r={10} />
-          <circle className="cp-ui-d-nd" cx={88} cy={24} r={8} />
-          <circle className="cp-ui-d-nd" cx={88} cy={56} r={8} />
-          <circle className="cp-ui-d-nd" cx={126} cy={24} r={6} />
-        </>
-      )}
-    </svg>
-  )
-}

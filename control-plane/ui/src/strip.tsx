@@ -26,6 +26,8 @@ export interface MachineStripProps {
   sorted: boolean
   loading: boolean
   phone: boolean
+  /** What it says is from before: grey, and nothing in it answers a click. */
+  old: boolean
   onSort: () => void
   onShow: (sort: 'cpu' | 'memory') => void
   onStop: (heavy: Heavy) => void
@@ -33,14 +35,14 @@ export interface MachineStripProps {
 }
 
 /** The machine strip on top of every view: what is heavy or its health, then CPU in cores, memory, agents and cost. */
-export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, sorted, loading, phone, onSort, onShow, onStop, onOpenHistory }: MachineStripProps) {
+export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, sorted, loading, phone, old, onSort, onShow, onStop, onOpenHistory }: MachineStripProps) {
   const clear = stopped?.clear
   useEffect(() => {
     if (!clear) return
     const timer = setTimeout(clear, STOPPED_MS)
     return () => clearTimeout(timer)
   }, [clear])
-  const cls = `cp-ui-strip ${phone ? 'is-narrow' : ''}`
+  const cls = `cp-ui-strip ${phone ? 'is-narrow' : ''} ${old ? 'is-old' : ''}`
   if (loading) {
     return (
       <Toolbar className={cls} aria-label="Loading this machine's numbers" role="status">
@@ -130,8 +132,8 @@ export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, so
       {!phone && (
         <span className="cp-ui-mi">
           <span className="cp-ui-k">Agents</span>
-          <Slots count={view.agents} working={view.agentsWorking} />
-          <span className="cp-ui-v">{view.agents}</span>
+          <Slots count={view.agents ?? 0} working={view.agentsWorking} />
+          <span className="cp-ui-v">{view.agents ?? '—'}</span>
         </span>
       )}
       {!phone && view.cost && (

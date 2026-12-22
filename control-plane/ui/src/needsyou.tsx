@@ -59,7 +59,7 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
     case 'approval':
       return { who, what: item.subject?.value ? <>wants to call <code>{item.subject.value}</code></> : (item.title ?? 'wants your OK') }
     case 'question':
-      return { who, what: <>asks <q>{questionText(item)}</q></> }
+      return { who, what: item.title || item.description ? <>asks <q>{questionText(item)}</q></> : 'has a question for you' }
     case 'orphan':
       return { who, what: 'kept running after its session ended, and nothing uses it' }
     case 'failure':
@@ -375,7 +375,6 @@ export function NeedsYouPanel({
   narrow,
   now,
   onOpenAttention,
-  dim,
 }: {
   items: AttentionItem[]
   /** The messages that wait (Q13: the ones with a project). */
@@ -388,7 +387,6 @@ export function NeedsYouPanel({
   narrow: boolean
   now: number
   onOpenAttention: () => void
-  dim?: boolean
 }) {
   const reduced = useReducedMotion()
   const visible = items.filter((i) => i.kind !== 'resource_warning' && !isMessageItem(i))
@@ -421,7 +419,7 @@ export function NeedsYouPanel({
   }, [items])
   if (shown.length === 0 && closed.length === 0 && people.length === 0) return null
   return (
-    <section className={`cp-wk-needs is-waiting ${dim ? 'is-dim' : ''}`} aria-label="Needs you">
+    <section className="cp-wk-needs is-waiting" aria-label="Needs you">
       <div className="cp-wk-needs-h">
         <span>Needs you</span>
         <span className="cp-wk-needs-n">{total}</span>

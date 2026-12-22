@@ -216,9 +216,11 @@ export interface AskBarProps {
   narrow?: boolean
   /** The page cannot reach iii: the field stays, with what to do. */
   offline?: boolean
+  /** The machine is still starting: the field waits for it. */
+  starting?: boolean
 }
 
-export function AskBar({ host, projects, narrow, offline }: AskBarProps) {
+export function AskBar({ host, projects, narrow, offline, starting }: AskBarProps) {
   const chat = useActivityChat(host)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -234,7 +236,7 @@ export function AskBar({ host, projects, narrow, offline }: AskBarProps) {
   })
 
   const context = effectiveContext(useChatState())
-  const unavailable = !chat.available
+  const unavailable = !chat.available || Boolean(starting)
   const send = async () => {
     const value = text.trim()
     if (!value || busy || unavailable) return
@@ -280,7 +282,7 @@ export function AskBar({ host, projects, narrow, offline }: AskBarProps) {
           onChange={setText}
           disabled={unavailable}
           aria-label="Ask this machine"
-          placeholder={unavailable ? "Chat isn't available on this machine" : offline ? "Can't reach iii: the chat can't see this machine's work" : askPlaceholder(Boolean(narrow))}
+          placeholder={!chat.available && !starting ? "Chat isn't available on this machine" : offline ? (narrow ? "Can't reach iii" : "Can't reach iii: the chat can't see this machine's work") : askPlaceholder(Boolean(narrow))}
           onFocus={(e) => {
             if (!back.current) back.current = document.activeElement === e.currentTarget ? null : (document.activeElement as HTMLElement | null)
           }}

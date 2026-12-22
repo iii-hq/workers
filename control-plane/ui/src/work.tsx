@@ -8,7 +8,7 @@
  */
 
 import { EmptyState, Skeleton, StatusDot } from '@iii-dev/console-ui'
-import { Activity, LoaderCircle, SearchX } from '@iii-workers/icons'
+import { Activity, SearchX } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import type { WorkSnapshot } from './api'
 import { FilterBar } from './filters'
@@ -77,8 +77,6 @@ export interface WorkViewProps {
   started?: ReactNode
   marks?: TreeCtx['marks']
   line?: TreeCtx['line']
-  dim?: boolean
-  catchingUp?: boolean
   /** The messages: opening one, its channel, and which channels are disconnected. */
   messageHandlers: MessagePageHandlers
   /** The open message items as rows, read once by the page. */
@@ -219,7 +217,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, marks = null, line = null, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -319,7 +317,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const others = !filtering && <OtherMessages rows={otherMessages} handlers={msg} narrow={narrow} now={now} />
 
   return (
-    <div ref={setRoot} className={`cp-wk-work ${narrow ? 'is-narrow' : ''} ${dim ? 'is-dim' : ''}`} onKeyDown={keys.onKeyDown} onFocus={keys.onFocus}>
+    <div ref={setRoot} className={`cp-wk-work ${narrow ? 'is-narrow' : ''}`} onKeyDown={keys.onKeyDown} onFocus={keys.onFocus}>
       {result}
       {started}
       {beside !== 'preview' && !lens && (
@@ -333,18 +331,12 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
           narrow={narrow}
           now={now}
           onOpenAttention={onOpenAttention}
-          dim={catchingUp}
         />
       )}
       {beside == null && !lens && briefing}
       {beside == null && (
         <div className="cp-fs-row">
           {!(lens && (phone || narrow)) && <Counts words={schedulesOnly ? (scheduleCounts ? scheduleWords(scheduleCounts) : []) : countLine(counts, { heavy: heavyCount, outside: project || phone || narrow ? 0 : outsideCount(active) })} />}
-          {catchingUp && (
-            <span className="cp-wk-chip">
-              <LoaderCircle size={16} className="iii-ui-spin" /> Catching up
-            </span>
-          )}
           <FilterBar filters={filters} onFilters={onFilters} projects={projects} messages={needMessages.length} schedules={scheduleCounts?.total ?? 0} phone={phone || narrow} groupBy={groupBy} onGroupBy={onGroupBy} />
         </div>
       )}

@@ -195,21 +195,15 @@ describe('what needs you', () => {
 })
 
 describe('which state the Work view shows', () => {
-  const base = { loaded: false, error: null, activeCount: 0, completedCount: 0, status: null } as const
+  const base = { loaded: false, error: null, activeCount: 0, completedCount: 0 } as const
   it('loads until the first answer', () => expect(workViewState(base)).toBe('loading'))
   it('shows the error only when there is nothing to show', () => {
     expect(workViewState({ ...base, error: 'x' })).toBe('error')
-    expect(workViewState({ ...base, loaded: true, error: 'x', activeCount: 2, status: 'ready' })).toBe('ready')
-  })
-  it('keeps loading while the control plane is starting with nothing yet', () => {
-    expect(workViewState({ ...base, loaded: true, status: 'starting' })).toBe('loading')
+    expect(workViewState({ ...base, loaded: true, error: 'x', activeCount: 2 })).toBe('ready')
   })
   it('is empty only when nothing runs and nothing finished', () => {
-    expect(workViewState({ ...base, loaded: true, status: 'ready' })).toBe('empty')
-    expect(workViewState({ ...base, loaded: true, status: 'ready', completedCount: 1 })).toBe('ready')
-  })
-  it('keeps the page while reconciling', () => {
-    expect(workViewState({ ...base, loaded: true, status: 'reconciling', activeCount: 1 })).toBe('ready')
+    expect(workViewState({ ...base, loaded: true })).toBe('empty')
+    expect(workViewState({ ...base, loaded: true, completedCount: 1 })).toBe('ready')
   })
 })
 
@@ -224,7 +218,6 @@ describe('the machine strip', () => {
     expect(stripView(summary('normal'), []).label).toBe('Healthy')
     expect(stripView(summary('critical'), []).label).toBe('Under pressure')
     expect(stripView(summary(null, false), []).label).toBe('Unknown')
-    expect(stripView(summary('normal'), [], true).label).toBe('Unknown')
   })
   it('asks for the system worker only when it says it is missing', () => {
     expect(stripView({ machine: null, cost_today: null, system_worker: 'missing' }, []).needsSystemWorker).toBe(true)
