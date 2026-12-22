@@ -359,7 +359,7 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
             }
         })
         .description("Internal durable job consumer; commit effects before queue ack.")
-        .metadata(titles::metadata("github::webhooks::process")),
+        .metadata(json!({ "internal": true })),
     );
     let s = service.clone();
     iii.register_function(

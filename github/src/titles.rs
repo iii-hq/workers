@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-const TITLES: [(&str, &str); 65] = [
+const TITLES: [(&str, &str); 64] = [
     ("github::pending", "See what waits for you"),
     ("github::item", "Read one pull request or issue"),
     ("github::info", "See which version runs here"),
@@ -91,10 +91,6 @@ const TITLES: [(&str, &str); 65] = [
     ),
     ("github::setup::enable-webhooks", "Turn webhooks on or off"),
     ("github::webhooks::receive", "Take in an event from GitHub"),
-    (
-        "github::webhooks::process",
-        "Handle one event from the queue",
-    ),
     (
         "github::webhooks::tunnel-changed",
         "Follow a change of the tunnel",
