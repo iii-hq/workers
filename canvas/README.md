@@ -133,7 +133,10 @@ address); one that points at another server shows as a box with the host. An
 embed, such as a video, is a box with its host and a button that shows that
 one, or opens it in a new tab when the embed would bring a script along. An
 `iframe` element with HTML of its own never runs. The scene keeps all of
-them as they were written. The editor's own fonts come from unpkg.com.
+them as they were written. A page copied from the web pastes as its text.
+From a scene's `appState` the board takes its grid and its background; what
+is open or selected in the editor is the person's. The editor's own fonts
+come from unpkg.com.
 
 ## Configuration
 

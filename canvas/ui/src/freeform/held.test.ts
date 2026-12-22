@@ -23,8 +23,20 @@ describe('isInline', () => {
 
 it('names the host of a web address only', () => {
   expect(webHost('https://data@stranger.example:8443/x')).toBe('stranger.example:8443')
+  expect(webHost('https://my_site.stranger.example/x')).toBe('my_site.stranger.example')
+  expect(webHost('http://[::1]:3113/x')).toBe('[::1]:3113')
+  expect(webHost('http://127.0.0.1/x')).toBe('127.0.0.1')
+  expect(webHost('https://café.example/x')).toBe('xn--caf-dma.example')
   expect(webHost('javascript:alert(1)')).toBeNull()
   expect(webHost('')).toBeNull()
+})
+
+it('names no host with a character of another kind', () => {
+  for (const name of ['a&b', 'a&#64;b', "a'b", 'a"b', 'a(b)', 'a;b', 'a,b', 'a%26b']) {
+    const url = `https://${name}.stranger.example/a.png`
+    expect(webHost(url)).toBeNull()
+    expect(decodeURIComponent(heldPicture(url))).toContain('another place')
+  }
 })
 
 it('opens a site whose embed is a page with a script in a tab', () => {

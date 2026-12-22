@@ -13,11 +13,17 @@ export function isInline(url: string): boolean {
   }
 }
 
-/** The host a web address points at; null for anything else. */
+/** A host as written in letters, digits, dots, dashes and underscores, or an
+    IPv6 address, with its port. */
+const PLAIN_HOST = /^([\w.-]+|\[[\da-f:.]+\])(:\d+)?$/
+
+/** The host a web address points at; null for anything else, and for a host
+    with another character in it. */
 export function webHost(url: string): string | null {
   try {
     const { protocol, host } = new URL(url)
-    return protocol === 'https:' || protocol === 'http:' ? host : null
+    const isWeb = protocol === 'https:' || protocol === 'http:'
+    return isWeb && PLAIN_HOST.test(host) ? host : null
   } catch {
     return null
   }
@@ -33,7 +39,6 @@ export function opensInATab(host: string): boolean {
 
 /** A drawing for a picture that is not in the scene, with its host. */
 export function heldPicture(url: string): string {
-  // A parsed host has no character that means something in SVG.
   const host = webHost(url) ?? 'another place'
   const size = Math.min(18, Math.floor(480 / host.length))
   const svg =

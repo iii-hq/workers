@@ -31,6 +31,7 @@ export interface FreeformBundle {
   convertToExcalidrawElements: typeof import('@excalidraw/excalidraw').convertToExcalidrawElements
   exportToBlob: typeof import('@excalidraw/excalidraw').exportToBlob
   exportToSvg: typeof import('@excalidraw/excalidraw').exportToSvg
+  normalizeLink: typeof import('@excalidraw/excalidraw').normalizeLink
   parseMermaidToExcalidraw: typeof import('@excalidraw/mermaid-to-excalidraw').parseMermaidToExcalidraw
   serializeAsJSON: typeof import('@excalidraw/excalidraw').serializeAsJSON
   excalidrawCss: string

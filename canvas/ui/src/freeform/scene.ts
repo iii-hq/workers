@@ -14,18 +14,16 @@ export interface ParsedScene {
 }
 
 /**
- * appState keys that must never be replayed into a mounting excalidraw:
- * `collaborators` deserializes as a plain object where the runtime expects a
- * Map (the classic `.forEach is not a function` crash), and the
- * geometry/viewport keys describe the pane the scene was SAVED in, not the
- * pane it is opening in.
+ * The appState keys that belong to a board: its grid and its background, the
+ * same four excalidraw saves. The others set up the editor (what is open or
+ * selected, the mode it is in, the size of its pane), and that is the
+ * person's, not the scene's.
  */
-const DROPPED_APP_STATE_KEYS = new Set([
-  'collaborators',
-  'width',
-  'height',
-  'offsetTop',
-  'offsetLeft',
+const BOARD_APP_STATE_KEYS = new Set([
+  'gridSize',
+  'gridStep',
+  'gridModeEnabled',
+  'viewBackgroundColor',
 ])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -36,13 +34,13 @@ function blankScene(): ParsedScene {
   return { elements: [], appState: {}, files: {} }
 }
 
-/** Strip the appState keys that break (or mislead) a fresh mount. */
+/** Keep what a scene says of its board, and nothing about the editor. */
 export function sanitizeAppState(
   raw: Record<string, unknown>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(raw)) {
-    if (!DROPPED_APP_STATE_KEYS.has(key)) out[key] = value
+    if (BOARD_APP_STATE_KEYS.has(key)) out[key] = value
   }
   return out
 }

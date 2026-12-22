@@ -418,6 +418,13 @@
   pointer-events: auto;
 }
 
+/* A drawing in the library, as excalidraw has it: the dark board's colours,
+   and the item is dragged, not the picture. */
+[data-iii-ui='canvas'] .library-unit__dragger > img {
+  filter: var(--theme-filter);
+  pointer-events: none;
+}
+
 /* Export cluster option chips (bg / light-dark). */
 [data-iii-ui='canvas'] .cv-export {
   display: inline-flex;

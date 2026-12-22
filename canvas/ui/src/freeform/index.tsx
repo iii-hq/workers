@@ -468,13 +468,23 @@ function FreeformEditor({
       if (shownEmbeds.has(key)) return null
       return (
         <HeldEmbed
-          link={link ?? ''}
+          // The address as excalidraw loads it, so the host named is that one.
+          link={bundle.normalizeLink(link ?? '')}
           onShow={() => setShownEmbeds((shown) => new Set(shown).add(key))}
         />
       )
     },
-    [shownEmbeds],
+    [bundle, shownEmbeds],
   )
+
+  // Excalidraw pastes the text of a copied page. Its pictures are only
+  // addresses, so they stay behind, and the person is told.
+  const tellLeftOut = useCallback((_: unknown, event: ClipboardEvent | null) => {
+    if (hasWebPicture(event?.clipboardData?.getData('text/html') ?? '')) {
+      apiRef.current?.setToast({ message: LEFT_OUT, closable: true })
+    }
+    return true
+  }, [])
 
   const Excalidraw = bundle.Excalidraw
   // ParsedScene is structurally a subset of ExcalidrawInitialDataState;
@@ -515,11 +525,20 @@ function FreeformEditor({
           initialData={excalidrawInitialData}
           theme={theme}
           onChange={handleChange}
+          onPaste={tellLeftOut}
           renderEmbeddable={renderEmbeddable}
         />
       </div>
     </div>
   )
+}
+
+const LEFT_OUT = 'A picture from another site is not pasted. Copy the picture itself to add it.'
+
+/** True when copied HTML shows a picture by its web address. */
+function hasWebPicture(html: string): boolean {
+  const { images } = new DOMParser().parseFromString(html, 'text/html')
+  return [...images].some((image) => image.getAttribute('src')?.startsWith('http'))
 }
 
 /** Stands in for an embed (a video, a design) until the person asks for it:

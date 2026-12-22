@@ -24,10 +24,11 @@
  */
 
 import { statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'
 import esbuild from 'esbuild'
+
+import { buildGuarded } from './guard-excalidraw.mjs'
 
 const SIZE_CAP = 8 * 1024 * 1024
 
@@ -55,64 +56,6 @@ const stubExcalidrawLocales = {
       { filter: /@excalidraw\/excalidraw\/dist\/prod\/locales\/.*\.js$/ },
       () => ({ contents: 'export default {}', loader: 'js' }),
     )
-  },
-}
-
-/**
- * The places where excalidraw reaches outside the scene, each replaced by a
- * name from src/freeform/guard.tsx. The patterns follow the pinned version's
- * minified code, so a bump that moves one stops the build instead of quietly
- * opening it again.
- */
-const EXCALIDRAW_GUARDS = [
-  // The frame of an `iframe` or `embeddable` element.
-  { name: 'frame', find: /\("iframe",\{ref:/g, put: '(CanvasFrame,{ref:' },
-  // A picture of the scene, on the board and in a PNG.
-  {
-    name: 'picture',
-    find: /(new Image;[^;]{0,80}\.src=)([\w$]+)\}/g,
-    put: '$1canvasPicture($2)}',
-  },
-  // The same picture in an SVG.
-  {
-    name: 'picture in an svg',
-    find: /\.setAttribute\("href",([\w$]+\.dataURL)\)/g,
-    put: '.setAttribute("href",canvasPicture($1))',
-  },
-  // An embed in an SVG is a link, never a frame: the library's dialog puts
-  // that SVG in the page.
-  { name: 'embed in an svg', find: /[\w$]+\.renderEmbeddables===!1\|\|/g, put: '!0||' },
-  // The pictures of pasted HTML.
-  {
-    name: 'pasted picture',
-    find: /fetch(\([\w$]+\)\}catch\{throw new Error\("Error: failed to fetch image")/g,
-    put: 'canvasFetchPicture$1',
-  },
-]
-
-const guardExcalidraw = {
-  name: 'guard-excalidraw',
-  setup(build) {
-    const found = new Map()
-    build.onStart(() => found.clear())
-    build.onLoad(
-      { filter: /@excalidraw\/excalidraw\/dist\/prod\/[^/]+\.js$/ },
-      async ({ path }) => {
-        let contents = await readFile(path, 'utf8')
-        for (const { name, find, put } of EXCALIDRAW_GUARDS) {
-          found.set(name, (found.get(name) ?? 0) + (contents.match(find)?.length ?? 0))
-          contents = contents.replace(find, put)
-        }
-        return { contents, loader: 'js' }
-      },
-    )
-    build.onEnd(() => ({
-      errors: EXCALIDRAW_GUARDS.filter(({ name }) => found.get(name) !== 1).map(
-        ({ name }) => ({
-          text: `excalidraw changed: "${name}" is in ${found.get(name) ?? 0} places, not 1 (EXCALIDRAW_GUARDS)`,
-        }),
-      ),
-    }))
   },
 }
 
@@ -167,13 +110,13 @@ const freeformOptions = {
     'process.env.NODE_ENV': '"production"',
     'process.env.IS_PREACT': '"false"',
   },
-  plugins: [stubExcalidrawLocales, guardExcalidraw, mermaidOutside],
+  plugins: [stubExcalidrawLocales, mermaidOutside],
   inject: ['src/freeform/guard.tsx'],
   logLevel: 'info',
 }
 
 await esbuild.build(mermaidOptions)
-await esbuild.build(freeformOptions)
+await buildGuarded(freeformOptions)
 
 let overCap = false
 for (const file of ['dist/mermaid.js', 'dist/freeform.js']) {

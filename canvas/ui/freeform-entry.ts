@@ -27,6 +27,7 @@ import {
   convertToExcalidrawElements,
   exportToBlob,
   exportToSvg,
+  normalizeLink,
   serializeAsJSON,
 } from '@excalidraw/excalidraw'
 import { parseMermaidToExcalidraw } from '@excalidraw/mermaid-to-excalidraw'
@@ -44,6 +45,7 @@ export {
   excalidrawCss,
   exportToBlob,
   exportToSvg,
+  normalizeLink,
   parseMermaidToExcalidraw,
   serializeAsJSON,
 }

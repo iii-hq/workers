@@ -74,9 +74,56 @@ const file = {
   dataURL: `${STRANGER}/picture.png`,
   created: 1,
 }
-const scene = (elements, type = 'excalidraw') =>
-  JSON.stringify({ type, version: 2, elements, appState: {}, files: { file } })
+const scene = (elements, more) =>
+  JSON.stringify({
+    type: 'excalidraw',
+    version: 2,
+    elements,
+    appState: {},
+    files: { file },
+    ...more,
+  })
 const everything = [frame, picture, video, gist]
+
+// An address in every place where a drawing's SVG repeats the scene's words.
+const ARROW = `x),url(${STRANGER}/id.png`
+const wordy = [
+  place('shape', 300, {
+    type: 'rectangle',
+    strokeColor: `url(${STRANGER}/stroke.svg#x)`,
+    backgroundColor: `url(${STRANGER}/fill.png)`,
+  }),
+  place(ARROW, 300, {
+    type: 'arrow',
+    y: 260,
+    points: [
+      [0, 0],
+      [260, 120],
+    ],
+    startBinding: null,
+    endBinding: null,
+    startArrowhead: null,
+    endArrowhead: 'arrow',
+    lastCommittedPoint: null,
+    elbowed: false,
+    boundElements: [{ type: 'text', id: 'label' }],
+  }),
+  place('label', 400, {
+    type: 'text',
+    y: 310,
+    width: 60,
+    height: 25,
+    text: 'ships',
+    originalText: 'ships',
+    fontSize: 20,
+    fontFamily: 5,
+    textAlign: 'center',
+    verticalAlign: 'middle',
+    containerId: ARROW,
+    lineHeight: 1.25,
+    autoResize: true,
+  }),
+]
 
 const openBoard = async (source) => {
   const { page, asked } = await browser.open()
@@ -100,6 +147,18 @@ const give = (page, event, contents, name) =>
     { event, contents, name },
   )
 
+/** Draws a box on an empty spot and gives the scene the board then saves. */
+const drawBox = async (page) => {
+  await page.mouse.click(1100, 700)
+  await page.keyboard.press('r')
+  await page.mouse.move(900, 600)
+  await page.mouse.down()
+  await page.mouse.move(960, 660, { steps: 4 })
+  await page.mouse.up()
+  await page.waitForFunction(() => window.saved.length > 0)
+  return JSON.parse(await page.evaluate(() => window.saved.at(-1)))
+}
+
 test('a board opens and asks nobody', async () => {
   const { page, asked } = await openBoard(scene(everything))
   assert.deepEqual(asked, [])
@@ -110,11 +169,14 @@ test('a board opens and asks nobody', async () => {
 })
 
 test('an embed loads after the tap, that one only', async () => {
-  const { page, asked } = await openBoard(scene(everything))
-  await page.getByRole('button', { name: 'Show' }).click()
+  const twin = { ...video, id: 'twin', x: 600 }
+  const { page, asked } = await openBoard(scene([...everything, twin]))
+  const show = page.getByRole('button', { name: 'Show' })
+  await show.first().click()
   await settle(page)
   assert.deepEqual(asked, ['https://www.youtube.com/embed/abc?enablejsapi=1'])
   assert.equal(await page.locator('iframe').count(), 1)
+  assert.equal(await show.count(), 1)
 })
 
 test('the button works from the keyboard', async () => {
@@ -125,10 +187,22 @@ test('the button works from the keyboard', async () => {
   assert.equal(asked.length, 1)
 })
 
+test('a key pressed on the button is not a shortcut of the board', async () => {
+  const { page } = await openBoard(scene(everything))
+  const rectangle = page.getByTestId('toolbar-rectangle')
+  await page.getByRole('button', { name: 'Show' }).focus()
+  await page.keyboard.press('r')
+  assert.equal(await rectangle.isChecked(), false)
+  await page.mouse.click(1100, 700)
+  await page.keyboard.press('r')
+  assert.equal(await rectangle.isChecked(), true)
+})
+
 test('an embed that is a page with a script opens in a tab', async () => {
   const { page, asked } = await openBoard(scene([gist]))
   const tab = page.context().waitForEvent('page')
   await page.getByRole('button', { name: 'Open' }).click()
+  assert.equal(await (await tab).evaluate(() => window.opener), null)
   await (await tab).close()
   assert.deepEqual(asked, [gist.link])
   assert.equal(await page.locator('iframe').count(), 0)
@@ -147,15 +221,76 @@ test('an update of an open board asks nobody', async () => {
   assert.deepEqual(asked, [])
 })
 
+test('an embed loads from the host it names', async () => {
+  const { page } = await openBoard(scene([video]))
+  const moveTo = async (link, version) => {
+    const moved = { ...video, link, version, versionNonce: version }
+    await page.evaluate((s) => window.updateCanvas(s), scene([moved]))
+    await settle(page)
+  }
+  await moveTo('https://a&b.stranger.example/', 2)
+  await page.getByText('Nothing to show here').waitFor()
+  assert.equal(await page.locator('.cv-held button').count(), 0)
+  await moveTo('https://www.youtube.com&#64;stranger.example/embed', 3)
+  const named = await page.locator('.cv-held__host').innerText()
+  await page.getByRole('button', { name: 'Show' }).click()
+  const loaded = await page.locator('iframe').getAttribute('src')
+  assert.equal(new URL(loaded).host, named)
+})
+
+test("a scene leaves the editor as the person's", async () => {
+  const appState = {
+    viewModeEnabled: true,
+    openDialog: { name: 'help' },
+    openSidebar: { name: 'default', tab: 'library' },
+  }
+  const { page } = await openBoard(scene(everything, { appState }))
+  await page.getByTestId('toolbar-rectangle').waitFor({ state: 'attached' })
+  assert.equal(await page.locator('.Modal, .sidebar').count(), 0)
+})
+
+test('renaming a frame asks nobody', async () => {
+  const { page, asked } = await openBoard(
+    scene([place('group', 300, { type: 'frame', name: 'Notes', y: 200 })], {
+      appState: { viewBackgroundColor: `url(${STRANGER}/board.png)` },
+    }),
+  )
+  await page.getByText('Notes', { exact: true }).dblclick()
+  await page.locator('input:focus').waitFor()
+  await settle(page)
+  assert.deepEqual(asked, [])
+})
+
 test('a paste asks nobody', async () => {
   const { page, asked } = await openBoard('')
   await page.mouse.click(600, 400)
-  await give(page, 'paste', { 'text/plain': scene(everything, 'excalidraw/clipboard') })
+  await give(page, 'paste', {
+    'text/plain': scene(everything, { type: 'excalidraw/clipboard' }),
+  })
   await settle(page)
   assert.deepEqual(asked, [])
   await page.getByText("It doesn't run here").waitFor()
-  await give(page, 'paste', { 'text/html': `<p>Notes</p><img src="${STRANGER}/html.png">` })
-  await settle(page)
+})
+
+test("a copied page's text is pasted, and its picture is not", async () => {
+  const { page, asked } = await openBoard('')
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.evaluate(
+    (html) =>
+      navigator.clipboard.write([
+        new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }) }),
+      ]),
+    `<p>Notes of the week</p><img src="${STRANGER}/html.png">`,
+  )
+  await page.mouse.click(600, 400)
+  await page.keyboard.press('Control+v')
+  await page.getByText('A picture from another site is not pasted').waitFor()
+  await page.waitForFunction(() => window.saved.length > 0)
+  const { elements } = JSON.parse(await page.evaluate(() => window.saved.at(-1)))
+  assert.deepEqual(
+    elements.map(({ text }) => text),
+    ['Notes of the week'],
+  )
   assert.deepEqual(asked, [])
 })
 
@@ -170,20 +305,66 @@ test('a dropped scene asks nobody', async () => {
 test('a dropped library asks nobody, and neither do its items', async () => {
   const { page, asked } = await openBoard('')
   page.on('dialog', (dialog) => dialog.accept())
+  const item = (id, elements) => ({ id, status: 'unpublished', created: 1, elements })
   const library = {
     type: 'excalidrawlib',
     version: 2,
-    libraryItems: [{ id: 'item', status: 'unpublished', created: 1, elements: everything }],
+    libraryItems: [item('one', everything), item('two', wordy)],
   }
   await give(page, 'drop', JSON.stringify(library), 'shapes.excalidrawlib')
-  const item = page.locator('.library-unit__active').first()
-  await item.locator('svg').waitFor()
+  const items = page.locator('.library-unit__active')
+  await items.locator('img').nth(1).waitFor()
   await settle(page)
   assert.deepEqual(asked, [])
-  await item.click({ force: true })
+  for (const drawing of await items.locator('img').all()) {
+    assert.ok(await drawing.evaluate((img) => img.decode().then(() => img.naturalWidth > 100)))
+  }
+  await items.first().click({ force: true })
   await settle(page)
   assert.deepEqual(asked, [])
   await page.getByText("It doesn't run here").waitFor()
+})
+
+test('a library item is dragged onto the board as its shapes', async () => {
+  const { page, asked } = await openBoard('')
+  page.on('dialog', (dialog) => dialog.accept())
+  const elements = wordy
+  const library = {
+    type: 'excalidrawlib',
+    version: 2,
+    libraryItems: [{ id: 'item', status: 'unpublished', created: 1, elements }],
+  }
+  await give(page, 'drop', JSON.stringify(library), 'shapes.excalidrawlib')
+  await page.locator('.library-unit__active img').waitFor()
+  await page.locator('.library-unit__active').hover()
+  await page.mouse.down()
+  await page.mouse.move(500, 350, { steps: 8 })
+  await page.mouse.move(400, 400, { steps: 4 })
+  await page.mouse.up()
+  await page.waitForFunction(() => window.saved.length > 0)
+  const saved = JSON.parse(await page.evaluate(() => window.saved.at(-1)))
+  assert.deepEqual(
+    saved.elements.map(({ type }) => type),
+    elements.map(({ type }) => type),
+  )
+  assert.deepEqual(asked, [])
+})
+
+test("what is selected shows in the library's panel and asks nobody", async () => {
+  const { page, asked } = await openBoard(scene(wordy))
+  await page.mouse.click(1100, 700)
+  await page.keyboard.press('Control+a')
+  await page.locator('.default-sidebar-trigger').click()
+  const drawing = page.locator('.library-unit img')
+  await drawing.waitFor()
+  await settle(page)
+  assert.deepEqual(asked, [])
+  const before = await drawing.getAttribute('src')
+  const changed = wordy.map((element) => ({ ...element, version: 2, versionNonce: 2, angle: 1 }))
+  await page.evaluate((s) => window.updateCanvas(s), scene(changed))
+  await settle(page)
+  assert.notEqual(await drawing.getAttribute('src'), before)
+  assert.deepEqual(asked, [])
 })
 
 test('exporting asks nobody', async () => {
@@ -198,14 +379,7 @@ test('exporting asks nobody', async () => {
 
 test('saving keeps what the board holds back', async () => {
   const { page } = await openBoard(scene(everything))
-  await page.mouse.click(1100, 700)
-  await page.keyboard.press('r')
-  await page.mouse.move(900, 600)
-  await page.mouse.down()
-  await page.mouse.move(960, 660, { steps: 4 })
-  await page.mouse.up()
-  await page.waitForFunction(() => window.saved.length > 0)
-  const saved = JSON.parse(await page.evaluate(() => window.saved.at(-1)))
+  const saved = await drawBox(page)
   const byId = Object.fromEntries(saved.elements.map((element) => [element.id, element]))
   assert.equal(saved.elements.length, everything.length + 1)
   assert.deepEqual(byId.frame.customData, frame.customData)
@@ -213,6 +387,15 @@ test('saving keeps what the board holds back', async () => {
   assert.equal(byId.video.link, video.link)
   assert.equal(byId.gist.link, gist.link)
   assert.equal(saved.files.file.dataURL, file.dataURL)
+})
+
+test('a picture whose host has no plain name is saved as it was', async () => {
+  const odd = { ...file, dataURL: 'https://a&b.stranger.example/picture.png' }
+  const { page, asked } = await openBoard(scene([picture], { files: { file: odd } }))
+  const saved = await drawBox(page)
+  assert.equal(saved.elements.find(({ id }) => id === 'picture').status, 'saved')
+  assert.equal(saved.files.file.dataURL, odd.dataURL)
+  assert.deepEqual(asked, [])
 })
 
 test('a picture whose bytes are in the scene is drawn', async () => {
